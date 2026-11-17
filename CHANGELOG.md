@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 (pre-1.0: MINOR = feature batch, PATCH = fixes only — see docs/VERSIONING.md).
 
-## [Unreleased]
+## [0.27.0] - 2026-11-18
 
 The workspace, redesigned into an adaptive workbench: full-width transcript with
 a toggleable wide-screen inspector sidebar, one three-zone status line, rounded

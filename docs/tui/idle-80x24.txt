@@ -1,4 +1,4 @@
-  ◆ kazi v0.26.0  —  a coding agent that reads, runs, and edits with you        
+  ◆ kazi v0.27.0  —  a coding agent that reads, runs, and edits with you        
                                                                                 
   ╭─────────────────────────────────────────────────────────────────────────╮   
   │ directory  D:/Code/init/kazi                                            │   
