@@ -15,7 +15,7 @@ use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::highlight::{self, Lang};
-use super::theme::Theme;
+use super::theme::{Theme, ThemeName};
 
 /// Render assistant markdown into terminal lines for a given body width.
 pub fn render(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
@@ -110,15 +110,17 @@ pub fn render(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
             let prefix = vec![
                 Span::styled("  ", Style::default()),
                 Span::styled(
-                    format!("{} ", theme.glyphs.vbar),
-                    Style::default().fg(theme.quote),
+                    format!("{} ", theme.glyphs.user_bar),
+                    Style::default().fg(theme.accent_alt),
                 ),
             ];
             out.extend(wrap_inline(
                 &body,
                 theme,
                 width,
-                Style::default().fg(theme.quote),
+                Style::default()
+                    .fg(theme.quote)
+                    .add_modifier(Modifier::ITALIC),
                 prefix.clone(),
                 prefix,
             ));
@@ -283,35 +285,87 @@ fn render_code(
     width: usize,
 ) {
     let lang = Lang::parse(lang);
-    // label row
-    let label = if lang.is_known() {
-        format!("  ╭─ {} ", lang_label(lang))
-    } else {
-        "  ╭─".to_string()
-    };
-    out.push(Line::styled(label, Style::default().fg(theme.border)));
-
+    let border_style = Style::default().fg(theme.border);
     let inner = width.saturating_sub(4).max(4);
-    if code.is_empty() {
-        out.push(Line::styled(
-            format!("  {} ", theme.glyphs.vbar),
-            Style::default().fg(theme.border),
+    let surface_bg = if theme.name == ThemeName::Mono {
+        Style::default()
+    } else {
+        Style::default().bg(theme.code_bg)
+    };
+
+    let mut top_spans = vec![
+        Span::raw("  "),
+        Span::styled(theme.glyphs.rail_top.to_string(), border_style),
+    ];
+    let mut top_used = 3usize;
+    if lang.is_known() {
+        let name = lang_label(lang);
+        let head = format!("{} ", theme.glyphs.hbar);
+        let label = format!("{name} ");
+        top_used += UnicodeWidthStr::width(head.as_str()) + UnicodeWidthStr::width(label.as_str());
+        top_spans.push(Span::styled(head, border_style));
+        top_spans.push(Span::styled(
+            label,
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
         ));
-        return;
     }
-    let mut hl = highlight::Highlighter::new(lang);
-    for line in code {
-        let spans = hl.line(line, &theme);
-        let chunks = split_spans(spans, inner);
-        for chunk in chunks {
-            let mut row = vec![Span::styled(
-                format!("  {} ", theme.glyphs.vbar),
-                Style::default().fg(theme.border),
-            )];
-            row.extend(chunk);
-            out.push(Line::from(row));
+    let fill = width.saturating_sub(top_used + 1);
+    if fill > 0 {
+        top_spans.push(Span::styled(theme.glyphs.hbar.repeat(fill), border_style));
+    }
+    out.push(Line::from(top_spans));
+
+    if code.is_empty() {
+        out.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(theme.glyphs.vbar.to_string(), border_style),
+            Span::styled(" ".repeat(inner), surface_bg),
+        ]));
+    } else {
+        let mut hl = highlight::Highlighter::new(lang);
+        for line in code {
+            let spans = hl.line(line, &theme);
+            let chunks = split_spans(spans, inner);
+            for chunk in chunks {
+                let chunk_w = spans_width(&chunk);
+                let mut row = vec![
+                    Span::raw("  "),
+                    Span::styled(theme.glyphs.vbar.to_string(), border_style),
+                    Span::styled(" ", surface_bg),
+                ];
+                if theme.name == ThemeName::Mono {
+                    row.extend(chunk);
+                } else {
+                    row.extend(
+                        chunk
+                            .into_iter()
+                            .map(|s| Span::styled(s.content, s.style.bg(theme.code_bg))),
+                    );
+                    let pad = inner.saturating_sub(chunk_w + 1);
+                    if pad > 0 {
+                        row.push(Span::styled(" ".repeat(pad), surface_bg));
+                    }
+                }
+                out.push(Line::from(row));
+            }
         }
     }
+    // The block closes. A code fence that never ends reads as an answer
+    // that simply stopped mid-stream, and it leaves the eye without an
+    // edge to stop on.
+    out.push(Line::from(vec![
+        Span::raw("  "),
+        Span::styled(
+            format!(
+                "{}{}",
+                theme.glyphs.block_end,
+                theme.glyphs.hbar.repeat(width.saturating_sub(4))
+            ),
+            border_style,
+        ),
+    ]));
 }
 
 fn lang_label(lang: Lang) -> &'static str {
@@ -527,9 +581,14 @@ fn table_row(
         let cell = cells.get(c).map(String::as_str).unwrap_or("");
         let shown = pad_or_clip(cell, *col_w);
         let style = if header {
-            Style::default()
+            let s = Style::default()
                 .fg(theme.accent)
-                .add_modifier(Modifier::BOLD)
+                .add_modifier(Modifier::BOLD);
+            if theme.name == ThemeName::Mono {
+                s
+            } else {
+                s.bg(theme.surface(theme.accent, 10))
+            }
         } else {
             theme.body()
         };

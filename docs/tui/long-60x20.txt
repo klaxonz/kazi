@@ -1,8 +1,6 @@
- kazi  │ edit  fix-flaky-test                           96% 
- deepseek/deepseek-chat · https://api.deepseek.com/v1       
- ────────── kazi · sess · deepseek/deepseek-chat ──────────▐
-                                                           │
-   ❯ question 0: why does the test fail?                   │
+ ───────── ◆ kazi · sess · deepseek/deepseek-chat ─────────▐
+                                                           ▐
+ ▍ ❯ question 0: why does the test fail?                   │
                                                            │
  Answer 0.                                                 │
                                                            │
@@ -10,11 +8,13 @@
  is tight, so the model loses the instructions it got at   │
  the start.                                                │
                                                            │
-   ╭─ rust                                                 │
+   ╭─ rust ─────────────────────────────────────────────── │
    │ let n = compact(&mut msgs);                           │
- ╭▸ ✓ run_command cargo test --lib test_0 · 0.3s           │
-───────────────────────────────────────────────────── ready 
-❯ ask kazi to change code, run a command, or explain…       
-                                                            
-────────────────────────────────────────────────────────────
-  Enter send  / commands  Ctrl+K palette paused · Ctrl+End  
+   ╰────────────────────────────────────────────────────── │
+ ▸ ✓ run_command cargo test --lib test_0 · 0.3s            │
+   └ test result: ok. 12 passed; 0 failed                  │
+                                                           │
+╭──────────────────────────────────────────────────────────╮
+│ ❯ Ask kazi…                                              │
+╰──────────────────────────────────────────────────────────╯
+  ● edit  · fix-flaky-test · paused · / commands    ctx 96% 

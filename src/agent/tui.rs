@@ -1,11 +1,13 @@
 //! Full-screen TUI for `kazi chat` (the only chat mode), built on ratatui +
 //! crossterm.
 //!
-//! Layout (top to bottom): a header bar (mode, provider/model, session, live
-//! context gauge), the model's plan checklist, the scrolling conversation, a
-//! bordered input box, and a key-hint footer. Modals — command palette, model
-//! picker, help, session browser, transcript search and the approval prompt —
-//! float above the screen and own the keyboard while open.
+//! Layout (top to bottom): an optional one-row plan compass, the scrolling
+//! conversation, a ruled composer, and ONE status line (mode or live activity,
+//! an actionable hint when there is a decision to make, then the facts worth a
+//! glance). No title bar and no permanent key strip: identity, model and
+//! budget appear once, where the eye already is. Modals — command palette,
+//! model picker, help, session browser, transcript search and the approval
+//! prompt — float above the screen and own the keyboard while open.
 //!
 //! Rendering lives in sibling modules: [`markdown`] (answers), [`highlight`]
 //! (code fences), [`theme`] (palette + glyphs), [`transcript`] (structured
@@ -43,7 +45,9 @@ use ratatui::crossterm::terminal::{
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
+use ratatui::widgets::{
+    Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+};
 use ratatui::{Frame, Terminal};
 
 use super::{Agent, AgentEvent};
@@ -812,9 +816,60 @@ struct PendingApproval {
     scroll: usize,
 }
 
+/// Split a provider description into the two facts the UI shows separately,
+/// the model and the endpoint.
+///
+/// The contract is `"<wire> <model> (<endpoint>)"`, optionally followed by
+/// wrapper suffixes such as `" (retry×3)"`. The wire name is dropped — a
+/// status line that says "openai-compatible" before every model is noise,
+/// and the directory already says where you are.
+fn split_provider_desc(desc: &str) -> (String, Option<String>) {
+    // endpoint: the rightmost parenthesised group that actually looks like a
+    // URL. Scanning right-to-left (not just the last group) keeps a trailing
+    // "(retry×3)" from hiding the endpoint that precedes it.
+    let mut endpoint = None;
+    let mut rest = desc;
+    while let Some((head, group)) = rest.rsplit_once('(') {
+        // A group must be closed to count; text before it is the next search
+        // range. Non-URL groups (a retry suffix) are skipped, not fatal.
+        if let Some(inner) = group.strip_suffix(')') {
+            if inner.trim().contains("://") {
+                endpoint = Some(inner.trim().to_string());
+                break;
+            }
+        } else if let Some(closed) = group.split_once(')').map(|(a, _)| a) {
+            if closed.trim().contains("://") {
+                endpoint = Some(closed.trim().to_string());
+                break;
+            }
+        }
+        rest = head;
+    }
+    // model: the second word of the prefix before the first "(" — i.e. skip
+    // the wire name. Falls back to the whole prefix for one-word wires.
+    let head = desc.split('(').next().unwrap_or(desc).trim();
+    let model = {
+        let mut words = head.split_whitespace();
+        let _wire = words.next();
+        let rest: Vec<&str> = words.collect();
+        // The wire word is dropped only when another word survives to be the
+        // model; a provider whose description is all it has keeps all of it.
+        if rest.is_empty() || endpoint.is_none() {
+            head.to_string()
+        } else {
+            rest.join(" ")
+        }
+    };
+    (model, endpoint)
+}
 /// Everything needed to render one screenful.
 struct Screen {
     provider_desc: String,
+    /// The bare model id, for the welcome and the status line. Kept separate
+    /// from `provider_desc` so neither has to guess at its shape.
+    provider_model: String,
+    /// The endpoint, when the provider has one worth showing.
+    provider_endpoint: Option<String>,
     session_name: String,
     cwd: String,
     max_rounds: u32,
@@ -859,7 +914,7 @@ struct Screen {
     body_width: std::cell::Cell<u16>,
     hit_owner: std::cell::RefCell<Vec<usize>>,
     started: std::cell::Cell<Option<std::time::Instant>>,
-    /// Duration of the last completed task (shown in the footer).
+    /// Duration of the last completed task (reported by `/status`).
     last_elapsed: std::cell::Cell<Option<std::time::Duration>>,
     /// Esc was pressed and the task is still winding down.
     cancelling: bool,
@@ -878,11 +933,11 @@ struct Screen {
     current_task: u64,
     /// Cached prompt tokens of the current task's last round.
     cache_read: u64,
-    /// Active effort preset, shown as a badge in the header.
+    /// Active effort preset (reported by `/status`).
     preset: String,
     /// The project's own slash commands (`.kazi/commands`), loaded at startup.
     customs: Vec<super::custom::CustomCommand>,
-    /// How many turns are pinned (`/pin`); the footer warns when a long task
+    /// How many turns are pinned (`/pin`); `/status` warns when a long task
     /// can lose its oldest instructions.
     pin_count: usize,
     /// A staged changeset waiting for the user's per-file verdict: the paths
@@ -894,7 +949,7 @@ struct Screen {
     )>,
     /// USD so far in the current task (`None` = the model has no price entry).
     task_cost: Option<f64>,
-    /// Background jobs still running, refreshed each frame for the footer.
+    /// Background jobs still running, refreshed each frame for the status line.
     jobs_running: usize,
     /// Session-wide USD, accumulated as tasks finish.
     session_cost: f64,
@@ -907,6 +962,8 @@ struct Screen {
     overlay_body: std::cell::Cell<u16>,
     /// Highlighted row of the inline `/` dropdown.
     cmd_sel: std::cell::Cell<usize>,
+    /// Whether the adaptive right-hand workspace sidebar is enabled on wide screens.
+    sidebar: bool,
     mode: PermissionMode,
     theme: Theme,
     quit: bool,
@@ -929,8 +986,11 @@ impl Screen {
         };
         let transcript = Transcript::new();
         transcript.set_details(details);
+        let (provider_model, provider_endpoint) = split_provider_desc(provider_desc);
         Self {
             provider_desc: provider_desc.to_string(),
+            provider_model,
+            provider_endpoint,
             session_name: session_name.to_string(),
             cwd: cwd.to_string(),
             max_rounds,
@@ -981,6 +1041,7 @@ impl Screen {
             overlay_hit: std::cell::Cell::new(None),
             overlay_body: std::cell::Cell::new(20),
             cmd_sel: std::cell::Cell::new(0),
+            sidebar: true,
             mode: PermissionMode::Edit,
             theme,
             quit: false,
@@ -1451,10 +1512,14 @@ impl Screen {
         lines
     }
 
-    fn input_rows(&self, width: u16) -> u16 {
-        // grow with the *wrapped* row count (a long single-line task wraps)
-        let budget = width.saturating_sub(4).max(4) as usize;
-        (self.input.visual_rows(budget).0.len().clamp(1, 6) as u16) + 2
+    fn input_rows(&self, width: u16, bordered: bool) -> u16 {
+        // grow with the *wrapped* row count (a long single-line task wraps);
+        // bordered cards spend 2 rows for top/bottom frames, hairline spends 1
+        let prompt_w = UnicodeWidthStr::width(self.theme.glyphs.prompt) + 1;
+        let pad = if bordered { 4usize } else { 0usize };
+        let budget = (width as usize).saturating_sub(pad + prompt_w).max(4);
+        let overhead = if bordered { 2u16 } else { 1u16 };
+        (self.input.visual_rows(budget).0.len().clamp(1, 6) as u16) + overhead
     }
 
     /// The dim remainder of a unique slash command, drawn after the caret so
@@ -1483,56 +1548,64 @@ impl Screen {
         if area.width < 12 || area.height < 4 {
             return;
         }
-        // The session bar is two rows on a real terminal (brand line + facts
-        // line) and one on a short one; the plan is one row; the composer's
-        // hints ride in the footer instead of a border title.
-        // Two lines from 16 rows up: on smaller screens the composer and one
-        // transcript row matter more than the model's endpoint.
-        let mut header_rows = if area.height >= 16 { 2 } else { 1 };
+        // Bands: full-width bottom status bar, plus an adaptive workspace +
+        // optional right-hand sidebar above it on wide terminals.
         let plan_rows = u16::from(!self.todos.is_empty());
         // a floating "new output" pill sits on the last transcript row
         let mut pill_rows = u16::from(self.pill_visible()) * u16::from(area.width > 40);
-        let mut input_rows = self.input_rows(area.width);
-        let mut footer_rows = 2u16;
-        // Priority when the terminal is too short: keep the input box usable
-        // (it is the one thing the user is typing into) and drop the footer
-        // hints, then the brand row, then the plan, before taking rows from
-        // the composer.
-        while header_rows + plan_rows + pill_rows + input_rows + footer_rows + 1 > area.height {
-            if footer_rows > 1 {
-                footer_rows = 1;
-            } else if footer_rows > 0 {
-                footer_rows = 0;
-            } else if header_rows > 1 {
-                header_rows = 1;
-            } else if plan_rows > 0 && self.todos.is_empty() {
-                break;
+        let mut status_rows = 1u16;
+        let can_sidebar = self.sidebar && area.width >= 116 && area.height.saturating_sub(1) >= 10;
+        let sidebar_w = if can_sidebar {
+            ((area.width as usize * 25) / 100).clamp(28, 36) as u16
+        } else {
+            0
+        };
+        let workspace_w = area.width.saturating_sub(sidebar_w);
+        let bordered_input = area.height.saturating_sub(1) >= 8 && workspace_w >= 20;
+        let min_input = if bordered_input { 3u16 } else { 2u16 };
+        let mut input_rows = self.input_rows(workspace_w, bordered_input);
+        // Priority when the terminal is too short: drop the status line, then
+        // the pill, before taking rows from the composer.
+        while plan_rows + pill_rows + input_rows + status_rows + 1 > area.height {
+            if status_rows > 0 {
+                status_rows = 0;
             } else if pill_rows > 0 {
                 pill_rows = 0;
-            } else if input_rows > 3 {
+            } else if input_rows > min_input {
                 input_rows -= 1;
             } else {
                 break;
             }
         }
-        let [header, plan, body, input, footer] = Layout::vertical([
-            Constraint::Length(header_rows),
+        let [main_area, status] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(status_rows)]).areas(area);
+        let show_sidebar = self.sidebar && main_area.width >= 116 && main_area.height >= 10;
+        let (workspace, sidebar_area) = if show_sidebar {
+            let [ws, sb] =
+                Layout::horizontal([Constraint::Min(76), Constraint::Length(sidebar_w.max(28))])
+                    .areas(main_area);
+            (ws, Some(sb))
+        } else {
+            (main_area, None)
+        };
+        let [plan, body, input] = Layout::vertical([
             Constraint::Length(plan_rows),
             Constraint::Min(1),
             Constraint::Length(input_rows),
-            Constraint::Length(footer_rows),
         ])
-        .areas(area);
+        .areas(workspace);
 
-        self.draw_header(f, header);
         self.draw_plan(f, plan);
         self.draw_body(f, body);
         if pill_rows > 0 {
             self.draw_new_pill(f, body);
         }
-        self.draw_input(f, input);
-        if footer.height > 0 {
-            self.draw_footer(f, footer);
+        self.draw_input(f, input, bordered_input);
+        if let Some(sb) = sidebar_area {
+            self.draw_sidebar(f, sb);
+        }
+        if status.height > 0 {
+            self.draw_status(f, status);
         }
 
         if let Some(pending) = self.front_approval() {
@@ -1564,110 +1637,161 @@ impl Screen {
         }
     }
 
-    /// The reading column: prose wider than [`transcript::MAX_COLUMN`] loses
-    /// the eye between rows, so a wide terminal gets margins instead.
-    fn column(&self, area: Rect) -> Rect {
-        let (w, x) = transcript::column(area.width as usize);
-        Rect {
-            x: area.x + x as u16,
-            width: w as u16,
-            ..area
-        }
-    }
-
-    /// The welcome deck: shown only while the session has no conversation.
-    ///
-    /// It is a *deck*, not a splash screen: a lit headline, where the session
-    /// points, three numbered starters sized to the actual workspace, and the
-    /// commands that matter before the first task. Everything is drawn inside
-    /// the reading column with the transcript's own margin, so the first real
-    /// answer appears exactly where the deck was.
+    /// The welcome: a branded hero, a compact environment card, and three
+    /// copyable starter prompts. No command catalog, no numbered menu.
     fn draw_welcome(&self, f: &mut Frame, area: Rect) {
         let theme = self.theme;
-        debug_assert!(area.width as usize >= 24, "deck needs a usable column");
-        // `area` is already the reading column (draw_body applies it); the
-        // deck only guards against being handed something unusable.
-        let area = Rect {
-            width: area.width.min(transcript::MAX_COLUMN as u16),
-            ..area
-        };
-        if area.height < 6 || area.width < 24 {
+        if area.height < 3 || area.width < 24 {
             return;
         }
         let width = area.width as usize;
         let pad = 2usize;
-        let bg = theme.surface(theme.accent, 7);
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        let blank = |lines: &mut Vec<Line<'static>>| {
-            lines.push(Line::from(Span::styled(
-                " ".repeat(width),
-                Style::default().bg(bg),
-            )));
-        };
 
-        // headline: what this is, said once, in the accent's own colour.
-        // The subtitle is a whole fact: if it does not fit, it is dropped
-        // rather than cut down to "a coding agent that reads, r…".
-        const SUBTITLE: &str = "a coding agent that reads, runs, and edits with you";
-        let headline_w = pad + 4 + 2 + UnicodeWidthStr::width(SUBTITLE);
-        let mut headline = vec![
+        // Row 0: brand hero + version + optional tagline (dropped whole if too narrow).
+        const TAGLINE: &str = "a coding agent that reads, runs, and edits with you";
+        let version = concat!("v", env!("CARGO_PKG_VERSION"));
+        let mut head = vec![
             Span::raw(" ".repeat(pad)),
+            Span::styled(
+                format!("{} ", theme.glyphs.diamond),
+                Style::default().fg(theme.accent),
+            ),
             Span::styled(
                 "kazi",
                 Style::default()
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
+            Span::styled(format!(" {version}"), Style::default().fg(theme.accent_alt)),
         ];
-        if headline_w <= width {
-            headline.push(Span::styled("  ", Style::default()));
-            headline.push(Span::styled(SUBTITLE, Style::default().fg(theme.text)));
+        let head_used = pad + 2 + 4 + 1 + version.len();
+        if head_used + 5 + UnicodeWidthStr::width(TAGLINE) <= width {
+            head.push(Span::styled("  —  ", Style::default().fg(theme.border)));
+            head.push(Span::styled(TAGLINE, Style::default().fg(theme.dim)));
         }
-        lines.push(Line::from(headline));
-        lines.push(Line::from(Span::raw(" ".repeat(width))));
+        f.render_widget(
+            Paragraph::new(Line::from(head)),
+            Rect {
+                x: area.x,
+                y: area.y,
+                width: area.width,
+                height: 1,
+            },
+        );
 
-        // where it points: the directory first, the model second — never the
-        // endpoint (a URL that had to be truncated tells nobody anything).
-        // Both facts are all-or-nothing, matching the session bar's rule.
-        let model = self
-            .provider_desc
-            .split(" · ")
-            .next()
-            .unwrap_or(&self.provider_desc);
-        let mut where_ = vec![
-            Span::styled(" ".repeat(pad), Style::default()),
-            Span::styled(
-                format!("{} ", theme.glyphs.turn_mid),
-                Style::default().fg(theme.accent),
-            ),
-        ];
-        let cwd_w = UnicodeWidthStr::width(self.cwd.as_str());
-        let mut used = pad + 2;
-        if used + cwd_w + pad <= width {
-            used += cwd_w;
-            where_.push(Span::styled(
-                self.cwd.clone(),
+        let model = short_model(&self.provider_model);
+        let mut y = area.y + 2;
+        if area.height >= 11 && area.width >= 36 {
+            let card_w = area.width.saturating_sub(4).min(76);
+            let card_rect = Rect {
+                x: area.x + 2,
+                y,
+                width: card_w,
+                height: 4,
+            };
+            let card = Block::default()
+                .borders(Borders::ALL)
+                .border_set(theme.border_set())
+                .border_style(Style::default().fg(theme.border))
+                .style(Style::default().bg(theme.panel_bg));
+            let inner = card.inner(card_rect);
+            f.render_widget(card, card_rect);
+            let iw = inner.width as usize;
+            let cwd_shown = if self.cwd.is_empty() {
+                "(no directory)".to_string()
+            } else {
+                clip(&self.cwd, iw.saturating_sub(13).max(4))
+            };
+            let row0 = Line::from(vec![
+                Span::styled(" directory  ", Style::default().fg(theme.faint)),
+                Span::styled(cwd_shown, Style::default().fg(theme.text)),
+            ]);
+            let mut row1_spans = vec![Span::styled(
+                " model      ",
+                Style::default().fg(theme.faint),
+            )];
+            if !model.is_empty() {
+                row1_spans.push(Span::styled(
+                    clip(&model, iw.saturating_sub(24).max(8)),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                row1_spans.push(Span::styled(
+                    format!("  {}  ", theme.glyphs.bullet),
+                    Style::default().fg(theme.faint),
+                ));
+            }
+            row1_spans.push(Span::styled(
+                self.mode.as_str(),
                 Style::default().fg(theme.dim),
             ));
-        }
-        let model_w = UnicodeWidthStr::width(model);
-        if used + model_w + 4 + pad <= width {
-            where_.push(Span::styled(
-                format!("  {model}"),
-                Style::default().fg(theme.faint),
+            row1_spans.push(Span::styled(
+                format!("  {}  {}", theme.glyphs.bullet, self.preset),
+                Style::default().fg(theme.dim),
             ));
+            f.render_widget(
+                Paragraph::new(vec![row0, Line::from(clip_spans(row1_spans, iw))]),
+                inner,
+            );
+            y = card_rect.bottom() + 1;
+        } else if y < area.bottom() {
+            let mut where_ = vec![
+                Span::raw(" ".repeat(pad)),
+                Span::styled(
+                    clip(&self.cwd, width.saturating_sub(pad + 2)),
+                    Style::default().fg(theme.dim),
+                ),
+            ];
+            let used = pad + UnicodeWidthStr::width(self.cwd.as_str());
+            if !model.is_empty() && used + 6 + UnicodeWidthStr::width(model.as_str()) <= width {
+                where_.push(Span::styled(
+                    format!("  {}  ", theme.glyphs.bullet),
+                    Style::default().fg(theme.faint),
+                ));
+                where_.push(Span::styled(model, Style::default().fg(theme.dim)));
+            }
+            f.render_widget(
+                Paragraph::new(Line::from(clip_spans(where_, width))),
+                Rect {
+                    x: area.x,
+                    y,
+                    width: area.width,
+                    height: 1,
+                },
+            );
+            y += 2;
         }
-        where_.push(Span::raw(" ".repeat(pad)));
-        lines.push(Line::from(where_));
-        lines.push(Line::from(Span::raw(" ".repeat(width))));
 
-        // starters: numbered, because "1" is a word the model understands and
-        // the user can type straight away
-        let starters = if self.cwd.is_empty() {
+        if area.height >= 14 && y + 4 < area.bottom() {
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(
+                        format!("{} ", theme.glyphs.diamond),
+                        Style::default().fg(theme.accent),
+                    ),
+                    Span::styled(
+                        "starters",
+                        Style::default()
+                            .fg(theme.faint)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ])),
+                Rect {
+                    x: area.x,
+                    y,
+                    width: area.width,
+                    height: 1,
+                },
+            );
+            y += 1;
+        }
+
+        let starters: Vec<&str> = if self.cwd.is_empty() {
             vec![
                 "explain what this project does",
                 "find the flaky test and fix it",
-                "run the test suite",
             ]
         } else {
             vec![
@@ -1676,491 +1800,759 @@ impl Screen {
                 "run the tests and summarise failures",
             ]
         };
-        for (i, what) in starters.iter().enumerate() {
-            // a starter that does not fit is dropped, not cut: "run the
-            // tests and summarise …" teaches nothing about what to type
-            let need = pad + 2 + 3 + UnicodeWidthStr::width(*what);
-            if need > width {
+        for what in starters {
+            if y >= area.bottom() {
+                break;
+            }
+            if pad + 2 + UnicodeWidthStr::width(what) > width {
                 continue;
             }
-            lines.push(Line::from(vec![
-                Span::raw(" ".repeat(pad)),
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(
+                        format!("{} ", theme.glyphs.prompt),
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(what, Style::default().fg(theme.text)),
+                ])),
+                Rect {
+                    x: area.x,
+                    y,
+                    width: area.width,
+                    height: 1,
+                },
+            );
+            y += 1;
+        }
+
+        if y + 1 < area.bottom() {
+            y += 1;
+            const HINT: &str = "Type a task below · @file attaches context · / opens commands";
+            if pad + UnicodeWidthStr::width(HINT) <= width {
+                f.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::raw(" ".repeat(pad)),
+                        Span::styled(HINT, Style::default().fg(theme.faint)),
+                    ])),
+                    Rect {
+                        x: area.x,
+                        y,
+                        width: area.width,
+                        height: 1,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Adaptive wide-screen workspace inspector: session/context meter, active
+    /// plan steps, modified files (`+added -removed`), and running jobs/queue.
+    fn draw_sidebar(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme;
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_set(theme.border_set())
+            .border_style(Style::default().fg(theme.border))
+            .style(Style::default().bg(theme.panel_bg))
+            .title(Span::styled(
+                format!(" {} workspace ", theme.glyphs.diamond),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+        if inner.width < 12 || inner.height < 4 {
+            return;
+        }
+        let w = inner.width.saturating_sub(2) as usize;
+        let mut lines: Vec<Line<'static>> = Vec::new();
+
+        // 1) Session & Model
+        let model = short_model(&self.provider_model);
+        let preset_w = UnicodeWidthStr::width(self.preset.as_str());
+        let model_room = w.saturating_sub(preset_w + 3).max(6);
+        let mut m_spans = vec![
+            Span::raw(" "),
+            Span::styled(
+                clip(&model, model_room),
+                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if !self.preset.is_empty() && w >= 16 {
+            m_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
+            m_spans.push(Span::styled(
+                self.preset.clone(),
+                Style::default().fg(theme.dim),
+            ));
+        }
+        lines.push(Line::from(clip_spans(m_spans, inner.width as usize)));
+
+        let mode_color = mode_color(theme, self.mode);
+        let mut s_spans = vec![
+            Span::raw(" "),
+            Span::styled(
+                format!("{} {}", theme.glyphs.dot, self.mode.as_str()),
+                Style::default().fg(mode_color),
+            ),
+        ];
+        if !self.session_name.is_empty() && !is_auto_session_name(&self.session_name) {
+            let left = spans_width(&s_spans);
+            let room = (inner.width as usize).saturating_sub(left + 4);
+            if room >= 4 {
+                s_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
+                s_spans.push(Span::styled(
+                    clip(&self.session_name, room),
+                    Style::default().fg(theme.dim),
+                ));
+            }
+        }
+        lines.push(Line::from(clip_spans(s_spans, inner.width as usize)));
+
+        // 2) Context Gauge
+        let pct = self
+            .est_tokens
+            .saturating_mul(100)
+            .checked_div(self.max_context)
+            .unwrap_or(0)
+            .min(100);
+        let bar_w = 12usize.min(w.saturating_sub(6)).max(4);
+        let mut filled = (pct as usize * bar_w) / 100;
+        if self.est_tokens > 0 && filled == 0 {
+            filled = 1;
+        }
+        let bar_color = theme.usage_color(self.est_tokens, self.max_context);
+        lines.push(Line::from(clip_spans(
+            vec![
+                Span::raw(" "),
                 Span::styled(
-                    format!("{} ", theme.glyphs.arrow),
+                    theme.glyphs.meter_fill.repeat(filled),
+                    Style::default().fg(bar_color),
+                ),
+                Span::styled(
+                    theme
+                        .glyphs
+                        .meter_empty
+                        .repeat(bar_w.saturating_sub(filled)),
                     Style::default().fg(theme.faint),
                 ),
                 Span::styled(
-                    format!("{}  ", i + 1),
+                    format!(" {pct}%"),
+                    Style::default().fg(bar_color).add_modifier(Modifier::BOLD),
+                ),
+            ],
+            inner.width as usize,
+        )));
+        lines.push(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(
+                format!(
+                    "~{}k / {}k tok",
+                    self.est_tokens / 1000,
+                    self.max_context / 1000
+                ),
+                Style::default().fg(theme.faint),
+            ),
+        ]));
+
+        if self.rounds > 0 || self.cost_known || self.task_cost.is_some() {
+            let mut r_spans = vec![
+                Span::raw(" "),
+                Span::styled(
+                    format!("round {}/{}", self.rounds, self.max_rounds),
+                    Style::default().fg(theme.dim),
+                ),
+            ];
+            let shown_cost = self
+                .task_cost
+                .map(|c| c + self.session_cost)
+                .or(self.cost_known.then_some(self.session_cost));
+            if let Some(cost) = shown_cost {
+                r_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
+                r_spans.push(Span::styled(
+                    super::console::money(cost),
+                    Style::default().fg(theme.dim),
+                ));
+            }
+            lines.push(Line::from(clip_spans(r_spans, inner.width as usize)));
+        }
+
+        // 3) Plan Checklist
+        if !self.todos.is_empty() {
+            let done = self.todos.iter().filter(|(_, s)| s == "completed").count();
+            lines.push(Line::default());
+            lines.push(Line::from(clip_spans(
+                vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("{} ", theme.glyphs.diamond),
+                        Style::default().fg(theme.accent),
+                    ),
+                    Span::styled(
+                        format!("Plan ({done}/{})", self.todos.len()),
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ],
+                inner.width as usize,
+            )));
+            for (content, status) in self.todos.iter().take(7) {
+                let (mark, mstyle, tstyle) = match status.as_str() {
+                    "completed" => (
+                        theme.glyphs.ok,
+                        Style::default().fg(theme.ok),
+                        Style::default().fg(theme.dim),
+                    ),
+                    "in_progress" => (
+                        theme.glyphs.play,
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD),
+                        Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
+                    ),
+                    _ => (
+                        theme.glyphs.open_circle,
+                        Style::default().fg(theme.faint),
+                        Style::default().fg(theme.dim),
+                    ),
+                };
+                lines.push(Line::from(clip_spans(
+                    vec![
+                        Span::raw(" "),
+                        Span::styled(format!("{mark} "), mstyle),
+                        Span::styled(clip(content, w.saturating_sub(2)), tstyle),
+                    ],
+                    inner.width as usize,
+                )));
+            }
+            if self.todos.len() > 7 {
+                lines.push(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("{} +{} more", theme.glyphs.ellipsis, self.todos.len() - 7),
+                        Style::default().fg(theme.faint),
+                    ),
+                ]));
+            }
+        }
+
+        // 4) Modified Files
+        let files = self.transcript.touched_files();
+        if !files.is_empty() {
+            lines.push(Line::default());
+            lines.push(Line::from(clip_spans(
+                vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("{} ", theme.glyphs.diamond),
+                        Style::default().fg(theme.accent),
+                    ),
+                    Span::styled(
+                        format!("Changes ({})", files.len()),
+                        Style::default()
+                            .fg(theme.accent)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ],
+                inner.width as usize,
+            )));
+            for file in files.iter().take(8) {
+                let badge_w = if file.state == transcript::ToolState::Error {
+                    2
+                } else {
+                    let a = if file.added > 0 {
+                        format!("+{}", file.added).len()
+                    } else {
+                        0
+                    };
+                    let d = if file.removed > 0 {
+                        format!("−{}", file.removed).chars().count()
+                    } else {
+                        0
+                    };
+                    a + d + usize::from(a > 0 && d > 0)
+                };
+                let path_room = w.saturating_sub(badge_w + 1).max(6);
+                let path_shown = clip(&file.path, path_room);
+                let path_w = UnicodeWidthStr::width(path_shown.as_str());
+                let gap = w.saturating_sub(path_w + badge_w).max(1);
+                let mut row = vec![
+                    Span::raw(" "),
+                    Span::styled(path_shown, Style::default().fg(theme.text)),
+                    Span::raw(" ".repeat(gap)),
+                ];
+                if file.state == transcript::ToolState::Error {
+                    row.push(Span::styled(
+                        theme.glyphs.err.to_string(),
+                        Style::default().fg(theme.err),
+                    ));
+                } else {
+                    if file.added > 0 {
+                        row.push(Span::styled(
+                            format!("+{}", file.added),
+                            Style::default().fg(theme.add),
+                        ));
+                        if file.removed > 0 {
+                            row.push(Span::raw(" "));
+                        }
+                    }
+                    if file.removed > 0 {
+                        row.push(Span::styled(
+                            format!("−{}", file.removed),
+                            Style::default().fg(theme.del),
+                        ));
+                    }
+                }
+                lines.push(Line::from(clip_spans(row, inner.width as usize)));
+            }
+            if files.len() > 8 {
+                lines.push(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        format!("{} +{} more", theme.glyphs.ellipsis, files.len() - 8),
+                        Style::default().fg(theme.faint),
+                    ),
+                ]));
+            }
+        }
+
+        // 5) Active Jobs & Queue
+        if self.jobs_running > 0 || !self.queued.is_empty() {
+            lines.push(Line::default());
+            lines.push(Line::from(vec![
+                Span::raw(" "),
+                Span::styled(
+                    format!("{} ", theme.glyphs.diamond),
+                    Style::default().fg(theme.accent),
+                ),
+                Span::styled(
+                    "Activity",
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(*what, Style::default().fg(theme.text)),
-                Span::raw(" ".repeat(pad)),
             ]));
-        }
-        lines.push(Line::from(Span::raw(" ".repeat(width))));
-        for (cmd, what) in [
-            ("/model", "pick a provider and model together"),
-            ("/sessions", "reopen an earlier conversation"),
-            ("/permission", "decide what kazi may do"),
-            ("/help", "every key and command"),
-        ] {
-            // same rule: the command always shows, the explanation only when
-            // it fits whole
-            let room = width.saturating_sub(pad * 2 + 13);
-            let help = (UnicodeWidthStr::width(what) <= room).then_some(what);
-            let mut spans = vec![
-                Span::styled(" ".repeat(pad), Style::default()),
-                Span::styled(format!("{cmd:<12}"), theme.key_style()),
-            ];
-            if let Some(what) = help {
-                spans.push(Span::styled(what, Style::default().fg(theme.dim)));
+            if self.jobs_running > 0 {
+                lines.push(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        format!(
+                            "{} {} job{} running",
+                            theme.glyphs.dot,
+                            self.jobs_running,
+                            if self.jobs_running == 1 { "" } else { "s" }
+                        ),
+                        Style::default().fg(theme.accent),
+                    ),
+                ]));
             }
-            spans.push(Span::raw(" ".repeat(pad)));
-            lines.push(Line::from(spans));
+            if !self.queued.is_empty() {
+                lines.push(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled(
+                        format!(
+                            "{} {} follow-up queued",
+                            theme.glyphs.bullet,
+                            self.queued.len()
+                        ),
+                        Style::default().fg(theme.dim),
+                    ),
+                ]));
+            }
         }
-        while lines.len() < area.height as usize {
-            blank(&mut lines);
-        }
-        // Spans flow left to right with no overlap, so a full-width run placed
-        // before the text would push it off the row. Each row is instead its
-        // content (already padded on the left, tinted) followed by one run
-        // that carries the tint to the column's right edge.
-        let lines: Vec<Line<'static>> = lines
-            .into_iter()
-            .map(|line| {
-                let used: usize = line
-                    .spans
-                    .iter()
-                    .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-                    .sum();
-                let mut spans = line
-                    .spans
-                    .into_iter()
-                    .map(|s| Span::styled(s.content, s.style.bg(bg)))
-                    .collect::<Vec<_>>();
-                spans.push(Span::styled(
-                    " ".repeat(width.saturating_sub(used)),
-                    Style::default().bg(bg),
-                ));
-                Line::from(spans)
-            })
-            .collect();
-        let visible = lines.len().min(area.height as usize);
 
+        let reserve_hint = inner.height as usize > lines.len() + 1;
+        let body_h = if reserve_hint {
+            inner.height.saturating_sub(1)
+        } else {
+            inner.height
+        };
         f.render_widget(
-            Paragraph::new(lines.into_iter().take(visible).collect::<Vec<_>>()),
+            Paragraph::new(lines.into_iter().take(body_h as usize).collect::<Vec<_>>()),
             Rect {
-                height: visible as u16,
-                ..area
+                height: body_h,
+                ..inner
             },
         );
-    }
-
-    /// The session bar. Two lines on a real terminal, one on a short one:
-    ///
-    /// ```text
-    ///  kazi  ▸ edit   fix-flaky-test                              73%  █████░░░ 44k/60k
-    ///  deepseek/deepseek-chat   D:/Code/init/kazi            ⠋ 4s · r3/5 · $0.01
-    /// ```
-    ///
-    /// The brand line answers "where am I and how much room is left"; the
-    /// facts line answers "what is doing the work". Every fact is
-    /// all-or-nothing — a header that cuts a model name in half is worse than
-    /// one that omits it.
-    fn draw_header(&self, f: &mut Frame, area: Rect) {
-        let theme = self.theme;
-        f.render_widget(
-            Block::default().style(Style::default().bg(theme.header_bg)),
-            area,
-        );
-        let rows = if area.height >= 2 {
-            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(area)
-        } else {
-            Layout::vertical([Constraint::Length(1)]).split(area)
-        };
-        self.draw_brand_row(f, rows[0]);
-        if rows.len() > 1 {
-            self.draw_facts_row(f, rows[1]);
-        }
-    }
-
-    /// Line 1: identity, permission, session, context budget.
-    fn draw_brand_row(&self, f: &mut Frame, area: Rect) {
-        let theme = self.theme;
-        let badge = if theme.name == ThemeName::Mono {
-            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-        } else {
-            Style::default()
-                .fg(Color::Black)
-                .bg(theme.accent)
-                .add_modifier(Modifier::BOLD)
-        };
-        let gauge_w = self.ctx_gauge_width(area.width);
-        let left_w = area.width.saturating_sub(gauge_w).saturating_sub(1);
-        let mut spans = vec![
-            Span::styled(" kazi ", badge),
-            Span::raw(" "),
-            Span::styled(
-                format!("{} {}", theme.glyphs.turn_mid, self.mode.as_str()),
-                match self.mode {
-                    PermissionMode::ReadOnly => Style::default().fg(theme.warn),
-                    PermissionMode::Review => Style::default().fg(theme.accent),
-                    PermissionMode::Edit => Style::default().fg(theme.dim),
-                    PermissionMode::Yolo => {
-                        Style::default().fg(theme.err).add_modifier(Modifier::BOLD)
-                    }
+        if reserve_hint {
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::raw(" "),
+                    Span::styled("Ctrl+B hide", Style::default().fg(theme.faint)),
+                ])),
+                Rect {
+                    x: inner.x,
+                    y: inner.bottom().saturating_sub(1),
+                    width: inner.width,
+                    height: 1,
                 },
-            ),
-        ];
-        let mut used = spans_width(&spans) as u16;
-        let room = left_w as usize;
-        let push = |spans: &mut Vec<Span<'static>>, used: &mut u16, text: String, style: Style| {
-            let need = UnicodeWidthStr::width(text.as_str());
-            if *used as usize + need + 2 <= room {
-                spans.push(Span::styled(format!("  {text}"), style));
-                *used += need as u16 + 2;
-                true
-            } else {
-                false
-            }
+            );
+        }
+    }
+
+    /// The one status line under the composer.
+    ///
+    /// Left: what kazi is doing (or may do). Middle: a hint, and only when
+    /// there is a decision to make — keys you already know are not repeated
+    /// here. Right: the facts worth a glance (model, background jobs, paused
+    /// tail, context budget). Everything is all-or-nothing and the facts
+    /// yield to the state, which is the thing the eye needs first.
+    fn draw_status(&self, f: &mut Frame, area: Rect) {
+        let theme = self.theme;
+        let width = area.width as usize;
+        let bar_bg = if theme.name == ThemeName::Mono {
+            Style::default()
+        } else {
+            Style::default().bg(theme.panel_bg)
         };
-        if !self.session_name.is_empty() {
-            push(
-                &mut spans,
-                &mut used,
-                self.session_name.clone(),
-                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
-            );
+        f.render_widget(Block::default().style(bar_bg), area);
+        // Build the row in priority order: state, then the hint that answers
+        // "what can I press now", then the facts. A narrow terminal keeps the
+        // interrupt key and the budget percentage; the model is the first fact
+        // to go, because `/status` can always name it in full.
+        let mut spans = self.status_left();
+        let mut used = spans_width(&spans);
+        const PCT_RESERVE: usize = 5;
+        let hint_room = width.saturating_sub(used + 3 + PCT_RESERVE);
+        if let Some(hint) = self.status_hint(hint_room) {
+            spans.push(Span::styled(" · ", Style::default().fg(theme.border)));
+            used += 3 + spans_width(&hint);
+            spans.extend(hint);
         }
-        if self.pin_count > 0 {
-            push(
-                &mut spans,
-                &mut used,
-                format!("{} pinned", self.pin_count),
-                Style::default().fg(theme.warn),
-            );
-        }
-        if !self.preset.is_empty() && self.preset != "balanced" {
-            push(
-                &mut spans,
-                &mut used,
-                self.preset.clone(),
-                Style::default().fg(theme.warn),
-            );
-        }
-        // The right cluster is measured first and the left facts are only
-        // added while they fit inside what is left — the gauge is never
-        // overprinted, and no fact is cut in half.
+        let right_cap = width.saturating_sub(used + 3).max(5);
+        let right = self.status_right(right_cap as u16);
+        let right_w = if right.is_empty() {
+            0
+        } else {
+            (spans_width(&right) + 1).min(width) as u16
+        };
         let [l, r] =
-            Layout::horizontal([Constraint::Min(1), Constraint::Length(gauge_w)]).areas(area);
-        let spans = {
-            let mut kept = Vec::new();
-            let mut used = 0usize;
-            for span in spans {
-                let w = UnicodeWidthStr::width(span.content.as_ref());
-                if used + w > l.width as usize {
-                    break;
-                }
-                used += w;
-                kept.push(span);
-            }
-            kept
-        };
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(right_w)]).areas(area);
         f.render_widget(
-            Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.header_bg)),
+            Paragraph::new(Line::from(clip_spans(spans, l.width as usize))).style(bar_bg),
             l,
         );
-        if r.width > 0 {
+        if right_w > 0 {
             f.render_widget(
-                Paragraph::new(Line::from(self.context_gauge(r.width)))
-                    .alignment(Alignment::Right)
-                    .style(Style::default().bg(theme.header_bg)),
+                Paragraph::new(Line::from(right))
+                    .style(bar_bg)
+                    .alignment(Alignment::Right),
                 r,
             );
         }
     }
 
-    /// Line 2: what is doing the work, and what it is doing right now.
-    fn draw_facts_row(&self, f: &mut Frame, area: Rect) {
+    /// What kazi is doing, in the fewest words that stay true: a spinner and
+    /// the elapsed time while a task runs, the permission mode otherwise.
+    fn status_left(&self) -> Vec<Span<'static>> {
         let theme = self.theme;
-        let right = self.activity_readout(area.width);
-        let right_w = (spans_width(&right) as u16)
-            .min(area.width.saturating_sub(12))
-            .max(1);
-        let [l, r] =
-            Layout::horizontal([Constraint::Min(1), Constraint::Length(right_w)]).areas(area);
-        // The model leads; the endpoint is a footnote and only appears when
-        // there is room to spare, whole.
-        let (model, endpoint) = match self.provider_desc.split_once(" · ") {
-            Some((m, e)) => (m, Some(e)),
-            None => (self.provider_desc.as_str(), None),
-        };
-        let mut spans = vec![
-            Span::raw(" "),
-            Span::styled(model.to_string(), Style::default().fg(theme.dim)),
-        ];
-        let mut used = spans_width(&spans);
-        if let Some(endpoint) = endpoint {
-            let need = UnicodeWidthStr::width(endpoint) + 3;
-            if used + need + 2 < l.width as usize {
-                used += need;
-                spans.push(Span::styled(
-                    format!(" · {endpoint}"),
-                    Style::default().fg(theme.faint),
-                ));
-            }
-        }
-        if used + self.cwd.chars().count() + 4 < l.width as usize {
+        let mut spans = vec![Span::raw(" ")];
+        if self.has_approval() {
+            let pill = if theme.name == ThemeName::Mono {
+                Style::default().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+                    .fg(theme.warn)
+                    .bg(theme.surface(theme.warn, 18))
+                    .add_modifier(Modifier::BOLD)
+            };
             spans.push(Span::styled(
-                format!("  {}", clip(&self.cwd, 40)),
-                Style::default().fg(theme.faint),
+                format!(" {} approval pending ", theme.glyphs.dot),
+                pill,
             ));
-        }
-        f.render_widget(
-            Paragraph::new(Line::from(spans).style(Style::default().bg(theme.header_bg))),
-            l,
-        );
-        f.render_widget(
-            Paragraph::new(Line::from(right))
-                .alignment(Alignment::Right)
-                .style(Style::default().bg(theme.header_bg)),
-            r,
-        );
-    }
-
-    /// Columns reserved on the brand row for the context gauge.
-    fn ctx_gauge_width(&self, width: u16) -> u16 {
-        if width >= 110 {
-            24
-        } else if width >= 84 {
-            20
-        } else if width >= 62 {
-            14
-        } else {
-            // the percentage is the budget's last line of defence: it is
-            // never dropped, even on the narrowest terminal
-            5
-        }
-    }
-
-    /// The context budget as a gauge, with a graceful degradation: bar plus
-    /// numbers on wide terminals, then numbers only, then a bare percentage.
-    fn context_gauge(&self, reserved: u16) -> Vec<Span<'static>> {
-        let theme = self.theme;
-        let pct = self
-            .est_tokens
-            .saturating_mul(100)
-            .checked_div(self.max_context)
-            .unwrap_or(0);
-        let usage = Style::default().fg(theme.usage_color(self.est_tokens, self.max_context));
-        let mut spans = vec![Span::styled(format!("{pct:>3}%"), usage)];
-        if reserved <= 5 {
-            spans.push(Span::raw(" "));
-            return spans;
-        }
-        if reserved >= 20 {
-            let cells = 8;
-            let filled = ((pct as usize) * cells / 100).min(cells);
-            spans.push(Span::styled(
-                format!(
-                    " {}{}",
-                    theme.glyphs.bar_full.repeat(filled),
-                    theme.glyphs.bar_empty.repeat(cells - filled)
-                ),
-                usage,
-            ));
-        }
-        if reserved >= 14 {
-            spans.push(Span::styled(
-                format!(
-                    " {}/{}",
-                    compact_tokens(self.est_tokens),
-                    compact_tokens(self.max_context)
-                ),
-                Style::default().fg(theme.faint),
-            ));
-        }
-        spans.push(Span::raw(" "));
-        spans
-    }
-
-    /// The right side of the facts row: what the agent is doing right now.
-    fn activity_readout(&self, width: u16) -> Vec<Span<'static>> {
-        let theme = self.theme;
-        let mut spans = Vec::new();
-        if self.busy {
-            let secs = self
-                .started
-                .get()
-                .map(|t| t.elapsed().as_secs())
-                .unwrap_or(0);
+        } else if self.busy {
             if self.cancelling {
                 spans.push(Span::styled(
-                    format!("{} cancelling…{}", theme.spinner(self.spinner.get()), ""),
+                    format!("{} cancelling…", theme.spinner(self.spinner.get())),
                     Style::default().fg(theme.warn),
                 ));
             } else {
+                let secs = self
+                    .started
+                    .get()
+                    .map(|t| t.elapsed().as_secs())
+                    .unwrap_or(0);
                 spans.push(Span::styled(
-                    format!("{} {secs}s", theme.spinner(self.spinner.get())),
+                    format!("{} working", theme.spinner(self.spinner.get())),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(
+                    format!(" {secs}s"),
+                    Style::default().fg(theme.faint),
+                ));
+            }
+            if !self.queued.is_empty() {
+                spans.push(Span::styled(
+                    format!("  {} queued", self.queued.len()),
                     Style::default().fg(theme.accent),
                 ));
             }
-            if width >= 70 {
-                spans.push(Span::styled(
-                    format!(" · r{}/{}", self.rounds, self.max_rounds),
-                    Style::default().fg(theme.dim),
-                ));
+        } else {
+            let color = mode_color(theme, self.mode);
+            let mut pill = if theme.name == ThemeName::Mono {
+                Style::default()
+            } else {
+                Style::default().fg(color).bg(theme.surface(color, 18))
+            };
+            if self.mode == PermissionMode::Yolo {
+                pill = pill.add_modifier(Modifier::BOLD);
             }
-            if width >= 92 {
-                spans.push(Span::styled(
-                    format!(" · ↑{} ↓{}", self.tokens_in, self.tokens_out),
-                    Style::default().fg(theme.faint),
-                ));
+            spans.push(Span::styled(
+                format!(" {} {} ", theme.glyphs.dot, self.mode.as_str()),
+                pill,
+            ));
+        }
+        if !self.session_name.is_empty() && !is_auto_session_name(&self.session_name) {
+            spans.push(Span::styled(
+                format!(" · {}", self.session_name),
+                Style::default().fg(theme.faint),
+            ));
+        }
+        // The viewport's own state belongs next to the mode, not among the
+        // facts: "paused" is about the reader, not about the model.
+        if self.scroll.get() > 0 {
+            spans.push(Span::styled(" · paused", Style::default().fg(theme.warn)));
+        }
+        if self.transcript.details() {
+            spans.push(Span::styled(" · details", Style::default().fg(theme.faint)));
+        }
+        spans
+    }
+
+    /// The hint slot. Empty most of the time: the composer's own affordances
+    /// (a `/` dropdown, Tab completion, the approval modal's keys) teach at
+    /// the point of use, and a permanent key strip is a wall nobody reads.
+    /// Hints are added in priority order and the first one that does not fit
+    /// ends the line — never a half-spelled key.
+    fn status_hint(&self, room: usize) -> Option<Vec<Span<'static>>> {
+        let theme = self.theme;
+        let pairs: Vec<(&str, &str)> = if self.has_approval() {
+            Vec::new()
+        } else if self.browse.get() {
+            vec![("j/k", "card"), ("o", "fold"), ("i", "type"), ("q", "exit")]
+        } else if self.busy {
+            vec![("Esc", "interrupt")]
+        } else if self.input.text.trim().is_empty() {
+            // One hint. `/help` lists every key, so "F1 help" was a second
+            // door to the same room.
+            vec![("/", "commands")]
+        } else {
+            Vec::new()
+        };
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let mut used = 0usize;
+        for (key, what) in pairs {
+            let piece = UnicodeWidthStr::width(key) + 1 + UnicodeWidthStr::width(what);
+            let sep = if spans.is_empty() { 0 } else { 3 };
+            if used + sep + piece > room {
+                break;
             }
-            if let Some(cost) = self.task_cost {
-                if width >= 92 {
-                    spans.push(Span::styled(
-                        format!(" · {}", super::console::money(cost)),
+            if sep > 0 {
+                spans.push(Span::styled(" · ", Style::default().fg(theme.border)));
+            }
+            spans.push(Span::styled(key.to_string(), theme.key_style()));
+            spans.push(Span::styled(
+                format!(" {what}"),
+                Style::default().fg(theme.dim),
+            ));
+            used += sep + piece;
+        }
+        (!spans.is_empty()).then_some(spans)
+    }
+
+    /// The right cluster: facts, in order of what a glance is worth. Groups
+    /// are dropped from the front — never cut — until the row fits in `cap`.
+    fn status_right(&self, cap: u16) -> Vec<Span<'static>> {
+        let theme = self.theme;
+        let mut groups: Vec<(bool, Vec<Span<'static>>)> = Vec::new();
+        let model = short_model(&self.provider_model);
+        if !model.is_empty() {
+            groups.push((
+                false,
+                vec![Span::styled(model, Style::default().fg(theme.faint))],
+            ));
+        }
+        if self.jobs_running > 0 {
+            groups.push((
+                false,
+                vec![Span::styled(
+                    format!(
+                        "{} job{}",
+                        self.jobs_running,
+                        if self.jobs_running == 1 { "" } else { "s" }
+                    ),
+                    Style::default().fg(theme.accent),
+                )],
+            ));
+        }
+        if self.est_tokens > 0 {
+            let pct = self
+                .est_tokens
+                .saturating_mul(100)
+                .checked_div(self.max_context)
+                .unwrap_or(0);
+            let bar_color = theme.usage_color(self.est_tokens, self.max_context);
+            let mut filled = ((pct as usize * 5) / 100).min(5);
+            if filled == 0 {
+                filled = 1;
+            }
+            groups.push((
+                true,
+                vec![
+                    Span::styled(
+                        theme.glyphs.meter_fill.repeat(filled),
+                        Style::default().fg(bar_color),
+                    ),
+                    Span::styled(
+                        theme.glyphs.meter_empty.repeat(5 - filled),
                         Style::default().fg(theme.faint),
-                    ));
-                }
+                    ),
+                ],
+            ));
+            groups.push((
+                false,
+                vec![
+                    Span::styled("ctx ", Style::default().fg(theme.faint)),
+                    Span::styled(format!("{pct}%"), Style::default().fg(bar_color)),
+                ],
+            ));
+        }
+        let cap = (cap as usize).max(6);
+        while groups.len() > 1 {
+            let total: usize =
+                groups.iter().map(|(_, g)| spans_width(g)).sum::<usize>() + (groups.len() - 1) * 3;
+            if total <= cap {
+                break;
             }
-        } else if let Some(d) = self.last_elapsed.get() {
-            if width >= 100 {
-                spans.push(Span::styled(
-                    format!("last {:.1}s", d.as_secs_f64()),
-                    Style::default().fg(theme.faint),
-                ));
+            if let Some(pos) = groups.iter().position(|(drop_first, _)| *drop_first) {
+                groups.remove(pos);
+            } else {
+                groups.remove(0);
             }
+        }
+        let mut spans = Vec::new();
+        for (i, (_, group)) in groups.into_iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" · ", Style::default().fg(theme.border)));
+            }
+            spans.extend(group);
         }
         spans.push(Span::raw(" "));
         spans
     }
 
-    /// The model's plan on ONE row: a progress meter, glyphs for the steps
-    /// that fit, and an overflow count. A plan is context, not a report — it
-    /// must never grow to push the conversation off the screen, which is what
-    /// a row per step did on a 20-row terminal.
-    ///
-    /// The meter is the first thing the eye finds ("how far along is this?")
-    /// and it degrades to the bare count before any step label is dropped:
-    /// a plan without a fraction is still a plan, a plan without steps isn't.
+    /// The plan as a compass, not a map: how far along, and the one step that
+    /// is in flight (or next). A row per step turned a 20-row terminal into a
+    /// checklist with no conversation left; the full list is `/plan`.
     fn draw_plan(&self, f: &mut Frame, area: Rect) {
         if area.height == 0 || self.todos.is_empty() {
             return;
         }
         let theme = self.theme;
+        let bar_bg = if theme.name == ThemeName::Mono {
+            Style::default()
+        } else {
+            Style::default().bg(theme.panel_bg)
+        };
+        f.render_widget(Block::default().style(bar_bg), area);
         let done = self.todos.iter().filter(|(_, s)| s == "completed").count();
+        let total = self.todos.len();
         let width = area.width as usize;
+        let meter_reserve = if width >= 56 { 8usize } else { 0usize };
         let mut spans = vec![
-            Span::styled(" ", Style::default()),
+            Span::raw(" "),
+            Span::styled(
+                format!("{} ", theme.glyphs.diamond),
+                Style::default().fg(theme.accent),
+            ),
             Span::styled(
                 "plan",
                 Style::default()
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" "),
+            Span::styled(format!(" {done}/{total}"), Style::default().fg(theme.faint)),
         ];
-        let mut used = 6usize;
-        // meter: one cell per step, capped so a 20-step plan stays a meter
-        let cells = self.todos.len().min(10);
-        let filled = if self.todos.is_empty() {
-            0
+        let active = self
+            .todos
+            .iter()
+            .find(|(_, s)| s == "in_progress")
+            .or_else(|| self.todos.iter().find(|(_, s)| s != "completed"));
+        let used = spans_width(&spans);
+        if let Some((content, status)) = active {
+            let (mark, color) = if status == "in_progress" {
+                (theme.glyphs.play, theme.accent)
+            } else {
+                (theme.glyphs.open_circle, theme.faint)
+            };
+            // the count is fixed; the label gets what is left, and only if a
+            // label still means something at that width
+            let room = width.saturating_sub(used + 5 + meter_reserve);
+            if room >= 10 {
+                spans.push(Span::styled(
+                    format!("  {mark} "),
+                    Style::default().fg(color),
+                ));
+                let style = if status == "in_progress" {
+                    Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.dim)
+                };
+                spans.push(Span::styled(clip(content, room), style));
+            }
         } else {
-            done * cells / self.todos.len()
-        };
-        if width >= 52 {
             spans.push(Span::styled(
-                format!(
-                    "{}{}",
-                    theme.glyphs.bar_full.repeat(filled),
-                    theme.glyphs.bar_empty.repeat(cells - filled)
-                ),
+                format!("  {} done", theme.glyphs.ok),
                 Style::default().fg(theme.ok),
             ));
-            used += cells + 1;
         }
-        let progress = format!("{done}/{}", self.todos.len());
-        spans.push(Span::styled(
-            format!(" {progress} "),
-            Style::default().fg(theme.faint),
-        ));
-        used += progress.len() + 2;
-        let mut hidden = 0usize;
-        let mut first = true;
-        for (i, (content, status)) in self.todos.iter().enumerate() {
-            let (mark, color) = match status.as_str() {
-                "completed" => (theme.glyphs.ok, theme.ok),
-                "in_progress" => (theme.glyphs.fold_open, theme.accent),
-                _ => (theme.glyphs.bullet, theme.faint),
-            };
-            let label = clip(content, 28);
-            let need = UnicodeWidthStr::width(label.as_str()) + 5;
-            // keep two columns for a possible overflow count
-            if used + need + 2 > width {
-                hidden = self.todos.len() - i;
-                break;
-            }
-            used += need;
-            if !first {
-                spans.push(Span::styled("  ", Style::default().fg(theme.border)));
-            }
-            first = false;
-            spans.push(Span::styled(format!("{mark} "), Style::default().fg(color)));
-            let text_style = match status.as_str() {
-                "in_progress" => Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
-                "completed" => Style::default()
-                    .fg(theme.faint)
-                    .add_modifier(Modifier::CROSSED_OUT),
-                _ => Style::default().fg(theme.dim),
-            };
-            spans.push(Span::styled(label, text_style));
-        }
-        if hidden > 0 {
+        if meter_reserve > 0 {
+            let filled = (done * 6 / total.max(1)).min(6);
+            let left_w = spans_width(&spans);
+            let gap = width.saturating_sub(left_w + 7).max(1);
+            spans.push(Span::raw(" ".repeat(gap)));
             spans.push(Span::styled(
-                format!("  +{hidden}"),
+                theme.glyphs.meter_fill.repeat(filled),
+                Style::default().fg(theme.ok),
+            ));
+            spans.push(Span::styled(
+                theme.glyphs.meter_empty.repeat(6 - filled),
                 Style::default().fg(theme.faint),
             ));
+            spans.push(Span::raw(" "));
         }
-        let line = clip_spans(spans, width);
-        f.render_widget(Paragraph::new(Line::from(line)), area);
+        f.render_widget(
+            Paragraph::new(Line::from(clip_spans(spans, width))).style(bar_bg),
+            area,
+        );
     }
 
     fn draw_body(&self, f: &mut Frame, area: Rect) {
         let theme = self.theme;
         let [main, bar] =
             Layout::horizontal([Constraint::Min(10), Constraint::Length(1)]).areas(area);
-        let main = self.column(main);
         let width = main.width.max(10);
         self.body_width.set(width);
         let stream = self.transcript.streaming();
-        let stream_rows = if stream.trim().is_empty() {
+        let mut stream_rows = if stream.trim().is_empty() {
             Vec::new()
         } else {
-            let (w, x) = transcript::column(width as usize);
-            markdown::render(stream, theme, w)
-                .into_iter()
-                .map(|mut row| {
-                    if x > 0 {
-                        let mut spans = Vec::with_capacity(row.spans.len() + 1);
-                        spans.push(Span::raw(" ".repeat(x)));
-                        spans.append(&mut row.spans);
-                        row.spans = spans;
-                    }
-                    row
-                })
-                .collect()
+            markdown::render(stream, theme, width as usize)
         };
+        if !stream_rows.is_empty() && self.transcript.ends_with_tool() {
+            stream_rows.insert(0, Line::default());
+        }
         let cache = self.transcript.rendered(theme, width);
         let static_len = cache.lines.len();
-        // A fresh session has no conversation to show. An empty column of
-        // blank rows is wasted space; put the three starters a newcomer
-        // needs (what this is, where it points, how to begin) in it instead.
-        // A plan rail alone is not a conversation — a task that has not
-        // spoken yet still gets the deck.
+        // A fresh session has no conversation to show, so the band holds the
+        // welcome instead. A plan rail alone is not a conversation either —
+        // a task that has not spoken yet still gets the welcome.
         if self.transcript.is_empty() && !self.busy {
             drop(cache);
             self.body_area.set(main);
@@ -2249,7 +2641,7 @@ impl Screen {
         let theme = self.theme;
         let label = format!(" ↓ {new} new · Ctrl+End ");
         let w = (UnicodeWidthStr::width(label.as_str()) as u16).min(body.width);
-        let band = self.column(body);
+        let band = body;
         let x = band.x + band.width.saturating_sub(w + 2).max(1);
         let rect = Rect {
             x,
@@ -2269,85 +2661,78 @@ impl Screen {
         f.render_widget(Paragraph::new(Line::from(Span::styled(label, style))), rect);
     }
 
-    /// The composer.
-    ///
-    /// A terminal's most expensive real estate is a bordered box whose four
-    /// rows say nothing; this one is a *ruled prompt* instead: one rule above
-    /// carries the state ("ready" / "working" / "approval pending"), the text
-    /// hangs off a lit prompt glyph, and a footer-band note explains what
-    /// Enter will do. The rule brightens while the composer is armed, so the
-    /// eye finds the cursor without a box around it.
-    fn draw_input(&self, f: &mut Frame, area: Rect) {
+    /// The composer: a rounded elevated card (falling back to a hairline on
+    /// ultra-short terminals) with focus-state border colour and cursor hit-map.
+    fn draw_input(&self, f: &mut Frame, area: Rect, bordered: bool) {
         let theme = self.theme;
-        let band = self.column(area);
+        let band = area;
         if area.height == 0 || band.width < 8 {
             self.input_hit.set(None);
             return;
         }
-        let rule_style = if self.browse.get() {
-            Style::default().fg(theme.border)
-        } else if self.has_approval() {
-            Style::default().fg(theme.warn)
-        } else if self.busy {
-            Style::default().fg(theme.border)
+        let border_color = if self.has_approval() {
+            theme.warn
+        } else if self.browse.get() {
+            theme.faint
+        } else if !self.input.text.is_empty() {
+            theme.accent
         } else {
-            Style::default().fg(theme.border_active)
+            theme.border_active
         };
-        // rule: a full-width hairline with the state right-aligned in it
-        let (state, state_style) = if self.browse.get() {
-            (
-                "browsing · i to type".to_string(),
-                Style::default().fg(theme.accent),
-            )
-        } else if self.has_approval() {
-            (
-                "approval pending".to_string(),
-                Style::default().fg(theme.warn),
-            )
-        } else if self.busy {
-            (
-                if self.queued.is_empty() {
-                    "working".to_string()
-                } else {
-                    format!("{} queued", self.queued.len())
-                },
-                Style::default().fg(if self.queued.is_empty() {
-                    theme.dim
-                } else {
-                    theme.accent
-                }),
-            )
+        let panel_bg = if theme.name == ThemeName::Mono {
+            Style::default()
         } else {
-            ("ready".to_string(), Style::default().fg(theme.faint))
+            Style::default().bg(theme.panel_bg)
         };
-        let state_w = UnicodeWidthStr::width(state.as_str());
-        let rule_w = band.width as usize;
-        let dash = theme.glyphs.hbar;
-        let fill = rule_w.saturating_sub(state_w + 2);
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(dash.repeat(fill), rule_style),
-                Span::styled(format!(" {state} "), state_style),
-            ])),
-            Rect { height: 1, ..band },
-        );
-
-        // text block: everything between the rule and the footer note
-        let inner = Rect {
-            y: band.y + 1,
-            height: band.height.saturating_sub(1),
-            ..band
+        let inner = if bordered {
+            let mut block = Block::default()
+                .borders(Borders::ALL)
+                .border_set(theme.border_set())
+                .border_style(Style::default().fg(border_color))
+                .style(panel_bg);
+            let title = if self.browse.get() {
+                Some(" browse · i to type ")
+            } else if self.has_approval() {
+                Some(" approval pending ")
+            } else if self.busy {
+                Some(" queue follow-up ")
+            } else {
+                None
+            };
+            if let Some(title) = title {
+                block = block.title(Span::styled(title, Style::default().fg(border_color)));
+            }
+            f.render_widget(block, band);
+            Rect {
+                x: band.x + 2,
+                y: band.y + 1,
+                width: band.width.saturating_sub(4),
+                height: band.height.saturating_sub(2),
+            }
+        } else {
+            let rule_w = band.width as usize;
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    theme.glyphs.hbar.repeat(rule_w),
+                    Style::default().fg(border_color),
+                ))),
+                Rect { height: 1, ..band },
+            );
+            Rect {
+                y: band.y + 1,
+                height: band.height.saturating_sub(1),
+                ..band
+            }
         };
-        if inner.height == 0 {
+        if inner.height == 0 || inner.width < 4 {
             self.input_hit.set(None);
             return;
         }
         let prompt = format!("{} ", theme.glyphs.prompt);
         let prompt_w = UnicodeWidthStr::width(prompt.as_str());
-        let budget = (inner.width as usize).saturating_sub(prompt_w);
+        let budget = (inner.width as usize).saturating_sub(prompt_w).max(1);
         let (rows, caret_row, caret_col) = self.input.visual_rows(budget);
-        let note_rows = u16::from(inner.height >= 3);
-        let visible_rows = inner.height.saturating_sub(note_rows) as usize;
+        let visible_rows = inner.height as usize;
         let first = caret_row.saturating_sub(visible_rows.saturating_sub(1));
         self.input_hit.set(Some(InputHit {
             area: Rect {
@@ -2363,6 +2748,11 @@ impl Screen {
             height: visible_rows as u16,
             ..inner
         };
+        let text_style = if theme.name == ThemeName::Mono {
+            Style::default().fg(theme.text)
+        } else {
+            Style::default().fg(theme.text).bg(theme.panel_bg)
+        };
         if self.input.text.trim().is_empty() {
             f.render_widget(
                 Paragraph::new(Line::from(vec![
@@ -2375,18 +2765,19 @@ impl Screen {
                     Span::styled(
                         clip(
                             if self.busy {
-                                "a follow-up runs when this task ends…"
+                                "Queue a follow-up…"
                             } else {
-                                "ask kazi to change code, run a command, or explain…"
+                                "Ask kazi…"
                             },
                             (inner.width as usize).saturating_sub(prompt_w),
                         ),
                         Style::default().fg(theme.faint),
                     ),
-                ])),
+                ]))
+                .style(panel_bg),
                 text_area,
             );
-            if !self.has_approval() && self.overlay.is_none() {
+            if !self.has_approval() && self.overlay.is_none() && !self.browse.get() {
                 f.set_cursor_position(ratatui::layout::Position {
                     x: inner.x + prompt_w as u16,
                     y: inner.y,
@@ -2422,11 +2813,8 @@ impl Screen {
                     }
                 }
             }
-            f.render_widget(
-                Paragraph::new(lines).style(Style::default().fg(theme.text)),
-                text_area,
-            );
-            if !self.has_approval() && self.overlay.is_none() {
+            f.render_widget(Paragraph::new(lines).style(text_style), text_area);
+            if !self.has_approval() && self.overlay.is_none() && !self.browse.get() {
                 let x = (inner.x as usize + prompt_w + caret_col) as u16;
                 let y = inner.y + (caret_row - first) as u16;
                 f.set_cursor_position(ratatui::layout::Position {
@@ -2435,196 +2823,6 @@ impl Screen {
                 });
             }
         }
-
-        // What Enter will do, said at the point of action: commit vs. newline
-        // vs. interrupt is the one ambiguity a multi-line composer creates.
-        if note_rows > 0 {
-            let note = if self.has_approval() {
-                (
-                    "y allow · a always · n deny · r reason".to_string(),
-                    theme.warn,
-                )
-            } else if self.busy {
-                (
-                    "Enter queues · Esc interrupts · Ctrl+J newline".to_string(),
-                    theme.dim,
-                )
-            } else if self.input.text.contains('\n') {
-                (
-                    "Enter sends · Ctrl+J newline · Esc clears".to_string(),
-                    theme.dim,
-                )
-            } else {
-                (
-                    "Enter sends · Ctrl+J newline · / commands · @file attaches".to_string(),
-                    theme.faint,
-                )
-            };
-            f.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(
-                        clip(&note.0, inner.width.saturating_sub(2) as usize),
-                        Style::default().fg(note.1),
-                    ),
-                ])),
-                Rect {
-                    y: inner.bottom().saturating_sub(1),
-                    height: 1,
-                    ..inner
-                },
-            );
-        }
-    }
-
-    /// Key hints that fit. The full set is a wall of text that gets cut
-    /// mid-word on an 80-column terminal and teaches nothing; hints are added
-    /// in priority order and the first one that does not fit ends the line.
-    /// `Esc` is spelled out as "quit" only while idle — it was the one hint
-    /// that could surprise someone who expected it to close a pane.
-    fn footer_hints(&self, width: u16) -> Vec<Span<'static>> {
-        const IDLE: &[(&str, &str)] = &[
-            ("Enter", "send"),
-            ("/", "commands"),
-            ("Ctrl+K", "palette"),
-            ("Ctrl+R", "sessions"),
-            ("Ctrl+O", "details"),
-            ("Ctrl+F", "find"),
-            ("F1", "help"),
-            ("Esc", "browse"),
-        ];
-        const BUSY: &[(&str, &str)] = &[
-            ("Esc", "interrupt"),
-            ("Enter", "queue"),
-            ("Ctrl+O", "details"),
-            ("Ctrl+F", "find"),
-            ("F1", "help"),
-        ];
-        const BROWSE: &[(&str, &str)] = &[
-            ("j/k", "card"),
-            ("o", "fold"),
-            ("y", "copy"),
-            ("n", "answer"),
-            ("/", "commands"),
-            ("F1", "help"),
-            ("q", "quit"),
-        ];
-        let theme = self.theme;
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut used = 0usize;
-        let budget = width as usize;
-        let hints = if self.browse.get() {
-            BROWSE
-        } else if self.busy {
-            BUSY
-        } else {
-            IDLE
-        };
-        for (key, what) in hints {
-            let piece = key.len() + 1 + what.len() + 2;
-            // one column of slack: the right cluster may claim the tail
-            if used + piece + 1 > budget {
-                break;
-            }
-            used += piece;
-            spans.push(Span::styled(format!("  {key}"), theme.key_style()));
-            spans.push(Span::styled(
-                format!(" {what}"),
-                Style::default().fg(theme.dim),
-            ));
-        }
-        spans
-    }
-
-    fn draw_footer(&self, f: &mut Frame, area: Rect) {
-        let theme = self.theme;
-        let right = self.footer_right();
-        // the right cluster is a status, not a hint: give it its columns
-        // first so the hints stop cleanly before it instead of running under it
-        let right_w = if right.is_empty() || self.has_approval() {
-            0
-        } else {
-            (spans_width(&right) as u16).min(area.width.saturating_sub(24))
-        };
-        let hints: Vec<Span> = if self.has_approval() {
-            // the approval keys are not hints: they are the only way forward,
-            // so they take the whole row and drop the rest
-            vec![Span::styled(
-                clip(
-                    " approval pending — y run · a always · n deny · r with reason · Esc deny",
-                    area.width as usize,
-                ),
-                Style::default().fg(theme.warn),
-            )]
-        } else {
-            self.footer_hints(area.width.saturating_sub(right_w))
-        };
-        // the footer is a quiet band, not a second header: no background fill,
-        // just a hairline rule so hints read as chrome and never as content
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                theme.glyphs.hbar.repeat(area.width as usize),
-                Style::default().fg(theme.border),
-            ))),
-            Rect { height: 1, ..area },
-        );
-        let line_area = Rect {
-            y: area.y + 1,
-            height: area.height.saturating_sub(1),
-            ..area
-        };
-        if line_area.height == 0 {
-            return;
-        }
-        f.render_widget(Paragraph::new(Line::from(hints)), line_area);
-
-        if right_w > 0 {
-            let [_, r] = Layout::horizontal([Constraint::Min(1), Constraint::Length(right_w)])
-                .areas(line_area);
-            f.render_widget(
-                Paragraph::new(Line::from(right)).alignment(Alignment::Right),
-                r,
-            );
-        }
-    }
-
-    /// The footer's status cluster. Only things that are true right now and
-    /// actionable belong here — a running job, queued follow-ups, an expanded
-    /// transcript, a paused tail — never a key hint (those are drawn left).
-    fn footer_right(&self) -> Vec<Span<'static>> {
-        let theme = self.theme;
-        let mut right: Vec<Span> = Vec::new();
-        if self.jobs_running > 0 {
-            right.push(Span::styled(
-                format!(
-                    "{} job{}  ",
-                    self.jobs_running,
-                    if self.jobs_running == 1 { "" } else { "s" }
-                ),
-                Style::default().fg(theme.accent),
-            ));
-        }
-        if !self.queued.is_empty() {
-            right.push(Span::styled(
-                format!("{} queued  ", self.queued.len()),
-                Style::default().fg(theme.accent),
-            ));
-        }
-        if self.transcript.details() {
-            right.push(Span::styled(
-                "details expanded  ",
-                Style::default().fg(theme.warn),
-            ));
-        }
-        if self.scroll.get() > 0 {
-            // the pill already says "N new" on the transcript; the footer
-            // only needs to say the view is paused
-            right.push(Span::styled(
-                "paused · Ctrl+End  ".to_string(),
-                Style::default().fg(theme.warn),
-            ));
-        }
-        right
     }
 
     fn draw_command_hints(&self, f: &mut Frame, input: Rect) {
@@ -2632,114 +2830,147 @@ impl Screen {
         if hints.is_empty() {
             return;
         }
-        let band = self.column(input);
-        // The dropdown hangs exactly above the composer's rule, in the same
-        // column, so it reads as the composer expanding rather than a panel
-        // floating somewhere else on screen. It clears whatever it covers
-        // (the welcome deck on a fresh session, transcript rows otherwise).
-        // It may grow over the transcript *and* the plan rail — it is a
-        // dropdown, not a layout band — but it never covers the composer
-        // itself, and it stops below the session bar.
-        let top = 2u16.min(input.y.saturating_sub(1));
+        let band = input;
+        // The dropdown hangs directly above the composer in the same column.
+        let top = 1u16.min(input.y);
         let avail = input.y.saturating_sub(top) as usize;
-        if avail < 2 {
+        if avail == 0 {
             return;
         }
-        let shown = hints.len().min((avail - 1).min(10));
-        let height = (shown + 1) as u16;
+        let theme = self.theme;
+        let framed = avail >= 4 && band.width >= 24;
+        let cap = if framed {
+            avail.saturating_sub(2).min(10)
+        } else {
+            avail.min(10)
+        };
+        let shown = hints.len().min(cap);
+        if shown == 0 {
+            return;
+        }
+        let height = shown as u16 + if framed { 2 } else { 0 };
         let area = Rect {
             x: band.x,
             y: input.y - height,
             width: band.width,
             height,
         };
-        f.render_widget(Clear, area);
-        let theme = self.theme;
-        let mut lines: Vec<Line> = Vec::new();
-        // Widths are measured once, then the help column gets exactly what
-        // is left: a help line that overran the row used to be clipped at the
-        // terminal edge instead of wrapping or shortening.
-        let cmd_w = hints
+        let list_area = if framed {
+            Rect {
+                x: area.x + 1,
+                y: area.y + 1,
+                width: area.width.saturating_sub(2),
+                height: area.height.saturating_sub(2),
+            }
+        } else {
+            area
+        };
+        let sel = self.cmd_sel.get().min(hints.len().saturating_sub(1));
+        let first = if hints.len() > shown {
+            sel.saturating_sub(shown - 1).min(hints.len() - shown)
+        } else {
+            0
+        };
+        let window = &hints[first..first + shown];
+        let cmd_w = window
             .iter()
-            .take(shown)
             .map(|(c, _)| UnicodeWidthStr::width(c.as_str()))
             .max()
             .unwrap_or(8);
         let lead_w = 3 + cmd_w + 1;
-        let help_w = (area.width as usize).saturating_sub(lead_w).max(8);
-        let sel = self.cmd_sel.get().min(shown.saturating_sub(1));
-        // When the list is longer than the space above the composer, the
-        // window follows the selection: a walk down the arrows reveals rows
-        // that would otherwise be silently cut off at the bottom edge.
-        let first = if hints.len() > shown {
-            sel.min(hints.len() - shown)
-        } else {
-            0
-        };
-        for (i, (cmd, help)) in hints.iter().enumerate().skip(first).take(shown) {
+        let help_w = (list_area.width as usize).saturating_sub(lead_w).max(8);
+
+        let mut lines: Vec<Line> = Vec::with_capacity(shown);
+        for (offset, (cmd, help)) in window.iter().enumerate() {
+            let i = first + offset;
             let selected = i == sel;
             let mut spans = vec![
                 Span::styled(
                     format!(" {} ", if selected { theme.glyphs.prompt } else { " " }),
-                    Style::default().fg(theme.accent),
-                ),
-                Span::styled(
-                    // pad by measured columns, not bytes: a multi-byte `≠`
-                    // or a wide glyph in a usage string would otherwise shift
-                    // the help column row by row
-                    {
-                        let w = UnicodeWidthStr::width(cmd.as_str());
-                        format!("{cmd}{} ", " ".repeat(cmd_w.saturating_sub(w)))
-                    },
                     if selected {
                         Style::default()
                             .fg(theme.accent)
                             .add_modifier(Modifier::BOLD)
                     } else {
+                        Style::default().fg(theme.dim)
+                    },
+                ),
+                Span::styled(
+                    {
+                        let w = UnicodeWidthStr::width(cmd.as_str());
+                        format!("{cmd}{} ", " ".repeat(cmd_w.saturating_sub(w)))
+                    },
+                    if selected {
+                        Style::default().add_modifier(Modifier::BOLD)
+                    } else {
                         Style::default().fg(theme.key)
                     },
                 ),
-                Span::styled(clip(help, help_w), Style::default().fg(theme.dim)),
+                Span::styled(
+                    clip(help, help_w),
+                    if selected {
+                        Style::default()
+                    } else {
+                        Style::default().fg(theme.dim)
+                    },
+                ),
             ];
-            if selected {
-                // a background run carries the selection to the column edge;
-                // it replaces the row's own leading pad so text doesn't shift
-                spans[0] = Span::styled(
-                    "  ".to_string(),
-                    Style::default().bg(theme.surface(theme.accent, 12)),
-                );
-                spans.insert(
-                    0,
-                    Span::styled(
-                        " ".repeat(area.width as usize),
-                        Style::default().bg(theme.surface(theme.accent, 12)),
-                    ),
-                );
+            let used = spans_width(&spans);
+            if used < list_area.width as usize {
+                spans.push(Span::raw(" ".repeat(list_area.width as usize - used)));
             }
-            lines.push(Line::from(spans));
-        }
-        lines.push(Line::styled(
-            if hints.len() > shown {
-                format!(
-                    "  … +{} more · ↑/↓ · Tab complete · Enter run",
-                    hints.len() - shown
-                )
+            let line = Line::from(spans);
+            lines.push(if selected {
+                line.style(theme.selection())
             } else {
-                "  ↑/↓ select · Tab complete · Enter run".to_string()
-            },
-            Style::default().fg(theme.faint),
-        ));
+                line
+            });
+        }
+        let bg = if theme.name == ThemeName::Mono {
+            Style::default()
+        } else {
+            Style::default().bg(theme.header_bg)
+        };
         f.render_widget(Clear, area);
-        f.render_widget(
-            Paragraph::new(lines).style(Style::default().bg(theme.header_bg)),
-            area,
-        );
+        if framed {
+            let block = Block::default()
+                .borders(Borders::ALL)
+                .border_set(theme.border_set())
+                .border_style(Style::default().fg(theme.border_active))
+                .style(bg)
+                .title(Span::styled(
+                    format!(" {} commands ", theme.glyphs.diamond),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ))
+                .title(
+                    Line::from(Span::styled(
+                        format!(" {shown}/{} ", hints.len()),
+                        Style::default().fg(theme.dim),
+                    ))
+                    .alignment(Alignment::Right),
+                );
+            f.render_widget(block, area);
+        } else {
+            f.render_widget(Block::default().style(bg), area);
+        }
+        f.render_widget(Paragraph::new(lines).style(bg), list_area);
     }
 }
 
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+fn mode_color(theme: Theme, mode: PermissionMode) -> Color {
+    match mode {
+        PermissionMode::ReadOnly => theme.warn,
+        PermissionMode::Review => theme.accent,
+        PermissionMode::Edit => theme.text,
+        PermissionMode::Yolo => theme.err,
+    }
+}
 
 /// Browse mode's focus marker. A whole-row reverse video would fight the
 /// turn tints and the diff colours, so focus is a left bar: every row of the
@@ -2802,6 +3033,28 @@ fn spans_width(spans: &[Span<'static>]) -> usize {
         .sum()
 }
 
+/// The model as a human says it: the last path segment of a `provider/model`
+/// string, because `clinepass/cline-pass/deepseek-v4.1-flash` is three names
+/// for one thing and the status line is not a config dump. A last segment too
+/// short to identify anything (`v1`) keeps its parent.
+fn short_model(model: &str) -> String {
+    let parts: Vec<&str> = model.split('/').filter(|p| !p.is_empty()).collect();
+    match parts.len() {
+        0 => model.to_string(),
+        1 => parts[0].to_string(),
+        n if parts[n - 1].len() >= 6 => parts[n - 1].to_string(),
+        n => format!("{}/{}", parts[n - 2], parts[n - 1]),
+    }
+}
+
+/// `chat-<hex>` is the autosave default (see `session::default_name`), not a name
+/// a human chose: showing it in the status line spends thirteen columns saying
+/// nothing. A named session (`/rename`, `/new topic`, `--resume`) still shows.
+fn is_auto_session_name(name: &str) -> bool {
+    name.strip_prefix("chat-")
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 /// Clip to `n` characters (not columns) with an ellipsis.
 fn clip(text: &str, n: usize) -> String {
     let n = n.max(4);
@@ -2849,18 +3102,6 @@ fn theme_named(name: ThemeName) -> Theme {
         theme.glyphs = Theme::for_name(ThemeName::Mono).glyphs;
     }
     theme
-}
-
-fn compact_tokens(n: u64) -> String {
-    if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1_000_000.0)
-    } else if n >= 10_000 {
-        format!("{:.0}k", n as f64 / 1_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
 }
 
 /// Opt-in key-event tracing to diagnose terminal quirks: set
@@ -3197,6 +3438,7 @@ pub async fn chat_loop_tui(
         }
     }
     screen.bell = sess.cfg.ui.bell.unwrap_or(false);
+    screen.sidebar = sess.cfg.ui.sidebar.unwrap_or(true);
     // A brand-new session gets the welcome panel (drawn by the TUI whenever
     // the transcript is empty). Seeding notices here would hide it behind
     // three lines that say the same thing, so they are only written when
@@ -3243,6 +3485,22 @@ pub async fn chat_loop_tui(
     let quit_clean = screen.quit;
     res.map(|_| if quit_clean { 0 } else { 1 })
 }
+
+/// What `/init` sends to the model. It is a task, not a built-in writer: the
+/// agent reads the repo with its own tools and the same permission checks as
+/// any other change, so review mode can inspect KAZI.md before it lands.
+const INIT_PROMPT: &str = r#"Initialize this project for kazi by writing KAZI.md at the repository root.
+
+Steps:
+1. Read the repository: manifests (Cargo.toml, package.json, pyproject.toml, go.mod), README, CI config, directory layout, and the test setup.
+2. Write KAZI.md with these sections, short bullets only, no marketing prose:
+   - Build & test: the exact commands to build, test, lint, and run a single test.
+   - Layout: the files and directories a newcomer must know, one line each.
+   - Conventions: style, error handling, and naming rules the code actually follows.
+   - Do not touch: paths an agent must not edit.
+   - Workflow: hooks, codegen, migrations, or environment setup.
+3. State only facts you verified by reading the repo; write "unknown" rather than guessing. Do not modify any other file.
+4. Keep it under 60 lines. When done, tell the user to restart kazi so KAZI.md is loaded."#;
 
 /// Paint a resumed session's conversation into the transcript.
 fn replay_history(screen: &mut Screen, agent: &Agent) {
@@ -3569,6 +3827,23 @@ async fn run_command(
                 ),
             );
         }
+        "sidebar" => {
+            let next = match arg.to_ascii_lowercase().as_str() {
+                "" => !screen.sidebar,
+                "on" | "true" | "1" | "show" => true,
+                "off" | "false" | "0" | "hide" => false,
+                _ => {
+                    screen.show_text("usage: /sidebar [on|off]");
+                    return None;
+                }
+            };
+            screen.sidebar = next;
+            let note = persist_note(sess, "sidebar", if next { "true" } else { "false" });
+            screen.push_notice(
+                Level::Info,
+                format!("sidebar -> {}{note}", if next { "shown" } else { "hidden" }),
+            );
+        }
         "exit" | "quit" => screen.quit = true,
         "new" | "clear" => {
             let topic = if verb_key == "new" && !arg.is_empty() {
@@ -3845,11 +4120,49 @@ async fn run_command(
             }
         }
         "undo" => {
+            let tasks = if arg.is_empty() {
+                1
+            } else {
+                match arg.parse::<usize>() {
+                    Ok(n) if n > 0 => n,
+                    _ => {
+                        screen.show_text(console::usage_for("/undo"));
+                        return None;
+                    }
+                }
+            };
             let text = match slot.lock().await.as_ref() {
-                Some(a) => console::undo_text(a),
+                Some(a) => console::undo_text(a, tasks),
                 None => BUSY_TEXT.to_string(),
             };
             screen.show_text(text);
+        }
+        "init" => {
+            let force = match arg {
+                "" => false,
+                "force" | "--force" | "f" => true,
+                _ => {
+                    screen.show_text(console::usage_for("/init"));
+                    return None;
+                }
+            };
+            let root = std::path::Path::new(&screen.cwd);
+            let existing = ["KAZI.md", "AGENTS.md"]
+                .iter()
+                .map(|n| root.join(n))
+                .find(|p| p.exists());
+            if let Some(path) = existing.filter(|_| !force) {
+                screen.show_text(format!(
+                    "{} already exists — edit it directly, or /init force to regenerate KAZI.md",
+                    path.display()
+                ));
+                return None;
+            }
+            screen.push_notice(
+                Level::Info,
+                "scanning the project → KAZI.md (restart kazi afterwards to load it)",
+            );
+            return Some(INIT_PROMPT.to_string());
         }
         "plan" | "todos" => {
             if screen.todos.is_empty() {
@@ -4648,6 +4961,9 @@ async fn tui_inner(
                         sess.provider = provider;
                         sess.model = model;
                         screen.provider_desc = desc.clone();
+                        let (m, e) = split_provider_desc(&desc);
+                        screen.provider_model = m;
+                        screen.provider_endpoint = e;
                         screen.push_notice(Level::Success, format!("switched -> {desc}"));
                     }
                     BackgroundEvent::Failed { agent, note } => {
@@ -5030,7 +5346,27 @@ async fn tui_inner(
                         continue;
                     }
 
-                    // 3) browse mode owns the keyboard: the transcript is
+                    // 3) Ctrl+B toggles the workspace sidebar in both browse and editor modes
+                    if key.code == KeyCode::Char('b')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                    {
+                        screen.sidebar = !screen.sidebar;
+                        let note = persist_note(
+                            sess,
+                            "sidebar",
+                            if screen.sidebar { "true" } else { "false" },
+                        );
+                        screen.push_notice(
+                            Level::Info,
+                            format!(
+                                "sidebar -> {}{note}",
+                                if screen.sidebar { "shown" } else { "hidden" }
+                            ),
+                        );
+                        continue;
+                    }
+
+                    // 4) browse mode owns the keyboard: the transcript is
                     // being read, the composer is not being typed into
                     if screen.browse.get() {
                         handle_browse(screen, &key);
@@ -5640,6 +5976,16 @@ fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event::KeyEvent)
                 screen.highlight.set(Some(entry));
             }
         }
+        K::Char('b') if ctrl => {
+            screen.sidebar = !screen.sidebar;
+            screen.push_notice(
+                Level::Info,
+                format!(
+                    "sidebar -> {}",
+                    if screen.sidebar { "shown" } else { "hidden" }
+                ),
+            );
+        }
         K::Char('c') if ctrl => screen.quit = true,
         _ => {}
     }
@@ -5696,6 +6042,36 @@ mod tests {
         screen.transcript.plain_text()
     }
 
+    #[test]
+    fn provider_desc_splits_into_model_and_endpoint() {
+        // the shape every wire now emits
+        assert_eq!(
+            split_provider_desc("openai-compatible deepseek-chat (https://api.deepseek.com/v1)"),
+            (
+                "deepseek-chat".into(),
+                Some("https://api.deepseek.com/v1".into())
+            )
+        );
+        assert_eq!(
+            split_provider_desc("anthropic claude-sonnet-4-5 (https://api.anthropic.com)"),
+            (
+                "claude-sonnet-4-5".into(),
+                Some("https://api.anthropic.com".into())
+            )
+        );
+        // a retry suffix must not be mistaken for the endpoint, and the model
+        // must not pick up the " (retry×3)" tail
+        assert_eq!(
+            split_provider_desc("openai-compatible kimi-k3 (https://example.test/v1) (retry×3)"),
+            ("kimi-k3".into(), Some("https://example.test/v1".into()))
+        );
+        // no endpoint at all: nothing looks like a URL, so the whole
+        // description is the only fact there is
+        assert_eq!(
+            split_provider_desc("mock scripted"),
+            ("mock scripted".into(), None)
+        );
+    }
     #[test]
     fn input_editing_moves_the_caret() {
         let mut i = Input::default();
@@ -6211,55 +6587,93 @@ mod tests {
     }
 
     #[test]
-    fn header_shows_mode_provider_session_and_context() {
+    fn status_line_carries_mode_session_model_and_budget() {
         let mut s = test_screen();
         s.mode = PermissionMode::ReadOnly;
         s.est_tokens = 30_000;
         let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
-        let rows = frame_rows(&term);
-        // The session bar is two lines: identity + budget, then model + path.
-        let status = format!("{}\n{}", rows[0], rows[1]);
-        assert!(status.contains("kazi"), "{status}");
+        let status = frame_rows(&term).last().cloned().unwrap_or_default();
         assert!(status.contains("read-only"), "{status}");
-        assert!(status.contains("stub-provider"), "{status}");
         assert!(status.contains("sess"), "{status}");
-        assert!(status.contains("50%"), "gauge percentage: {status}");
+        assert!(status.contains("stub-provider"), "{status}");
+        assert!(status.contains("50%"), "budget: {status}");
+        // the top band is the welcome, not a title bar repeating the facts
+        let first = frame_rows(&term)[0].clone();
+        assert!(first.contains("kazi"), "welcome, not a header: {first:?}");
     }
 
     #[test]
-    fn header_drops_whole_facts_instead_of_cutting_words() {
-        // 0.26 truncated the provider mid-word ("deeps…") and then let the
-        // right cluster overprint it. Now every tier is all-or-nothing, and
-        // the gauge never lands on top of the facts.
+    fn the_model_is_shown_as_a_human_says_it() {
+        assert_eq!(short_model("deepseek-chat"), "deepseek-chat");
+        assert_eq!(
+            short_model("clinepass/cline-pass/deepseek-v4.1-flash"),
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(short_model("deepseek/deepseek-chat"), "deepseek-chat");
+        // a last segment too short to identify anything keeps its parent
+        assert_eq!(short_model("moonshot/v1"), "moonshot/v1");
+    }
+
+    #[test]
+    fn the_status_line_hides_a_generated_session_name() {
         let mut s = test_screen();
-        s.provider_desc = "deepseek/deepseek-chat · https://api.deepseek.com/v1".into();
+        s.session_name = "chat-6ad9c9ce".into();
+        s.provider_model = "clinepass/cline-pass/deepseek-v4.1-flash".into();
+        s.est_tokens = 14_400;
+        s.scroll.set(3);
+        let mut term = Terminal::new(TestBackend::new(120, 20)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let status = frame_rows(&term).last().cloned().unwrap_or_default();
+        assert!(
+            !status.contains("chat-"),
+            "generated name is noise: {status}"
+        );
+        assert!(status.contains("deepseek-v4.1-flash"), "{status}");
+        assert!(status.contains("ctx 24%"), "{status}");
+        // the viewport state sits with the mode, left of the facts
+        let paused = status.find("paused").expect("paused shown");
+        let model = status.find("deepseek-v4.1-flash").expect("model shown");
+        assert!(paused < model, "{status}");
+        // a named session still shows
         s.session_name = "fix-flaky-test".into();
-        s.cwd = "D:/Code/init/kazi".into();
+        term.draw(|f| s.draw(f)).unwrap();
+        let status = frame_rows(&term).last().cloned().unwrap_or_default();
+        assert!(status.contains("fix-flaky-test"), "{status}");
+    }
+
+    #[test]
+    fn status_line_drops_whole_facts_instead_of_cutting_words() {
+        // Every tier is all-or-nothing: a fact is shown whole or not at all,
+        // and the budget never lands on top of a fact.
+        let mut s = test_screen();
+        s.provider_desc = "openai-compatible deepseek-chat (https://api.deepseek.com/v1)".into();
+        let (m, e) = split_provider_desc(&s.provider_desc.clone());
+        s.provider_model = m;
+        s.provider_endpoint = e;
+        s.session_name = "fix-flaky-test".into();
+        s.est_tokens = 30_000;
         for width in [40u16, 60, 80, 100, 140, 200] {
             let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
-            let rows = frame_rows(&term);
-            let header = rows.iter().take(2).cloned().collect::<Vec<_>>().join("\n");
-            assert!(header.contains("kazi"), "{width}: {header}");
-            assert!(header.contains("edit"), "{width}: {header}");
-            // no fact is cut into a fragment, and nothing overprints
-            assert!(!header.contains("deeps…"), "{width}: {header}");
-            // the gauge owns its own columns: the session name is either
-            // shown whole, left of the gauge, or dropped — never under it
-            if let (Some(pct), Some(name)) = (header.find('%'), header.find("fix-flaky-test")) {
+            let status = frame_rows(&term).last().cloned().unwrap_or_default();
+            assert!(status.contains("edit"), "{width}: {status}");
+            assert!(!status.contains("deeps…"), "{width}: {status}");
+            // the percentage owns the right edge: a session name is either
+            // shown whole, left of it, or dropped
+            if let (Some(pct), Some(name)) = (status.find('%'), status.find("fix-flaky-test")) {
                 assert!(
                     name < pct,
-                    "{width}: the gauge must not overprint a fact:\n{header}"
+                    "{width}: the budget must not overprint a fact:\n{status}"
                 );
             }
         }
-        // the narrowest bar still reports the budget
+        // the narrowest status line still reports the budget
         let mut term = Terminal::new(TestBackend::new(40, 24)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
         assert!(
-            frame_rows(&term).iter().any(|r| r.contains('%')),
-            "{} ",
+            frame_rows(&term).last().is_some_and(|r| r.contains('%')),
+            "{}",
             frame_rows(&term).join("\n")
         );
     }
@@ -6277,7 +6691,7 @@ mod tests {
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
             let rows = frame_rows(&term);
-            let plan: Vec<&String> = rows.iter().filter(|r| r.contains(" plan ")).collect();
+            let plan: Vec<&String> = rows.iter().filter(|r| r.contains("plan 0/8")).collect();
             assert_eq!(
                 plan.len(),
                 1,
@@ -6294,38 +6708,65 @@ mod tests {
     }
 
     #[test]
-    fn footer_drops_hints_from_the_end_to_fit() {
+    fn status_hints_are_dropped_whole() {
         let s = test_screen();
         for width in [40u16, 60, 80, 120, 200] {
             let mut term = Terminal::new(TestBackend::new(width, 12)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
-            let footer = frame_rows(&term).last().cloned().unwrap_or_default();
+            let status = frame_rows(&term).last().cloned().unwrap_or_default();
             assert!(
-                !footer.contains("Ctrl↓") && !footer.trim_end().ends_with("C"),
-                "{width}: a hint is never cut mid-word: {footer:?}"
+                !status.trim_end().ends_with('C') && !status.contains("Ctrl↓"),
+                "{width}: a hint is never cut mid-word: {status:?}"
             );
         }
-        // the widest terminal keeps the whole set, in priority order
+        // the widest terminal keeps the whole idle hint set
         let mut term = Terminal::new(TestBackend::new(200, 12)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
-        let footer = frame_rows(&term).last().cloned().unwrap();
-        assert!(
-            footer.contains("Enter") && footer.contains("Esc"),
-            "{footer}"
-        );
+        let status = frame_rows(&term).last().cloned().unwrap();
+        assert!(status.contains("/ commands"), "{status}");
+        // one door to the key list, not two: /help lists F1 as well
+        assert!(!status.contains("F1 help"), "{status}");
+        // typing is not a place for a key strip
+        let mut s = test_screen();
+        s.input.insert_str("fix the test");
+        term = Terminal::new(TestBackend::new(200, 12)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let status = frame_rows(&term).last().cloned().unwrap();
+        assert!(!status.contains("F1 help"), "hints while typing: {status}");
     }
 
     #[test]
-    fn busy_header_shows_spinner_and_elapsed() {
+    fn busy_status_shows_spinner_and_elapsed() {
         let mut s = test_screen();
         s.busy = true;
         s.started.set(Some(std::time::Instant::now()));
         let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
-        let rows = frame_rows(&term);
-        let header = format!("{}\n{}", rows[0], rows[1]);
-        assert!(header.contains("0s"), "{header}");
-        assert!(header.contains("r0/5"), "{header}");
+        let status = frame_rows(&term).last().cloned().unwrap_or_default();
+        assert!(status.contains("working"), "{status}");
+        assert!(status.contains("0s"), "{status}");
+        assert!(status.contains("Esc interrupt"), "{status}");
+        // round counts and token totals are /status material, not chrome
+        assert!(!status.contains("r0/5"), "{status}");
+    }
+
+    #[test]
+    fn welcome_says_three_things_and_no_catalog() {
+        let mut s = test_screen();
+        s.cwd = "D:/Code/init/kazi".into();
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let text = frame_rows(&term).join("\n");
+        assert!(text.contains("kazi"), "{text}");
+        assert!(text.contains("D:/Code/init/kazi"), "{text}");
+        assert!(
+            text.contains("explain the layout of this project"),
+            "{text}"
+        );
+        // a welcome is not a command catalog, and not a numbered menu
+        for noise in ["/model", "/sessions", "/permission", "1  explain"] {
+            assert!(!text.contains(noise), "welcome lists {noise}:\n{text}");
+        }
     }
 
     #[test]
@@ -6370,7 +6811,7 @@ mod tests {
         assert!(text.contains("/compact"), "help lists commands:\n{text}");
         let framed = rows
             .iter()
-            .any(|r| r.trim_start().starts_with('┌') || r.contains("┌ help ─"));
+            .any(|r| r.trim_start().starts_with('╭') || r.contains("╭ help ─"));
         assert!(framed, "help is a bordered modal:\n{text}");
     }
 
@@ -6454,7 +6895,7 @@ mod tests {
             s.transcript
                 .finish_tool(&format!("t{i}"), "run_command", false, "ok", None, 200);
         }
-        for i in 0..12 {
+        for i in 0..30 {
             s.transcript
                 .push_notice(Level::Info, format!("filler line {i}"));
         }
@@ -6466,7 +6907,7 @@ mod tests {
         term.draw(|f| s.draw(f)).unwrap();
         let frame = frame_rows(&term).join("\n");
         assert!(frame.contains("new · Ctrl+End"), "pill drawn:\n{frame}");
-        assert!(frame.contains("browsing · i to type"), "{frame}");
+        assert!(frame.contains("i type"), "browse hint: {frame}");
         // the pill remembers its own hit box so a click can re-follow the tail
         let pill = s.pill_rect.get().expect("pill hit box");
         assert_eq!(pill.height, 1);
@@ -6475,17 +6916,15 @@ mod tests {
     }
 
     #[test]
-    fn browse_footer_names_its_own_keys() {
+    fn browse_status_names_its_own_keys() {
         let s = test_screen();
         s.browse.set(true);
         let mut term = Terminal::new(TestBackend::new(120, 16)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
-        let footer = frame_rows(&term).last().cloned().unwrap_or_default();
-        assert!(footer.contains("j/k"), "{footer:?}");
-        assert!(footer.contains("quit"), "{footer:?}");
-        // the composer says the keyboard is not in it
-        let text = frame_rows(&term).join("\n");
-        assert!(text.contains("browsing"), "{text}");
+        let status = frame_rows(&term).last().cloned().unwrap_or_default();
+        assert!(status.contains("j/k"), "{status:?}");
+        assert!(status.contains("fold"), "{status:?}");
+        assert!(status.contains("exit"), "{status:?}");
     }
 
     #[test]
@@ -6887,6 +7326,7 @@ mod tests {
             "yolo",
             "resume",
             "details",
+            "sidebar",
             "theme",
             "definitely-not-a-command",
             "retry",
@@ -7104,6 +7544,205 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let dir = std::env::temp_dir().join(format!("kazi-tui-sb-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("config.toml");
+            std::fs::write(&path, "[providers.a]\ntype = \"openai\"\nmodel = \"m\"\n").unwrap();
+
+            let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
+            let mut sess = SessionState {
+                cfg: crate::config::Config::default(),
+                provider: None,
+                model: None,
+                session_name: "sess".to_string(),
+                config_file: Some(path.clone()),
+                jobs: None,
+            };
+            let perm = crate::tools::Permission::default();
+            let allows = SessionAllows::default();
+            let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
+
+            let mut s = test_screen();
+            s.todos = vec![
+                ("inspect repo".into(), "completed".into()),
+                ("redesign ui".into(), "in_progress".into()),
+            ];
+            s.transcript
+                .start_tool("w1", "apply_patch", "src/agent/tui.rs");
+            s.transcript.finish_tool(
+                "w1",
+                "apply_patch",
+                false,
+                "patched",
+                Some("@@ -1 +1 @@\n-old\n+new".into()),
+                20,
+            );
+
+            // Narrow screen (80 cols): sidebar collapses automatically
+            let mut narrow = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            narrow.draw(|f| s.draw(f)).unwrap();
+            let narrow_text = frame_rows(&narrow).join("\n");
+            assert!(!narrow_text.contains("workspace"), "{narrow_text}");
+
+            // Wide screen (140 cols): sidebar displays workspace, Plan, and Changes
+            let mut wide = Terminal::new(TestBackend::new(140, 34)).unwrap();
+            wide.draw(|f| s.draw(f)).unwrap();
+            let wide_text = frame_rows(&wide).join("\n");
+            assert!(wide_text.contains("workspace"), "{wide_text}");
+            assert!(wide_text.contains("Plan (1/2)"), "{wide_text}");
+            assert!(wide_text.contains("Changes (1)"), "{wide_text}");
+            assert!(wide_text.contains("src/agent/tui.rs"), "{wide_text}");
+
+            // `/sidebar off` hides it and persists `[ui] sidebar = false`
+            run_command(
+                "sidebar off",
+                &mut s,
+                &slot,
+                &mut sess,
+                &tx,
+                &allows,
+                &perm,
+                &bg_tx,
+            )
+            .await;
+            assert!(!s.sidebar);
+            wide.draw(|f| s.draw(f)).unwrap();
+            let hidden_text = frame_rows(&wide).join("\n");
+            assert!(!hidden_text.contains("Plan (1/2)"), "{hidden_text}");
+
+            let saved = std::fs::read_to_string(&path).unwrap();
+            let parsed: crate::config::Config = toml::from_str(&saved).unwrap();
+            assert_eq!(parsed.ui.sidebar, Some(false));
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+
+    #[tokio::test]
+    async fn init_runs_as_a_task_and_respects_existing_conventions() {
+        let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
+        let mut sess = SessionState {
+            cfg: crate::config::Config::default(),
+            provider: None,
+            model: None,
+            session_name: "sess".to_string(),
+            config_file: None,
+            jobs: None,
+        };
+        let perm = crate::tools::Permission::default();
+        let allows = SessionAllows::default();
+        let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
+
+        let dir = std::env::temp_dir().join(format!(
+            "kazi-init-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut screen = test_screen();
+        screen.cwd = dir.display().to_string();
+
+        let follow = run_command(
+            "init",
+            &mut screen,
+            &slot,
+            &mut sess,
+            &tx,
+            &allows,
+            &perm,
+            &bg_tx,
+        )
+        .await
+        .expect("/init yields a task");
+        assert!(follow.contains("KAZI.md"), "{follow}");
+
+        std::fs::write(dir.join("KAZI.md"), "# conventions").unwrap();
+        let blocked = run_command(
+            "init",
+            &mut screen,
+            &slot,
+            &mut sess,
+            &tx,
+            &allows,
+            &perm,
+            &bg_tx,
+        )
+        .await;
+        assert!(blocked.is_none(), "existing KAZI.md must not be replaced");
+        assert!(screen_text(&screen).contains("already exists"));
+
+        let forced = run_command(
+            "init force",
+            &mut screen,
+            &slot,
+            &mut sess,
+            &tx,
+            &allows,
+            &perm,
+            &bg_tx,
+        )
+        .await;
+        assert!(forced.is_some(), "force regenerates");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn undo_counts_tasks_and_rejects_junk() {
+        let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
+        let mut sess = SessionState {
+            cfg: crate::config::Config::default(),
+            provider: None,
+            model: None,
+            session_name: "sess".to_string(),
+            config_file: None,
+            jobs: None,
+        };
+        let mut screen = test_screen();
+        let perm = crate::tools::Permission::default();
+        let allows = SessionAllows::default();
+        let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
+        for cmd in ["undo 2", "undo"] {
+            run_command(
+                cmd,
+                &mut screen,
+                &slot,
+                &mut sess,
+                &tx,
+                &allows,
+                &perm,
+                &bg_tx,
+            )
+            .await;
+            assert!(screen_text(&screen).contains("nothing to undo"), "{cmd}");
+        }
+        for cmd in ["undo 0", "undo x", "undo -1"] {
+            run_command(
+                cmd,
+                &mut screen,
+                &slot,
+                &mut sess,
+                &tx,
+                &allows,
+                &perm,
+                &bg_tx,
+            )
+            .await;
+            assert!(
+                screen_text(&screen).contains("usage: /undo"),
+                "{cmd} must show usage"
+            );
+        }
+    }
+
+    #[test]
     fn retry_returns_the_last_task() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
@@ -7192,20 +7831,17 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         // (name, paint function, one-line description for the index)
         let scenarios: Vec<(&str, Snapshot, &str)> = vec![
-            (
-                "idle",
-                snap_idle,
-                "a fresh session: the tinted welcome deck",
-            ),
+            ("idle", snap_idle, "a fresh session: the welcome, said once"),
             (
                 "working",
                 snap_working,
-                "plan meter, folded tool rails, two-line session bar, ruled composer",
+                "plan compass, compact tool rows, composer, one status line",
             ),
+            ("long", snap_long, "a scrolled transcript, full width"),
             (
-                "long",
-                snap_long,
-                "a scrolled transcript in the reading column",
+                "shell",
+                snap_shell,
+                "a run of shell calls: the content, not the envelope",
             ),
             ("help", snap_help, "the help overlay, hanging-indented wrap"),
             (
@@ -7218,7 +7854,7 @@ mod tests {
             (
                 "browse",
                 snap_browse,
-                "browse mode: a focused card, the new-output pill",
+                "browse mode: a focused tool row, the new-output pill",
             ),
         ];
         let sizes = [
@@ -7234,6 +7870,8 @@ mod tests {
              Real frames from `Screen::draw`, captured at six terminal sizes \
              (60x20 up to 160x44) because every layout bug in this UI is a \
              narrow-terminal bug.\n\n\
+             The visual language and the rules behind it: \
+             [DESIGN.md](DESIGN.md).\n\n\
              Regenerate with:\n\n\
              ```sh\n\
              KAZI_TUI_SNAPSHOT=1 cargo test tui_snapshots\n\
@@ -7252,7 +7890,11 @@ mod tests {
             for (w, h) in sizes {
                 let mut s = test_screen();
                 s.session_name = "fix-flaky-test".into();
-                s.provider_desc = "deepseek/deepseek-chat · https://api.deepseek.com/v1".into();
+                s.provider_desc =
+                    "openai-compatible deepseek-chat (https://api.deepseek.com/v1)".into();
+                let (m, e) = split_provider_desc(&s.provider_desc.clone());
+                s.provider_model = m;
+                s.provider_endpoint = e;
                 setup(&mut s);
                 let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
                 term.draw(|f| s.draw(f)).unwrap();
@@ -7384,6 +8026,64 @@ mod tests {
         s.preset = "deep".into();
         s.task_cost = Some(0.013);
         s.jobs_running = 1;
+    }
+
+    /// A run of shell calls — the shape that made folded rows useless: every
+    /// result arrives wrapped in `exit code` / `--- stdout ---` / `--- end ---`,
+    /// so the two preview rows used to be the envelope and the output itself was
+    /// always behind "… N more lines".
+    fn snap_shell(s: &mut Screen) {
+        // the session the screenshot came from: a generated name and a
+        // provider-qualified model, both of which the status line now shortens
+        s.session_name = "chat-6ad9c9ce".into();
+        s.provider_model = "clinepass/cline-pass/deepseek-v4.1-flash".into();
+        s.mode = PermissionMode::Yolo;
+        s.transcript
+            .push_rule("kazi · sess · clinepass/deepseek-v4.1-flash");
+        s.transcript.push_user("今天是什么日志");
+        let calls: [(&str, bool, &str, u64); 5] = [
+            (
+                "date /t & time /t",
+                false,
+                "exit code: 0\n--- stdout ---\n2026/10/22 星期四\n16:12:03.44\n--- stderr ---\n\n--- end (46 ms) ---",
+                60,
+            ),
+            (
+                "powershell -NoProfile -Command \"Get-Date -Format 'yyyy-MM-dd dddd HH:mm'\"",
+                false,
+                "exit code: 0\n--- stdout ---\n2026-10-22 星期四 16:12\n--- stderr ---\n\n--- end (210 ms) ---",
+                210,
+            ),
+            (
+                "wmic os get localdatetime",
+                true,
+                "exit code: 1\n--- stdout ---\n\n--- stderr ---\n'wmic' is not recognized as an internal or external command\n--- end (12 ms) ---",
+                12,
+            ),
+            (
+                "chcp 65001 >nul & powershell -NoProfile -Command \"$d=Get-Date; $d.ToString('yyyy-MM-dd')\"",
+                false,
+                "exit code: 0\n--- stdout ---\nActive code page: 65001\n2026-10-22\n--- stderr ---\n\n--- end (246 ms) ---",
+                246,
+            ),
+            (
+                "git status --short",
+                false,
+                "exit code: 0\n--- stdout ---\n M src/agent/tui.rs\n M src/agent/tui/transcript.rs\n?? docs/tui/DESIGN.md\n--- stderr ---\n\n--- end (88 ms) ---",
+                88,
+            ),
+        ];
+        for (i, (cmd, err, out, ms)) in calls.iter().enumerate() {
+            s.transcript
+                .start_tool(format!("t{i}"), "run_command", *cmd);
+            s.transcript
+                .finish_tool(&format!("t{i}"), "run_command", *err, *out, None, *ms);
+        }
+        s.transcript
+            .append_delta("今天是 **2026年10月22日，星期四**（当前时间约 16:12）。");
+        s.busy = true;
+        s.started.set(Some(std::time::Instant::now()));
+        s.est_tokens = 12_400;
     }
 
     fn snap_long(s: &mut Screen) {

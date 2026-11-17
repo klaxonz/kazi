@@ -1,20 +1,20 @@
- kazi  │ edit  fix-flaky-test                           14% 
- deepseek/deepseek-chat · https://api.deepseek.com/v1       
-  kazi  a coding agent that reads, runs, and edits with you 
+  ◆ kazi v0.26.0                                            
                                                             
-  │ D:/Code/init/kazi  deepseek/deepseek-chat               
+  ╭─────────────────────────────────────────────────────╮   
+  │ directory  D:/Code/init/kazi                        │   
+  │ model      deepseek-chat  •  edit  •  balanced      │   
+  ╰─────────────────────────────────────────────────────╯   
                                                             
-  › 1  explain the layout of this project                   
-  › 2  find and fix the failing test                        
-  › 3  run the tests and summarise failures                 
+  ◆ starters                                                
+  ❯ explain the layout of this project                      
+  ❯ find and fix the failing test                           
+  ❯ run the tests and summarise failures                    
                                                             
-  /model      pick a provider and model together            
-  /sessions   reopen an earlier conversation                
-  /permission decide what kazi may do                       
-  /help       every key and command                         
                                                             
-───────────────────────────────────────────────────── ready 
-❯ ask kazi to change code, run a command, or explain…       
                                                             
-────────────────────────────────────────────────────────────
-  Enter send  / commands  Ctrl+K palette  Ctrl+R sessions   
+                                                            
+                                                            
+╭──────────────────────────────────────────────────────────╮
+│ ❯ Ask kazi…                                              │
+╰──────────────────────────────────────────────────────────╯
+  ● edit  · fix-flaky-test · / commands             ctx 14% 

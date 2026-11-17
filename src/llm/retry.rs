@@ -55,6 +55,12 @@ impl Provider for RetryProvider {
         format!("{} (retry×{})", self.inner.describe(), self.max_retries)
     }
 
+    /// Forwarded, never parsed: a wrapper that re-derived the model from its
+    /// own description string would break the moment the suffix changed.
+    fn model_hint(&self) -> String {
+        self.inner.model_hint()
+    }
+
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
         let mut attempt = 0u32;
         loop {

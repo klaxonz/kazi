@@ -28,7 +28,11 @@ impl MockProvider {
 #[async_trait]
 impl Provider for MockProvider {
     fn describe(&self) -> String {
-        "mock (scripted, no network)".to_string()
+        "mock scripted (no network)".to_string()
+    }
+
+    fn model_hint(&self) -> String {
+        "mock".to_string()
     }
 
     async fn complete(&self, _req: LlmRequest) -> Result<LlmResponse, LlmError> {

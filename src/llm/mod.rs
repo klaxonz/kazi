@@ -138,7 +138,25 @@ pub fn provider_error_message(body: &str) -> String {
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// Human-readable, safe-to-echo description (key is never shown).
+    ///
+    /// The contract is `"<wire> <model> (<endpoint>)"`, optionally suffixed
+    /// by wrappers such as `" (retry×3)"`. Callers that need the bare model
+    /// name must use [`Provider::model_hint`] instead of splitting this —
+    /// how many spaces a wire name contains is a formatting detail.
     fn describe(&self) -> String;
+
+    /// The model id this provider was built for, bare and unadorned: the key
+    /// pricing and the session bar look up. Wrappers must forward it rather
+    /// than parse [`Provider::describe`].
+    fn model_hint(&self) -> String {
+        // Conservative default for out-of-tree providers: the first word of
+        // the description, which is what the old call sites assumed.
+        self.describe()
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
 
     /// Complete a round without streaming.
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError>;
@@ -246,6 +264,71 @@ pub fn build_provider(settings: &ProviderSettings) -> Result<Arc<dyn Provider>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::llm::ollama::OllamaProvider;
+    use crate::llm::openai::OpenAiProvider;
+    use crate::llm::retry::RetryProvider;
+
+    /// The `describe()` / `model_hint()` contract, asserted over the real
+    /// providers rather than a hand-written fixture: the TUI parses the
+    /// description and pricing keys off the hint, so both have to agree with
+    /// what the wires actually emit.
+    #[test]
+    fn describe_reports_wire_model_and_endpoint() {
+        let http = reqwest::Client::new();
+        let openai = OpenAiProvider::new(
+            http.clone(),
+            &ProviderSettings {
+                kind: ProviderKind::OpenAiCompat,
+                model: "deepseek-chat".into(),
+                base_url: Some("https://api.deepseek.com/v1".into()),
+                api_key: None,
+                tuning: Default::default(),
+            },
+        );
+        assert_eq!(
+            openai.describe(),
+            "openai-compatible deepseek-chat (https://api.deepseek.com/v1)"
+        );
+        assert_eq!(openai.model_hint(), "deepseek-chat");
+
+        // ollama used to say "ollama model at <constant>": neither the model
+        // nor the configured endpoint survived
+        let ollama = OllamaProvider::new(
+            http,
+            &ProviderSettings {
+                kind: ProviderKind::Ollama,
+                model: "qwen3:14b".into(),
+                base_url: None,
+                api_key: None,
+                tuning: Default::default(),
+            },
+        );
+        assert_eq!(
+            ollama.describe(),
+            "ollama qwen3:14b (http://localhost:11434/v1)"
+        );
+        assert_eq!(ollama.model_hint(), "qwen3:14b");
+
+        // a retry wrapper keeps the suffix but must not leak it into the hint
+        let wrapped: Arc<dyn Provider> = Arc::new(RetryProvider::new(
+            Arc::new(OpenAiProvider::new(
+                reqwest::Client::new(),
+                &ProviderSettings {
+                    kind: ProviderKind::OpenAiCompat,
+                    model: "kimi-k3".into(),
+                    base_url: Some("https://example.test/v1".into()),
+                    api_key: None,
+                    tuning: Default::default(),
+                },
+            )),
+            3,
+        ));
+        assert_eq!(
+            wrapped.describe(),
+            "openai-compatible kimi-k3 (https://example.test/v1) (retry×3)"
+        );
+        assert_eq!(wrapped.model_hint(), "kimi-k3");
+    }
 
     #[test]
     fn rejections_surface_the_provider_message() {

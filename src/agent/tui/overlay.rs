@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use super::theme::Theme;
+use super::theme::{Theme, ThemeName};
 use super::transcript::SearchHit;
 use crate::agent::console;
 use crate::agent::session;
@@ -28,6 +28,7 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Ctrl+Z / Ctrl+Y", "undo / redo the input"),
     ("Ctrl+← / Ctrl+→", "move by word"),
     ("Ctrl+O", "toggle full tool output"),
+    ("Ctrl+B", "toggle the workspace sidebar on wide terminals"),
     ("Ctrl+F", "search the transcript"),
     ("Ctrl+R", "browse saved sessions"),
     ("Ctrl+T", "cycle the colour theme"),
@@ -552,7 +553,14 @@ impl Search {
 /// the user must be able to READ what is about to be written.
 fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Changeset) {
     let rect = centred(screen, 120, screen.height.saturating_sub(2).max(6));
-    clear_block(f, rect, theme, " review changes ");
+    let (accepted, rejected) = cs.tally();
+    clear_block(
+        f,
+        rect,
+        theme,
+        "review changes",
+        Some(&format!("{accepted} accepted")),
+    );
     let inner = Rect {
         x: rect.x + 1,
         y: rect.y + 1,
@@ -563,8 +571,10 @@ fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Changeset) {
         return;
     }
     let list_h = (cs.files.len() as u16).clamp(1, (inner.height / 3).max(1));
-    let [list_area, diff_area, foot_area] = Layout::vertical([
+    let div_h = u16::from(inner.height >= list_h + 4);
+    let [list_area, div_area, diff_area, foot_area] = Layout::vertical([
         Constraint::Length(list_h),
+        Constraint::Length(div_h),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
@@ -581,7 +591,7 @@ fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Changeset) {
     {
         let mark = if file.accepted { "[x]" } else { "[ ]" };
         let selected = i == cs.cursor;
-        rows.push(Line::from(vec![
+        let line = Line::from(vec![
             Span::styled(
                 format!(" {mark} "),
                 Style::default().fg(if file.accepted { theme.ok } else { theme.dim }),
@@ -589,18 +599,37 @@ fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Changeset) {
             Span::styled(
                 clip(&file.path, (list_area.width as usize).saturating_sub(24)),
                 if selected {
-                    theme.selection()
+                    Style::default()
                 } else {
                     Style::default().fg(theme.text)
                 },
             ),
             Span::styled(
                 format!(" +{} −{}", file.added, file.removed),
-                Style::default().fg(theme.dim),
+                if selected {
+                    Style::default()
+                } else {
+                    Style::default().fg(theme.dim)
+                },
             ),
-        ]));
+        ]);
+        rows.push(if selected {
+            line.style(theme.selection())
+        } else {
+            line
+        });
     }
     f.render_widget(Paragraph::new(rows), list_area);
+
+    if div_area.height > 0 {
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                theme.glyphs.hbar.repeat(div_area.width as usize),
+                Style::default().fg(theme.border),
+            )),
+            div_area,
+        );
+    }
 
     // the selected file's diff, scrolled independently
     if let Some(file) = cs.files.get(cs.cursor) {
@@ -608,20 +637,36 @@ fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Changeset) {
         let lines: Vec<&str> = file.diff.lines().collect();
         let max = lines.len().saturating_sub(body_h);
         let off = cs.scroll.min(max);
+        let row_w = diff_area.width as usize;
         let rendered: Vec<Line<'static>> = lines
             .iter()
             .skip(off)
             .take(body_h)
-            .map(|l| Line::styled(clip(l, diff_area.width as usize), theme.diff_style(l)))
+            .map(|l| {
+                let style = theme.diff_row_style(l);
+                let shown = clip(l, row_w);
+                let pad = if style.bg.is_some() {
+                    row_w.saturating_sub(UnicodeWidthStr::width(shown.as_str()))
+                } else {
+                    0
+                };
+                let mut spans = vec![Span::styled(shown, style)];
+                if pad > 0 {
+                    spans.push(Span::styled(" ".repeat(pad), style));
+                }
+                Line::from(spans)
+            })
             .collect();
         f.render_widget(Paragraph::new(rendered), diff_area);
     }
 
-    let (accepted, rejected) = cs.tally();
     f.render_widget(
         Paragraph::new(Line::styled(
-            format!(
-                " ↑/↓ pick · space accept/deny · a all · n none · Enter write {accepted} · Esc cancel   ({accepted} accepted, {rejected} rejected)"
+            clip(
+                &format!(
+                    " ↑/↓ pick · space accept/deny · a all · n none · Enter write {accepted} · Esc cancel   ({accepted} accepted, {rejected} rejected)"
+                ),
+                foot_area.width as usize,
             ),
             Style::default().fg(theme.warn),
         )),
@@ -640,35 +685,65 @@ pub enum Overlay {
     Changeset(Changeset),
 }
 
+struct ListModal<'a> {
+    title: &'a str,
+    rows: &'a [(String, String)],
+    cursor: usize,
+    filter_label: Option<&'a str>,
+    filter_query: &'a str,
+    filter_placeholder: &'a str,
+    badge: String,
+    footer: String,
+    max_width: u16,
+}
+
+/// Dim the underlying frame instead of wiping it solid, so modals read as
+/// floating layers above the live conversation.
+fn dim_backdrop(f: &mut Frame, screen: Rect, theme: Theme) {
+    let buf = f.buffer_mut();
+    for y in screen.y..screen.bottom() {
+        for x in screen.x..screen.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                if theme.name == ThemeName::Mono {
+                    cell.modifier.insert(Modifier::DIM);
+                } else {
+                    cell.set_fg(theme.faint);
+                    cell.set_bg(theme.backdrop_bg);
+                    cell.modifier.remove(Modifier::BOLD);
+                }
+            }
+        }
+    }
+}
+
 /// Draw the open overlay centred over `screen`. Returns the clickable list
 /// area (if the overlay is a list), so the event loop can map a mouse click to
 /// a row without duplicating layout arithmetic.
 pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Option<Hit> {
-    // Blank the frame before the modal: a modal is a place, not a sticker.
-    // Without this the transcript showed through every gap — most visibly in
-    // the one-column margin around a centred box, where a stray letter from
-    // the conversation sat next to the border.
-    f.render_widget(Clear, screen);
-    f.render_widget(
-        Block::default().style(Style::default().bg(theme.header_bg)),
-        screen,
-    );
+    dim_backdrop(f, screen, theme);
     match overlay {
         Overlay::Palette(p) => {
             let rows = p.rows();
+            let badge = format!(
+                "{} match{}",
+                rows.len(),
+                if rows.len() == 1 { "" } else { "es" }
+            );
             draw_list(
                 f,
                 screen,
                 theme,
-                " commands ",
-                &rows,
-                p.cursor,
-                &format!(
-                    "› {}_    {} match{} · ↑/↓ · Enter insert · Esc close",
-                    p.query,
-                    rows.len(),
-                    if rows.len() == 1 { "" } else { "es" }
-                ),
+                ListModal {
+                    title: "commands",
+                    rows: &rows,
+                    cursor: p.cursor,
+                    filter_label: Some(theme.glyphs.prompt),
+                    filter_query: &p.query,
+                    filter_placeholder: "type to filter commands…",
+                    badge,
+                    footer: "↑/↓ move · Enter fill · Esc cancel".to_string(),
+                    max_width: 96,
+                },
             )
         }
         Overlay::Picker(p) => {
@@ -680,32 +755,34 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                     (
                         (*m).clone(),
                         if current {
-                            "current".to_string()
+                            format!("{} current", theme.glyphs.dot)
                         } else {
                             String::new()
                         },
                     )
                 })
                 .collect();
-            let footer = format!(
-                "filter: {}_   {} choice{} · ↑/↓ · Enter select · Esc cancel{}",
-                p.filter,
+            let badge = format!(
+                "{} choice{}{}",
                 rows.len(),
                 if rows.len() == 1 { "" } else { "s" },
-                if p.loading {
-                    " · loading live models…"
-                } else {
-                    ""
-                }
+                if p.loading { " · loading…" } else { "" }
             );
             draw_list(
                 f,
                 screen,
                 theme,
-                &format!(" {} ", p.title),
-                &rows,
-                p.cursor,
-                &footer,
+                ListModal {
+                    title: &p.title,
+                    rows: &rows,
+                    cursor: p.cursor,
+                    filter_label: Some("filter:"),
+                    filter_query: &p.filter,
+                    filter_placeholder: "type to filter…",
+                    badge,
+                    footer: "↑/↓ move · Enter select · Esc cancel".to_string(),
+                    max_width: 96,
+                },
             )
         }
         Overlay::Help(h) => {
@@ -731,19 +808,31 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                     (entry.name.clone(), meta)
                 })
                 .collect();
-            let mut footer = format!(
-                "filter: {}_   {} session{} · ↑/↓ · Enter open · d delete · Esc close",
-                s.filter,
+            let badge = format!(
+                "{} session{}",
                 rows.len(),
                 if rows.len() == 1 { "" } else { "s" }
             );
-            if s.confirm_delete.is_some() {
-                footer = "press d again to DELETE this session, any other key cancels".to_string();
-            }
-            if screen.width >= 100 && !s.preview.is_empty() {
-                draw_sessions(f, screen, theme, &rows, s.cursor, &footer, &s.preview)
+            let footer = if s.confirm_delete.is_some() {
+                "press d again to DELETE this session · any other key cancels".to_string()
             } else {
-                draw_list(f, screen, theme, " sessions ", &rows, s.cursor, &footer)
+                "↑/↓ move · Enter resume · d delete · Esc cancel".to_string()
+            };
+            let modal = ListModal {
+                title: "sessions",
+                rows: &rows,
+                cursor: s.cursor,
+                filter_label: Some("filter:"),
+                filter_query: &s.filter,
+                filter_placeholder: "type session name or topic…",
+                badge,
+                footer,
+                max_width: 124,
+            };
+            if screen.width >= 100 && !s.preview.is_empty() {
+                draw_sessions(f, screen, theme, modal, &s.preview)
+            } else {
+                draw_list(f, screen, theme, modal)
             }
         }
         Overlay::Changeset(c) => {
@@ -757,33 +846,109 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                 .enumerate()
                 .map(|(i, hit)| (hit.preview.clone(), format!("#{}", i + 1)))
                 .collect();
-            let footer = if s.query.trim().is_empty() {
-                "type to search the transcript · Esc close".to_string()
+            let badge = if s.query.trim().is_empty() {
+                "search".to_string()
             } else {
                 format!(
-                    "find: {}_   {} match{} · Enter jump · Esc close",
-                    s.query,
+                    "{} match{}",
                     rows.len(),
                     if rows.len() == 1 { "" } else { "es" }
                 )
             };
-            draw_list(f, screen, theme, " search ", &rows, s.cursor, &footer)
+            draw_list(
+                f,
+                screen,
+                theme,
+                ListModal {
+                    title: "search",
+                    rows: &rows,
+                    cursor: s.cursor,
+                    filter_label: Some("find:"),
+                    filter_query: &s.query,
+                    filter_placeholder: "type to search the transcript…",
+                    badge,
+                    footer: "↑/↓ move · Enter jump · Esc close".to_string(),
+                    max_width: 96,
+                },
+            )
         }
     }
 }
 
-fn draw_list(
+fn draw_filter_bar(
     f: &mut Frame,
-    screen: Rect,
+    inner: Rect,
     theme: Theme,
-    title: &str,
-    rows: &[(String, String)],
-    cursor: usize,
-    footer: &str,
-) -> Option<Hit> {
-    let height = (rows.len() as u16 + 4).clamp(6, screen.height.saturating_sub(2).max(6));
-    let rect = centred(screen, 92, height);
-    clear_block(f, rect, theme, title);
+    label: &str,
+    query: &str,
+    placeholder: &str,
+) {
+    if inner.width == 0 || inner.height < 2 {
+        return;
+    }
+    let bar_bg = if theme.name == ThemeName::Mono {
+        Style::default()
+    } else {
+        Style::default().bg(theme.header_bg)
+    };
+    let bar_area = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: inner.width,
+        height: 1,
+    };
+    let mut spans = vec![Span::styled(
+        format!(" {label} "),
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if query.is_empty() {
+        spans.push(Span::styled("█", Style::default().fg(theme.accent)));
+        spans.push(Span::styled(
+            format!(" {placeholder}"),
+            Style::default().fg(theme.faint),
+        ));
+    } else {
+        let max_q = (inner.width as usize).saturating_sub(UnicodeWidthStr::width(label) + 4);
+        spans.push(Span::styled(
+            clip(query, max_q),
+            Style::default().fg(theme.text),
+        ));
+        spans.push(Span::styled("█", Style::default().fg(theme.accent)));
+    }
+    let used: usize = spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    if used < inner.width as usize {
+        spans.push(Span::raw(" ".repeat(inner.width as usize - used)));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)).style(bar_bg), bar_area);
+    f.render_widget(
+        Paragraph::new(Line::styled(
+            theme.glyphs.hbar.repeat(inner.width as usize),
+            Style::default().fg(theme.border),
+        )),
+        Rect {
+            x: inner.x,
+            y: inner.y + 1,
+            width: inner.width,
+            height: 1,
+        },
+    );
+}
+
+fn draw_list(f: &mut Frame, screen: Rect, theme: Theme, modal: ListModal<'_>) -> Option<Hit> {
+    let chrome = if modal.filter_label.is_some() {
+        6u16
+    } else {
+        4u16
+    };
+    let height =
+        (modal.rows.len() as u16 + chrome).clamp(6, screen.height.saturating_sub(2).max(6));
+    let rect = centred(screen, modal.max_width, height);
+    clear_block(f, rect, theme, modal.title, Some(&modal.badge));
 
     let inner = Rect {
         x: rect.x + 1,
@@ -791,24 +956,69 @@ fn draw_list(
         width: rect.width.saturating_sub(2),
         height: rect.height.saturating_sub(2),
     };
-    let visible = inner.height.saturating_sub(1) as usize; // footer row
-    let (start, shown) = window(cursor, rows.len(), visible);
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown);
-    for (i, (left, right)) in rows.iter().enumerate().skip(start).take(shown) {
-        let selected = i == cursor;
-        lines.push(list_row(left, right, selected, inner.width as usize, theme));
+    let show_filter = inner.height >= 6 && modal.filter_label.is_some();
+    if show_filter {
+        draw_filter_bar(
+            f,
+            inner,
+            theme,
+            modal.filter_label.unwrap_or(theme.glyphs.prompt),
+            modal.filter_query,
+            modal.filter_placeholder,
+        );
     }
-    if rows.is_empty() {
+    let list_area = if show_filter {
+        Rect {
+            x: inner.x,
+            y: inner.y + 2,
+            width: inner.width,
+            height: inner.height.saturating_sub(3),
+        }
+    } else {
+        Rect {
+            height: inner.height.saturating_sub(1),
+            ..inner
+        }
+    };
+    let visible = list_area.height as usize;
+    let (start, shown) = window(modal.cursor, modal.rows.len(), visible);
+    // one name column for the whole list: every description starts in
+    // the same place
+    let name_w = name_column(modal.rows, list_area.width as usize);
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown);
+    for (i, (left, right)) in modal.rows.iter().enumerate().skip(start).take(shown) {
+        let selected = i == modal.cursor;
+        lines.push(list_row(
+            left,
+            right,
+            name_w,
+            selected,
+            list_area.width as usize,
+            theme,
+        ));
+    }
+    if modal.rows.is_empty() {
         lines.push(Line::styled(
-            "  (nothing matches)",
+            "  (no matches)",
             Style::default().fg(theme.warn),
         ));
     }
+    f.render_widget(Paragraph::new(lines), list_area);
+
+    let footer_text = if show_filter || modal.filter_query.is_empty() {
+        modal.footer
+    } else {
+        format!(
+            "{} {}_ · {}",
+            modal.filter_label.unwrap_or("filter:"),
+            modal.filter_query,
+            modal.footer
+        )
+    };
     let footer_line = Line::styled(
-        format!(" {}", clip(footer, inner.width as usize)),
+        format!(" {}", clip(&footer_text, inner.width as usize)),
         Style::default().fg(theme.dim),
     );
-    f.render_widget(Paragraph::new(lines), inner);
     if inner.height > 0 {
         f.render_widget(
             Paragraph::new(footer_line),
@@ -823,7 +1033,7 @@ fn draw_list(
     Some(Hit {
         area: Rect {
             height: visible as u16,
-            ..inner
+            ..list_area
         },
         start,
         shown,
@@ -833,49 +1043,68 @@ fn draw_list(
 /// Sessions browser with a preview pane on wide terminals: the list keeps its
 /// measured width and the selected session's tail is readable without opening
 /// it first.
-#[allow(clippy::too_many_arguments)]
 fn draw_sessions(
     f: &mut Frame,
     screen: Rect,
     theme: Theme,
-    rows: &[(String, String)],
-    cursor: usize,
-    footer: &str,
+    modal: ListModal<'_>,
     preview: &str,
 ) -> Option<Hit> {
-    let height = (rows.len() as u16 + 4).clamp(10, screen.height.saturating_sub(2).max(10));
-    let rect = centred(screen, 124, height);
-    clear_block(f, rect, theme, " sessions ");
+    let height = (modal.rows.len() as u16 + 6).clamp(10, screen.height.saturating_sub(2).max(10));
+    let rect = centred(screen, modal.max_width, height);
+    clear_block(f, rect, theme, modal.title, Some(&modal.badge));
     let inner = Rect {
         x: rect.x + 1,
         y: rect.y + 1,
         width: rect.width.saturating_sub(2),
         height: rect.height.saturating_sub(2),
     };
-    let list_w = ((inner.width as usize * 55) / 100).max(28) as u16;
-    let list_w = list_w.min(inner.width.saturating_sub(12));
-    let [list, preview_area] = ratatui::layout::Layout::horizontal([
-        ratatui::layout::Constraint::Length(list_w),
-        ratatui::layout::Constraint::Min(10),
-    ])
-    .areas(inner);
+    let show_filter = inner.height >= 6 && modal.filter_label.is_some();
+    if show_filter {
+        draw_filter_bar(
+            f,
+            inner,
+            theme,
+            modal.filter_label.unwrap_or("filter:"),
+            modal.filter_query,
+            modal.filter_placeholder,
+        );
+    }
+    let body_area = if show_filter {
+        Rect {
+            x: inner.x,
+            y: inner.y + 2,
+            width: inner.width,
+            height: inner.height.saturating_sub(3),
+        }
+    } else {
+        Rect {
+            height: inner.height.saturating_sub(1),
+            ..inner
+        }
+    };
+    let list_w = ((body_area.width as usize * 55) / 100).max(28) as u16;
+    let list_w = list_w.min(body_area.width.saturating_sub(12));
+    let [list, preview_area] =
+        Layout::horizontal([Constraint::Length(list_w), Constraint::Min(10)]).areas(body_area);
 
-    // list pane (footer row shared at the bottom of the modal)
-    let visible = list.height.saturating_sub(1) as usize;
-    let (start, shown) = window(cursor, rows.len(), visible);
+    let visible = list.height as usize;
+    let (start, shown) = window(modal.cursor, modal.rows.len(), visible);
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown);
-    for (i, (left, right)) in rows.iter().enumerate().skip(start).take(shown) {
+    let name_w = name_column(modal.rows, list.width as usize);
+    for (i, (left, right)) in modal.rows.iter().enumerate().skip(start).take(shown) {
         lines.push(list_row(
             left,
             right,
-            i == cursor,
+            name_w,
+            i == modal.cursor,
             list.width as usize,
             theme,
         ));
     }
-    if rows.is_empty() {
+    if modal.rows.is_empty() {
         lines.push(Line::styled(
-            "  (nothing matches)",
+            "  (no matches)",
             Style::default().fg(theme.warn),
         ));
     }
@@ -910,7 +1139,7 @@ fn draw_sessions(
     if inner.height > 0 {
         f.render_widget(
             Paragraph::new(Line::styled(
-                format!(" {}", clip(footer, inner.width as usize)),
+                format!(" {}", clip(&modal.footer, inner.width as usize)),
                 Style::default().fg(theme.dim),
             )),
             Rect {
@@ -947,52 +1176,59 @@ fn draw_diff(f: &mut Frame, screen: Rect, theme: Theme, view: &DiffView) {
         body.min(screen.height.saturating_sub(2).max(5))
             .max(9.min(screen.height)),
     );
-    let title = format!(" diff · {} ", clip(&view.title, 80));
-    clear_block(f, rect, theme, &title);
+    let inner_h = rect.height.saturating_sub(2);
+    let body_h = inner_h.saturating_sub(1) as usize;
+    let total = view.line_count();
+    let off = view.scroll.min(total.saturating_sub(body_h));
+    let end = (off + body_h).min(total);
+    let title = format!("diff · {}", clip(&view.title, 80));
+    clear_block(f, rect, theme, &title, Some(&format!("{end}/{total}")));
     let inner = Rect {
         x: rect.x + 1,
         y: rect.y + 1,
         width: rect.width.saturating_sub(2),
-        height: rect.height.saturating_sub(2),
+        height: inner_h,
     };
     if inner.height == 0 || inner.width == 0 {
         return;
     }
-    let body_h = inner.height.saturating_sub(1) as usize;
-    let total = view.line_count();
-    let off = view.scroll.min(total.saturating_sub(body_h));
     let gutter = total.to_string().len().max(3);
-    let text_w = inner.width.saturating_sub(gutter as u16 + 2) as usize;
+    let text_w = inner.width.saturating_sub(gutter as u16 + 4) as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     for (i, line) in view.diff.lines().enumerate().skip(off).take(body_h) {
+        let row_style = theme.diff_row_style(line);
         let mut spans = vec![
             Span::styled(
-                format!(" {:>gutter$} ", i + 1),
+                format!(" {:>gutter$} {} ", i + 1, theme.glyphs.vbar),
                 Style::default().fg(theme.faint),
             ),
-            Span::styled(clip(line, text_w), theme.diff_style(line)),
+            Span::styled(clip(line, text_w), row_style),
         ];
-        if spans
+        let used: usize = spans
             .iter()
-            .map(|s| s.content.chars().count())
-            .sum::<usize>()
-            < inner.width as usize
-        {
-            spans.push(Span::raw(
-                " ".repeat(
-                    (inner.width as usize)
-                        .saturating_sub(spans.iter().map(|s| s.content.chars().count()).sum()),
-                ),
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        if used < inner.width as usize {
+            let pad_style = if row_style.bg.is_some() {
+                row_style
+            } else {
+                Style::default()
+            };
+            spans.push(Span::styled(
+                " ".repeat((inner.width as usize).saturating_sub(used)),
+                pad_style,
             ));
         }
         lines.push(Line::from(spans));
     }
     f.render_widget(Paragraph::new(lines), inner);
-    let end = (off + body_h).min(total);
     f.render_widget(
         Paragraph::new(Line::styled(
-            format!(
-                " ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close        {end}/{total} "
+            clip(
+                &format!(
+                    " ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close        {end}/{total} "
+                ),
+                inner.width as usize,
             ),
             Style::default().fg(theme.dim),
         )),
@@ -1005,53 +1241,90 @@ fn draw_diff(f: &mut Frame, screen: Rect, theme: Theme, view: &DiffView) {
     );
 }
 
-fn list_row(left: &str, right: &str, selected: bool, width: usize, theme: Theme) -> Line<'static> {
+/// The width of the name column of a list.
+///
+/// Every description starts on the SAME column, so the list reads as a
+/// table. The old renderer padded each row's description out to the right
+/// edge instead, which turned the palette into a staircase: no two
+/// descriptions began in the same place, and the eye had to re-anchor on
+/// every row.
+fn name_column(rows: &[(String, String)], width: usize) -> usize {
+    let cap = name_cap(width);
+    rows.iter()
+        .map(|(l, _)| UnicodeWidthStr::width(l.as_str()).min(cap))
+        .max()
+        .unwrap_or(cap)
+}
+
+/// How wide a name may get: up to 45% of the row, so the description always
+/// keeps the majority of the space.
+fn name_cap(width: usize) -> usize {
+    ((width.saturating_sub(4)) * 45 / 100).clamp(10, 26)
+}
+
+fn list_row(
+    left: &str,
+    right: &str,
+    name_w: usize,
+    selected: bool,
+    width: usize,
+    theme: Theme,
+) -> Line<'static> {
     let marker = if selected { theme.glyphs.prompt } else { " " };
-    // Two columns, split by need rather than by halves: the name gets what
-    // it needs up to 45% of the row, and the description gets the rest. When
-    // the remainder is too narrow to say anything it is dropped — a "…"
-    // column next to every row is worse than no column.
-    let chrome = 4;
-    let name_cap = ((width.saturating_sub(chrome)) * 45 / 100).clamp(10, 26);
-    let left = clip(left, name_cap);
+    // Two columns: the name is padded to the list's name column, and the
+    // description starts right after it. When the remainder is too narrow to
+    // say anything it is dropped — a "…" column next to every row is worse
+    // than no column.
+    let left = clip(left, name_w);
     let left_w = UnicodeWidthStr::width(left.as_str());
-    let room = width.saturating_sub(chrome + left_w + 2);
+    let room = width.saturating_sub(3 + name_w + 2);
     let right = if room < 12 {
         String::new()
     } else {
         clip(right, room)
     };
     let right_w = UnicodeWidthStr::width(right.as_str());
-    let left_w = UnicodeWidthStr::width(left.as_str());
-    let mut spans: Vec<Span<'static>> = vec![
-        Span::styled(
-            format!(" {marker} "),
-            Style::default()
-                .fg(if selected { theme.accent } else { theme.dim })
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
+    let mut spans: Vec<Span<'static>> = vec![Span::styled(
+        format!(" {marker} "),
+        Style::default()
+            .fg(if selected { theme.accent } else { theme.dim })
+            .add_modifier(Modifier::BOLD),
+    )];
+    if !selected && !left.starts_with('/') {
+        if let Some((prov, model)) = left.split_once('/') {
+            spans.push(Span::styled(
+                format!("{prov}/"),
+                Style::default().fg(theme.dim),
+            ));
+            spans.push(Span::styled(
+                model.to_string(),
+                Style::default().fg(theme.text),
+            ));
+        } else {
+            spans.push(Span::styled(left, Style::default().fg(theme.text)));
+        }
+    } else {
+        spans.push(Span::styled(
             left,
             if selected {
                 Style::default()
             } else {
                 Style::default().fg(theme.text)
             },
-        ),
-    ];
-    let mut used = left_w + 3;
-    if !right.is_empty() && used + right_w < width {
-        let pad = width.saturating_sub(used + right_w + 1);
-        spans.push(Span::raw(" ".repeat(pad)));
-        used += pad;
-        spans.push(Span::styled(
-            right.to_string(),
-            if selected {
-                Style::default()
-            } else {
-                Style::default().fg(theme.dim)
-            },
         ));
+    }
+    // the gap to the description column
+    spans.push(Span::raw(" ".repeat(name_w.saturating_sub(left_w) + 2)));
+    let mut used = 3 + name_w + 2;
+    if !right.is_empty() && used + right_w <= width {
+        let right_style = if selected {
+            Style::default()
+        } else if right.ends_with("current") {
+            Style::default().fg(theme.ok)
+        } else {
+            Style::default().fg(theme.dim)
+        };
+        spans.push(Span::styled(right.to_string(), right_style));
         used += right_w;
     }
     if used < width {
@@ -1067,7 +1340,7 @@ fn list_row(left: &str, right: &str, selected: bool, width: usize, theme: Theme)
 
 fn draw_help(f: &mut Frame, screen: Rect, theme: Theme, help: &Help) {
     let rect = centred(screen, 100, screen.height.saturating_sub(4).max(8));
-    clear_block(f, rect, theme, " help ");
+    clear_block(f, rect, theme, "help", Some("PgUp/PgDn scroll · Esc close"));
     let inner = Rect {
         x: rect.x + 1,
         y: rect.y + 1,
@@ -1158,7 +1431,7 @@ fn wrap_help(rows: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
 pub fn help_lines(theme: Theme) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     out.push(Line::styled(
-        " commands",
+        format!(" {} commands", theme.glyphs.diamond),
         Style::default()
             .fg(theme.accent)
             .add_modifier(Modifier::BOLD),
@@ -1171,7 +1444,7 @@ pub fn help_lines(theme: Theme) -> Vec<Line<'static>> {
     }
     out.push(Line::default());
     out.push(Line::styled(
-        " keys",
+        format!(" {} keys", theme.glyphs.diamond),
         Style::default()
             .fg(theme.accent)
             .add_modifier(Modifier::BOLD),
@@ -1269,12 +1542,9 @@ pub fn draw_approval(f: &mut Frame, screen: Rect, theme: Theme, view: ApprovalVi
         reason,
         scroll,
     } = view;
-    // the prompt takes the screen: see `draw`, the same reason applies here
-    f.render_widget(Clear, screen);
-    f.render_widget(
-        Block::default().style(Style::default().bg(theme.header_bg)),
-        screen,
-    );
+    // The prompt is a panel, not a takeover: the conversation stays visible
+    // around it, because "approve this command" only makes sense next to the
+    // task it belongs to.
     let cap = screen.width.max(1);
     let width = screen
         .width
@@ -1300,34 +1570,41 @@ pub fn draw_approval(f: &mut Frame, screen: Rect, theme: Theme, view: ApprovalVi
         width,
         height,
     };
+    let accent = if risk.is_some() {
+        theme.err
+    } else {
+        theme.warn
+    };
     f.render_widget(Clear, rect);
     f.render_widget(
-        Block::default().style(Style::default().bg(theme.header_bg)),
+        Block::default().style(Style::default().bg(theme.panel_bg)),
         rect,
     );
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(theme.warn))
+        .border_set(theme.border_set())
+        .border_style(Style::default().fg(accent))
         .title(Span::styled(
             format!(
-                " approval required · {tool} · {origin} #{task}{} ",
+                " {} approval required · {tool} · {origin} #{task}{} ",
+                theme.glyphs.dot,
                 if queue > 1 {
                     format!("  ({queue} waiting)")
                 } else {
                     String::new()
                 }
             ),
-            Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
 
     let body_area = Rect {
-        height: inner.height.saturating_sub(2 + u16::from(risk.is_some())),
+        height: inner.height.saturating_sub(1 + u16::from(risk.is_some())),
         ..inner
     };
     let body = Paragraph::new(summary)
-        .style(Style::default().fg(theme.text))
+        .style(Style::default().fg(theme.text).bg(theme.code_bg))
         .wrap(Wrap { trim: false })
         .scroll((
             scroll
@@ -1338,11 +1615,22 @@ pub fn draw_approval(f: &mut Frame, screen: Rect, theme: Theme, view: ApprovalVi
     f.render_widget(body, body_area);
 
     if let Some(note) = risk {
+        let risk_text = clip(
+            &format!(" {} {note}", theme.glyphs.warn_tri),
+            inner.width as usize,
+        );
+        let pad = (inner.width as usize).saturating_sub(UnicodeWidthStr::width(risk_text.as_str()));
+        let risk_style = Style::default()
+            .fg(theme.err)
+            .bg(theme.surface(theme.err, 16))
+            .add_modifier(Modifier::BOLD);
+        // A warning wants a shape, not just a colour: the triangle survives
+        // a monochrome terminal and a red-only colour scheme.
         f.render_widget(
-            Paragraph::new(Line::styled(
-                clip(&format!(" ! {note}"), inner.width as usize),
-                Style::default().fg(theme.err).add_modifier(Modifier::BOLD),
-            )),
+            Paragraph::new(Line::from(vec![
+                Span::styled(risk_text, risk_style),
+                Span::styled(" ".repeat(pad), risk_style),
+            ])),
             Rect {
                 y: inner.bottom().saturating_sub(2),
                 height: 1,
@@ -1353,27 +1641,56 @@ pub fn draw_approval(f: &mut Frame, screen: Rect, theme: Theme, view: ApprovalVi
 
     // keys that fit: the full sentence is cut mid-word on a 60-column
     // terminal, which hides the one key the user is looking for
-    let hint = if reason_mode {
-        clip(
-            &format!(" reason for the model: {reason}█   · Enter send · Esc cancel"),
-            inner.width as usize,
-        )
-    } else if inner.width >= 78 {
-        " [y] run   [a] always   [n] deny   [r] reason   · PgUp/PgDn scroll".to_string()
-    } else {
-        " [y] run   [a] always   [n] deny   [r] reason".to_string()
-    };
-    f.render_widget(
-        Paragraph::new(Line::styled(
-            hint,
+    // The keys are the whole point of this row, so they carry the weight
+    // and the words next to them step back. One bold run for the entire
+    // line made the action words shout louder than the keys.
+    let mut hint: Vec<Span<'static>> = Vec::new();
+    if reason_mode {
+        hint.push(Span::styled(
+            format!(" reason for the model: {reason}"),
+            Style::default().fg(theme.text),
+        ));
+        hint.push(Span::styled(
+            "█",
             Style::default()
-                .fg(if reason_mode {
-                    theme.accent
-                } else {
-                    theme.warn
-                })
+                .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
-        )),
+        ));
+        hint.push(Span::styled(
+            "   · Enter send · Esc cancel",
+            Style::default().fg(theme.dim),
+        ));
+    } else {
+        for (i, (key, what)) in [
+            ("y", "run"),
+            ("a", "always"),
+            ("n", "deny"),
+            ("r", "reason"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if i > 0 {
+                hint.push(Span::styled("   ", Style::default()));
+            }
+            hint.push(Span::styled(
+                format!("[{key}]"),
+                Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
+            ));
+            hint.push(Span::styled(
+                format!(" {what}"),
+                Style::default().fg(theme.dim),
+            ));
+        }
+        if inner.width >= 78 {
+            hint.push(Span::styled(
+                "   · PgUp/PgDn scroll",
+                Style::default().fg(theme.faint),
+            ));
+        }
+    }
+    f.render_widget(
+        Paragraph::new(Line::from(hint)),
         Rect {
             y: inner.bottom().saturating_sub(1),
             height: 1,
@@ -1398,24 +1715,34 @@ fn centred(screen: Rect, max_width: u16, height: u16) -> Rect {
     }
 }
 
-fn clear_block(f: &mut Frame, rect: Rect, theme: Theme, title: &str) {
-    // `Clear` resets the cells but leaves the frame's default background, so
-    // the transcript behind a modal showed through every blank cell.
+fn clear_block(f: &mut Frame, rect: Rect, theme: Theme, title: &str, badge: Option<&str>) {
+    // `Clear` resets the cells inside the modal without wiping the dimmed
+    // transcript around it.
     f.render_widget(Clear, rect);
     f.render_widget(
-        Block::default().style(Style::default().bg(theme.header_bg)),
+        Block::default().style(Style::default().bg(theme.panel_bg)),
         rect,
     );
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
+        .border_set(theme.border_set())
         .border_style(Style::default().fg(theme.border_active))
         .title(Span::styled(
-            title.to_string(),
+            format!(" {} {} ", theme.glyphs.diamond, title.trim()),
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ))
         .title_alignment(Alignment::Left);
+    if let Some(badge) = badge.filter(|b| !b.is_empty()) {
+        block = block.title(
+            Line::from(Span::styled(
+                format!(" {badge} "),
+                Style::default().fg(theme.dim),
+            ))
+            .alignment(Alignment::Right),
+        );
+    }
     f.render_widget(block, rect);
 }
 
@@ -1644,9 +1971,17 @@ mod tests {
                 f,
                 area,
                 Theme::default(),
-                &rows,
-                0,
-                "↑/↓ · Enter open",
+                ListModal {
+                    title: "sessions",
+                    rows: &rows,
+                    cursor: 0,
+                    filter_label: Some("filter:"),
+                    filter_query: "",
+                    filter_placeholder: "type…",
+                    badge: "1 session".into(),
+                    footer: "↑/↓ · Enter open".into(),
+                    max_width: 124,
+                },
                 "demo\nD:/work/demo\nyou: fix the test",
             );
         })
@@ -1660,6 +1995,38 @@ mod tests {
             .collect();
         assert!(text.contains("D:/work/demo"), "{text}");
         assert!(text.contains("fix the test"), "{text}");
+    }
+
+    #[test]
+    fn modal_backdrop_dims_without_erasing_underlying_frame() {
+        let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        let theme = Theme::default();
+        let p = Picker::new(
+            PickerKind::Provider,
+            "select provider",
+            vec!["deepseek".into()],
+            Some("deepseek"),
+        );
+        term.draw(|f| {
+            let area = f.area();
+            f.render_widget(
+                Paragraph::new(Line::styled(
+                    "underlying_marker",
+                    Style::default().fg(theme.text),
+                )),
+                Rect::new(0, 0, area.width, 1),
+            );
+            draw(f, area, theme, &Overlay::Picker(p.clone()));
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let top_row: String = (0..100).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(
+            top_row.contains("underlying_marker"),
+            "backdrop keeps transcript visible behind modal: {top_row}"
+        );
+        assert_eq!(buf[(0, 0)].bg, theme.backdrop_bg);
+        assert_eq!(buf[(0, 0)].fg, theme.faint);
     }
 
     #[test]

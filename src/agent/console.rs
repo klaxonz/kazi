@@ -31,59 +31,80 @@ const RED: &str = "\x1b[31m";
 const YELLOW: &str = "\x1b[33m";
 const RESET: &str = "\x1b[0m";
 
-/// Undo the last task's file changes via the agent's checkpoint store.
+/// Replay the last `tasks` checkpointed tasks via the agent's store.
 /// Executed by the TUI's `/undo`.
-pub fn undo_last_task(agent: &Agent) -> std::io::Result<checkpoint::UndoOutcome> {
+pub fn undo_tasks(agent: &Agent, tasks: usize) -> std::io::Result<Vec<(u64, checkpoint::Undone)>> {
     match &agent.ctx.checkpointing {
-        Some(cp) => cp.undo_latest(),
-        None => Ok(checkpoint::UndoOutcome::Nothing),
+        Some(cp) => cp.rewind(tasks),
+        None => Ok(Vec::new()),
     }
 }
 
 /// Listing cap for the undo report — a big refactor can touch many files.
 const UNDO_LIST_CAP: usize = 25;
 
-/// `/undo` — the report the TUI prints into its transcript.
-pub fn undo_text(agent: &Agent) -> String {
-    let done = match undo_last_task(agent) {
-        Ok(checkpoint::UndoOutcome::Nothing) => {
-            return "nothing to undo (no checkpointed task yet)".to_string()
-        }
-        Ok(checkpoint::UndoOutcome::AlreadyUndone) => {
-            return "nothing to undo (the last task's checkpoint was already restored)".to_string()
-        }
-        Ok(checkpoint::UndoOutcome::Replayed(done)) => done,
+/// `/undo [n]` — the report the TUI prints into its transcript.
+pub fn undo_text(agent: &Agent, tasks: usize) -> String {
+    let replayed = match undo_tasks(agent, tasks) {
+        Ok(replayed) => replayed,
         Err(e) => return format!("undo failed: {e}"),
     };
-    if done.restored.is_empty() && done.removed.is_empty() && done.failed.is_empty() {
-        return "nothing to undo (the last task changed no files)".to_string();
+    if replayed.is_empty() {
+        return "nothing to undo (no checkpointed task left)".to_string();
     }
-    let mut out = format!(
-        "restored the last task's checkpoint — {} restored, {} removed{}",
-        done.restored.len(),
-        done.removed.len(),
-        if done.failed.is_empty() {
-            String::new()
-        } else {
-            format!(", {} failed", done.failed.len())
+    let restored: usize = replayed.iter().map(|(_, d)| d.restored.len()).sum();
+    let removed: usize = replayed.iter().map(|(_, d)| d.removed.len()).sum();
+    let failed: usize = replayed.iter().map(|(_, d)| d.failed.len()).sum();
+    let mut out = if replayed.len() == 1 {
+        format!("restored the last task's checkpoint — {restored} restored, {removed} removed")
+    } else {
+        format!(
+            "rewound {} tasks — {restored} restored, {removed} removed",
+            replayed.len()
+        )
+    };
+    if failed > 0 {
+        out.push_str(&format!(", {failed} failed"));
+    }
+    if replayed.len() == 1 {
+        // one task: name every path, like a receipt
+        let (_, done) = &replayed[0];
+        for (label, paths) in [
+            ("restored ", &done.restored),
+            ("removed  ", &done.removed),
+            ("failed   ", &done.failed),
+        ] {
+            for p in paths.iter().take(UNDO_LIST_CAP) {
+                out.push_str(&format!("\n  {label}{}", p.display()));
+            }
+            if paths.len() > UNDO_LIST_CAP {
+                out.push_str(&format!(
+                    "\n  {label}… +{} more",
+                    paths.len() - UNDO_LIST_CAP
+                ));
+            }
         }
-    );
-    for (label, paths) in [
-        ("restored ", &done.restored),
-        ("removed  ", &done.removed),
-        ("failed   ", &done.failed),
-    ] {
-        for p in paths.iter().take(UNDO_LIST_CAP) {
-            out.push_str(&format!("\n  {label}{}", p.display()));
-        }
-        if paths.len() > UNDO_LIST_CAP {
+    } else {
+        // several tasks: a per-task tally, then only the files that failed
+        for (epoch, done) in &replayed {
             out.push_str(&format!(
-                "\n  {label}… +{} more",
-                paths.len() - UNDO_LIST_CAP
+                "\n  task {epoch}: {} restored, {} removed{}",
+                done.restored.len(),
+                done.removed.len(),
+                if done.failed.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} failed", done.failed.len())
+                }
             ));
         }
+        for (epoch, done) in &replayed {
+            for p in done.failed.iter().take(UNDO_LIST_CAP) {
+                out.push_str(&format!("\n  failed (task {epoch}) {}", p.display()));
+            }
+        }
     }
-    if !done.failed.is_empty() {
+    if failed > 0 {
         out.push_str("\n  (failed files stay undoable — /undo retries them)");
     }
     out
@@ -990,9 +1011,15 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/undo",
-        args: "",
-        help: "restore files changed by the last task",
-        arg: ArgKind::No,
+        args: "[n]",
+        help: "restore files changed by the last n tasks (default 1)",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
+        name: "/init",
+        args: "[force]",
+        help: "scan this project and write KAZI.md conventions",
+        arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/exit",
@@ -1154,6 +1181,12 @@ const COMMANDS: &[CmdSpec] = &[
         name: "/details",
         args: "[on|off]",
         help: "expand or collapse full tool output",
+        arg: ArgKind::Toggle,
+    },
+    CmdSpec {
+        name: "/sidebar",
+        args: "[on|off]",
+        help: "show or hide the workspace sidebar on wide terminals (Ctrl+B)",
         arg: ArgKind::Toggle,
     },
     CmdSpec {
@@ -1426,7 +1459,7 @@ pub fn arg_completions(
             .map(|m| m.as_str().to_string())
             .collect(),
         "/effort" => cfg.preset_names(),
-        "/yolo" | "/details" => ["on", "off"].iter().map(|s| s.to_string()).collect(),
+        "/yolo" | "/details" | "/sidebar" => ["on", "off"].iter().map(|s| s.to_string()).collect(),
         "/compact" => vec!["force".to_string()],
         _ => return None,
     };
@@ -1469,6 +1502,7 @@ pub fn works_while_busy(verb: &str) -> bool {
         "/help"
             | "/theme"
             | "/details"
+            | "/sidebar"
             | "/permission"
             | "/yolo"
             | "/allow"
@@ -1836,7 +1870,11 @@ mod slug_tests {
             all.iter().filter(|(n, _)| n.starts_with("/review")).count(),
             1
         );
-        assert_eq!(all.iter().filter(|(n, _)| n == "/undo").count(), 1);
+        // the built-in row carries its argument picture; the shadow is skipped
+        assert_eq!(
+            all.iter().filter(|(n, _)| n.starts_with("/undo")).count(),
+            1
+        );
 
         // completion includes the project's names
         assert_eq!(

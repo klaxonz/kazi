@@ -779,7 +779,13 @@ mod tests {
         assert_eq!(add[0].style.fg, Some(theme.add));
         let del = one_line("-removed", "diff", &theme);
         assert_eq!(del[0].style.fg, Some(theme.del));
-        assert_eq!(theme.add, Color::Rgb(0x9e, 0xce, 0x6a));
+        // "added" must read as green. The exact value belongs to the
+        // palette (it changes with the theme), the hue does not: a red or
+        // amber "added" line is a bug, not a taste call.
+        let Color::Rgb(r, g, b) = theme.add else {
+            panic!("the add colour must be a true colour");
+        };
+        assert!(g > r && g > b, "added lines must read green: {theme:?}");
     }
 
     #[test]

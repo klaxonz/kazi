@@ -2,6 +2,8 @@
 
 Real frames from `Screen::draw`, captured at six terminal sizes (60x20 up to 160x44) because every layout bug in this UI is a narrow-terminal bug.
 
+The visual language and the rules behind it: [DESIGN.md](DESIGN.md).
+
 Regenerate with:
 
 ```sh
@@ -12,14 +14,15 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 
 | scenario | what it shows |
 |---|---|
-| `idle` | a fresh session: the tinted welcome deck |
-| `working` | plan meter, folded tool rails, two-line session bar, ruled composer |
-| `long` | a scrolled transcript in the reading column |
+| `idle` | a fresh session: the welcome, said once |
+| `working` | plan compass, compact tool rows, composer, one status line |
+| `long` | a scrolled transcript, full width |
+| `shell` | a run of shell calls: the content, not the envelope |
 | `help` | the help overlay, hanging-indented wrap |
 | `approval` | the approval prompt with its risk note |
 | `palette` | the Ctrl+K command palette |
 | `diff` | the diff reader hugging its content |
-| `browse` | browse mode: a focused card, the new-output pill |
+| `browse` | browse mode: a focused tool row, the new-output pill |
 
 
 `idle`: [60x20](idle-60x20.txt) · [80x24](idle-80x24.txt) · [100x30](idle-100x30.txt) · [120x34](idle-120x34.txt) · [140x40](idle-140x40.txt) · [160x44](idle-160x44.txt)
@@ -27,6 +30,8 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 `working`: [60x20](working-60x20.txt) · [80x24](working-80x24.txt) · [100x30](working-100x30.txt) · [120x34](working-120x34.txt) · [140x40](working-140x40.txt) · [160x44](working-160x44.txt)
 
 `long`: [60x20](long-60x20.txt) · [80x24](long-80x24.txt) · [100x30](long-100x30.txt) · [120x34](long-120x34.txt) · [140x40](long-140x40.txt) · [160x44](long-160x44.txt)
+
+`shell`: [60x20](shell-60x20.txt) · [80x24](shell-80x24.txt) · [100x30](shell-100x30.txt) · [120x34](shell-120x34.txt) · [140x40](shell-140x40.txt) · [160x44](shell-160x44.txt)
 
 `help`: [60x20](help-60x20.txt) · [80x24](help-80x24.txt) · [100x30](help-100x30.txt) · [120x34](help-120x34.txt) · [140x40](help-140x40.txt) · [160x44](help-160x44.txt)
 

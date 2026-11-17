@@ -1,20 +1,20 @@
-                                                            
-                                                            
- ┌ help ──────────────────────────────────────────────────┐ 
- │ commands                                               │ 
- │  /help                      show this help             │ 
- │  /undo                     restore files changed by the│ 
- │                            last task                   │ 
- │  /exit                     save session and leave      │ 
- │                            (Ctrl+C also quits)         │ 
- │  /quit                      alias for /exit            │ 
- │  /new [name]               fresh session (optional     │ 
- │                            name); the old one keeps on │ 
- │                            exit                        │ 
- │  /clear                    forget history; autosave    │ 
- │                            moves to a fresh session    │ 
- │                            file                        │ 
- │  /compact [force]          summarize old turns away    │ 
- └────────────────────────────────────────────────────────┘ 
-                                                            
-                                                            
+ ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
+   └ fn compact(msgs: &mut Vec<Message>) {                 │
+ ╭ ◆ help ────────────────── PgUp/PgDn scroll · Esc close ╮│
+ │ ◆ commands                                             ││
+ │  /help                      show this help             ││
+ │  /undo [n]                 restore files changed by the││
+ │                            last n tasks (default 1)    ││
+ │  /init [force]             scan this project and write │▐
+ │                            KAZI.md conventions         │▐
+ │  /exit                     save session and leave      │▐
+ │                            (Ctrl+C also quits)         │▐
+ │  /quit                      alias for /exit            │▐
+ │  /new [name]               fresh session (optional     │▐
+ │                            name); the old one keeps on │▐
+ │                            exit                        │▐
+T│  /clear                    forget history; autosave    │▐
+╭│                            moves to a fresh session    │╮
+│╰────────────────────────────────────────────────────────╯│
+╰──────────────────────────────────────────────────────────╯
+ ⠋ working 0s · fix-flaky-test · Esc interrupt      ctx 73% 

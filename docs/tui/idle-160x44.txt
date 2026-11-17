@@ -1,44 +1,44 @@
- kazi  │ edit  fix-flaky-test                                                                                                             14% █░░░░░░░ 8.4k/60k 
- deepseek/deepseek-chat · https://api.deepseek.com/v1  D:/Code/init/kazi                                                                                        
-                                 kazi  a coding agent that reads, runs, and edits with you                                                                      
-                                                                                                                                                                
-                                 │ D:/Code/init/kazi  deepseek/deepseek-chat                                                                                    
-                                                                                                                                                                
-                                 › 1  explain the layout of this project                                                                                        
-                                 › 2  find and fix the failing test                                                                                             
-                                 › 3  run the tests and summarise failures                                                                                      
-                                                                                                                                                                
-                                 /model      pick a provider and model together                                                                                 
-                                 /sessions   reopen an earlier conversation                                                                                     
-                                 /permission decide what kazi may do                                                                                            
-                                 /help       every key and command                                                                                              
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                                                                                                                                                
-                                ───────────────────────────────────────────────────────────────────────────────────────── ready                                 
-                                ❯ ask kazi to change code, run a command, or explain…                                                                           
-                                                                                                                                                                
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  Enter send  / commands  Ctrl+K palette  Ctrl+R sessions  Ctrl+O details  Ctrl+F find  F1 help  Esc browse                                                     
+  ◆ kazi v0.26.0  —  a coding agent that reads, runs, and edits with you                                                    ╭ ◆ workspace ─────────────────────╮
+                                                                                                                            │ deepseek-chat · balanced         │
+  ╭──────────────────────────────────────────────────────────────────────────╮                                              │ ● edit · fix-flaky-test          │
+  │ directory  D:/Code/init/kazi                                             │                                              │ ▰▱▱▱▱▱▱▱▱▱▱▱ 14%                 │
+  │ model      deepseek-chat  •  edit  •  balanced                           │                                              │ ~8k / 60k tok                    │
+  ╰──────────────────────────────────────────────────────────────────────────╯                                              │                                  │
+                                                                                                                            │                                  │
+  ◆ starters                                                                                                                │                                  │
+  ❯ explain the layout of this project                                                                                      │                                  │
+  ❯ find and fix the failing test                                                                                           │                                  │
+  ❯ run the tests and summarise failures                                                                                    │                                  │
+                                                                                                                            │                                  │
+  Type a task below · @file attaches context · / opens commands                                                             │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮│                                  │
+│ ❯ Ask kazi…                                                                                                              ││ Ctrl+B hide                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────╯
+  ● edit  · fix-flaky-test · / commands                                                                                         deepseek-chat · ▰▱▱▱▱ · ctx 14% 

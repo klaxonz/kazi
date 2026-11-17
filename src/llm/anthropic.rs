@@ -270,6 +270,10 @@ impl Provider for AnthropicProvider {
         format!("anthropic {} ({})", self.model, self.base)
     }
 
+    fn model_hint(&self) -> String {
+        self.model.clone()
+    }
+
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
         let resp = self
             .http

@@ -140,69 +140,70 @@ a log:
 - **Answers are rendered.** Markdown is formatted, fenced code is syntax
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
   SQL, HTML, CSS), tables become tables, and long lines wrap by display width.
-- **Tool calls are cards.** `glob **/*.rs`, `run_command cargo test`, a status
-  glyph, duration and the tool's real output. A `▸`/`▾` marker on the card's
-  first row says whether it is folded; `Ctrl+O` expands everything, `Ctrl+E`
-  the newest card, and **clicking a card** toggles it.
-  `write_file`/`apply_patch` show a coloured unified diff
-  with `+added`/`−removed` counts instead of "wrote N bytes", and `/diff` opens
-  the newest patch in a full-screen, scrollable reader (`c` copies it).
-- **A two-line session bar.** The first line answers "where am I and how much
-  room is left": `kazi │ edit`, the session name, the effort preset, and a
-  context gauge that turns yellow near the budget and red before
-  auto-compaction. The second answers "what is doing the work": the model
-  (the endpoint only when it fits whole), the working directory, and — while a
-  task runs — a spinner, elapsed seconds, round, tokens and cost. Every fact is
-  all-or-nothing: the gauge is measured first and a fact that does not fit is
-  dropped whole rather than cut into `deeps…`. Below ~50 columns the gauge
-  degrades to a bare percentage, which is never dropped.
-- **A reading column.** Prose is capped at 96 columns and centred, so a 200-
-  column terminal gets margins instead of unreadable long lines. The plan rail,
-  transcript, composer and command dropdown all share that column, so the
-  screen reads as one column of thought rather than three competing layouts.
-- **Turns have shape.** A user turn is a quiet tinted band with a `❯` corner;
-  answers are plain markdown prose; a tool call is a folded rail —
-  `╭▸ ✓ run_file src/x.rs · 0.1s` with its output hanging off `│` and closed by
-  `╰` — so a card reads as *inside* the conversation instead of as a new
-  section. `Ctrl+O` expands everything, `Ctrl+E` the newest card, and clicking
-  a card toggles it. `write_file`/`apply_patch` show a coloured unified diff
-  with `+added`/`−removed` counts, and `/diff` opens the newest patch in a
-  full-screen, scrollable reader (`c` copies it).
-- **Bands, not boxes.** Header · plan rail (one row, with a progress meter) ·
-  transcript · composer · footer. The composer is a *ruled prompt*: one
-  hairline carries its state (`ready` / `working` / `N queued` / `browsing`),
-  the text hangs off a lit `❯`, and a note underneath says what `Enter` will do
-  right now. The footer is a quiet rule plus hints chosen to fit — it never
-  ends in half a word — and its right end carries only what is true right now
-  (a running job, queued follow-ups, a paused tail). A fresh session opens on
-  a tinted welcome deck — what this is, where it points, three numbered
-  starters, and the four commands that matter — instead of an empty screen.
+- **Tool calls are compact tree rows.** `▸ ✓ read_file src/x.rs · 0.1s` with
+  a subtle `└`/`│` guide rail under up to two preview lines (six for an error);
+  `▸`/`▾` says whether the row is folded, `Ctrl+O` expands everything, `Ctrl+E`
+  the newest row, and clicking a row toggles it. The preview shows the *content*:
+  a shell result's `exit code` / `--- stdout ---` / `--- end (ms) ---` envelope is
+  stripped, so a folded `date /t` shows the date instead of two rows of
+  scaffolding, and a failure keeps its non-zero code and stderr. Consecutive
+  calls stack with no blank row between them, and a folded row ends in
+  `╰ … N more lines` rather than repeating a key hint on every row.
+  `write_file`/`apply_patch` show `+added`/`−removed` and a tinted unified diff;
+  `/diff` opens the newest patch in a full-screen, scrollable reader (`c` copies
+  it).
+- **One status line.** Full-width under the composer, in three zones. Left: a
+  tinted permission badge (or a spinner and elapsed seconds while a task runs),
+  the viewport's own `paused`/`details`, and the session name — only when a
+  human chose it, since `chat-6ad9c9ce` is the autosave default and says
+  nothing. Middle: one hint, and only when there is something to press
+  (`/ commands` on an empty prompt, `Esc interrupt` while working, the browse
+  keys while browsing). Right: the model as a human says it
+  (`clinepass/cline-pass/deepseek-v4.1-flash` shows as `deepseek-v4.1-flash`),
+  background jobs, a compact context gauge, and a labelled `ctx 24%`. Every fact
+  is all-or-nothing — a narrow terminal drops the gauge and model before the
+  budget, and never cuts a fact into `deeps…`. There is no title bar repeating
+  any of it.
+- **Adaptive workspace.** Terminals narrower than 116 columns use the full width
+  for the conversation, rounded composer, and framed command dropdown. Wide
+  terminals (≥ 116 columns) automatically open a right-hand **workspace sidebar**
+  showing the live context meter, plan checklist, modified files (`+added
+  −removed`), and active jobs (`Ctrl+B` or `/sidebar [on|off]` toggles it).
+- **Turns have shape.** A user turn is a quiet tinted card with a `▍ ❯` accent
+  bar; fenced code blocks sit in `code_bg` panels; answers are plain markdown
+  prose; modals dim the conversation behind them rather than wiping the screen
+  blank.
+- **A fresh session says three things.** The brand line, a compact environment
+  card (directory, model, mode, preset), and three starters worth copying. No
+  numbered menu, no command catalog and no key wall: `/` lists every command
+  and `F1` every binding.
 - **Browse mode.** `Esc` no longer quits from an empty prompt; it moves the
   keyboard into the transcript so you can read without leaving. `j`/`k` step
-  through tool cards, `g`/`G` jump to the first/newest, `o` or `space` folds
-  the focused card, `y` copies it, `n` copies the newest answer, `i` or `Enter`
+  through tool rows, `g`/`G` jump to the first/newest, `o` or `space` folds
+  the focused row, `y` copies it, `n` copies the newest answer, `i` or `Enter`
   returns to typing, and `q` (or `Ctrl+C`) leaves the session. While you are
   scrolled up, a floating `↓ N new · Ctrl+End` pill sits on the last row —
   click it to re-follow the tail.
 - **The input stays yours.** Click anywhere in the composer to put the caret
   there; `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
   word, `Ctrl+Delete`/`Ctrl+Backspace` delete one. `Enter` while the agent is
-  busy *queues* the follow-up (shown in the footer) and runs it automatically
-  when the task ends; `/queue` lists, drops or clears them. `Ctrl+J` starts a
-  new line, the box grows to six rows, `↑/↓` walks input history (or lines
-  inside a multi-line task), and pasting a block keeps it as one task.
+  busy *queues* the follow-up (the status line shows `N queued`) and runs it
+  automatically when the task ends; `/queue` lists, drops or clears them.
+  `Ctrl+J` starts a new line, the box grows to six rows, `↑/↓` walks input
+  history (or lines inside a multi-line task), and pasting a block keeps it as
+  one task.
 - **The transcript stays usable.** Scrolling up pauses follow-the-tail, the
-  footer says `paused`, and the floating pill counts new rows; `Ctrl+End` or a
-  click on the pill returns.
-  Right-clicking any entry copies its text.
+  status line says `paused`, and the floating pill counts new rows;
+  `Ctrl+End` or a click on the pill returns.
 
 Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` completes
 commands, their arguments and `@path` (a unique command also shows a dim ghost
 remainder as you type) · `Ctrl+K` fuzzy command palette · `F1`
 help overlay · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
 `Ctrl+R` session browser (with a
-preview pane on wide terminals) · `Ctrl+O` full tool output · `Ctrl+E` expand
-newest card · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
+preview pane on wide terminals) · `Ctrl+O` full tool output · `Ctrl+B` toggle
+workspace sidebar · `Ctrl+E` expand
+newest row · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
 word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
 `Shift+Tab` cycles permission mode · `Esc` closes an overlay or interrupts a
 running task; from an empty prompt it enters **browse mode** (see above), where
@@ -210,23 +211,25 @@ running task; from an empty prompt it enters **browse mode** (see above), where
 command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the
 model can act on; `PgUp/PgDn` scroll a long command, destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
-wheel scrolls lists and the transcript, clicking a card/list row selects it,
+wheel scrolls lists and the transcript, clicking a tool row/list row selects it,
 and hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`,
 `/resume` (bare opens the session browser), `/sessions`, `/rename <name>`,
 `/provider`, `/model`, `/permission`, `/yolo`, `/allow [clear]`, `/status`,
-`/usage [reset]`, `/context`, `/plan`, `/tools`, `/undo`, `/last [n]`,
-`/diff [n]`, `/queue [clear|drop <n>]`, `/auth`, `/theme`, `/details`,
+`/usage [reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/last [n]`,
+`/init [force]`,
+`/diff [n]`, `/queue [clear|drop <n>]`, `/auth`, `/theme`, `/details`, `/sidebar`,
 `/export [path]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
 `/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find <text>`,
 `/jobs [id|kill <id>]`, `/mcp`, `/skills [name]`, `/instructions`, `/hooks`,
 `/exit`.
 Every finished task autosaves, so quitting mid-task never costs you the session;
-`/undo` restores the files the last task changed; `/rename` repoints autosave
+`/undo [n]` restores the files the last n tasks changed; `/init` scans the repo and
+writes `KAZI.md` conventions; `/rename` repoints autosave
 and keeps the old file. While a task runs, the commands that only read the
-UI/transcript (`/help`, `/theme`, `/details`, `/permission`, `/yolo`, `/allow`,
+UI/transcript (`/help`, `/theme`, `/details`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
 `/plan`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/diff`,
 `/queue`, `/cost`, `/find`) act immediately instead of refusing the keystroke. `/copy` and
 right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
@@ -284,8 +287,8 @@ on the rest instead of retrying blindly; accepted files are still checkpointed,
 so `/undo` covers them.
 
 **Cost** is only ever shown when you configured a price: `/cost` splits the
-current task, this run, the cache-hit share and the per-task budget, the header
-shows the running task cost, and `agent.max_usd_per_task` stops a task between
+current task, this run, the cache-hit share and the per-task budget, `/status`
+names the running task's cost, and `agent.max_usd_per_task` stops a task between
 rounds instead of blowing a budget. Prompt caching is on for the Anthropic wire
 (stable system block + tool catalog); `/cost` reports what it saved.
 
@@ -298,7 +301,7 @@ and the model calls `run_command` with `background: true`, getting a job id back
 immediately instead of blocking the round (and timing out). `job_output` polls its
 tail, `job_kill` stops it — including the process tree, so a server spawned through
 `cmd /C` really dies. `/jobs` lists them from the TUI (`/jobs <id>` shows output,
-`/jobs kill <id>` stops one) and the footer shows how many are running. Jobs live as
+`/jobs kill <id>` stops one) and the status line shows how many are running. Jobs live as
 long as the session: a provider switch keeps them, and leaving kazi stops what is
 still running. In headless `kazi run` they are stopped when the run ends, and it
 says so.

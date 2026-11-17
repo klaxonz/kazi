@@ -655,13 +655,14 @@ impl Agent {
     }
 
     /// Model id the provider was built for (pricing key).
+    ///
+    /// Asked of the provider rather than recovered from its description:
+    /// `"openai-compatible deepseek-chat (...)"` happens to yield the right
+    /// word at index 1, but `"ollama model at ..."` yielded `"model"` and
+    /// `"mock (scripted, ...)"` yielded `"(scripted,"` — a pricing lookup
+    /// that silently misses is worse than one that fails.
     pub fn provider_model(&self) -> String {
-        self.provider
-            .describe()
-            .split_whitespace()
-            .nth(1)
-            .unwrap_or_default()
-            .to_string()
+        self.provider.model_hint()
     }
 
     /// USD spent by the current task, when the model has a price entry.

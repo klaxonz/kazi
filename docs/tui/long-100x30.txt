@@ -1,30 +1,30 @@
- kazi  │ edit  fix-flaky-test                                                    96% ███████░ 58k/60
- deepseek/deepseek-chat · https://api.deepseek.com/v1  D:/tmp                                       
-  ──────────────────────────── kazi · sess · deepseek/deepseek-chat ─────────────────────────────  ▐
+ ───────────────────────────── ◆ kazi · sess · deepseek/deepseek-chat ─────────────────────────────▐
                                                                                                    ▐
-    ❯ question 0: why does the test fail?                                                          ▐
+ ▍ ❯ question 0: why does the test fail?                                                           ▐
                                                                                                    ▐
-  Answer 0.                                                                                        │
+ Answer 0.                                                                                         ▐
                                                                                                    │
-  The compact() helper drops the pinned tail when the budget is tight, so the model loses the      │
-  instructions it got at the start.                                                                │
+ The compact() helper drops the pinned tail when the budget is tight, so the model loses the       │
+ instructions it got at the start.                                                                 │
                                                                                                    │
-    ╭─ rust                                                                                        │
-    │ let n = compact(&mut msgs);                                                                  │
-  ╭▸ ✓ run_command cargo test --lib test_0 · 0.3s                                                  │
-  │ test result: ok. 12 passed; 0 failed                                                           │
-  ╰                                                                                                │
+   ╭─ rust ─────────────────────────────────────────────────────────────────────────────────────── │
+   │ let n = compact(&mut msgs);                                                                   │
+   ╰────────────────────────────────────────────────────────────────────────────────────────────── │
+ ▸ ✓ run_command cargo test --lib test_0 · 0.3s                                                    │
+   └ test result: ok. 12 passed; 0 failed                                                          │
                                                                                                    │
                                                                                                    │
-    ❯ question 1: why does the test fail?                                                          │
+ ▍ ❯ question 1: why does the test fail?                                                           │
                                                                                                    │
-  Answer 1.                                                                                        │
+ Answer 1.                                                                                         │
                                                                                                    │
-  The compact() helper drops the pinned tail when the budget is tight, so the model loses the      │
-  instructions it got at the start.                                                                │
+ The compact() helper drops the pinned tail when the budget is tight, so the model loses the       │
+ instructions it got at the start.                                                                 │
                                                                                                    │
-  ───────────────────────────────────────────────────────────────────────────────────────── ready   
-  ❯ ask kazi to change code, run a command, or explain…                                             
-                                                                                                    
-────────────────────────────────────────────────────────────────────────────────────────────────────
-  Enter send  / commands  Ctrl+K palette  Ctrl+R sessions  Ctrl+O details        paused · Ctrl+End  
+   ╭─ rust ─────────────────────────────────────────────────────────────────────────────────────── │
+   │ let n = compact(&mut msgs);                                                                   │
+   ╰────────────────────────────────────────────────────────────────────────────────────────────── │
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ❯ Ask kazi…                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+  ● edit  · fix-flaky-test · paused · / commands                    deepseek-chat · ▰▰▰▰▱ · ctx 96% 

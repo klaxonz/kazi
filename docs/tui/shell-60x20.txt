@@ -1,0 +1,20 @@
+   │ 16:12:03.44                                           │
+ ▸ ✓ run_command powershell -NoProfile -Command "Get-Date -│
+   └ 2026-10-22 星 期 四  16:12                               │
+ ▸ ✗ run_command wmic os get localdatetime                 │
+   └ exit code: 1                                          ▐
+   │ 'wmic' is not recognized as an internal or external   ▐
+   │ command                                               ▐
+ ▸ ✓ run_command chcp 65001 >nul & powershell -NoProfile -C▐
+   └ Active code page: 65001                               ▐
+   │ 2026-10-22                                            ▐
+ ▸ ✓ run_command git status --short                        ▐
+   └  M src/agent/tui.rs                                   ▐
+   │  M src/agent/tui/transcript.rs                        ▐
+   │ ?? docs/tui/DESIGN.md                                 ▐
+                                                           ▐
+今 天 是  2026年 10月 22日 ， 星 期 四 （ 当 前 时 间 约  16:12） 。         ▐
+╭ queue follow-up ─────────────────────────────────────────╮
+│ ❯ Queue a follow-up…                                     │
+╰──────────────────────────────────────────────────────────╯
+ ⠋ working 0s · Esc interrupt                       ctx 20% 

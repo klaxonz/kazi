@@ -26,9 +26,9 @@ pub const MAX_ENTRIES: usize = 800;
 /// Rows an expanded tool card may print.
 const CARD_ROWS_EXPANDED: usize = 240;
 /// Rows a collapsed tool card prints.
-const CARD_ROWS_COLLAPSED: usize = 4;
+const CARD_ROWS_COLLAPSED: usize = 2;
 /// Rows an *erroring* tool card prints while collapsed.
-const CARD_ROWS_ERROR: usize = 8;
+const CARD_ROWS_ERROR: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -43,6 +43,16 @@ pub enum ToolState {
     Running,
     Ok,
     Error,
+}
+
+/// Summary of one file modified during the session, aggregated from tool
+/// cards for the workspace sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TouchedFile {
+    pub path: String,
+    pub added: usize,
+    pub removed: usize,
+    pub state: ToolState,
 }
 
 #[derive(Debug, Clone)]
@@ -429,6 +439,59 @@ impl Transcript {
             .nth(back - 1)
     }
 
+    /// Whether the frozen transcript ends in a tool row. The streaming answer
+    /// that follows a run of tools gets one blank row, exactly like a frozen
+    /// assistant entry does.
+    pub fn ends_with_tool(&self) -> bool {
+        matches!(self.entries.last(), Some(Entry::Tool(_)))
+    }
+
+    /// Aggregate modified files and their net `+added`/`-removed` counts from
+    /// file-writing/patching tool cards in chronological order of first touch.
+    pub fn touched_files(&self) -> Vec<TouchedFile> {
+        let mut out: Vec<TouchedFile> = Vec::new();
+        for entry in &self.entries {
+            let Entry::Tool(card) = entry else {
+                continue;
+            };
+            let is_edit = card.diff.is_some()
+                || matches!(
+                    card.name.as_str(),
+                    "write_file" | "edit_file" | "apply_patch"
+                );
+            if !is_edit {
+                continue;
+            }
+            let path = card
+                .summary
+                .split_whitespace()
+                .next()
+                .unwrap_or(card.summary.as_str())
+                .trim();
+            if path.is_empty() {
+                continue;
+            }
+            let (add, del) = card
+                .diff
+                .as_deref()
+                .map(crate::diff::UnifiedDiff::counts)
+                .unwrap_or((0, 0));
+            if let Some(existing) = out.iter_mut().find(|f| f.path == path) {
+                existing.added = existing.added.saturating_add(add);
+                existing.removed = existing.removed.saturating_add(del);
+                existing.state = card.state;
+            } else {
+                out.push(TouchedFile {
+                    path: path.to_string(),
+                    added: add,
+                    removed: del,
+                    state: card.state,
+                });
+            }
+        }
+        out
+    }
+
     /// The `back`-th newest tool card's output (for `/copy tool [n]`). A card
     /// with only a diff falls back to the patch text.
     pub fn tool_output(&self, back: usize) -> Option<String> {
@@ -574,6 +637,15 @@ impl Transcript {
         let mut starts: Vec<usize> = Vec::with_capacity(self.entries.len());
         let details = self.details.get();
         for (idx, entry) in self.entries.iter().enumerate() {
+            // A run of tool rows stacks like a list; the prose that follows it
+            // gets the one blank row that separates the two.
+            let after_tools = idx > 0
+                && matches!(self.entries.get(idx - 1), Some(Entry::Tool(_)))
+                && !matches!(entry, Entry::Tool(_));
+            if after_tools {
+                out.push(Line::default());
+                owner.push(usize::MAX);
+            }
             starts.push(out.len());
             let before = out.len();
             render_entry(entry, theme, width, details, &mut out);
@@ -587,21 +659,10 @@ impl Transcript {
     }
 }
 
-/// Longest line of prose the transcript will draw. Beyond this the eye loses
-/// its place between the end of one row and the start of the next; a wide
-/// terminal gets margins rather than 200-column paragraphs.
-pub const MAX_COLUMN: usize = 96;
 /// Left margin before any transcript content (the rail/corner lives in it).
 const GUTTER: usize = 2;
 /// Padding between a turn's tint and its text.
 const PAD: usize = 2;
-
-/// The reading column for a body of `width` columns, centred and bounded by
-/// [`MAX_COLUMN`]. Below the bound this is just the whole area.
-pub fn column(width: usize) -> (usize, usize) {
-    let w = width.min(MAX_COLUMN);
-    (w, (width - w) / 2)
-}
 
 /// Paint a turn's tint as whole rows.
 ///
@@ -673,16 +734,21 @@ fn render_entry_at(
     let inner = width.saturating_sub(indent);
     match entry {
         Entry::User { text } => {
-            // A user turn is *input*: it gets a quiet tint and a corner glyph
-            // so it separates from answers without a label shouting "you".
+            // A user turn is *input*: it gets a quiet tint, a left accent bar
+            // and a prompt corner so it separates cleanly from prose.
             let bg = theme.surface(theme.user, 14);
             let budget = wrap_budget(indent + PAD, width);
             let mut rows: Vec<Line<'static>> = Vec::new();
             let lines: Vec<&str> = text.split('\n').collect();
+            let bar = Span::styled(
+                theme.glyphs.user_bar.to_string(),
+                Style::default().fg(theme.user),
+            );
             for (i, src) in lines.iter().enumerate() {
                 let lead = if i == 0 {
                     vec![
-                        Span::styled(" ".repeat(PAD), Style::default()),
+                        bar.clone(),
+                        Span::styled(" ", Style::default()),
                         Span::styled(
                             theme.glyphs.prompt.to_string(),
                             Style::default().fg(theme.user).add_modifier(Modifier::BOLD),
@@ -690,9 +756,9 @@ fn render_entry_at(
                         Span::styled(" ", Style::default()),
                     ]
                 } else {
-                    vec![Span::styled(" ".repeat(PAD + 2), Style::default())]
+                    vec![bar.clone(), Span::styled("   ", Style::default())]
                 };
-                let cont = vec![Span::styled(" ".repeat(PAD + 2), Style::default())];
+                let cont = vec![bar.clone(), Span::styled("   ", Style::default())];
                 rows.extend(wrap_plain(
                     src,
                     Style::default().fg(theme.text),
@@ -747,17 +813,23 @@ fn render_entry_at(
         Entry::Rule { label } => {
             // measure the label in columns, not bytes: a rule whose label has
             // a `·` or an em dash used to overflow the row and wrap
-            let label = format!(" {label} ");
-            let room = inner.saturating_sub(UnicodeWidthStr::width(label.as_str()));
+            let label_text = format!(" {} {label} ", theme.glyphs.diamond);
+            let room = inner.saturating_sub(UnicodeWidthStr::width(label_text.as_str()));
             let side = room / 2;
-            let line = format!(
-                "{}{}{}{}",
-                " ".repeat(indent),
-                theme.glyphs.hbar.repeat(side),
-                label,
-                theme.glyphs.hbar.repeat(room - side)
-            );
-            out.push(Line::styled(line, Style::default().fg(theme.border)));
+            let bar_style = Style::default().fg(theme.border);
+            out.push(Line::from(clip_spans(
+                vec![
+                    Span::raw(" ".repeat(indent)),
+                    Span::styled(theme.glyphs.hbar.repeat(side), bar_style),
+                    Span::styled(
+                        format!(" {} ", theme.glyphs.diamond),
+                        Style::default().fg(theme.accent),
+                    ),
+                    Span::styled(format!("{label} "), Style::default().fg(theme.dim)),
+                    Span::styled(theme.glyphs.hbar.repeat(room - side), bar_style),
+                ],
+                width,
+            )));
         }
     }
 }
@@ -779,14 +851,13 @@ fn render_tool(
         card.state != ToolState::Running && (card.diff.is_some() || !card.output.is_empty());
     let expanded = details || card.expanded;
     // The head is ONE row of facts: fold marker, state, tool, what it acted
-    // on, its effect. Everything below it hangs off a rail so the card is
-    // visually "inside" the head, not a new section.
+    // on, its effect. This is a tool call, not a document — the rows below it
+    // are the excerpt, and they hang off the same margin as the prose.
     let mut head: Vec<Span<'static>> = vec![Span::raw(" ".repeat(indent))];
     if expandable {
         head.push(Span::styled(
             format!(
-                "{}{} ",
-                theme.glyphs.turn_top,
+                "{} ",
                 if card.expanded || details {
                     theme.glyphs.fold_open
                 } else {
@@ -796,10 +867,8 @@ fn render_tool(
             Style::default().fg(theme.border),
         ));
     } else {
-        head.push(Span::styled(
-            format!("{} ", theme.glyphs.turn_top),
-            Style::default().fg(theme.border),
-        ));
+        // keep the state glyph in one column whether or not there is a fold
+        head.push(Span::raw("  "));
     }
     head.push(Span::styled(format!("{glyph} "), gstyle));
     head.push(Span::styled(
@@ -817,18 +886,18 @@ fn render_tool(
         if add > 0 {
             head.push(Span::styled(
                 format!(" +{add}"),
-                Style::default().fg(theme.add),
+                Style::default().fg(theme.add).add_modifier(Modifier::BOLD),
             ));
         }
         if del > 0 {
             head.push(Span::styled(
                 format!(" −{del}"),
-                Style::default().fg(theme.del),
+                Style::default().fg(theme.del).add_modifier(Modifier::BOLD),
             ));
         }
     }
     // Sub-100ms tools (most reads) would otherwise stamp "· 0.0s" on every
-    // card: a duration that measures nothing is noise.
+    // row: a duration that measures nothing is noise.
     if card.state != ToolState::Running && card.elapsed_ms >= 100 {
         head.push(Span::styled(
             format!(" · {:.1}s", card.elapsed_ms as f64 / 1000.0),
@@ -844,93 +913,214 @@ fn render_tool(
     } else {
         CARD_ROWS_COLLAPSED
     };
-    // body rows hang off the rail: `   ` + `│`
-    let rail = format!("{}{} ", " ".repeat(indent), theme.glyphs.turn_mid);
-    let body_indent = UnicodeWidthStr::width(rail.as_str());
+    let rail_style = if theme.name == ThemeName::Mono {
+        Style::default().add_modifier(Modifier::DIM)
+    } else if card.state == ToolState::Error {
+        Style::default().fg(theme.surface(theme.err, 65))
+    } else {
+        Style::default().fg(theme.border)
+    };
+    let rail_first = vec![
+        Span::raw(" ".repeat(indent)),
+        Span::styled(format!("  {} ", theme.glyphs.tree_elbow), rail_style),
+    ];
+    let rail_cont = vec![
+        Span::raw(" ".repeat(indent)),
+        Span::styled(format!("  {} ", theme.glyphs.vbar), rail_style),
+    ];
+    let body_indent = indent + 4;
 
     if let Some(diff) = &card.diff {
         let rows: Vec<&str> = diff.lines().collect();
-        for line in rows.iter().take(limit) {
-            let style = theme.diff_style(line);
-            out.push(diff_row(line, theme, style, width, &rail));
+        let mut shown = rows.len().min(limit);
+        if rows.len() == shown + 1 {
+            shown += 1;
         }
-        if rows.len() > limit {
-            out.push(more_rows(rows.len() - limit, theme, width, &rail));
+        for (i, line) in rows.iter().take(shown).enumerate() {
+            let prefix = if i == 0 {
+                rail_first.clone()
+            } else {
+                rail_cont.clone()
+            };
+            let style = theme.diff_row_style(line);
+            out.push(diff_row(line, style, width, indent, body_indent, prefix));
+        }
+        if rows.len() > shown {
+            out.push(more_rows(
+                rows.len() - shown,
+                theme,
+                width,
+                indent,
+                rail_style,
+            ));
         }
     } else if !card.output.trim().is_empty() {
-        let rows: Vec<&str> = card
-            .output
-            .lines()
-            .skip_while(|l| l.trim().is_empty())
-            .collect();
+        // Folded: the content. Expanded (`Ctrl+O`): the raw result, envelope
+        // and all — that view is the receipt, not the summary.
+        let rows: Vec<String> = if expanded {
+            card.output.lines().map(str::to_string).collect()
+        } else {
+            output_preview(&card.output, card.state)
+        };
         let base = if card.state == ToolState::Error {
             Style::default().fg(theme.err)
         } else {
             Style::default().fg(theme.dim)
         };
-        for line in rows.iter().take(limit) {
-            let prefix = vec![Span::styled(
-                rail.clone(),
-                Style::default().fg(theme.border),
-            )];
-            let cont = vec![Span::styled(
-                rail.clone(),
-                Style::default().fg(theme.border),
-            )];
-            let mut wrapped =
-                wrap_plain(line, base, width.saturating_sub(body_indent), prefix, cont);
+        let mut shown = rows.len().min(limit);
+        // The overflow marker costs a row of its own, so when exactly one line
+        // is hidden, showing it is free — and the row stops ending in "… 1 more".
+        if rows.len() == shown + 1 {
+            shown += 1;
+        }
+        for (i, line) in rows.iter().take(shown).enumerate() {
+            let prefix = if i == 0 {
+                rail_first.clone()
+            } else {
+                rail_cont.clone()
+            };
+            let mut wrapped = wrap_plain(
+                line,
+                base,
+                width.saturating_sub(indent),
+                prefix,
+                rail_cont.clone(),
+            );
             out.append(&mut wrapped);
         }
-        if rows.len() > limit {
-            out.push(more_rows(rows.len() - limit, theme, width, &rail));
+        if rows.len() > shown {
+            out.push(more_rows(
+                rows.len() - shown,
+                theme,
+                width,
+                indent,
+                rail_style,
+            ));
         }
     } else if card.state == ToolState::Running {
-        out.push(Line::styled(
-            format!("{rail}{}", theme.glyphs.ellipsis),
-            Style::default().fg(theme.border),
-        ));
+        out.push(Line::from(vec![
+            Span::raw(" ".repeat(indent)),
+            Span::styled(format!("  {} ", theme.glyphs.tree_elbow), rail_style),
+            Span::styled(
+                theme.glyphs.ellipsis.to_string(),
+                Style::default().fg(theme.faint),
+            ),
+        ]));
     }
-    // close the card: the rail ends, the next entry starts on clean rows
-    out.push(Line::styled(
-        format!("{}{}", " ".repeat(indent), theme.glyphs.turn_end),
-        Style::default().fg(theme.border),
-    ));
-    out.push(Line::default());
 }
 
-fn more_rows(rest: usize, theme: Theme, width: usize, rail: &str) -> Line<'static> {
+/// What a *folded* tool row is worth showing: the content, not the envelope.
+///
+/// `run_command` answers in a fixed shape — `exit code: N`, `--- stdout ---`,
+/// the output, `--- stderr ---`, the errors, `--- end (ms) ---` — because the
+/// model needs the sections labelled. A human reading two folded rows does not:
+/// an empty section, its header, a zero exit code and the duration are noise,
+/// and together they ate the whole preview (every folded `date /t` showed
+/// "exit code: 0 / --- stdout --- / … 6 more lines" and never the date).
+/// Anything that is not that envelope is passed through untouched.
+fn output_preview(output: &str, state: ToolState) -> Vec<String> {
+    let lines: Vec<&str> = output.lines().collect();
+    let sectioned = lines.iter().any(|l| {
+        let t = l.trim_end();
+        t == "--- stdout ---" || t == "--- stderr ---"
+    });
+    if !sectioned {
+        return lines.iter().map(|l| l.to_string()).collect();
+    }
+    let mut exit = None::<String>;
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    let mut current: Option<(String, Vec<String>)> = None;
+    for line in lines {
+        let t = line.trim_end();
+        if let Some(rest) = t.strip_prefix("exit code: ") {
+            exit = Some(rest.trim().to_string());
+            continue;
+        }
+        if let Some(name) = t.strip_prefix("--- ").and_then(|r| r.strip_suffix(" ---")) {
+            if let Some(open) = current.take() {
+                sections.push(open);
+            }
+            if name.starts_with("end") {
+                continue;
+            }
+            current = Some((name.to_string(), Vec::new()));
+            continue;
+        }
+        match current.as_mut() {
+            Some((_, body)) => body.push(line.to_string()),
+            None => current = Some((String::new(), vec![line.to_string()])),
+        }
+    }
+    if let Some(open) = current.take() {
+        sections.push(open);
+    }
+    let mut rows: Vec<String> = Vec::new();
+    if let Some(code) = exit.filter(|c| c != "0") {
+        rows.push(format!("exit code: {code}"));
+    }
+    for (_, mut body) in sections {
+        while body.first().is_some_and(|l| l.trim().is_empty()) {
+            body.remove(0);
+        }
+        while body.last().is_some_and(|l| l.trim().is_empty()) {
+            body.pop();
+        }
+        rows.extend(body);
+    }
+    if rows.is_empty() && state == ToolState::Error {
+        rows.push("(no output)".to_string());
+    }
+    rows
+}
+
+fn more_rows(
+    rest: usize,
+    theme: Theme,
+    width: usize,
+    indent: usize,
+    rail_style: Style,
+) -> Line<'static> {
+    // No key hint: it was repeated on every folded row, and the fold marker
+    // already says there is more. `F1` and browse mode own the key list.
     let text = format!(
-        "{} {} more line{} · Ctrl+O",
+        "{} {} more line{}",
         theme.glyphs.ellipsis,
         rest,
         if rest == 1 { "" } else { "s" }
     );
-    let mut spans = vec![Span::styled(
-        rail.to_string(),
-        Style::default().fg(theme.border),
-    )];
-    spans.push(Span::styled(text, Style::default().fg(theme.faint)));
+    let spans = vec![
+        Span::raw(" ".repeat(indent)),
+        Span::styled(format!("  {} ", theme.glyphs.block_end), rail_style),
+        Span::styled(text, Style::default().fg(theme.faint)),
+    ];
     Line::from(clip_spans(spans, width))
 }
 
-fn diff_row(line: &str, theme: Theme, style: Style, width: usize, rail: &str) -> Line<'static> {
+fn diff_row(
+    line: &str,
+    style: Style,
+    width: usize,
+    indent: usize,
+    body_indent: usize,
+    prefix: Vec<Span<'static>>,
+) -> Line<'static> {
     let line = super::theme::sanitize_terminal(line);
-    let rail_w = UnicodeWidthStr::width(rail);
-    let prefix = vec![Span::styled(
-        rail.to_string(),
-        Style::default().fg(theme.border),
-    )];
-    let inner = width.saturating_sub(rail_w);
-    let shown = if line.chars().count() > inner {
-        let mut s: String = line.chars().take(inner.saturating_sub(1)).collect();
-        s.push('…');
-        s
+    let inner = width.saturating_sub(body_indent + indent).max(4);
+    let shown = if UnicodeWidthStr::width(line.as_str()) > inner {
+        clip(&line, inner)
     } else {
         line
     };
     let mut spans = prefix;
     spans.push(Span::styled(shown, style));
-    Line::from(spans)
+    if style.bg.is_some() {
+        let target = width.saturating_sub(indent);
+        let used = spans_width(&spans);
+        if used < target {
+            spans.push(Span::styled(" ".repeat(target - used), style));
+        }
+    }
+    Line::from(clip_spans(spans, width))
 }
 
 /// Wrap plain (non-markdown) text preserving line breaks and indentation.
@@ -1146,6 +1336,8 @@ mod tests {
             Some("@@ -1,2 +1,2 @@\n old\n-new\n+new2".to_string()),
             5,
         );
+        let idx = t.entries.len() - 1;
+        t.toggle_entry(idx);
         let r = t.rendered(theme, 80);
         let text = text_of(&r.lines);
         assert!(text.contains("+1"), "added count: {text}");
@@ -1170,10 +1362,14 @@ mod tests {
             let r = t.rendered(theme, 80);
             text_of(&r.lines).clone()
         };
-        assert!(collapsed.contains("more lines · Ctrl+O"), "{collapsed}");
+        assert!(collapsed.contains("more lines"), "{collapsed}");
+        assert!(
+            !collapsed.contains("Ctrl+O"),
+            "no key hint per row: {collapsed}"
+        );
         // the fold marker is the card's affordance, drawn before the tool
         // name (inside the card's corner)
-        assert!(collapsed.contains("╭▸ ✓ run_command"), "{collapsed}");
+        assert!(collapsed.contains("▸ ✓ run_command"), "{collapsed}");
         assert!(!collapsed.contains("line 30"));
         let idx = t.entries.len() - 1;
         assert_eq!(t.toggle_entry(idx), Some(true));
@@ -1182,6 +1378,101 @@ mod tests {
             text_of(&r.lines).clone()
         };
         assert!(expanded.contains("line 30"));
+    }
+
+    #[test]
+    fn folded_rows_show_content_not_the_envelope() {
+        let theme = Theme::default();
+        let mut t = Transcript::new();
+        t.start_tool("a", "run_command", "date /t");
+        t.finish_tool(
+            "a",
+            "run_command",
+            false,
+            "exit code: 0\n--- stdout ---\n2026/10/22 星期四\n--- stderr ---\n\n--- end (120 ms) ---",
+            None,
+            120,
+        );
+        let r = t.rendered(theme, 80);
+        let text = text_of(&r.lines);
+        assert!(text.contains("2026/10/22"), "{text}");
+        assert!(!text.contains("--- stdout ---"), "{text}");
+        assert!(!text.contains("--- stderr ---"), "{text}");
+        assert!(
+            !text.contains("exit code: 0"),
+            "a zero exit code is noise: {text}"
+        );
+        assert!(!text.contains("--- end"), "{text}");
+        assert!(!text.contains("more line"), "the whole result fits: {text}");
+    }
+
+    #[test]
+    fn a_failed_command_keeps_its_code_and_stderr() {
+        let theme = Theme::default();
+        let mut t = Transcript::new();
+        t.start_tool("a", "run_command", "false");
+        t.finish_tool(
+            "a",
+            "run_command",
+            true,
+            "exit code: 1\n--- stdout ---\n\n--- stderr ---\nboom: not found\n--- end (5 ms) ---",
+            None,
+            5,
+        );
+        let r = t.rendered(theme, 80);
+        let text = text_of(&r.lines);
+        assert!(text.contains("exit code: 1"), "{text}");
+        assert!(text.contains("boom: not found"), "{text}");
+        assert!(!text.contains("--- stdout ---"), "{text}");
+    }
+
+    #[test]
+    fn consecutive_tool_rows_stack_and_prose_gets_the_blank() {
+        let theme = Theme::default();
+        let mut t = Transcript::new();
+        for i in 0..3 {
+            t.start_tool(format!("t{i}"), "run_command", format!("cmd {i}"));
+            t.finish_tool(&format!("t{i}"), "run_command", false, "ok", None, 5);
+        }
+        let rows = t.rendered(theme, 80).lines.len();
+        assert_eq!(rows, 6, "three rows of head+output, no blanks");
+        t.push_assistant("done");
+        let r = t.rendered(theme, 80);
+        let text = text_of(&r.lines);
+        assert!(text.ends_with("done"), "{text}");
+        // the blank belongs to the prose that follows the run, not to each row
+        assert_eq!(r.lines.len(), 8, "{text}");
+        assert!(r.lines[6].spans.is_empty(), "blank separator: {text}");
+    }
+
+    #[test]
+    fn a_tool_row_uses_tree_connector_and_rail() {
+        let theme = Theme::default();
+        let mut t = Transcript::new();
+        t.start_tool("a", "read_file", "a.txt");
+        t.finish_tool("a", "read_file", false, "one\ntwo\nthree", None, 200);
+        let r = t.rendered(theme, 80);
+        let text = text_of(&r.lines);
+        // head + three content rows: the third line is shown because a marker
+        // would have cost the same row
+        assert_eq!(text.lines().count(), 4, "{text}");
+        assert!(text.starts_with(" ▸ ✓ read_file a.txt"), "{text}");
+        assert!(!text.contains('╭'), "no card frame: {text}");
+        assert!(text.contains(theme.glyphs.tree_elbow), "elbow: {text}");
+        assert!(text.contains(theme.glyphs.vbar), "guide rail: {text}");
+        assert!(!text.contains("more line"), "{text}");
+
+        // a genuinely longer result folds, and the marker counts the rest
+        let mut long = Transcript::new();
+        long.start_tool("a", "run_command", "x");
+        long.finish_tool("a", "run_command", false, "l1\nl2\nl3\nl4\nl5", None, 5);
+        let r = long.rendered(theme, 80);
+        let text = text_of(&r.lines);
+        assert!(text.contains("… 3 more lines"), "{text}");
+        assert!(
+            !text.contains("Ctrl+O"),
+            "the key is not repeated per row: {text}"
+        );
     }
 
     #[test]
@@ -1370,7 +1661,42 @@ mod tests {
         t.finish_tool("a", "run_command", true, output, None, 4);
         let r = t.rendered(theme, 80);
         let text = text_of(&r.lines);
-        assert!(text.contains("err 8"), "errors show 8 rows: {text}");
-        assert!(!text.contains("err 9"));
+        assert!(text.contains("err 6"), "errors show 6 rows: {text}");
+        assert!(!text.contains("err 7"));
+    }
+
+    #[test]
+    fn touched_files_aggregates_diffs_from_tool_cards() {
+        let mut t = Transcript::new();
+        t.start_tool("r1", "read_file", "src/lib.rs");
+        t.finish_tool("r1", "read_file", false, "ok", None, 5);
+        t.start_tool("w1", "write_file", "src/a.rs (20B)");
+        t.finish_tool(
+            "w1",
+            "write_file",
+            false,
+            "wrote",
+            Some("@@ -1,2 +1,3 @@\n ctx\n-old\n+new1\n+new2".into()),
+            10,
+        );
+        t.start_tool("p1", "apply_patch", "src/a.rs");
+        t.finish_tool(
+            "p1",
+            "apply_patch",
+            false,
+            "patched",
+            Some("@@ -10 +10 @@\n-stale\n+fresh".into()),
+            8,
+        );
+        t.start_tool("e1", "edit_file", "src/b.rs");
+        t.finish_tool("e1", "edit_file", true, "conflict", None, 4);
+
+        let files = t.touched_files();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "src/a.rs");
+        assert_eq!((files[0].added, files[0].removed), (3, 2));
+        assert_eq!(files[0].state, ToolState::Ok);
+        assert_eq!(files[1].path, "src/b.rs");
+        assert_eq!(files[1].state, ToolState::Error);
     }
 }

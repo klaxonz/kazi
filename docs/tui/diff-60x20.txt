@@ -1,20 +1,20 @@
-                                                            
-                                                            
-                                                            
-                                                            
-                                                            
- ┌ diff · apply_patch src/agent/context.rs ───────────────┐ 
- │   1 @@ -40,7 +40,7 @@                                  │ 
- │   2 -    let n = compact(&mut msgs);                   │ 
- │   3 +    compact(&mut msgs);                           │ 
- │   4 +    let n = msgs.len();                           │ 
- │   5 @@ -52,3 +52,2 @@                                  │ 
- │   6 -    // stale                                      │ 
- │   7  continued                                         │ 
- │ ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close │ 
- └────────────────────────────────────────────────────────┘ 
-                                                            
-                                                            
-                                                            
-                                                            
-                                                            
+ ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
+   └ fn compact(msgs: &mut Vec<Message>) {                 │
+   │     // keep the pinned tail                           │
+   │ }                                                     │
+ ▸ ✗ run_command cargo test --lib · 0.8s                   │
+ ╭ ◆ diff · apply_patch src/agent/context.rs ──────── 7/7 ╮│
+ │   1 │ @@ -40,7 +40,7 @@                                ││
+ │   2 │ -    let n = compact(&mut msgs);                 │▐
+ │   3 │ +    compact(&mut msgs);                         │▐
+ │   4 │ +    let n = msgs.len();                         │▐
+ │   5 │ @@ -52,3 +52,2 @@                                │▐
+ │   6 │ -    // stale                                    │▐
+ │   7 │  continued                                       │▐
+ │ ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close…│▐
+ ╰────────────────────────────────────────────────────────╯▐
+The failure was a stale let n = binding —                  ▐
+╭ queue follow-up ─────────────────────────────────────────╮
+│ ❯ Queue a follow-up…                                     │
+╰──────────────────────────────────────────────────────────╯
+ ⠋ working 0s · fix-flaky-test · Esc interrupt      ctx 73% 

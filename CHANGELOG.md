@@ -8,53 +8,132 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-The workspace, redesigned: one reading column, turn-shaped transcripts, and an
-`Esc` that reads instead of quitting.
+The workspace, redesigned into an adaptive workbench: full-width transcript with
+a toggleable wide-screen inspector sidebar, one three-zone status line, rounded
+composer card, tree-rail tool rows, and dimmed modal overlays.
 
 ### Changed
 
-- **A two-line session bar.** Line 1 carries identity, permission, session,
-  effort preset and the context gauge; line 2 carries the model, the working
-  directory and the live activity readout. The gauge is measured first and the
-  left facts are dropped whole when they do not fit — it can no longer
-  overprint them. Below 50 columns the gauge degrades to a bare percentage
-  instead of disappearing.
-- **A reading column (96 columns, centred).** The transcript, plan rail,
-  composer, welcome deck and command dropdown all share it, so a wide terminal
-  gets margins rather than 200-column paragraphs.
-- **Turns have shape.** User turns are tinted bands; tool calls are folded
-  rails (`╭▸ ✓ run_file src/x.rs · 0.1s` / `│ …` / `╰`) instead of flat lines.
-  Output follows the rail, error cards keep their red, and the overflow line
-  says how many rows were folded (`… 26 more lines · Ctrl+O`).
-- **The composer is a ruled prompt**, not a bordered box: a hairline carries
-  `ready` / `working` / `N queued` / `approval pending` / `browsing`, and a
-  note explains what `Enter` does in the current state. The footer is a rule
-  plus hints that never end mid-word.
-- **The welcome deck** replaces the welcome panel: a tinted band with three
-  numbered starters sized to the workspace, and command rows that drop whole
-  rather than ellipsizing.
-- **Command dropdown** hangs above the composer's rule in the reading column,
-  measures its help column by remaining width (not half the screen), scrolls
-  to keep the selection visible, and pads commands by display width.
+- **One status line.** The two-row session bar is gone. Under the composer on a
+  tinted `panel_bg` band: the permission pill (or a spinner and elapsed seconds
+  while a task runs) and the session on the left; a hint only when a decision
+  exists; the model, background jobs, mini `▰▱` context bar, and `ctx N%` on
+  the right. Facts are dropped whole — a narrow terminal gives up the bar and
+  model before the interrupt key or the budget. Round counts, token totals, cost
+  and the provider endpoint moved to `/status`, `/usage` and `/cost`.
+- **Rounded composer card & framed `/` dropdown.** The composer sits in a rounded
+  `panel_bg` card (`╭─ ❯ … ╰`) whose border shifts colour for active typing,
+  queued prompts, approval, or browse mode, with a hairline fallback on tiny
+  terminals (`< 4` composer rows). The `/` command menu pops up in a framed
+  panel directly above it, measuring its help column dynamically.
+- **No permanent hint strip.** The footer rule and its eight-key wall are gone,
+  as are the composer's state chip (`● ready`) and its "Enter sends · Ctrl+J
+  newline" note.
+- **The status line is three zones, not a run-on.** Left: the mode or the live
+  activity, then the viewport's own `paused`/`details`, then the session name —
+  only when a human chose it (`chat-6ad9c9ce` is the autosave default and spent
+  thirteen columns saying nothing). Middle: one hint. Right: the model, background
+  jobs, mini context bar and a labelled `ctx 24%`.
+- **The model is named the way a human says it**: the last path segment of a
+  `provider/model` string, so `clinepass/cline-pass/deepseek-v4.1-flash` shows as
+  `deepseek-v4.1-flash`. A segment too short to identify anything keeps its parent.
+- **One idle hint, not two**: `/ commands` stays; `/help` and `F1` list every
+  key already.
+- **Hints are rationed** to the moments where pressing something does the
+  unexpected: `/ commands` while the prompt is empty, `Esc interrupt` while a
+  task runs, the browse keys while browsing, nothing once you type. Hints are
+  added whole and never end in half a word.
+- **Structured turns, tree-rail tool rows & markdown surfaces.** User turns
+  render as accent-barred cards (`▍ ❯`) with a subtle `Theme::surface` tint.
+  Tool calls render a compact header (`▸ ✓ read_file src/x.rs · 0.1s`) followed
+  by indented tree guide rails (`└` / `│` / `╰`, red when errored) for at most
+  two preview lines (six for errors) and row-tinted inline diffs (`+` / `-` / `@@`).
+  Fenced code blocks fill a `code_bg` surface with rounded `╭─ lang` / `╰`
+  borders, blockquotes carry a `▍` accent bar, and table headers carry a tinted
+  band. `Ctrl+O` or a click still expands, and `╰ … N more lines` names the
+  folded row count.
+- **Folded rows show content, not the envelope.** A `run_command` result arrives
+  as `exit code` / `--- stdout ---` / `--- stderr ---` / `--- end (ms) ---` for
+  the model's sake; the preview strips the empty sections, their headers, a zero
+  exit code and the duration, so a folded `date /t` shows the date instead of
+  "exit code: 0 / --- stdout --- / … 6 more lines". Failures keep the non-zero
+  code and stderr, and `Ctrl+O` still shows the raw result.
+- **Consecutive tool rows stack**: no blank row between calls — the blank row
+  belongs to the prose that follows the run.
+- **The fold marker counts, it does not nag**: `… N more lines` replaces the
+  `· Ctrl+O` repeated on every folded row, and a result hiding exactly one line
+  shows that line instead, because the marker costs the same row.
+- **The plan is a compass**: `◆ plan 2/4 ▶ the step in flight` with a right-hand
+  mini progress bar; on wide terminals the inspector sidebar also lists steps,
+  and `/plan` shows the full checklist.
+- **A compact branded welcome** replaces the old numbered deck: `◆ kazi vX.Y.Z`
+  brand header, a rounded environment card (`directory`, `model • mode •
+  preset`), and three starter prompts. No numbered menu and no command catalog.
+- **Adaptive width & ASCII fallback.** On terminals narrower than `116` columns
+  (or with the sidebar hidden), the transcript, plan, composer, and command
+  dropdown span the full width with a 1–2 column reading gutter. `KAZI_ASCII=1`
+  or the `mono` theme drops borders cleanly to `+ - |` via `Theme::border_set`.
+- **Modals float on a dimmed backdrop, not a blank screen.** Opening any overlay
+  (`Palette`, `Picker`, `Sessions`, `Search`, `Help`, `Diff`, `Changeset`, or
+  `Approval`) dims the underlying workspace with `backdrop_bg` instead of clearing
+  the terminal, so task context remains visible; list modals integrate a top
+  filter input bar, horizontal divider, and match-count badge, model rows dim
+  the `provider/` prefix, and approval prompts place commands in a `code_bg`
+  well with a full-width `▲` risk bar.
+- **Palette.** `dark` is a deep ink page with a teal accent, `accent_alt`, and
+  layered `panel_bg` / `header_bg` / `code_bg` / `backdrop_bg` surfaces; `light`
+  is its bright-terminal twin; `nord`, `solarized` and `mono` stay coherent
+  (`mono` uses `Color::Reset` and weight/ASCII contrast). Rules, borders and hints
+  sit near the page colour, and saturation is spent on the brand, the live state,
+  the selection and the diff.
 
 ### Added
 
-- **Browse mode.** `Esc` from an empty prompt now moves the keyboard to the
-  transcript instead of quitting: `j`/`k` walk tool cards, `g`/`G` jump to
-  ends, `o`/`space` folds, `y` copies the focused card, `n` copies the newest
-  answer, `i`/`Enter` returns to typing, `q`/`Ctrl+C` quits. The focused card
-  is tinted; the composer and footer both say `browsing`.
+- **Adaptive `◆ workspace` sidebar.** Terminals with `>= 116` columns and
+  `>= 10` main rows show a right-hand inspector (`28..36` columns) surfacing the
+  session/model/mode/preset, context usage meter, plan checklist, touched files
+  (aggregated `+add/-del` counts from tool diffs via `Transcript::touched_files`),
+  and active background jobs / queued prompts. Toggle anytime with `Ctrl+B` or
+  `/sidebar [on|off]`, persisted to `[ui] sidebar` in `config.toml`.
+- **`Provider::model_hint()`** returns the exact configured model ID across all
+  providers and retry wrappers so model pricing lookup and UI display never guess
+  by splitting `Provider::describe()` on whitespace.
+- **`/init`** scans the repository and writes `KAZI.md` (build commands, layout,
+  conventions, do-not-touch paths) as an ordinary agent task, so review mode can
+  inspect the file before it lands and an existing `KAZI.md` is never replaced
+  without `/init force`.
+- **`/undo [n]`** replays the newest n checkpointed tasks instead of only the
+  last one; replayed epochs are marked and skipped, so a second `/undo 2` keeps
+  walking back instead of clobbering hand-fixed files.
+- **Browse mode.** `Esc` from an empty prompt moves the keyboard to the
+  transcript instead of quitting: `j`/`k` walk tool rows, `g`/`G` jump to
+  ends, `o`/`space` folds, `y` copies the focused row, `n` copies the newest
+  answer, `i`/`Enter` returns to typing, `q`/`Ctrl+C` quits. The focused row
+  is tinted and the status line names the keys.
 - **A follow-the-tail pill**: while scrolled up, `↓ N new · Ctrl+End` floats on
   the last transcript row and is clickable.
-- Theme surface tints (`Theme::surface`) so bands sit *behind* text on every
-  palette, including a weight-only mono theme.
+- Theme surface tints (`Theme::surface` and `Theme::diff_row_style`) so bands
+  and diff highlights sit *behind* text on every palette, including a weight-only
+  mono theme.
 
 ### Tests
 
-`cargo test` — 311 passing (was 303): two-line header degradation, browse-mode
-navigation, the new-output pill, user-turn tint coverage, and dropdown width
-handling, alongside the existing suite. `docs/tui/` frames regenerated for all
-seven scenarios at six terminal sizes.
+`cargo test` — 327 unit tests + 2 doc-tests passing: status-line fact
+degradation (whole facts only, the budget never overprinted), hint rationing
+(none while typing), plan compass overflow, tree-rail tool calls and their fold
+limits, `Transcript::touched_files` diff aggregation, `Ctrl+B` / `/sidebar`
+visibility on wide vs narrow screens, modal `dim_backdrop` preservation of
+underlying text, browse keys, the new-output pill, dropdown width handling, a
+welcome that carries no catalog, `/init` refusing to replace an existing
+`KAZI.md`, multi-epoch rewind order and skip-when-undone, envelope stripping (a
+folded shell result keeps its content and drops the scaffolding), tool rows
+stacking without blank lines, model-name shortening and generated-session hiding,
+and the redesigned palette (the diff "added" colour is asserted by hue, not by a
+pinned RGB). `docs/tui/` frames regenerated for all nine scenarios (`idle`,
+`working`, `long`, `shell`, `help`, `approval`, `palette`, `diff`, `browse`) at
+six terminal sizes, and `docs/tui/DESIGN.md` documents the visual language and
+its rules.
+
 
 ## [0.26.0] - 2026-10-17
 

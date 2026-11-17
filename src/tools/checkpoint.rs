@@ -136,6 +136,38 @@ impl Checkpoints {
         }
     }
 
+    /// Epochs that still have something to replay, newest first. An epoch
+    /// already replayed is skipped: replaying it again would put its pre-write
+    /// bytes back over whatever happened since.
+    pub fn pending_epochs(&self) -> Vec<u64> {
+        let Ok(entries) = std::fs::read_dir(&self.root) else {
+            return Vec::new();
+        };
+        let mut epochs: Vec<u64> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse::<u64>().ok())
+            .filter(|n| !self.epoch_dir(*n).join(UNDONE_MARKER).exists())
+            .collect();
+        epochs.sort_unstable_by(|a, b| b.cmp(a));
+        epochs
+    }
+
+    /// Replay the newest `tasks` pending epochs, newest first. Replaying
+    /// epoch k, then k-1, … restores the state *before* the oldest one: each
+    /// manifest holds what a file looked like before that task wrote to it, so
+    /// "go back three tasks" is exactly three replays in order.
+    pub fn rewind(&self, tasks: usize) -> std::io::Result<Vec<(u64, Undone)>> {
+        let mut replayed = Vec::new();
+        for epoch in self.pending_epochs().into_iter().take(tasks.max(1)) {
+            let undone = self.undo(epoch)?;
+            if undone.failed.is_empty() {
+                let _ = std::fs::write(self.epoch_dir(epoch).join(UNDONE_MARKER), b"");
+            }
+            replayed.push((epoch, undone));
+        }
+        Ok(replayed)
+    }
+
     /// Restore the newest epoch unless it was already replayed. An epoch with
     /// failures stays replayable so a locked file can be retried.
     pub fn undo_latest(&self) -> std::io::Result<UndoOutcome> {
@@ -247,6 +279,11 @@ impl Checkpointing {
     /// `/undo`: restore the newest epoch.
     pub fn undo_latest(&self) -> std::io::Result<UndoOutcome> {
         self.store.undo_latest()
+    }
+
+    /// `/undo n`: replay the newest `tasks` pending epochs.
+    pub fn rewind(&self, tasks: usize) -> std::io::Result<Vec<(u64, Undone)>> {
+        self.store.rewind(tasks)
     }
 }
 
@@ -437,6 +474,59 @@ mod tests {
         };
         assert_eq!(done.restored.len(), 1);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "v2");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rewind_replays_several_epochs_newest_first() {
+        let root = tempdir("rewind");
+        let cp = Checkpointing::new(root.join("store"));
+        let file = root.join("f.txt");
+
+        std::fs::write(&file, "v1").unwrap();
+        let _e1 = cp.begin_epoch();
+        cp.snapshot(&file);
+        std::fs::write(&file, "v2").unwrap();
+        let _e2 = cp.begin_epoch();
+        cp.snapshot(&file);
+        std::fs::write(&file, "v3").unwrap();
+        let _e3 = cp.begin_epoch();
+        cp.snapshot(&file);
+        std::fs::write(&file, "v4").unwrap();
+
+        // two tasks back: replay 3 (→v3), then 2 (→v2)
+        let replayed = cp.rewind(2).unwrap();
+        assert_eq!(replayed.len(), 2);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v2");
+        // replayed epochs are spent: a further step goes to the oldest
+        let replayed = cp.rewind(1).unwrap();
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v1");
+        assert!(cp.rewind(1).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rewind_skips_an_epoch_already_undone() {
+        let root = tempdir("rewind-skip");
+        let cp = Checkpointing::new(root.join("store"));
+        let file = root.join("f.txt");
+        std::fs::write(&file, "one").unwrap();
+        let _e1 = cp.begin_epoch();
+        cp.snapshot(&file);
+        std::fs::write(&file, "two").unwrap();
+        let _e2 = cp.begin_epoch();
+        cp.snapshot(&file);
+        std::fs::write(&file, "three").unwrap();
+
+        // /undo handled the newest task; the next step must reach past it
+        assert!(matches!(
+            cp.undo_latest().unwrap(),
+            UndoOutcome::Replayed(_)
+        ));
+        let replayed = cp.rewind(1).unwrap();
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
         let _ = std::fs::remove_dir_all(&root);
     }
 

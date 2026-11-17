@@ -41,7 +41,18 @@ impl OllamaProvider {
 #[async_trait]
 impl Provider for OllamaProvider {
     fn describe(&self) -> String {
-        format!("ollama model at {}", DEFAULT_BASE_URL)
+        // Delegate rather than restate the constant: the inner provider
+        // already knows both the model and the (configurable) base URL, and
+        // "ollama model at <fixed constant>" named neither what was running
+        // nor where it actually pointed.
+        format!(
+            "ollama {}",
+            self.inner.describe().replacen("openai-compatible ", "", 1)
+        )
+    }
+
+    fn model_hint(&self) -> String {
+        self.inner.model_hint()
     }
 
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
