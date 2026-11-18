@@ -31,7 +31,11 @@ impl RetryProvider {
         Self { inner, max_retries }
     }
 
-    fn delay(attempt: u32) -> Duration {
+    fn delay(attempt: u32, server_hint_ms: Option<u64>) -> Duration {
+        // the server's own Retry-After beats any guess we could make
+        if let Some(ms) = server_hint_ms {
+            return Duration::from_millis(ms);
+        }
         // 800ms, 1.6s, 3.2s ... capped at 30s
         let ms = BASE_DELAY.as_millis() as u64 * (1u64 << attempt.min(8));
         Duration::from_millis(ms).min(MAX_DELAY)
@@ -40,7 +44,7 @@ impl RetryProvider {
 
 fn retryable(err: &LlmError) -> bool {
     match err {
-        LlmError::RateLimited => true,
+        LlmError::RateLimited { .. } => true,
         LlmError::Api { status, .. } => *status >= 500,
         // Network already covers reqwest transport errors
         LlmError::Network(_) => true,
@@ -68,7 +72,7 @@ impl Provider for RetryProvider {
                 Ok(resp) => return Ok(resp),
                 Err(e) if retryable(&e) && attempt < self.max_retries => {
                     attempt += 1;
-                    tokio::time::sleep(Self::delay(attempt - 1)).await;
+                    tokio::time::sleep(Self::delay(attempt - 1, e.wait_hint_ms())).await;
                 }
                 Err(e) => return Err(e),
             }
@@ -115,7 +119,7 @@ impl Provider for RetryProvider {
                         && attempt < self.max_retries
                     {
                         attempt += 1;
-                        tokio::time::sleep(Self::delay(attempt - 1)).await;
+                        tokio::time::sleep(Self::delay(attempt - 1, e.wait_hint_ms())).await;
                         continue;
                     }
                     return Err(e);
@@ -165,7 +169,9 @@ mod tests {
         async fn complete(&self, _req: LlmRequest) -> Result<LlmResponse, LlmError> {
             let left = self.fail_times.fetch_sub(1, Ordering::Relaxed);
             if left > 0 {
-                Err(LlmError::RateLimited)
+                Err(LlmError::RateLimited {
+                    retry_after_ms: None,
+                })
             } else {
                 Ok(LlmResponse {
                     content: Some("ok".into()),
@@ -199,7 +205,27 @@ mod tests {
             2,
         ));
         let err = p.complete(req()).await.expect_err("still failing");
-        assert!(matches!(err, LlmError::RateLimited));
+        assert!(matches!(err, LlmError::RateLimited { .. }));
+    }
+
+    #[test]
+    fn server_hint_beats_exponential_backoff() {
+        // the server said wait 5s → exactly that, at any attempt index
+        assert_eq!(
+            RetryProvider::delay(0, Some(5_000)),
+            std::time::Duration::from_secs(5)
+        );
+        assert_eq!(
+            RetryProvider::delay(7, Some(5_000)),
+            std::time::Duration::from_secs(5),
+            "a later attempt does not inflate the server's own number"
+        );
+        // no hint → the old exponential ladder, capped at 30s
+        assert_eq!(
+            RetryProvider::delay(0, None),
+            std::time::Duration::from_millis(800)
+        );
+        assert_eq!(RetryProvider::delay(30, None), MAX_DELAY);
     }
 
     #[tokio::test(start_paused = true)]
@@ -248,7 +274,9 @@ mod tests {
             ) -> Result<LlmResponse, LlmError> {
                 let _ = self.calls.fetch_add(1, Ordering::Relaxed);
                 tx.send(StreamEvent::TextDelta("partial".into())).await.ok();
-                Err(LlmError::RateLimited) // after the delta → never retried
+                Err(LlmError::RateLimited {
+                    retry_after_ms: None,
+                }) // after the delta → never retried
             }
         }
         let inner = Arc::new(DeltaThenFail {
@@ -261,7 +289,7 @@ mod tests {
             .complete_stream(req(), tx)
             .await
             .expect_err("mid-stream fails");
-        assert!(matches!(err, LlmError::RateLimited));
+        assert!(matches!(err, LlmError::RateLimited { .. }));
         while let Some(StreamEvent::TextDelta(_)) = rx.recv().await {}
         assert_eq!(
             inner.calls.load(Ordering::Relaxed),
@@ -291,7 +319,9 @@ mod tests {
             ) -> Result<LlmResponse, LlmError> {
                 let n = self.calls.fetch_add(1, Ordering::Relaxed);
                 if n == 0 {
-                    return Err(LlmError::RateLimited); // before any event
+                    return Err(LlmError::RateLimited {
+                        retry_after_ms: None,
+                    }); // before any event
                 }
                 tx.send(StreamEvent::TextDelta("ok".into())).await.ok();
                 Ok(LlmResponse {

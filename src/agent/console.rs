@@ -196,15 +196,22 @@ pub fn status_text_with_cost(agent: &Agent) -> String {
 
 pub fn status_text(agent: &Agent) -> String {
     let u = agent.usage();
-    format!(
+    let mut out = format!(
         "provider/model: {}\nround budget:   {}\nest. context:   {} tokens\nusage(task):    in {} / out {} tokens\nmessages:       {}",
         agent.provider().describe(),
         agent.max_rounds(),
-        agent.history.estimate_tokens(),
+        agent.calibrated_est_tokens(),
         u.input_tokens.unwrap_or(0),
         u.output_tokens.unwrap_or(0),
         agent.history.msgs_len()
-    )
+    );
+    if let Some(measured) = agent.measured_prompt_tokens() {
+        out.push_str(&format!(
+            "\nlast round:     billed {measured} prompt tokens (estimate ×{:.2})",
+            agent.token_calib()
+        ));
+    }
+    out
 }
 
 /// `/last [n]` argument: how many tool results back (default 1).
@@ -824,6 +831,19 @@ pub fn context_report(agent: &Agent) -> String {
         "\n  auto-compact fires at {}% of the budget; over-budget rounds are plain-trimmed oldest-first, /compact replaces the trimmed part with a summary",
         Agent::compact_threshold_percent()
     ));
+    // --- estimate vs. reality -------------------------------------------
+    let calib = agent.token_calib();
+    if let Some(measured) = agent.measured_prompt_tokens() {
+        let calibrated = (total as f64 * calib).round() as u64;
+        out.push_str(&format!(
+            "\n  measured: last round billed {measured} prompt tokens; estimate ×{calib:.2} → ~{calibrated} / {budget} ({}%)",
+            calibrated * 100 / budget
+        ));
+    } else if (calib - 1.0).abs() > f64::EPSILON {
+        out.push_str(&format!(
+            "\n  measured: estimate runs ×{calib:.2} of the real count (no fresh round to compare)"
+        ));
+    }
     out
 }
 pub fn money(usd: f64) -> String {

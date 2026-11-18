@@ -81,6 +81,11 @@ theme = "dark"                   # dark | light | nord | solarized | mono (Ctrl+
 # preset = "deep"                # fast | balanced | deep (the TUI's /effort writes this line)
 # max_usd_per_task = 1.00        # stop between rounds once the task costs more
 
+# Per-model facts kazi cannot guess. The window overrides the 60k global
+# default, so a 128k model keeps its memory.
+[models."deepseek-chat"]
+context_tokens = 128_000
+
 # kazi ships no prices: an unpriced model shows tokens, never a guessed number.
 [usage.prices."deepseek-chat"]
 input = 0.27                     # USD per 1M input tokens
@@ -310,6 +315,12 @@ names the running task's cost, and `agent.max_usd_per_task` stops a task between
 rounds instead of blowing a budget. Prompt caching is on for the Anthropic wire
 (stable system block + tool catalog); `/cost` reports what it saved.
 
+**Speed and cache are observable, not folklore**: the footer appends
+`· 34 tok/s · 缓存 72%` when a task ends (live numbers while it runs), and
+`/usage` shows the session's cache share and the last task's speed. The
+character-based context estimate is calibrated against the prompt tokens the
+provider actually billed each round, so the budget bar tracks reality.
+
 `/effort` swaps the request preset in one keystroke (`fast`, `balanced`, `deep`
 or a `[agent.presets.*]` entry): temperature, output budget and reasoning
 effort, written back to `config.toml` and shown next to the model name.
@@ -508,15 +519,20 @@ configured server with its transport and the tools it bridged.
 
 ## Reliability & bookkeeping
 
-- Provider calls retry rate limits, server 5xx and network errors with
-  exponential backoff (`agent.max_retries`, default 3); streams never
-  duplicate an already-printed answer.
+- Provider calls retry rate limits, server 5xx and network errors
+  (`agent.max_retries`, default 3); a 429's own `Retry-After` hint is honored
+  before exponential backoff kicks in, and streams never duplicate an
+  already-printed answer.
 - Token usage of the current task shows in `/status` and in the
-  `--output json` report.
-- `/compact` acts only when the context is over budget (it reports how many
-  messages it replaced and says plainly when the summarizer failed and the
-  drop was lossy); `/compact force` drops anyway. `/context` shows the budget,
-  the auto-compact threshold and how many summaries ride in the system prompt.
+  `--output json` report; every `RoundDone` event carries the round's wall
+  time and time-to-first-token.
+- The context budget honors `[models."<model>"] context_tokens` over the
+  global default: a 200k-window model is not trimmed to 60k. `/compact` acts
+  only when the context is over budget (it reports how many messages it
+  replaced and says plainly when the summarizer failed and the drop was
+  lossy); `/compact force` drops anyway. `/context` shows the budget, the
+  auto-compact threshold, the estimate-vs-billed calibration, and how many
+  summaries ride in the system prompt.
 
 Saved conversations are visible and exportable:
 

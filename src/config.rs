@@ -56,10 +56,24 @@ pub struct Config {
     pub mcp: McpCfg,
     /// Token prices (`[usage.prices."<model>"]`) for `/cost`.
     pub usage: UsageCfg,
+    /// Per-model overrides (`[models."<model>"]`), keyed like the pricing
+    /// table: the bare model id (a gateway id falls back to its last
+    /// segment). Holds knobs that only make sense per model.
+    pub models: BTreeMap<String, ModelCfg>,
     /// nickname → entry; BTreeMap keeps stable ordering for errors and `first`.
     pub providers: BTreeMap<String, ProviderEntry>,
     /// `[[hooks]]`: project commands around tool calls and tasks.
     pub hooks: Vec<HookCfg>,
+}
+
+/// `[models."<model>"]` — per-model facts kazi cannot guess.
+#[derive(Debug, Deserialize, Default, Clone)]
+#[serde(default)]
+pub struct ModelCfg {
+    /// The model's real context window in tokens. Without this the global
+    /// `agent.max_context_tokens` (default 60k) applies — a 200k-window
+    /// model should not have half its memory trimmed by a default.
+    pub context_tokens: Option<u64>,
 }
 
 /// One `[[hooks]]` entry.
@@ -236,6 +250,17 @@ impl Config {
                 .rsplit('/')
                 .next()
                 .and_then(|tail| self.usage.prices.get(tail))
+        })
+    }
+
+    /// Per-model entry for a model id, keyed like [`Config::price_for`].
+    pub fn model_cfg_for(&self, model: &str) -> Option<&ModelCfg> {
+        self.models.get(model).or_else(|| {
+            // gateway ids match on their last segment, same as prices
+            model
+                .rsplit('/')
+                .next()
+                .and_then(|tail| self.models.get(tail))
         })
     }
 
@@ -1087,6 +1112,7 @@ model = "m1""#,
             output_tokens: Some(500_000),
             cache_read_tokens: Some(1_000_000),
             cache_write_tokens: None,
+            prompt_total_tokens: None,
         };
         let price = cfg.price_for("m1").expect("configured");
         let cost = price.cost(&u).unwrap();
@@ -1102,5 +1128,35 @@ model = "m1""#,
             toml::from_str("[usage.prices.m3]\n[providers.p]\ntype = \"openai\"\nmodel = \"m3\"")
                 .unwrap();
         assert!(empty.price_for("m3").unwrap().cost(&u).is_none());
+    }
+
+    #[test]
+    fn model_entries_parse_and_gateways_fall_back_to_last_segment() {
+        let cfg: Config = toml::from_str(
+            r#"[models."deepseek-v4-pro"]
+context_tokens = 200_000
+[models."commandcode/deepseek-v4-pro"]
+context_tokens = 128_000"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.model_cfg_for("deepseek-v4-pro").unwrap().context_tokens,
+            Some(200_000)
+        );
+        assert_eq!(
+            cfg.model_cfg_for("commandcode/deepseek-v4-pro")
+                .unwrap()
+                .context_tokens,
+            Some(128_000),
+            "the longer explicit key wins"
+        );
+        assert_eq!(
+            cfg.model_cfg_for("other/deepseek-v4-pro")
+                .unwrap()
+                .context_tokens,
+            Some(200_000),
+            "an unknown gateway id falls back to the last segment"
+        );
+        assert!(cfg.model_cfg_for("never-heard-of").is_none());
     }
 }

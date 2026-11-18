@@ -196,6 +196,9 @@ pub struct LlmRequest {
 /// Token usage as reported by the provider (absent fields stay `None`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
+    /// Fresh prompt tokens the provider billed as full-price input.
+    /// OpenAI-compatible endpoints count the cached share IN here;
+    /// Anthropic does not (see `cache_read_tokens`).
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     /// Prompt tokens served from the provider's cache (billed cheaper).
@@ -204,6 +207,11 @@ pub struct Usage {
     /// Prompt tokens written INTO the cache this round (Anthropic bills these).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write_tokens: Option<u64>,
+    /// Total prompt size, cached or not: the denominator a cache hit rate and
+    /// the estimate calibration actually need. OpenAI = `prompt_tokens`;
+    /// Anthropic = input + cache_read + cache_write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_total_tokens: Option<u64>,
 }
 
 impl Usage {
@@ -218,11 +226,17 @@ impl Usage {
         add(&mut self.output_tokens, other.output_tokens);
         add(&mut self.cache_read_tokens, other.cache_read_tokens);
         add(&mut self.cache_write_tokens, other.cache_write_tokens);
+        add(&mut self.prompt_total_tokens, other.prompt_total_tokens);
     }
 
     /// Share of the prompt that came from cache (percent), when the provider
-    /// reports both numbers.
+    /// reports both numbers. Prefers `prompt_total_tokens` (exact on both
+    /// wires); without it, falls back to the cached/input ratio, which is
+    /// only exact on OpenAI-compatible endpoints.
     pub fn cache_hit_percent(&self) -> Option<u64> {
+        if let (Some(cached), Some(total)) = (self.cache_read_tokens, self.prompt_total_tokens) {
+            return Some((cached.min(total) * 100) / total.max(1));
+        }
         let cached = self.cache_read_tokens?;
         let input = self.input_tokens?;
         let denom = input.max(1);
@@ -322,5 +336,38 @@ mod tests {
         let v = serde_json::to_value(&m).unwrap();
         let back: Message = serde_json::from_value(v).unwrap();
         assert_eq!(back, m);
+    }
+
+    #[test]
+    fn cache_hit_percent_is_exact_on_both_wires() {
+        // Anthropic: input EXCLUDES the cached share; the wire total is the sum
+        let anthropic = Usage {
+            input_tokens: Some(1_000),
+            cache_read_tokens: Some(49_000),
+            cache_write_tokens: None,
+            prompt_total_tokens: Some(50_000),
+            output_tokens: None,
+        };
+        assert_eq!(anthropic.cache_hit_percent(), Some(98));
+        // OpenAI: prompt_tokens already counts the cached share in
+        let openai = Usage {
+            input_tokens: Some(52_000),
+            cache_read_tokens: Some(50_000),
+            cache_write_tokens: None,
+            prompt_total_tokens: Some(52_000),
+            output_tokens: None,
+        };
+        assert_eq!(openai.cache_hit_percent(), Some(96));
+        // no total reported → the old cached/input fallback
+        let fallback = Usage {
+            input_tokens: Some(52_000),
+            cache_read_tokens: Some(50_000),
+            cache_write_tokens: None,
+            prompt_total_tokens: None,
+            output_tokens: None,
+        };
+        assert_eq!(fallback.cache_hit_percent(), Some(96));
+        // nothing measured → nothing claimed
+        assert_eq!(Usage::default().cache_hit_percent(), None);
     }
 }

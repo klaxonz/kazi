@@ -191,6 +191,9 @@ impl OpenAiProvider {
                 .as_u64()
                 .or_else(|| v["usage"]["prompt_cache_hit_tokens"].as_u64()),
             cache_write_tokens: None,
+            // `prompt_tokens` already counts cached tokens in, so the wire
+            // total IS the full prompt size.
+            prompt_total_tokens: v["usage"]["prompt_tokens"].as_u64(),
         };
         Ok(LlmResponse {
             content,
@@ -222,8 +225,9 @@ impl Provider for OpenAiProvider {
         let resp = rb.send().await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
+            let retry_after = super::retry_after_ms(&resp);
             let body = resp.text().await.unwrap_or_default();
-            return Err(LlmError::http(status, &body));
+            return Err(LlmError::http_with(status, &body, retry_after));
         }
         let v: Value = resp.json().await?;
         Self::parse_response(&v)
@@ -244,8 +248,9 @@ impl Provider for OpenAiProvider {
         let resp = rb.send().await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
+            let retry_after = super::retry_after_ms(&resp);
             let body = resp.text().await.unwrap_or_default();
-            return Err(LlmError::http(status, &body));
+            return Err(LlmError::http_with(status, &body, retry_after));
         }
 
         let mut stream = resp.bytes_stream();
@@ -341,8 +346,9 @@ impl Provider for OpenAiProvider {
         let resp = rb.send().await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
+            let retry_after = super::retry_after_ms(&resp);
             let body = resp.text().await.unwrap_or_default();
-            return Err(LlmError::http(status, &body));
+            return Err(LlmError::http_with(status, &body, retry_after));
         }
         let v: Value = resp.json().await?;
         Ok(Self::parse_models(&v))

@@ -252,13 +252,23 @@ impl AnthropicProvider {
             content: if text.is_empty() { None } else { Some(text) },
             tool_calls,
             stop_reason: v["stop_reason"].as_str().map(str::to_string),
-            usage: Usage {
-                input_tokens: v["usage"]["input_tokens"].as_u64(),
-                output_tokens: v["usage"]["output_tokens"].as_u64(),
-                // Anthropic reports cache traffic next to the token counts;
-                // without these two numbers a cached round looks free.
-                cache_read_tokens: v["usage"]["cache_read_input_tokens"].as_u64(),
-                cache_write_tokens: v["usage"]["cache_creation_input_tokens"].as_u64(),
+            usage: {
+                // Anthropic's `input_tokens` EXCLUDES the cached shares, so
+                // the true prompt size is the sum — that is the number the
+                // cache hit rate and the estimate calibration divide by.
+                let input = v["usage"]["input_tokens"].as_u64();
+                let cache_read = v["usage"]["cache_read_input_tokens"].as_u64();
+                let cache_write = v["usage"]["cache_creation_input_tokens"].as_u64();
+                Usage {
+                    input_tokens: input,
+                    output_tokens: v["usage"]["output_tokens"].as_u64(),
+                    // reported next to the token counts; without these two
+                    // numbers a cached round looks free
+                    cache_read_tokens: cache_read,
+                    cache_write_tokens: cache_write,
+                    prompt_total_tokens: input
+                        .map(|i| i + cache_read.unwrap_or(0) + cache_write.unwrap_or(0)),
+                }
             },
         })
     }
@@ -285,8 +295,9 @@ impl Provider for AnthropicProvider {
             .await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
+            let retry_after = super::retry_after_ms(&resp);
             let body = resp.text().await.unwrap_or_default();
-            return Err(LlmError::http(status, &body));
+            return Err(LlmError::http_with(status, &body, retry_after));
         }
         let v: Value = resp.json().await?;
         Self::parse_response(&v)
@@ -307,8 +318,9 @@ impl Provider for AnthropicProvider {
             .await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
+            let retry_after = super::retry_after_ms(&resp);
             let body = resp.text().await.unwrap_or_default();
-            return Err(LlmError::http(status, &body));
+            return Err(LlmError::http_with(status, &body, retry_after));
         }
 
         let mut stream = resp.bytes_stream();
@@ -425,8 +437,9 @@ impl Provider for AnthropicProvider {
             .await?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
+            let retry_after = super::retry_after_ms(&resp);
             let body = resp.text().await.unwrap_or_default();
-            return Err(LlmError::http(status, &body));
+            return Err(LlmError::http_with(status, &body, retry_after));
         }
         let v: Value = resp.json().await?;
         Ok(super::openai::OpenAiProvider::parse_models(&v))

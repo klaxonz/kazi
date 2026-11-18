@@ -161,11 +161,17 @@ stdout/stderr 各截断一半输出预算,非零退出码 → `is_error=true` (�
 ## 6. 上下文管理
 
 Token 计数用**字符估算** (4 chars ≈ 1 token + 每条消息 32 overhead):
-决策精度足够,零依赖 (`src/agent/context.rs`)。
+决策精度足够,零依赖 (`src/agent/context.rs`)。每轮拿 wire 返回的真实
+prompt tokens 与估算核对,维护一个比例系数 (`token_calib`,夹在 0.25–4.0,
+小于 2048 token 的轮不参与);预算条、auto-compact 阈值与 `/context` 的
+「估算/实测」都用校准后的数字 (`src/agent/mod.rs` 的 `observe_prompt_tokens`)。
 
-裁剪策略:超过 `agent.max_context_tokens` 丢**整轮对话** (user + 它的所有
-assistant/tool 往返),而不是丢单条消息——因为 Anthropic 拒绝「tool_result 没有对应
-tool_use 父消息」的历史,单条裁剪会制造幽灵。最新一轮永不丢弃。
+预算优先级:`[models."<model>"] context_tokens` > `agent.max_context_tokens`
+> 内置 60k 默认(`context_budget`)——200k 窗口的模型不再被默认值砍掉记忆。
+
+裁剪策略:超过预算丢**整轮对话** (user + 它的所有 assistant/tool 往返),
+而不是丢单条消息——因为 Anthropic 拒绝「tool_result 没有对应 tool_use
+父消息」的历史,单条裁剪会制造幽灵。最新一轮永不丢弃。
 
 `/compact` 手动触发同一逻辑。
 
@@ -393,9 +399,14 @@ staging.take() → Reviewer::review(cwd, changes)
 
 - `ProviderSettings.tuning` 携带 `/effort` 档位(temperature / max_tokens /
   reasoning_effort),两个 wire 只发送 `Some` 的字段。
-- `Usage` 增加 `cache_read_tokens` / `cache_write_tokens`;Anthropic 的
-  `cache_control` 打在**稳定的 system 块**和**工具目录的最后一项**上,压缩摘要单独
-  成块、不进缓存前缀,所以一次 `/compact` 不会让整段前缀失效。
+- `Usage` 带 `cache_read_tokens` / `cache_write_tokens` / `prompt_total_tokens`
+  (Anthropic = input+cache_read+cache_write;OpenAI = `prompt_tokens`),命中率
+  由此在两条 wire 上都精确;`RoundDone` 事件带 `latency_ms` 与首 token 延迟,
+  页脚与 `/usage` 显示 tok/s 与缓存率。Anthropic 的 `cache_control` 打在**稳定的
+  system 块**和**工具目录的最后一项**上,压缩摘要单独成块、不进缓存前缀,所以一次
+  `/compact` 不会让整段前缀失效。
+- 429 的 `Retry-After` 头被解析(纯秒数,封顶两分钟)并由 retry 优先采用
+  (`LlmError::RateLimited { retry_after_ms }`),否则才走指数退避。
 - 价格来自用户配置的 `[usage.prices]`;没配置就只显示 token。`/cost`、页脚、
   `kazi run` 和 `--output json` 用同一份数字,`agent.max_usd_per_task` 在轮与轮
   之间中断(`AgentError::BudgetExceeded`,历史保留)。

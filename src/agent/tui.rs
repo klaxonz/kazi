@@ -895,6 +895,9 @@ struct Screen {
     /// Session-wide totals across finished tasks (+, not overwritten per task).
     total_in: u64,
     total_out: u64,
+    /// Session-wide cached-prompt and prompt-size totals (hit-rate base).
+    total_cache: u64,
+    total_prompt: u64,
     tasks_done: u32,
     est_tokens: u64,
     /// Transcript scroll: lines above the bottom (0 = follow the tail).
@@ -942,6 +945,10 @@ struct Screen {
     current_task: u64,
     /// Cached prompt tokens of the current task's last round.
     cache_read: u64,
+    /// Total prompt size of the current task's last round (hit-rate base).
+    prompt_total: u64,
+    /// LLM wall time of the current task's rounds so far (speed display).
+    llm_ms: u64,
     /// Active effort preset (reported by `/status`).
     preset: String,
     /// The project's own slash commands (`.kazi/commands`), loaded at startup.
@@ -964,6 +971,10 @@ struct Screen {
     session_cost: f64,
     /// Whether any round this session was actually priced.
     cost_known: bool,
+    /// Output speed of the last finished task in tok/s (`None` = unknown).
+    last_toks: Option<u64>,
+    /// Cache hit rate of the last finished task (percent; cached rounds only).
+    last_cache_pct: Option<u64>,
     overlay: Option<Overlay>,
     /// Clickable list area of the open overlay (mouse hit-testing).
     overlay_hit: std::cell::Cell<Option<overlay::Hit>>,
@@ -1013,6 +1024,8 @@ impl Screen {
             tokens_out: 0,
             total_in: 0,
             total_out: 0,
+            total_cache: 0,
+            total_prompt: 0,
             tasks_done: 0,
             est_tokens: 0,
             scroll: std::cell::Cell::new(0),
@@ -1038,6 +1051,8 @@ impl Screen {
             approvals: VecDeque::new(),
             current_task: 0,
             cache_read: 0,
+            prompt_total: 0,
+            llm_ms: 0,
             preset: "balanced".to_string(),
             customs: Vec::new(),
             pin_count: 0,
@@ -1046,6 +1061,8 @@ impl Screen {
             task_cost: None,
             session_cost: 0.0,
             cost_known: false,
+            last_toks: None,
+            last_cache_pct: None,
             overlay: None,
             overlay_hit: std::cell::Cell::new(None),
             overlay_body: std::cell::Cell::new(20),
@@ -1194,11 +1211,15 @@ impl Screen {
                 usage,
                 est_tokens,
                 cost_usd,
+                latency_ms,
+                ttft_ms: _,
             } => {
                 self.rounds = round;
                 self.tokens_in = usage.input_tokens.unwrap_or(0);
                 self.tokens_out = usage.output_tokens.unwrap_or(0);
                 self.cache_read = usage.cache_read_tokens.unwrap_or(0);
+                self.prompt_total = usage.prompt_total_tokens.unwrap_or(0);
+                self.llm_ms = self.llm_ms.saturating_add(latency_ms);
                 self.est_tokens = est_tokens;
                 self.task_cost = cost_usd;
             }
@@ -1238,30 +1259,66 @@ impl Screen {
     fn finish_task_usage(&mut self) {
         self.total_in = self.total_in.saturating_add(self.tokens_in);
         self.total_out = self.total_out.saturating_add(self.tokens_out);
+        self.total_cache = self.total_cache.saturating_add(self.cache_read);
+        self.total_prompt = self.total_prompt.saturating_add(self.prompt_total);
         self.tasks_done = self.tasks_done.saturating_add(1);
         if let Some(cost) = self.task_cost.take() {
             self.session_cost += cost;
             self.cost_known = true;
         }
+        // freeze the finished task's speed and cache rate before the reset:
+        // the footer keeps showing them until the next task starts
+        self.last_toks =
+            (self.llm_ms > 0 && self.tokens_out > 0).then(|| self.tokens_out * 1000 / self.llm_ms);
+        self.last_cache_pct = self.cache_pct();
         self.tokens_in = 0;
         self.tokens_out = 0;
         self.cache_read = 0;
+        self.prompt_total = 0;
+        self.llm_ms = 0;
     }
 
     /// `/usage` report: this run's totals plus the running task when busy.
     fn usage_report(&self) -> String {
         let total = self.total_in.saturating_add(self.total_out);
         let mut out = format!(
-            "session usage (this run) — {} finished task(s)\n  tokens: in {} · out {} · total {}",
-            self.tasks_done, self.total_in, self.total_out, total
+            "session usage (this run) — {} finished task(s)\n  tokens: in {} · out {} · total {} · cache read {}",
+            self.tasks_done, self.total_in, self.total_out, total, self.total_cache
         );
+        if self.total_cache > 0 && self.total_prompt > 0 {
+            let pct = (self.total_cache.min(self.total_prompt) * 100) / self.total_prompt;
+            out.push_str(&format!(" ({pct}% of prompt)"));
+        }
+        if let Some(toks) = self.last_toks {
+            out.push_str(&format!("\n  speed:    last finished task ≈ {toks} tok/s"));
+        }
         if self.busy {
             out.push_str(&format!(
-                "\n  running task: in {} · out {}",
-                self.tokens_in, self.tokens_out
+                "\n  running task: in {} · out {} · llm {:.1}s",
+                self.tokens_in,
+                self.tokens_out,
+                self.llm_ms as f64 / 1000.0
             ));
+            if let Some(pct) = self.cache_pct() {
+                out.push_str(&format!(" · 缓存 {pct}%"));
+            }
         }
         out
+    }
+
+    /// Cache hit rate of the current counters, when a round reported both
+    /// numbers. The zeroed post-task counters answer `None` on their own.
+    fn cache_pct(&self) -> Option<u64> {
+        if self.cache_read == 0 {
+            return None;
+        }
+        let u = crate::llm::Usage {
+            input_tokens: Some(self.tokens_in),
+            cache_read_tokens: Some(self.cache_read),
+            prompt_total_tokens: (self.prompt_total > 0).then_some(self.prompt_total),
+            ..Default::default()
+        };
+        u.cache_hit_percent()
     }
 
     fn scroll_up(&self, n: usize) {
@@ -1983,6 +2040,31 @@ impl Screen {
                 r_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
                 r_spans.push(Span::styled(
                     super::console::money(cost),
+                    Style::default().fg(theme.dim),
+                ));
+            }
+            // live speed while a task runs, the last task's numbers after it
+            let speed = if self.busy && self.llm_ms > 0 && self.tokens_out > 0 {
+                Some(self.tokens_out * 1000 / self.llm_ms)
+            } else {
+                self.last_toks
+            };
+            if let Some(toks) = speed {
+                r_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
+                r_spans.push(Span::styled(
+                    format!("{toks} tok/s"),
+                    Style::default().fg(theme.dim),
+                ));
+            }
+            let cache_pct = if self.busy {
+                self.cache_pct()
+            } else {
+                self.last_cache_pct
+            };
+            if let Some(pct) = cache_pct {
+                r_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
+                r_spans.push(Span::styled(
+                    format!("缓存 {pct}%"),
                     Style::default().fg(theme.dim),
                 ));
             }
@@ -4303,6 +4385,8 @@ async fn run_command(
                 let (t, t_in, t_out) = (screen.tasks_done, screen.total_in, screen.total_out);
                 screen.total_in = 0;
                 screen.total_out = 0;
+                screen.total_cache = 0;
+                screen.total_prompt = 0;
                 screen.tasks_done = 0;
                 screen.push_notice(
                     Level::Info,
@@ -6302,6 +6386,38 @@ mod tests {
             report.contains("105") && report.contains("27") && report.contains("2 finished"),
             "{report}"
         );
+    }
+
+    #[test]
+    fn finishing_a_task_freezes_speed_and_cache_rate() {
+        let mut s = test_screen();
+        // 500 out-tokens over 2.5s of LLM time → 200 tok/s
+        s.tokens_in = 1_000;
+        s.tokens_out = 500;
+        s.cache_read = 900;
+        s.prompt_total = 1_000;
+        s.llm_ms = 2_500;
+        s.finish_task_usage();
+        assert_eq!(s.last_toks, Some(200));
+        assert_eq!(s.last_cache_pct, Some(90));
+        assert_eq!(
+            (s.total_cache, s.total_prompt),
+            (900, 1_000),
+            "session cache totals accumulate"
+        );
+        let report = s.usage_report();
+        assert!(
+            report.contains("cache read 900 (90% of prompt)"),
+            "{report}"
+        );
+        assert!(report.contains("≈ 200 tok/s"), "{report}");
+        // an uncached task claims no rate at all
+        let mut s = test_screen();
+        s.tokens_out = 10;
+        s.llm_ms = 100;
+        s.finish_task_usage();
+        assert_eq!(s.last_cache_pct, None);
+        assert!(!s.usage_report().contains("缓存"), "no cache, no rate line");
     }
 
     #[test]

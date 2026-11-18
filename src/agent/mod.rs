@@ -278,6 +278,17 @@ fn event_output(text: &str) -> String {
     out
 }
 
+/// Context budget precedence: the model's own window
+/// (`[models."<model>"] context_tokens`), then the global
+/// `agent.max_context_tokens`, then the built-in default. A 200k-window
+/// model must not have its memory trimmed by the 60k global default.
+fn context_budget(cfg: &crate::config::Config, model: &str) -> u64 {
+    cfg.model_cfg_for(model)
+        .and_then(|m| m.context_tokens)
+        .or(cfg.agent.max_context_tokens)
+        .unwrap_or(DEFAULT_MAX_CONTEXT_TOKENS)
+}
+
 /// Sub-agent factory backing the `delegate` tool: same provider, a fresh
 /// (short) history, and an isolated tool context.
 pub struct SubAgentRunnerImpl {
@@ -455,10 +466,17 @@ pub enum AgentEvent {
     RoundDone {
         round: u32,
         usage: crate::llm::Usage,
+        /// Calibrated context estimate (`est × observed ratio`).
         est_tokens: u64,
         /// Task cost so far, absent when the model has no price entry.
         #[serde(skip_serializing_if = "Option::is_none")]
         cost_usd: Option<f64>,
+        /// Wall time the round took, retries inside the provider included.
+        latency_ms: u64,
+        /// Time to the first streamed delta; absent when the round never
+        /// produced text (tool-only answer, or a non-streaming path).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ttft_ms: Option<u64>,
     },
     /// Review mode: a round staged its writes and the changeset is waiting for
     /// a verdict. `files` are display paths with their `+added/-removed`
@@ -478,6 +496,12 @@ pub struct Agent {
     max_parallel_tools: usize,
     /// Token usage of the CURRENT task (reset at run_task start).
     usage: Usage,
+    /// estimate→reality ratio: measured prompt tokens ÷ history estimate at
+    /// the last round that reported them. Survives tasks (it is a property
+    /// of the model/tokenizer, not of one conversation).
+    token_calib: f64,
+    /// The prompt size the last round was actually billed, when it said.
+    measured_prompt: Option<u64>,
     /// Set by any UI to interrupt a running task; checked between rounds and
     /// while streaming (the in-flight provider response is dropped, the
     /// agent and its history survive).
@@ -554,6 +578,8 @@ impl Agent {
             max_context_tokens,
             max_parallel_tools: max_parallel_tools.max(1),
             usage: Usage::default(),
+            token_calib: 1.0,
+            measured_prompt: None,
             cancel: Arc::new(AtomicBool::new(false)),
             feedback: None,
             nick: String::new(),
@@ -693,6 +719,49 @@ impl Agent {
         self.usage.clone()
     }
 
+    /// History estimate × the observed estimate/reality ratio: the number the
+    /// budget bar and the compaction trigger actually compare against.
+    pub fn calibrated_est_tokens(&self) -> u64 {
+        (self.history.estimate_tokens() as f64 * self.token_calib).round() as u64
+    }
+
+    /// The estimate→reality ratio observed so far (1.0 until a round with
+    /// usable usage numbers has run).
+    pub fn token_calib(&self) -> f64 {
+        self.token_calib
+    }
+
+    /// The prompt size the last round was actually billed, when it said.
+    pub fn measured_prompt_tokens(&self) -> Option<u64> {
+        self.measured_prompt
+    }
+
+    /// Rounds below this size never update the calibration: tokenizer noise
+    /// on a tiny prompt would swing the ratio for no good reason.
+    const CALIB_FLOOR_TOKENS: u64 = 2_048;
+    /// Calibration bounds: a wrong wire number must not collapse or blow up
+    /// the budget machinery.
+    const CALIB_MIN: f64 = 0.25;
+    const CALIB_MAX: f64 = 4.0;
+
+    /// Compare the prompt tokens the provider just billed against our
+    /// character estimate and keep the ratio. Called right after a round
+    /// resolves, while the history still matches what was sent.
+    fn observe_prompt_tokens(&mut self, usage: &Usage) {
+        let Some(measured) = usage.prompt_total_tokens.or(usage.input_tokens) else {
+            return;
+        };
+        if measured < Self::CALIB_FLOOR_TOKENS {
+            return;
+        }
+        let est = self.history.estimate_tokens();
+        if est == 0 {
+            return;
+        }
+        self.token_calib = (measured as f64 / est as f64).clamp(Self::CALIB_MIN, Self::CALIB_MAX);
+        self.measured_prompt = Some(measured);
+    }
+
     /// All-inclusive constructor for the CLI (and embedders happy with the
     /// same wire-up): resolve provider from config, fetch key from env, build
     /// the standard tool registry + ToolCtx, load MCP servers (failures skip
@@ -793,10 +862,7 @@ impl Agent {
         auth_hint: Option<String>,
     ) -> Self {
         let max_rounds = cfg.agent.max_rounds.unwrap_or(DEFAULT_MAX_ROUNDS);
-        let max_context_tokens = cfg
-            .agent
-            .max_context_tokens
-            .unwrap_or(DEFAULT_MAX_CONTEXT_TOKENS);
+        let max_context_tokens = context_budget(cfg, &wrapped.model_hint());
         // Project instructions ride in the system prompt (and therefore reach
         // sub-agents too). `[agent] instructions = false` opts out.
         let instructions = if cfg.agent.instructions.unwrap_or(true) {
@@ -968,12 +1034,15 @@ impl Agent {
         on_event: &mut impl FnMut(AgentEvent),
     ) -> Option<String> {
         let budget = self.max_context_tokens;
-        if (self.history.estimate_tokens() as f64) < budget as f64 * Self::COMPACT_THRESHOLD {
+        // calibrated: the same estimate the footer bar shows, so what the
+        // user sees and what triggers compaction agree
+        if (self.calibrated_est_tokens() as f64) < budget as f64 * Self::COMPACT_THRESHOLD {
             return None;
         }
-        let dropped = self
-            .history
-            .take_beyond_text((budget as f64 * Self::COMPACT_TARGET) as u64)?;
+        // trim targets live in RAW estimate space — scale them back so the
+        // calibrated result lands on target
+        let raw_target = ((budget as f64 * Self::COMPACT_TARGET) / self.token_calib) as u64;
+        let dropped = self.history.take_beyond_text(raw_target)?;
         on_event(AgentEvent::AutoCompactStarted);
         let note: String = match self.summarize_dropped(&dropped).await {
             Ok(summary) if !summary.is_empty() => {
@@ -990,13 +1059,14 @@ impl Agent {
             _ => {
                 // summarizer unavailable → fall back to silent trimming so
                 // the next round still fits
-                self.history.trim_to_tokens(budget);
+                self.history
+                    .trim_to_tokens((budget as f64 / self.token_calib) as u64);
                 "auto-compacted: older turns dropped (summarizer unavailable)".into()
             }
         };
         on_event(AgentEvent::AutoCompactDone {
             note: note.clone(),
-            est_tokens: self.history.estimate_tokens(),
+            est_tokens: self.calibrated_est_tokens(),
         });
         Some(note)
     }
@@ -1070,8 +1140,11 @@ impl Agent {
                 messages: self.history.messages(),
                 tools: self.registry.specs(),
             };
-            let resp = self.stream_round(&req, &mut on_event).await?;
+            let (resp, timing) = self.stream_round(&req, &mut on_event).await?;
             self.usage.add(&resp.usage);
+            // history still matches what was just sent: calibrate here, not
+            // after the answer's own turn is pushed
+            self.observe_prompt_tokens(&resp.usage);
             if let Some(price) = &self.price {
                 if let Some(cost) = price.cost(&resp.usage) {
                     self.cost_usd += cost;
@@ -1081,8 +1154,10 @@ impl Agent {
             on_event(AgentEvent::RoundDone {
                 round: round + 1,
                 usage: self.usage.clone(),
-                est_tokens: self.history.estimate_tokens(),
+                est_tokens: self.calibrated_est_tokens(),
                 cost_usd: self.cost_usd(),
+                latency_ms: timing.latency_ms,
+                ttft_ms: timing.ttft_ms,
             });
             // agent.max_usd_per_task: stop between rounds, keeping the history
             // (the work so far is still usable) instead of blowing a budget.
@@ -1426,8 +1501,10 @@ impl Agent {
         &self,
         req: &LlmRequest,
         on_event: &mut impl FnMut(AgentEvent),
-    ) -> Result<LlmResponse, AgentError> {
+    ) -> Result<(LlmResponse, RoundTiming), AgentError> {
         let (tx, mut rx) = mpsc::channel(64);
+        let started = std::time::Instant::now();
+        let mut ttft: Option<std::time::Duration> = None;
         let fut = self.provider.complete_stream(req.clone(), tx);
         tokio::pin!(fut);
 
@@ -1437,7 +1514,12 @@ impl Agent {
             let mut closed = false;
             tokio::select! {
                 ev = rx.recv(), if !closed => match ev {
-                    Some(StreamEvent::TextDelta(t)) => on_event(AgentEvent::TextDelta { text: t }),
+                    Some(StreamEvent::TextDelta(t)) => {
+                        if ttft.is_none() {
+                            ttft = Some(started.elapsed());
+                        }
+                        on_event(AgentEvent::TextDelta { text: t })
+                    }
                     _ => closed = true,
                 },
                 r = &mut fut => break r?,
@@ -1462,15 +1544,32 @@ impl Agent {
         };
         // Drain late events so nothing arrives after the final response.
         while let Some(StreamEvent::TextDelta(t)) = rx.recv().await {
+            if ttft.is_none() {
+                ttft = Some(started.elapsed());
+            }
             on_event(AgentEvent::TextDelta { text: t });
         }
-        Ok(resp)
+        Ok((
+            resp,
+            RoundTiming {
+                latency_ms: started.elapsed().as_millis() as u64,
+                ttft_ms: ttft.map(|d| d.as_millis() as u64),
+            },
+        ))
     }
 
     #[cfg(test)]
     fn history_msgs_len(&self) -> usize {
         self.history.msgs_len()
     }
+}
+
+/// What one provider round cost in wall time, measured end-to-end at the
+/// agent level (retries inside the provider wrapper included — the user
+/// waits through those too).
+struct RoundTiming {
+    latency_ms: u64,
+    ttft_ms: Option<u64>,
 }
 
 #[cfg(test)]
@@ -2307,6 +2406,145 @@ mod tests {
         let mut a = agent_with(vec![last]);
         a.run_task("second", |_| {}).await.unwrap();
         assert_eq!(a.usage().input_tokens, Some(10));
+    }
+
+    #[tokio::test]
+    async fn measured_prompt_tokens_calibrate_the_estimate() {
+        // the scripted round claims a prompt a few times bigger than our
+        // char estimate: the agent keeps that ratio and reports the
+        // calibrated number, so the budget bar tracks reality, not the guess.
+        // (history grown first so the observed ratio stays inside the clamp)
+        let mut a = agent_with(vec![LlmResponse {
+            content: Some("done".into()),
+            usage: Usage {
+                input_tokens: Some(12_000),
+                prompt_total_tokens: Some(12_000),
+                ..Default::default()
+            },
+            ..Default::default()
+        }]);
+        while a.history.estimate_tokens() < 4_000 {
+            a.history.push(Message::user(
+                "conversation filler to raise the estimate".to_string(),
+            ));
+        }
+        assert_eq!(a.token_calib(), 1.0, "nothing measured yet");
+        let mut est_in_event = 0;
+        a.run_task("hello", |ev| {
+            if let AgentEvent::RoundDone { est_tokens, .. } = ev {
+                est_in_event = est_tokens;
+            }
+        })
+        .await
+        .unwrap();
+        let raw = a.history.estimate_tokens();
+        assert!(raw < 12_000, "the char estimate is still the guess: {raw}");
+        assert_eq!(a.measured_prompt_tokens(), Some(12_000));
+        assert!(
+            (1.0..4.0).contains(&a.token_calib()),
+            "kept, unclamped, and off unity: {}",
+            a.token_calib()
+        );
+        // RoundDone fires right after the observation, so its calibrated
+        // number IS what the round billed — est × ratio == measured
+        assert_eq!(
+            est_in_event, 12_000,
+            "RoundDone reports the calibrated count"
+        );
+    }
+
+    #[tokio::test]
+    async fn tiny_rounds_do_not_swing_the_calibration() {
+        // below the floor, tokenizer noise would swing the ratio for no
+        // good reason — the estimate stays untouched
+        let mut a = agent_with(vec![LlmResponse {
+            content: Some("done".into()),
+            usage: Usage {
+                input_tokens: Some(30),
+                prompt_total_tokens: Some(30),
+                ..Default::default()
+            },
+            ..Default::default()
+        }]);
+        a.run_task("hi", |_| {}).await.unwrap();
+        assert_eq!(a.token_calib(), 1.0, "below the 2 048-token floor");
+        assert_eq!(a.measured_prompt_tokens(), None);
+    }
+
+    #[tokio::test]
+    async fn rounddone_carries_wall_time() {
+        let mut a = agent_with(vec![LlmResponse {
+            content: Some("done".into()),
+            ..Default::default()
+        }]);
+        let mut timing = None;
+        a.run_task("hello", |ev| {
+            if let AgentEvent::RoundDone {
+                latency_ms,
+                ttft_ms,
+                ..
+            } = ev
+            {
+                timing = Some((latency_ms, ttft_ms));
+            }
+        })
+        .await
+        .unwrap();
+        let (latency, ttft) = timing.expect("a round ran");
+        assert!(
+            latency < 60_000,
+            "sanity bound, not a real limit: {latency}"
+        );
+        assert!(ttft.is_some(), "a streamed delta went out");
+    }
+
+    #[tokio::test]
+    async fn calibration_scales_the_compact_trigger() {
+        // raw estimate is under 80% of the budget, but the model bills
+        // twice the estimate → calibrated crosses the threshold and the
+        // compaction must fire instead of waiting for the raw guess
+        let mut a = agent_with(vec![]); // summarizer unavailable → trim path
+        let budget = a.max_context_tokens;
+        let filler = "some conversation filler to grow the estimate ".repeat(20);
+        while a.history.estimate_tokens() < budget / 2 {
+            a.history.push(Message::user(filler.clone()));
+        }
+        let raw = a.history.estimate_tokens();
+        assert!(
+            raw < budget * 8 / 10,
+            "raw is under the raw threshold: {raw}"
+        );
+        a.token_calib = 2.0;
+        let note = a.maybe_auto_compact(&mut |_| {}).await;
+        assert!(note.is_some(), "the calibrated estimate tripped it");
+        // and the untouched calibration leaves the same history alone
+        let mut b = agent_with(vec![]);
+        let mut msg = filler.clone();
+        while b.history.estimate_tokens() < budget / 2 {
+            b.history.push(Message::user(msg.clone()));
+            msg.push_str("more ");
+        }
+        assert!(b.maybe_auto_compact(&mut |_| {}).await.is_none());
+    }
+
+    #[test]
+    fn context_budget_model_beats_agent_beats_default() {
+        let cfg: crate::config::Config = toml::from_str(
+            r#"[models."m1"]
+context_tokens = 200_000
+[agent]
+max_context_tokens = 32_000"#,
+        )
+        .unwrap();
+        assert_eq!(context_budget(&cfg, "m1"), 200_000);
+        assert_eq!(
+            context_budget(&cfg, "gateway/m1"),
+            200_000,
+            "a gateway id matches on its last segment"
+        );
+        assert_eq!(context_budget(&cfg, "other"), 32_000);
+        let bare: crate::config::Config = toml::from_str("").unwrap();
+        assert_eq!(context_budget(&bare, "m1"), DEFAULT_MAX_CONTEXT_TOKENS);
     }
 
     #[tokio::test]

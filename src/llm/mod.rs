@@ -84,8 +84,10 @@ pub enum LlmError {
     /// said, so a plan/model refusal never reads as "your key is wrong".
     #[error("{0}")]
     Auth(String),
+    /// The server's `Retry-After` hint in ms, when it sent one: the retry
+    /// wrapper waits exactly that instead of guessing with backoff.
     #[error("rate limited (HTTP 429) — wait a moment and retry, or lower `max_rounds`")]
-    RateLimited,
+    RateLimited { retry_after_ms: Option<u64> },
     #[error("provider returned HTTP {status}: {body}")]
     Api { status: u16, body: String },
     #[error("provider response could not be parsed: {0}")]
@@ -98,18 +100,49 @@ impl LlmError {
     /// Categorize a failed HTTP response by its status code, including the
     /// provider's error body for diagnosis.
     pub fn http(status: u16, body: &str) -> Self {
+        Self::http_with(status, body, None)
+    }
+
+    /// Same, with the server's `Retry-After` hint (see [`retry_after_ms`]).
+    pub fn http_with(status: u16, body: &str, retry_after_ms: Option<u64>) -> Self {
         match status {
             401 | 403 => Self::Auth(format!(
                 "request rejected by the provider (HTTP {status}): {}\n  → if that names a model or plan, the provider refused it; if it names a key, check the provider's `api_key_env`",
                 provider_error_message(body)
             )),
-            429 => Self::RateLimited,
+            429 => Self::RateLimited { retry_after_ms },
             _ => Self::Api {
                 status,
                 body: body.chars().take(2000).collect(),
             },
         }
     }
+
+    /// The server's wait hint, when this error carries one (429 only).
+    pub fn wait_hint_ms(&self) -> Option<u64> {
+        match self {
+            Self::RateLimited { retry_after_ms } => *retry_after_ms,
+            _ => None,
+        }
+    }
+}
+
+/// `Retry-After` as milliseconds, read off a failed response.
+pub fn retry_after_ms(resp: &reqwest::Response) -> Option<u64> {
+    parse_retry_after(
+        resp.headers()
+            .get(reqwest::header::RETRY_AFTER)?
+            .to_str()
+            .ok()?,
+    )
+}
+
+/// Plain-seconds form of `Retry-After` ("120"). The HTTP-date form is
+/// ignored (`None` → exponential backoff). Capped at two minutes so a
+/// hostile or garbage value cannot stall a session.
+pub fn parse_retry_after(raw: &str) -> Option<u64> {
+    let secs: u64 = raw.trim().parse().ok()?;
+    (secs > 0).then(|| (secs * 1000).min(120_000))
 }
 
 /// Pull the provider's human-readable message out of an error body. Both the
@@ -348,6 +381,30 @@ mod tests {
         let long = "x".repeat(1000);
         let msg = provider_error_message(&long);
         assert_eq!(msg.chars().count(), 401, "capped with an ellipsis");
+    }
+
+    #[test]
+    fn rate_limit_carries_the_servers_wait_hint() {
+        let err = LlmError::http_with(429, "{}", parse_retry_after("2"));
+        assert_eq!(err.wait_hint_ms(), Some(2_000));
+        assert!(
+            err.to_string().contains("429"),
+            "the message still names the status: {err}"
+        );
+        // other statuses never grow a hint
+        assert_eq!(LlmError::http_with(500, "{}", Some(9)).wait_hint_ms(), None);
+    }
+
+    #[test]
+    fn retry_after_parses_seconds_only_and_caps() {
+        assert_eq!(parse_retry_after("120"), Some(120_000));
+        assert_eq!(parse_retry_after(" 5 "), Some(5_000));
+        // HTTP-date form: ignored, exponential backoff takes over
+        assert_eq!(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), None);
+        assert_eq!(parse_retry_after(""), None);
+        assert_eq!(parse_retry_after("0"), None, "zero means retry now");
+        // hostile/garbage values cannot stall a session
+        assert_eq!(parse_retry_after("999999"), Some(120_000));
     }
 
     #[test]
