@@ -695,6 +695,9 @@ struct ListModal<'a> {
     badge: String,
     footer: String,
     max_width: u16,
+    /// Show the selected row's full left column wrapped above the footer when
+    /// a narrow terminal still had to clip it in the list.
+    expand_clipped: bool,
 }
 
 /// Dim the underlying frame instead of wiping it solid, so modals read as
@@ -743,6 +746,7 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                     badge,
                     footer: "↑/↓ move · Enter fill · Esc cancel".to_string(),
                     max_width: 96,
+                    expand_clipped: false,
                 },
             )
         }
@@ -768,6 +772,20 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                 if rows.len() == 1 { "" } else { "s" },
                 if p.loading { " · loading…" } else { "" }
             );
+            // Measure against `p.all` rather than the filtered slice so typing
+            // a filter query never makes the modal borders jump horizontally.
+            let longest = p
+                .all
+                .iter()
+                .map(|m| UnicodeWidthStr::width(m.as_str()))
+                .max()
+                .unwrap_or(0);
+            let right_w = if p.current.is_some() {
+                UnicodeWidthStr::width(theme.glyphs.dot) + " current".len() + 2
+            } else {
+                0
+            };
+            let max_width = (longest + right_w + 6).clamp(96, 160) as u16;
             draw_list(
                 f,
                 screen,
@@ -781,7 +799,8 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                     filter_placeholder: "type to filter…",
                     badge,
                     footer: "↑/↓ move · Enter select · Esc cancel".to_string(),
-                    max_width: 96,
+                    max_width,
+                    expand_clipped: true,
                 },
             )
         }
@@ -828,6 +847,7 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                 badge,
                 footer,
                 max_width: 124,
+                expand_clipped: false,
             };
             if screen.width >= 100 && !s.preview.is_empty() {
                 draw_sessions(f, screen, theme, modal, &s.preview)
@@ -869,6 +889,7 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                     badge,
                     footer: "↑/↓ move · Enter jump · Esc close".to_string(),
                     max_width: 96,
+                    expand_clipped: false,
                 },
             )
         }
@@ -945,8 +966,26 @@ fn draw_list(f: &mut Frame, screen: Rect, theme: Theme, modal: ListModal<'_>) ->
     } else {
         4u16
     };
-    let height =
-        (modal.rows.len() as u16 + chrome).clamp(6, screen.height.saturating_sub(2).max(6));
+    let inner_w = modal_width(screen, modal.max_width).saturating_sub(2) as usize;
+    let name_w = name_column(modal.rows, inner_w);
+    let detail_lines: Vec<String> = if modal.expand_clipped && inner_w >= 10 {
+        modal
+            .rows
+            .get(modal.cursor)
+            .map(|(left, _)| left.as_str())
+            .filter(|left| UnicodeWidthStr::width(*left) > name_w)
+            .map(|left| wrap_identifier(left, inner_w.saturating_sub(2), 3))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let want_detail = if detail_lines.is_empty() {
+        0u16
+    } else {
+        1 + detail_lines.len() as u16
+    };
+    let height = (modal.rows.len() as u16 + chrome + want_detail)
+        .clamp(6, screen.height.saturating_sub(2).max(6));
     let rect = centred(screen, modal.max_width, height);
     clear_block(f, rect, theme, modal.title, Some(&modal.badge));
 
@@ -967,18 +1006,18 @@ fn draw_list(f: &mut Frame, screen: Rect, theme: Theme, modal: ListModal<'_>) ->
             modal.filter_placeholder,
         );
     }
-    let list_area = if show_filter {
-        Rect {
-            x: inner.x,
-            y: inner.y + 2,
-            width: inner.width,
-            height: inner.height.saturating_sub(3),
-        }
+    let top_used = if show_filter { 2u16 } else { 0u16 };
+    let avail_above_footer = inner.height.saturating_sub(top_used + 1);
+    let detail_h = if want_detail > 0 && avail_above_footer >= want_detail + 2 {
+        want_detail
     } else {
-        Rect {
-            height: inner.height.saturating_sub(1),
-            ..inner
-        }
+        0
+    };
+    let list_area = Rect {
+        x: inner.x,
+        y: inner.y + top_used,
+        width: inner.width,
+        height: avail_above_footer.saturating_sub(detail_h),
     };
     let visible = list_area.height as usize;
     let (start, shown) = window(modal.cursor, modal.rows.len(), visible);
@@ -1004,6 +1043,48 @@ fn draw_list(f: &mut Frame, screen: Rect, theme: Theme, modal: ListModal<'_>) ->
         ));
     }
     f.render_widget(Paragraph::new(lines), list_area);
+
+    if detail_h > 0 {
+        let div_y = list_area.bottom();
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                theme.glyphs.hbar.repeat(inner.width as usize),
+                Style::default().fg(theme.border),
+            )),
+            Rect {
+                x: inner.x,
+                y: div_y,
+                width: inner.width,
+                height: 1,
+            },
+        );
+        let bold_text = Style::default().fg(theme.text).add_modifier(Modifier::BOLD);
+        let detail_rendered: Vec<Line<'static>> = detail_lines
+            .iter()
+            .take((detail_h - 1) as usize)
+            .enumerate()
+            .map(|(idx, seg)| {
+                if idx == 0 && !seg.starts_with('/') {
+                    if let Some((prov, rest)) = seg.split_once('/') {
+                        return Line::from(vec![
+                            Span::styled(format!(" {prov}/"), Style::default().fg(theme.dim)),
+                            Span::styled(rest.to_string(), bold_text),
+                        ]);
+                    }
+                }
+                Line::styled(format!(" {seg}"), bold_text)
+            })
+            .collect();
+        f.render_widget(
+            Paragraph::new(detail_rendered),
+            Rect {
+                x: inner.x,
+                y: div_y + 1,
+                width: inner.width,
+                height: detail_h - 1,
+            },
+        );
+    }
 
     let footer_text = if show_filter || modal.filter_query.is_empty() {
         modal.footer
@@ -1249,17 +1330,33 @@ fn draw_diff(f: &mut Frame, screen: Rect, theme: Theme, view: &DiffView) {
 /// descriptions began in the same place, and the eye had to re-anchor on
 /// every row.
 fn name_column(rows: &[(String, String)], width: usize) -> usize {
-    let cap = name_cap(width);
+    let max_right = rows
+        .iter()
+        .map(|(_, r)| UnicodeWidthStr::width(r.as_str()))
+        .max()
+        .unwrap_or(0);
+    let cap = name_cap(width, max_right);
     rows.iter()
         .map(|(l, _)| UnicodeWidthStr::width(l.as_str()).min(cap))
         .max()
         .unwrap_or(cap)
 }
 
-/// How wide a name may get: up to 45% of the row, so the description always
-/// keeps the majority of the space.
-fn name_cap(width: usize) -> usize {
-    ((width.saturating_sub(4)) * 45 / 100).clamp(10, 26)
+/// How wide a name may get: up to 45% (capped at 26) when paired with prose
+/// descriptions, or all the horizontal room the right column does not need.
+fn name_cap(width: usize, max_right: usize) -> usize {
+    let max_fit = width.saturating_sub(4);
+    if max_fit == 0 {
+        return 0;
+    }
+    let prose_cap = (max_fit * 45 / 100).clamp(10.min(max_fit), 26.min(max_fit));
+    let spare = if max_right == 0 {
+        max_fit
+    } else {
+        // 3 (" ❯ ") + 2 (column gap) + max_right + 1 (right margin)
+        width.saturating_sub(max_right + 6)
+    };
+    prose_cap.max(spare).min(max_fit)
 }
 
 fn list_row(
@@ -1272,13 +1369,22 @@ fn list_row(
 ) -> Line<'static> {
     let marker = if selected { theme.glyphs.prompt } else { " " };
     // Two columns: the name is padded to the list's name column, and the
-    // description starts right after it. When the remainder is too narrow to
-    // say anything it is dropped — a "…" column next to every row is worse
-    // than no column.
-    let left = clip(left, name_w);
+    // description starts right after it. Slash-separated IDs (`provider/model`)
+    // keep both ends when clipped so a shared routing prefix never hides the
+    // model suffix; prose descriptions that would be crushed into a "…" stub
+    // are dropped cleanly, while short badges (`● current`, `#1`) that fit stay.
+    let left = if !left.starts_with('/') && left.contains('/') {
+        clip_middle(left, name_w, theme.glyphs.ellipsis)
+    } else {
+        clip(left, name_w)
+    };
     let left_w = UnicodeWidthStr::width(left.as_str());
     let room = width.saturating_sub(3 + name_w + 2);
-    let right = if room < 12 {
+    let right = if right.is_empty() {
+        String::new()
+    } else if UnicodeWidthStr::width(right) <= room {
+        right.to_string()
+    } else if room < 12 {
         String::new()
     } else {
         clip(right, room)
@@ -1313,19 +1419,22 @@ fn list_row(
             },
         ));
     }
-    // the gap to the description column
-    spans.push(Span::raw(" ".repeat(name_w.saturating_sub(left_w) + 2)));
-    let mut used = 3 + name_w + 2;
-    if !right.is_empty() && used + right_w <= width {
-        let right_style = if selected {
-            Style::default()
-        } else if right.ends_with("current") {
-            Style::default().fg(theme.ok)
-        } else {
-            Style::default().fg(theme.dim)
-        };
-        spans.push(Span::styled(right.to_string(), right_style));
-        used += right_w;
+    let mut used = 3 + left_w;
+    if !right.is_empty() {
+        let gap = name_w.saturating_sub(left_w) + 2;
+        if used + gap + right_w <= width {
+            spans.push(Span::raw(" ".repeat(gap)));
+            used += gap;
+            let right_style = if selected {
+                Style::default()
+            } else if right.ends_with("current") {
+                Style::default().fg(theme.ok)
+            } else {
+                Style::default().fg(theme.dim)
+            };
+            spans.push(Span::styled(right, right_style));
+            used += right_w;
+        }
     }
     if used < width {
         spans.push(Span::raw(" ".repeat(width - used)));
@@ -1699,13 +1808,17 @@ pub fn draw_approval(f: &mut Frame, screen: Rect, theme: Theme, view: ApprovalVi
     );
 }
 
+fn modal_width(screen: Rect, max_width: u16) -> u16 {
+    max_width
+        .min(screen.width.saturating_sub(2).max(4))
+        .min(screen.width.max(1))
+        .max(1)
+}
+
 /// A centred rect with a width budget and exact height, never wider than the
 /// screen (tiny terminals must not paint outside the buffer).
 fn centred(screen: Rect, max_width: u16, height: u16) -> Rect {
-    let width = max_width
-        .min(screen.width.saturating_sub(2).max(4))
-        .min(screen.width.max(1));
-    let width = width.max(1);
+    let width = modal_width(screen, max_width);
     let height = height.min(screen.height).max(3).min(screen.height.max(1));
     Rect {
         x: screen.x + (screen.width.saturating_sub(width)) / 2,
@@ -1776,6 +1889,102 @@ fn clip(s: &str, n: usize) -> String {
         used += w;
     }
     out.push('…');
+    out
+}
+
+/// Middle-ellipsis clip for `provider/model` IDs: keeps the leading provider
+/// prefix and the distinguishing model/variant suffix when a narrow terminal
+/// cannot fit the full string on one row.
+fn clip_middle(s: &str, n: usize, ellipsis: &str) -> String {
+    let n = n.max(4);
+    if UnicodeWidthStr::width(s) <= n {
+        return s.to_string();
+    }
+    let ell_w = UnicodeWidthStr::width(ellipsis);
+    if n <= ell_w + 4 {
+        return clip(s, n);
+    }
+    let budget = n - ell_w;
+    let prov_prefix = s
+        .split_once('/')
+        .map(|(p, _)| UnicodeWidthStr::width(p) + 1)
+        .unwrap_or(0);
+    let head_cap = (budget * 35 / 100).max(prov_prefix.min(budget / 2)).max(1);
+    let mut head = String::new();
+    let mut head_w = 0usize;
+    for ch in s.chars() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if head_w + w > head_cap {
+            break;
+        }
+        head.push(ch);
+        head_w += w;
+    }
+    let tail_cap = budget.saturating_sub(head_w);
+    let mut tail_chars: Vec<char> = Vec::new();
+    let mut tail_w = 0usize;
+    for ch in s.chars().rev() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if tail_w + w > tail_cap {
+            break;
+        }
+        tail_chars.push(ch);
+        tail_w += w;
+    }
+    tail_chars.reverse();
+    let tail: String = tail_chars.into_iter().collect();
+    format!("{head}{ellipsis}{tail}")
+}
+
+/// Soft-wrap a long identifier across at most `max_lines` rows of `budget`
+/// columns, preferring `/` and `-`/`_`/`:` boundaries over mid-word splits.
+fn wrap_identifier(s: &str, budget: usize, max_lines: usize) -> Vec<String> {
+    let budget = budget.max(4);
+    let max_lines = max_lines.max(1);
+    let chars: Vec<char> = s.chars().collect();
+    if chars.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let rem: String = chars[i..].iter().collect();
+        if UnicodeWidthStr::width(rem.as_str()) <= budget {
+            out.push(rem);
+            break;
+        }
+        if out.len() + 1 >= max_lines {
+            out.push(clip(&rem, budget));
+            break;
+        }
+        let mut end = i;
+        let mut w = 0usize;
+        while end < chars.len() {
+            let cw = unicode_width::UnicodeWidthChar::width(chars[end]).unwrap_or(0);
+            if w + cw > budget {
+                break;
+            }
+            w += cw;
+            end += 1;
+        }
+        if end == i {
+            end = i + 1;
+        }
+        let half = i + (end - i) / 2;
+        let break_after = (half..end)
+            .rev()
+            .find(|&k| chars[k] == '/')
+            .or_else(|| {
+                (half..end)
+                    .rev()
+                    .find(|&k| matches!(chars[k], '-' | '_' | ':' | ' '))
+            })
+            .map(|k| k + 1)
+            .unwrap_or(end);
+        let seg: String = chars[i..break_after].iter().collect();
+        out.push(seg.trim_end().to_string());
+        i = break_after;
+    }
     out
 }
 
@@ -1981,6 +2190,7 @@ mod tests {
                     badge: "1 session".into(),
                     footer: "↑/↓ · Enter open".into(),
                     max_width: 124,
+                    expand_clipped: false,
                 },
                 "demo\nD:/work/demo\nyou: fix the test",
             );
@@ -1995,6 +2205,66 @@ mod tests {
             .collect();
         assert!(text.contains("D:/work/demo"), "{text}");
         assert!(text.contains("fix the test"), "{text}");
+    }
+
+    #[test]
+    fn model_picker_shows_full_long_names_and_expands_on_narrow_screens() {
+        let long_a = "magpie/remote-magpie/auto-router/claude-sonnet-4-5-20250929".to_string();
+        let long_b = "magpie/commandcode/Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8".to_string();
+        let picker = Picker::new(
+            PickerKind::Model,
+            "select model (provider/model)",
+            vec![long_a.clone(), long_b.clone()],
+            Some(&long_a),
+        );
+
+        // Wide terminal: full model names and the `current` badge both fit
+        // inline without truncation.
+        let mut wide = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        wide.draw(|f| {
+            let area = f.area();
+            draw(f, area, Theme::default(), &Overlay::Picker(picker.clone()));
+        })
+        .unwrap();
+        let wide_rows: Vec<String> = (0..24)
+            .map(|y| {
+                (0..120)
+                    .map(|x| wide.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        let wide_text = wide_rows.join("\n");
+        assert!(wide_text.contains(&long_a), "{wide_text}");
+        assert!(wide_text.contains(&long_b), "{wide_text}");
+        assert!(wide_text.contains("current"), "{wide_text}");
+
+        // Narrow 60-col terminal: rows keep both the provider prefix and the
+        // distinguishing suffix, AND the selected model's complete name is
+        // wrapped above the footer so nothing is hidden.
+        let mut narrow = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        narrow
+            .draw(|f| {
+                let area = f.area();
+                draw(f, area, Theme::default(), &Overlay::Picker(picker.clone()));
+            })
+            .unwrap();
+        let narrow_rows: Vec<String> = (0..20)
+            .map(|y| {
+                (0..60)
+                    .map(|x| narrow.backend().buffer()[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        let narrow_text = narrow_rows.join("\n");
+        assert!(
+            narrow_text.contains("Instruct-FP8"),
+            "middle-clip preserves suffix: {narrow_text}"
+        );
+        assert!(
+            narrow_text.contains("magpie/remote-magpie/auto-router/")
+                && narrow_text.contains("claude-sonnet-4-5-20250929"),
+            "selected model is expanded in full on narrow terminals: {narrow_text}"
+        );
     }
 
     #[test]

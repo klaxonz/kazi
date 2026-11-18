@@ -5104,12 +5104,17 @@ async fn tui_inner(
                         let mut changeset_done: Option<(Vec<overlay::ChangesetFile>, bool)> = None;
                         let mut notices: Vec<(Level, String)> = Vec::new();
                         let body_h = screen.overlay_body.get() as usize;
+                        let page = (body_h as isize).max(1);
                         {
                             let ov = screen.overlay.as_mut().expect("checked");
                             match ov {
                                 Overlay::Palette(p) => match key.code {
                                     KeyCode::Up => p.move_cursor(-1),
                                     KeyCode::Down => p.move_cursor(1),
+                                    KeyCode::PageUp => p.move_cursor(-page),
+                                    KeyCode::PageDown => p.move_cursor(page),
+                                    KeyCode::Home => p.cursor = 0,
+                                    KeyCode::End => p.move_cursor(10_000),
                                     KeyCode::Esc => close = true,
                                     KeyCode::Enter => {
                                         if let Some(cmd) = p.selected_command() {
@@ -5127,6 +5132,10 @@ async fn tui_inner(
                                 Overlay::Picker(p) => match key.code {
                                     KeyCode::Up => p.move_cursor(-1),
                                     KeyCode::Down => p.move_cursor(1),
+                                    KeyCode::PageUp => p.move_cursor(-page),
+                                    KeyCode::PageDown => p.move_cursor(page),
+                                    KeyCode::Home => p.cursor = 0,
+                                    KeyCode::End => p.move_cursor(p.all.len() as isize),
                                     KeyCode::Esc => close = true,
                                     KeyCode::Backspace => p.pop_filter(),
                                     KeyCode::Enter => {
