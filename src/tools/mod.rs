@@ -138,6 +138,11 @@ pub enum PermissionMode {
     /// Writes are staged as a changeset and only land when the user accepts
     /// them (file by file); commands are still approval-gated like `Edit`.
     Review,
+    /// Propose, don't edit: write tools and `run_command` refuse with a hint
+    /// to plan instead — the model gathers context, builds a `todo_write`
+    /// checklist, and the user switches one key back to `Edit` to let the
+    /// work land. Read tools and `todo_write` keep working.
+    Plan,
     /// Default: writes run, `run_command` is approval-gated.
     Edit,
     /// Everything runs unattended (`--yolo`).
@@ -149,6 +154,7 @@ impl PermissionMode {
         match s.trim().to_ascii_lowercase().as_str() {
             "read" | "readonly" | "read-only" => Some(Self::ReadOnly),
             "review" | "stage" => Some(Self::Review),
+            "plan" => Some(Self::Plan),
             "edit" | "default" => Some(Self::Edit),
             "yolo" | "auto" => Some(Self::Yolo),
             _ => None,
@@ -159,27 +165,37 @@ impl PermissionMode {
         match self {
             Self::ReadOnly => "read-only",
             Self::Review => "review",
+            Self::Plan => "plan",
             Self::Edit => "edit",
             Self::Yolo => "yolo",
         }
     }
 
-    /// Every mode, in `Shift+Tab` order.
-    pub const ALL: [PermissionMode; 4] = [Self::Edit, Self::Review, Self::ReadOnly, Self::Yolo];
+    /// Every mode, in `Shift+Tab` order. `Plan` sits right before `Edit`, so
+    /// the "confirm the plan and start working" gesture is one key.
+    pub const ALL: [PermissionMode; 5] = [
+        Self::Plan,
+        Self::Edit,
+        Self::Review,
+        Self::ReadOnly,
+        Self::Yolo,
+    ];
 
     /// Next mode in the Shift+Tab cycle.
     pub fn cycle(&self) -> Self {
         match self {
+            Self::Plan => Self::Edit,
             Self::Edit => Self::Review,
             Self::Review => Self::ReadOnly,
             Self::ReadOnly => Self::Yolo,
-            Self::Yolo => Self::Edit,
+            Self::Yolo => Self::Plan,
         }
     }
 
-    /// Writes are allowed at all (review stages them instead of refusing).
+    /// Writes are allowed at all (review stages them instead of refusing;
+    /// plan refuses and asks for a proposal).
     pub fn writes_allowed(&self) -> bool {
-        !matches!(self, Self::ReadOnly)
+        !matches!(self, Self::ReadOnly | Self::Plan)
     }
 }
 
@@ -208,6 +224,7 @@ impl Permission {
             0 => PermissionMode::ReadOnly,
             1 => PermissionMode::Review,
             3 => PermissionMode::Yolo,
+            4 => PermissionMode::Plan,
             _ => PermissionMode::Edit,
         }
     }
@@ -224,6 +241,27 @@ fn mode_code(m: PermissionMode) -> u8 {
         PermissionMode::Review => 1,
         PermissionMode::Edit => 2,
         PermissionMode::Yolo => 3,
+        PermissionMode::Plan => 4,
+    }
+}
+
+impl ToolCtx {
+    /// Refusal text for write tools under a no-write mode, or `None` when the
+    /// write may proceed (`Review` passes here — staging parks it instead).
+    /// Plan mode tells the model what to do instead of a flat no, so the
+    /// refusal becomes guidance rather than a dead end.
+    pub fn write_refusal(&self, tool: &str) -> Option<ToolError> {
+        match self.permission.get() {
+            PermissionMode::Plan => Some(ToolError::new(format!(
+                "plan mode is on: {tool} refused — propose, don't edit. Present the change you \
+                 would make (paths, approach) and build the plan with todo_write; the user \
+                 reviews it and switches to edit mode to let the work land"
+            ))),
+            PermissionMode::ReadOnly => Some(ToolError::new(format!(
+                "{tool} is blocked in read-only permission mode (Shift+Tab / /permission to change)"
+            ))),
+            _ => None,
+        }
     }
 }
 
@@ -762,10 +800,16 @@ mod tests {
         assert_eq!(PermissionMode::parse("edit"), Some(Edit));
         assert_eq!(PermissionMode::parse("nope"), None);
         assert_eq!(PermissionMode::parse("review"), Some(Review));
+        assert_eq!(PermissionMode::parse("plan"), Some(Plan));
+        assert_eq!(Plan.as_str(), "plan");
+        assert!(!Plan.writes_allowed(), "plan mode refuses writes");
+        // Shift+Tab: one key from plan lands in edit — "confirm the plan and
+        // start working" must never be more than one press away
+        assert_eq!(Plan.cycle(), Edit);
         assert_eq!(Edit.cycle(), Review);
         assert_eq!(Review.cycle(), ReadOnly);
         assert_eq!(ReadOnly.cycle(), Yolo);
-        assert_eq!(Yolo.cycle(), Edit);
+        assert_eq!(Yolo.cycle(), Plan);
         // every mode is reachable from the cycle: a mode the user cannot get
         // back to is a mode that silently disappears
         let mut seen = std::collections::BTreeSet::new();
@@ -782,6 +826,34 @@ mod tests {
         let cloned = p.clone();
         p.set(Yolo);
         assert_eq!(cloned.get(), Yolo, "clones share the same cell");
+        // the new code must round-trip through the shared cell, or a mode
+        // set at startup would silently read back as edit
+        let p2 = Permission::new(Plan);
+        assert_eq!(p2.get(), Plan);
+    }
+
+    /// The refusal is the teaching channel in plan mode: it names the tool
+    /// and says what to do instead, so the model plans rather than retries.
+    #[test]
+    fn write_refusal_names_the_mode_and_the_way_out() {
+        let mut ctx = test_ctx();
+        ctx.permission = Permission::new(PermissionMode::Plan);
+        let err = ctx.write_refusal("write_file").expect("plan refuses");
+        assert!(err.0.contains("write_file"), "names the tool: {err}");
+        assert!(err.0.contains("todo_write"), "says what to do: {err}");
+        ctx.permission = Permission::new(PermissionMode::ReadOnly);
+        let err = ctx.write_refusal("write_file").expect("read-only refuses");
+        assert!(
+            err.0.contains("read-only permission mode"),
+            "the old wording is a promise: {err}"
+        );
+        ctx.permission = Permission::new(PermissionMode::Edit);
+        assert!(ctx.write_refusal("write_file").is_none());
+        ctx.permission = Permission::new(PermissionMode::Review);
+        assert!(
+            ctx.write_refusal("write_file").is_none(),
+            "review stages instead of refusing"
+        );
     }
 
     #[test]

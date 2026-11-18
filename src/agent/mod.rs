@@ -1044,15 +1044,20 @@ impl Agent {
                 count: images.len(),
             });
         }
+        // capture where the conversation stands BEFORE the task's own user
+        // message lands: `/rewind` cuts the history back to this boundary
+        let boundary = self.history.msgs_len();
+        let head_dropped = self.history.head_dropped;
         self.history
             .push(Message::user_with_images(task.to_string(), images));
         self.usage = Usage::default();
         self.cost_usd = 0.0;
         self.priced = false;
         self.clear_cancel();
-        // every task run gets a fresh checkpoint epoch: `/undo` restores it
+        // every task run gets a fresh checkpoint epoch: `/undo` restores the
+        // files, `/rewind` also cuts the conversation back to `boundary`
         if let Some(cp) = &self.ctx.checkpointing {
-            cp.begin_epoch();
+            cp.open_task_epoch(&crate::tools::clip_line(task, 120), boundary, head_dropped);
         }
         // plan snapshot across rounds: emit `TodosUpdated` only on change
         let mut last_todos: Option<Vec<(String, String)>> = None;
@@ -1387,10 +1392,13 @@ impl Agent {
                 }
             }
             // post-edit feedback: run the configured check after a round that
-            // changed files, and feed its output back to the model
+            // changed files, and feed its output back to the model. A round
+            // that changed files cannot have happened in the no-write modes,
+            // but a mid-task mode switch makes the guard necessary anyway.
             if wrote {
                 if let Some(cmd) = self.feedback.clone() {
-                    if self.ctx.permission.get() != crate::tools::PermissionMode::ReadOnly {
+                    let writes = self.ctx.permission.get().writes_allowed();
+                    if writes {
                         let (ok, preview, body) = run_feedback(&cmd, &self.ctx).await;
                         on_event(AgentEvent::Feedback {
                             command: cmd,
@@ -2152,6 +2160,115 @@ mod tests {
         assert_eq!(snapshots.len(), 1, "exactly one plan event");
         assert_eq!(snapshots[0][0], ("step A".into(), "completed".into()));
         assert_eq!(snapshots[0][1], ("step B".into(), "in_progress".into()));
+    }
+
+    /// Plan mode's acceptance: a whole task runs read-only — write tools
+    /// are refused with guidance (not a flat no), and nothing lands on disk.
+    #[tokio::test]
+    async fn plan_mode_refuses_writes_and_lands_nothing() {
+        let script = vec![
+            LlmResponse {
+                tool_calls: vec![ToolCall {
+                    id: "w".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path": "plan.txt", "content": "should not land"}),
+                }],
+                ..Default::default()
+            },
+            LlmResponse {
+                content: Some("the plan, as proposed".into()),
+                ..Default::default()
+            },
+        ];
+        let mut ctx = test_ctx();
+        ctx.permission = crate::tools::Permission::new(crate::tools::PermissionMode::Plan);
+        let mut a = agent_with_ctx(script, ctx);
+        a.ctx.cwd = scratch_named("plan-mode");
+        let errors = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = errors.clone();
+        a.run_task("plan a change to plan.txt", move |ev| {
+            if let AgentEvent::ToolEnd {
+                is_error, output, ..
+            } = ev
+            {
+                if is_error {
+                    sink.lock().unwrap().push(output);
+                }
+            }
+        })
+        .await
+        .unwrap();
+
+        let errs = errors.lock().unwrap();
+        assert_eq!(errs.len(), 1, "the write was refused exactly once");
+        assert!(
+            errs[0].contains("plan mode") && errs[0].contains("todo_write"),
+            "the refusal teaches instead of just saying no: {errs:?}"
+        );
+        assert!(
+            !a.ctx.cwd.join("plan.txt").exists(),
+            "plan mode must not touch the disk"
+        );
+    }
+
+    /// `/rewind`'s acceptance: replaying a conversation's tasks restores the
+    /// files AND cuts the history back to where the oldest task began, so
+    /// the next round cannot cite the rewound work.
+    #[tokio::test]
+    async fn rewind_restores_files_and_cuts_history_to_the_boundary() {
+        let script = vec![
+            // task one: writes nothing, just answers
+            LlmResponse {
+                content: Some("first answer".into()),
+                ..Default::default()
+            },
+            // task two: writes a file
+            LlmResponse {
+                tool_calls: vec![ToolCall {
+                    id: "w".into(),
+                    name: "write_file".into(),
+                    arguments: json!({"path": "gen.txt", "content": "v2"}),
+                }],
+                ..Default::default()
+            },
+            LlmResponse {
+                content: Some("second answer".into()),
+                ..Default::default()
+            },
+        ];
+        let mut ctx = test_ctx();
+        let cp = std::sync::Arc::new(crate::tools::checkpoint::Checkpointing::new(
+            scratch_named("rewind-engine").join("store"),
+        ));
+        ctx.checkpointing = Some(cp);
+        let mut a = agent_with_ctx(script, ctx);
+        a.ctx.cwd = scratch_named("rewind-engine");
+        a.run_task("first task", |_ev| {}).await.unwrap();
+        a.run_task("second task", |_ev| {}).await.unwrap();
+        let file = a.ctx.cwd.join("gen.txt");
+        assert!(file.exists(), "task two wrote the file");
+        assert_eq!(
+            a.history.msgs_len(),
+            6,
+            "two turns, the second with a tool call + result"
+        );
+
+        let report = crate::agent::console::rewind_text(&mut a, 2);
+        assert!(
+            report.contains("rewound 2 task(s)"),
+            "names both tasks: {report}"
+        );
+        assert!(report.contains("first task") && report.contains("second task"));
+        assert!(!file.exists(), "the created file is removed again");
+        assert_eq!(
+            a.history.msgs_len(),
+            0,
+            "the cut lands before the first task's user message"
+        );
+        assert!(
+            report.contains("conversation cut back 6 message(s)"),
+            "{report}"
+        );
     }
 
     #[tokio::test]

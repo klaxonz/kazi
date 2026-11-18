@@ -218,7 +218,8 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`,
 `/resume` (bare opens the session browser), `/sessions`, `/rename <name>`,
 `/provider`, `/model`, `/permission`, `/yolo`, `/allow [clear]`, `/status`,
-`/usage [reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/last [n]`,
+`/usage [reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
+`/last [n]`,
 `/init [force]`,
 `/diff [n]`, `/queue [clear|drop <n>]`, `/auth`, `/theme`, `/details`, `/sidebar`,
 `/export [path]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
@@ -226,7 +227,10 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/jobs [id|kill <id>]`, `/mcp`, `/skills [name]`, `/instructions`, `/hooks`,
 `/exit`.
 Every finished task autosaves, so quitting mid-task never costs you the session;
-`/undo [n]` restores the files the last n tasks changed; `/init` scans the repo and
+`/undo [n]` restores the files the last n tasks changed; `/rewind [n]` does the
+same AND cuts the conversation back to where the oldest of them began (scoped
+to this session, so it never touches another conversation's tasks);
+`/init` scans the repo and
 writes `KAZI.md` conventions; `/rename` repoints autosave
 and keeps the old file. While a task runs, the commands that only read the
 UI/transcript (`/help`, `/theme`, `/details`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
@@ -269,10 +273,14 @@ names every path it restored, removed or failed on, and a checkpoint that was
 already replayed is never applied twice — hand fixes in between stay safe.
 
 Permission modes: `edit` (default) gates commands behind approval, `review`
-stages every write as a changeset you accept file by file, `read-only` refuses
-anything that writes, and `yolo` runs unattended. `Shift+Tab` cycles them and
-`/permission` sets them (both in the TUI); `--permission-mode` picks the startup
-one. `@file` in a task attaches a file's contents (the TUI
+stages every write as a changeset you accept file by file, `plan` refuses
+writes and commands with a "propose, don't edit" instruction (the model reads,
+plans via `todo_write`, and answers; read tools keep working), `read-only`
+refuses anything that writes without the planning guidance, and `yolo` runs
+unattended. `Shift+Tab` cycles them — from `plan`, one press lands in `edit`,
+so approving the plan and starting the work is a single key — and
+`/permission` sets them (both in the TUI); `--permission-mode` picks the
+startup one. `@file` in a task attaches a file's contents (the TUI
 echoes `attaching @a.rs, @b.rs` when the task starts), and `/context` shows
 where the token budget goes. `@screenshot.png` (png / jpg / webp / gif, up to
 5 MiB) is sent as an **image** rather than inlined as text, on both wires; a
@@ -285,6 +293,16 @@ parked, and one modal lists the files with their diffs (`space` toggles a file,
 file is reported to the model as an error with that reason, so it keeps working
 on the rest instead of retrying blindly; accepted files are still checkpointed,
 so `/undo` covers them.
+
+**Plan mode** is for deciding together before anything lands: the model gathers
+context and proposes (its writes come back as errors that say *plan mode —
+propose, don't edit, build the plan with todo_write*), and when the plan looks
+right one `Shift+Tab` moves to `edit`. `/plan` shows the checklist and, in plan
+mode, the way out. **`/rewind [n]`** goes one step further than `/undo`: it
+replays the last n checkpointed tasks of *this conversation* and also cuts the
+chat history back to where the oldest of them began — the model forgets the
+work at the same moment the files forget it, and the stored session is saved
+immediately so a restart cannot resurrect it.
 
 **Cost** is only ever shown when you configured a price: `/cost` splits the
 current task, this run, the cache-hit share and the per-task budget, `/status`

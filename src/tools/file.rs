@@ -222,10 +222,8 @@ impl Tool for WriteFile {
         let content = super::arg_str(args, "content")?;
         let path = ctx.cwd.join(rel);
         ensure_sandbox(ctx.sandbox_root.as_deref(), &path)?;
-        if !ctx.permission.get().writes_allowed() {
-            return Err(ToolError::new(
-                "write_file is blocked in read-only permission mode (Shift+Tab / /permission to change)",
-            ));
+        if let Some(e) = ctx.write_refusal(self.name()) {
+            return Err(e);
         }
         if content.len() > WRITE_CAP {
             return Err(ToolError::new(format!(
@@ -292,8 +290,13 @@ impl Tool for DeleteFile {
     }
     fn approval_summary(&self, args: &Value, ctx: &ToolCtx) -> Option<String> {
         // deletion always asks, even when run_command is allowlisted: it is
-        // the one operation /undo can only fix if the checkpoint survived
-        if ctx.permission.get() == crate::tools::PermissionMode::Yolo {
+        // the one operation /undo can only fix if the checkpoint survived.
+        // Plan mode never asks: the run() gate refuses before any prompt
+        // could matter.
+        if matches!(
+            ctx.permission.get(),
+            crate::tools::PermissionMode::Yolo | crate::tools::PermissionMode::Plan
+        ) {
             return None;
         }
         let path = args.get("path").and_then(Value::as_str)?;
@@ -304,10 +307,8 @@ impl Tool for DeleteFile {
         let rel = arg_path(args)?;
         let path = ctx.cwd.join(rel);
         ensure_sandbox(ctx.sandbox_root.as_deref(), &path)?;
-        if !ctx.permission.get().writes_allowed() {
-            return Err(ToolError::new(
-                "delete_file is blocked in read-only permission mode (Shift+Tab / /permission to change)",
-            ));
+        if let Some(e) = ctx.write_refusal(self.name()) {
+            return Err(e);
         }
         let meta = tokio::fs::metadata(&path)
             .await
@@ -374,10 +375,8 @@ impl Tool for MoveFile {
         let to = ctx.cwd.join(to_rel);
         ensure_sandbox(ctx.sandbox_root.as_deref(), &from)?;
         ensure_sandbox(ctx.sandbox_root.as_deref(), &to)?;
-        if !ctx.permission.get().writes_allowed() {
-            return Err(ToolError::new(
-                "move_file is blocked in read-only permission mode (Shift+Tab / /permission to change)",
-            ));
+        if let Some(e) = ctx.write_refusal(self.name()) {
+            return Err(e);
         }
         if !from.exists() {
             return Err(ToolError::new(format!("{from:?} does not exist")));

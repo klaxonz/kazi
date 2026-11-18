@@ -19,6 +19,10 @@ pub struct History {
     /// Indexes shift when older turns are dropped, so they are stored as
     /// relative positions and rebased on every drain.
     pub pinned: std::collections::BTreeSet<usize>,
+    /// Messages cumulatively dropped from the head (trim + compaction).
+    /// Checkpoint epochs record the count when they open, so `/rewind` can
+    /// translate their recorded boundary into today's index space.
+    pub head_dropped: usize,
 }
 
 impl History {
@@ -27,6 +31,7 @@ impl History {
             system,
             msgs: Vec::new(),
             pinned: std::collections::BTreeSet::new(),
+            head_dropped: 0,
         }
     }
 
@@ -34,9 +39,24 @@ impl History {
         self.msgs.push(m);
     }
 
+    /// Fresh index space: the head-drop count has no meaning after a reset,
+    /// and old epochs are excluded from `/rewind` by session anyway.
     pub fn reset_msgs(&mut self) {
         self.msgs.clear();
         self.pinned.clear();
+        self.head_dropped = 0;
+    }
+    /// `/rewind`: cut the conversation back to the given boundary (the
+    /// message count where an older task started). Drops everything from
+    /// the boundary on — the tail — so earlier pins keep their absolute
+    /// indexes; pins at or past the boundary go with their messages.
+    /// Returns how many messages were dropped.
+    pub fn truncate_to(&mut self, boundary: usize) -> usize {
+        let boundary = boundary.min(self.msgs.len());
+        let dropped = self.msgs.len() - boundary;
+        self.msgs.truncate(boundary);
+        self.pinned.retain(|i| *i < boundary);
+        dropped
     }
 
     /// Pin one message index (1-based in the transcript's display order is the
@@ -141,6 +161,7 @@ impl History {
                 Some(i) if i > 0 => {
                     self.msgs.drain(0..i);
                     self.rebase_pins(i);
+                    self.head_dropped += i;
                 }
                 _ => break,
             };
@@ -201,6 +222,7 @@ impl History {
             };
             dropped.extend(self.msgs.drain(0..cut));
             self.rebase_pins(cut);
+            self.head_dropped += cut;
         }
         if dropped.is_empty() {
             None
@@ -459,6 +481,50 @@ mod tests {
         h.push(Message::user("x".repeat(5000)));
         h.push(Message::assistant("y".repeat(5000)));
         h.trim_to_tokens(10); // cannot drop: single turn is the latest turn
+        assert_eq!(h.msgs_len(), 2);
+    }
+
+    #[test]
+    fn truncate_to_cuts_the_tail_and_keeps_earlier_pins() {
+        let mut h = History::new(None);
+        h.push(Message::user("turn one"));
+        h.push(Message::assistant("a1"));
+        h.push(Message::user("turn two"));
+        h.push(Message::assistant("a2"));
+        h.pin(1); // a pin INSIDE the kept prefix
+        h.pin(3); // a pin inside the cut tail
+
+        let dropped = h.truncate_to(2);
+        assert_eq!(dropped, 2);
+        assert_eq!(h.msgs_len(), 2);
+        assert!(h.is_pinned(1), "pins before the boundary keep their index");
+        assert!(!h.is_pinned(3), "pins in the cut go with their messages");
+        assert_eq!(h.truncate_to(99), 0, "cut past the end drops nothing");
+    }
+
+    #[test]
+    fn head_drops_are_counted_so_boundaries_stay_translatable() {
+        let big = "x".repeat(400);
+        let mut h = History::new(Some("S".into()));
+        // a first turn that a later trim will drop from the head
+        h.push(Message::user(format!("task 0 {big}")));
+        h.push(Message::assistant(big.clone()));
+        h.push(Message::user("task 1"));
+        h.push(Message::assistant("ok"));
+        // epoch opens here, in the pre-trim index space
+        let boundary = h.msgs_len();
+        let head_dropped_at_open = h.head_dropped;
+        h.push(Message::user("task 2"));
+        h.push(Message::assistant("ok"));
+
+        h.trim_to_tokens(300); // drops the first (unpinned) turn from the head
+        assert!(h.head_dropped > head_dropped_at_open, "the drop is counted");
+        // /rewind translates: boundary - (now - at_open) lands on task 2's
+        // user message even though the indexes shifted under it
+        let effective = boundary - (h.head_dropped - head_dropped_at_open);
+        assert_eq!(h.msgs[effective].text(), "task 2");
+        let dropped = h.truncate_to(effective);
+        assert_eq!(dropped, 2, "cut lands exactly before the recorded task");
         assert_eq!(h.msgs_len(), 2);
     }
 }

@@ -5,6 +5,7 @@
 //! Layout (under the platform data dir, `kazi/checkpoints/`):
 //! ```text
 //! <root>/<epoch>/manifest.jsonl   one JSON entry per snapshot, append order
+//! <root>/<epoch>/meta.json        what the task was + conversation boundary
 //! <root>/<epoch>/files/<idx>      the pre-write copy of each file
 //! ```
 //! Entries record `existed: false` for to-be-created files, so undo deletes
@@ -24,6 +25,8 @@ const KEEP_EPOCHS: usize = 20;
 
 /// Marker file inside a replayed epoch dir.
 const UNDONE_MARKER: &str = ".undone";
+/// Per-epoch metadata written when the task opened (`/rewind` reads it).
+const META_FILE: &str = "meta.json";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Entry {
@@ -33,6 +36,32 @@ struct Entry {
     /// the file did not exist yet.
     backup: Option<PathBuf>,
     existed: bool,
+}
+
+/// What one epoch belongs to, written to `meta.json` when the task opened.
+/// `/rewind` trusts it twice over: only epochs of THIS conversation (session
+/// name + launch id) may cut the history back, and the recorded boundary
+/// stays translatable even after later context trims shifted the indexes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EpochMeta {
+    /// The task that opened this epoch (first line, capped).
+    pub task: String,
+    /// Conversation length BEFORE the task's user message — `/rewind` cuts
+    /// the history back to here.
+    pub boundary: usize,
+    /// [`crate::agent::context::History::head_dropped`] when the epoch
+    /// opened: trims since then shift the index space, so the cut
+    /// subtracts the delta.
+    pub head_dropped: usize,
+    /// Unix seconds when the epoch opened.
+    pub time: u64,
+    /// Session name the task ran in (`None` outside the TUI, where no
+    /// conversation backs the epochs).
+    pub session: Option<String>,
+    /// Per-launch id. Epochs from an earlier process may share the session
+    /// name (restart + `/resume`), but their boundaries live in that
+    /// process's index space — a cut by them is refused, never guessed.
+    pub launch: u64,
 }
 
 /// Paths a replay touched, split by what happened to them.
@@ -168,6 +197,53 @@ impl Checkpoints {
         Ok(replayed)
     }
 
+    /// `/rewind`: replay the newest `tasks` pending epochs whose recorded
+    /// meta belongs to THIS conversation (session + launch), newest first,
+    /// and hand each epoch's meta back so the caller can cut its history to
+    /// the oldest boundary. Epochs of another conversation — or recorded
+    /// before meta existed — are skipped: replaying them would be fine for
+    /// the disk, but cutting by their boundary would corrupt this window's
+    /// history, so they stay reachable through `/undo` instead.
+    pub fn rewind_conversation(
+        &self,
+        tasks: usize,
+        session: Option<&str>,
+        launch: u64,
+    ) -> std::io::Result<Vec<(u64, EpochMeta, Undone)>> {
+        let mut replayed = Vec::new();
+        for epoch in self.pending_epochs() {
+            if replayed.len() >= tasks.max(1) {
+                break;
+            }
+            let Some(meta) = self.epoch_meta(epoch) else {
+                continue;
+            };
+            if meta.session.as_deref() != session || meta.launch != launch {
+                continue;
+            }
+            let undone = self.undo(epoch)?;
+            if undone.failed.is_empty() {
+                let _ = std::fs::write(self.epoch_dir(epoch).join(UNDONE_MARKER), b"");
+            }
+            replayed.push((epoch, meta, undone));
+        }
+        Ok(replayed)
+    }
+
+    /// Record what an epoch belongs to. Best-effort, like every other write
+    /// here: a missing meta only costs `/rewind` that epoch, never the
+    /// checkpoint itself.
+    pub fn write_meta(&self, epoch: u64, meta: &EpochMeta) {
+        let json = serde_json::to_string(meta).unwrap_or_default();
+        let _ = std::fs::write(self.epoch_dir(epoch).join(META_FILE), json);
+    }
+
+    /// The meta a task recorded when its epoch opened, if any.
+    pub fn epoch_meta(&self, epoch: u64) -> Option<EpochMeta> {
+        let text = std::fs::read_to_string(self.epoch_dir(epoch).join(META_FILE)).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
     /// Restore the newest epoch unless it was already replayed. An epoch with
     /// failures stays replayable so a locked file can be retried.
     pub fn undo_latest(&self) -> std::io::Result<UndoOutcome> {
@@ -251,6 +327,14 @@ impl Checkpoints {
 pub struct Checkpointing {
     store: Checkpoints,
     epoch: Mutex<Option<u64>>,
+    /// Session name (the TUI's autosave key) stamped into every epoch's
+    /// meta, so `/rewind` only replays epochs whose history lives in THIS
+    /// conversation window. `None` outside the TUI.
+    session: Mutex<Option<String>>,
+    /// Per-launch id: unique per `Checkpointing` instance, so an epoch from
+    /// an earlier process (restart + `/resume`) is never mistaken for this
+    /// window's. The agent's ctx clone keeps one handle across rebuilds.
+    launch: u64,
 }
 
 impl Checkpointing {
@@ -258,10 +342,45 @@ impl Checkpointing {
         Self {
             store: Checkpoints::new(root),
             epoch: Mutex::new(None),
+            session: Mutex::new(None),
+            launch: fresh_launch_id(),
         }
     }
 
-    /// Open a new epoch for the task about to run.
+    /// Stamp every future epoch of this handle with the conversation's
+    /// autosave name. The TUI calls this at startup and whenever the name
+    /// changes (`/new`, `/rename`, `/resume`).
+    pub fn identify(&self, session: &str) {
+        *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(session.to_string());
+    }
+
+    fn session_label(&self) -> Option<String> {
+        self.session
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Open a new epoch for the task about to run, recording what the task
+    /// was and where the conversation stood — `/undo` keeps working without
+    /// it, `/rewind` needs it.
+    pub fn open_task_epoch(&self, task: &str, boundary: usize, head_dropped: usize) -> u64 {
+        let n = self.begin_epoch();
+        self.store.write_meta(
+            n,
+            &EpochMeta {
+                task: task.to_string(),
+                boundary,
+                head_dropped,
+                time: now_secs(),
+                session: self.session_label(),
+                launch: self.launch,
+            },
+        );
+        n
+    }
+
+    /// Open a new epoch with no conversation facts (tests, bare library use).
     pub fn begin_epoch(&self) -> u64 {
         let n = self.store.begin_epoch();
         *self.epoch.lock().unwrap_or_else(|e| e.into_inner()) = Some(n);
@@ -276,6 +395,16 @@ impl Checkpointing {
         }
     }
 
+    /// The epoch the current task is writing into, for UI labels.
+    pub fn current_epoch(&self) -> Option<u64> {
+        *self.epoch.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What a finished epoch's task recorded, if anything (0.28+ epochs).
+    pub fn epoch_meta(&self, epoch: u64) -> Option<EpochMeta> {
+        self.store.epoch_meta(epoch)
+    }
+
     /// `/undo`: restore the newest epoch.
     pub fn undo_latest(&self) -> std::io::Result<UndoOutcome> {
         self.store.undo_latest()
@@ -285,6 +414,36 @@ impl Checkpointing {
     pub fn rewind(&self, tasks: usize) -> std::io::Result<Vec<(u64, Undone)>> {
         self.store.rewind(tasks)
     }
+
+    /// `/rewind n`: replay the newest `tasks` pending epochs of THIS
+    /// conversation, meta included.
+    pub fn rewind_conversation(
+        &self,
+        tasks: usize,
+    ) -> std::io::Result<Vec<(u64, EpochMeta, Undone)>> {
+        self.store
+            .rewind_conversation(tasks, self.session_label().as_deref(), self.launch)
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Unique per instance, roughly time-ordered: two `Checkpointing`s built in
+/// the same process (a second window, a test's foreign handle) never share
+/// one.
+fn fresh_launch_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let base = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    base.wrapping_add(SEQ.fetch_add(1, Ordering::Relaxed))
 }
 
 /// Read a file as text for staging: refuses binaries and oversized files the
@@ -617,6 +776,69 @@ mod tests {
                 "file {i} must restore from its own backup"
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_task_epoch_records_what_the_task_was() {
+        let root = tempdir("meta");
+        let cp = Checkpointing::new(root.join("store"));
+        cp.identify("fix-flaky-test");
+
+        let epoch = cp.open_task_epoch("fix the flaky test", 12, 3);
+        let meta = cp.epoch_meta(epoch).expect("meta written");
+        assert_eq!(meta.task, "fix the flaky test");
+        assert_eq!(meta.boundary, 12);
+        assert_eq!(meta.head_dropped, 3);
+        assert_eq!(meta.session.as_deref(), Some("fix-flaky-test"));
+        assert_eq!(meta.launch, cp.launch);
+        assert!(meta.time > 0);
+
+        // a bare begin_epoch still opens a usable (meta-less) epoch
+        let bare = cp.begin_epoch();
+        assert_eq!(cp.current_epoch(), Some(bare));
+        assert!(cp.epoch_meta(bare).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rewind_conversation_replays_only_this_conversation() {
+        let root = tempdir("rewind-conv");
+        let store = root.join("store");
+        let mine = Checkpointing::new(store.clone());
+        mine.identify("mine");
+        let foreign = Checkpointing::new(store.clone()); // same disk, other launch
+        foreign.identify("mine"); // same name even: a restart + /resume
+
+        let file = root.join("f.txt");
+        std::fs::write(&file, "v1").unwrap();
+        mine.open_task_epoch("task one", 0, 0);
+        mine.snapshot(&file);
+        std::fs::write(&file, "v2").unwrap();
+        foreign.begin_epoch();
+        foreign.snapshot(&file);
+        std::fs::write(&file, "foreign edit").unwrap();
+        mine.open_task_epoch("task two", 5, 1);
+        mine.snapshot(&file);
+        std::fs::write(&file, "v3").unwrap();
+
+        // one step back in THIS conversation: task two only, never the
+        // foreign epoch wedged between them
+        let replayed = mine.rewind_conversation(1).unwrap();
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].1.task, "task two");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "foreign edit");
+
+        // the next step is the oldest own task; past it, nothing is left
+        let replayed = mine.rewind_conversation(5).unwrap();
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0].1.task, "task one");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v1");
+        assert!(mine.rewind_conversation(1).unwrap().is_empty());
+        // /undo still reaches the foreign epoch: it is global by design,
+        // and replaying it puts ITS pre-write state back ("v2")
+        assert_eq!(foreign.rewind(1).unwrap().len(), 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "v2");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

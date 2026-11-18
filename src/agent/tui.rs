@@ -109,6 +109,9 @@ pub struct ChangesetAsk {
     /// mapped back without re-deriving anything from display strings.
     pub paths: Vec<std::path::PathBuf>,
     pub files: Vec<overlay::ChangesetFile>,
+    /// The checkpoint epoch the staged batch belongs to (`None` outside a
+    /// run): the overlay shows it, matching `/undo`'s task numbering.
+    pub epoch: Option<u64>,
     pub reply: tokio::sync::oneshot::Sender<crate::tools::ReviewOutcome>,
 }
 
@@ -116,11 +119,16 @@ pub struct ChangesetAsk {
 /// changeset overlay answers, and a dismissed prompt writes nothing.
 pub struct TuiReviewer {
     tx: tokio::sync::mpsc::UnboundedSender<ChangesetAsk>,
+    /// Same handle the engine checkpoints through, for the task label.
+    checkpoints: Option<std::sync::Arc<crate::tools::checkpoint::Checkpointing>>,
 }
 
 impl TuiReviewer {
-    pub fn new(tx: tokio::sync::mpsc::UnboundedSender<ChangesetAsk>) -> Self {
-        Self { tx }
+    pub fn new(
+        tx: tokio::sync::mpsc::UnboundedSender<ChangesetAsk>,
+        checkpoints: Option<std::sync::Arc<crate::tools::checkpoint::Checkpointing>>,
+    ) -> Self {
+        Self { tx, checkpoints }
     }
 }
 
@@ -152,6 +160,7 @@ impl crate::tools::Reviewer for TuiReviewer {
             .send(ChangesetAsk {
                 paths: changes.iter().map(|c| c.path.clone()).collect(),
                 files,
+                epoch: self.checkpoints.as_ref().and_then(|cp| cp.current_epoch()),
                 reply: rtx,
             })
             .is_err()
@@ -2967,6 +2976,7 @@ fn mode_color(theme: Theme, mode: PermissionMode) -> Color {
     match mode {
         PermissionMode::ReadOnly => theme.warn,
         PermissionMode::Review => theme.accent,
+        PermissionMode::Plan => theme.accent_alt,
         PermissionMode::Edit => theme.text,
         PermissionMode::Yolo => theme.err,
     }
@@ -3281,8 +3291,15 @@ pub async fn chat_loop_with_config(
         Ok(a) => a,
         Err(e) => anyhow::bail!("{e}"),
     };
-    // review mode: the changeset modal answers the engine's reviewer
-    agent.ctx.reviewer = Some(Arc::new(TuiReviewer::new(review_tx)));
+    // review mode: the changeset modal answers the engine's reviewer, and
+    // stamps each ask with the task's checkpoint epoch
+    let checkpointing = agent.ctx.checkpointing.clone();
+    agent.ctx.reviewer = Some(Arc::new(TuiReviewer::new(review_tx, checkpointing.clone())));
+    // stamp this conversation's epochs with its autosave name, so `/rewind`
+    // only ever replays tasks whose history lives in this window
+    if let Some(cp) = &checkpointing {
+        cp.identify(&session_name);
+    }
 
     if let Some(name) = &resume {
         match super::session::resolve(name) {
@@ -3552,6 +3569,7 @@ fn mode_note(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::ReadOnly => "inspect only",
         PermissionMode::Review => "writes staged for your review",
+        PermissionMode::Plan => "propose, don't edit — Shift+Tab starts the work",
         PermissionMode::Edit => "writes allowed, commands gated",
         PermissionMode::Yolo => "no prompts",
     }
@@ -3858,6 +3876,9 @@ async fn run_command(
                 return None;
             };
             let (name, note) = console::start_new_session(a, topic);
+            if let Some(cp) = &a.ctx.checkpointing {
+                cp.identify(&name);
+            }
             screen.est_tokens = a.history.estimate_tokens();
             sess.session_name = name.clone();
             screen.session_name = name;
@@ -3890,6 +3911,10 @@ async fn run_command(
                     super::session::save(&name, a.history.system.as_deref(), &a.history.msgs)
                 })
             });
+            // the autosave key changed: future epochs (and `/rewind`) follow
+            if let Some(cp) = guard.as_ref().and_then(|a| a.ctx.checkpointing.clone()) {
+                cp.identify(&name);
+            }
             drop(guard);
             let old = std::mem::replace(&mut sess.session_name, name.clone());
             screen.session_name = name.clone();
@@ -4078,7 +4103,7 @@ async fn run_command(
                 );
             } else {
                 screen.show_text(
-                    "usage: /permission [read-only|review|edit|yolo] — or Shift+Tab to cycle",
+                    "usage: /permission [plan|read-only|review|edit|yolo] — or Shift+Tab to cycle",
                 );
             }
         }
@@ -4136,6 +4161,37 @@ async fn run_command(
                 None => BUSY_TEXT.to_string(),
             };
             screen.show_text(text);
+        }
+        "rewind" => {
+            let tasks = if arg.is_empty() {
+                1
+            } else {
+                match arg.parse::<usize>() {
+                    Ok(n) if n > 0 => n,
+                    _ => {
+                        screen.show_text(console::usage_for("/rewind"));
+                        return None;
+                    }
+                }
+            };
+            let mut guard = slot.lock().await;
+            let Some(a) = guard.as_mut() else {
+                drop(guard);
+                screen.show_text(BUSY_TEXT);
+                return None;
+            };
+            let text = console::rewind_text(a, tasks);
+            // the stored session must agree with the cut history, even if
+            // the user quits before another task autosaves
+            let _ = super::session::save_quiet(
+                &sess.session_name,
+                a.history.system.as_deref(),
+                &a.history.msgs,
+            );
+            let est = a.history.estimate_tokens();
+            drop(guard);
+            screen.show_text(text);
+            screen.est_tokens = est;
         }
         "init" => {
             let force = match arg {
@@ -4195,6 +4251,12 @@ async fn run_command(
                 for row in rows {
                     screen.push_notice(Level::Info, row);
                 }
+            }
+            if permission.get() == PermissionMode::Plan {
+                screen.push_notice(
+                    Level::Warn,
+                    "plan mode — review the steps, then Shift+Tab (or /permission edit) switches to edit so the work can land",
+                );
             }
         }
         "context" => {
@@ -4802,6 +4864,9 @@ async fn resume_session(
     };
     let (name, text) = super::console::resume_text(a, prefix).await;
     if let Some(name) = name {
+        if let Some(cp) = &a.ctx.checkpointing {
+            cp.identify(&name);
+        }
         sess.session_name = name.clone();
         screen.session_name = name;
     }
@@ -4997,7 +5062,8 @@ async fn tui_inner(
                 if let Some(ask) = review {
                     // one changeset at a time: the engine is blocked on it
                     screen.changeset_reply = Some((ask.paths, ask.reply));
-                    screen.overlay = Some(Overlay::Changeset(overlay::Changeset::new(ask.files)));
+                    screen.overlay =
+                        Some(Overlay::Changeset(overlay::Changeset::new(ask.files, ask.epoch)));
                 }
             }
 

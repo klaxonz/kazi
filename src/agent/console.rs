@@ -87,8 +87,15 @@ pub fn undo_text(agent: &Agent, tasks: usize) -> String {
     } else {
         // several tasks: a per-task tally, then only the files that failed
         for (epoch, done) in &replayed {
+            let label = agent
+                .ctx
+                .checkpointing
+                .as_ref()
+                .and_then(|cp| cp.epoch_meta(*epoch))
+                .map(|m| format!(" · {}", m.task))
+                .unwrap_or_default();
             out.push_str(&format!(
-                "\n  task {epoch}: {} restored, {} removed{}",
+                "\n  task {epoch}{label}: {} restored, {} removed{}",
                 done.restored.len(),
                 done.removed.len(),
                 if done.failed.is_empty() {
@@ -107,6 +114,70 @@ pub fn undo_text(agent: &Agent, tasks: usize) -> String {
     if failed > 0 {
         out.push_str("\n  (failed files stay undoable — /undo retries them)");
     }
+    out
+}
+
+/// `/rewind [n]` — replay the newest n checkpointed tasks of THIS
+/// conversation AND cut the history back to where the oldest of them began,
+/// so the disk and the model's memory agree on what happened. Unlike
+/// `/undo` this needs the agent's history, so it refuses while a task runs.
+pub fn rewind_text(agent: &mut Agent, tasks: usize) -> String {
+    let Some(cp) = agent.ctx.checkpointing.clone() else {
+        return "no checkpoints in this session".to_string();
+    };
+    let replayed = match cp.rewind_conversation(tasks) {
+        Ok(replayed) => replayed,
+        Err(e) => return format!("rewind failed: {e}"),
+    };
+    if replayed.is_empty() {
+        return "nothing to rewind — no checkpointed task of this conversation is left".to_string();
+    }
+    let restored: usize = replayed.iter().map(|(_, _, d)| d.restored.len()).sum();
+    let removed: usize = replayed.iter().map(|(_, _, d)| d.removed.len()).sum();
+    let failed: usize = replayed.iter().map(|(_, _, d)| d.failed.len()).sum();
+    let mut out = format!(
+        "rewound {} task(s) — {restored} restored, {removed} removed",
+        replayed.len()
+    );
+    if failed > 0 {
+        out.push_str(&format!(", {failed} failed"));
+    }
+    for (epoch, meta, done) in &replayed {
+        out.push_str(&format!(
+            "\n  task {epoch} · {}: {} restored, {} removed{}",
+            meta.task,
+            done.restored.len(),
+            done.removed.len(),
+            if done.failed.is_empty() {
+                String::new()
+            } else {
+                format!(", {} failed", done.failed.len())
+            }
+        ));
+    }
+    for (epoch, _, done) in &replayed {
+        for p in done.failed.iter().take(UNDO_LIST_CAP) {
+            out.push_str(&format!("\n  failed (task {epoch}) {}", p.display()));
+        }
+    }
+    if failed > 0 {
+        out.push_str("\n  (failed files stay undoable — /undo retries them)");
+    }
+    // the cut: back to where the OLDEST rewound task began, translated
+    // through whatever the context budget dropped from the head since.
+    // Within one launch the translation is exact; anything older never
+    // reaches this point (the launch id in the meta filters it out).
+    let (_, oldest, _) = replayed.last().expect("checked non-empty");
+    let boundary = oldest.boundary.saturating_sub(
+        agent
+            .history
+            .head_dropped
+            .saturating_sub(oldest.head_dropped),
+    );
+    let cut = agent.history.truncate_to(boundary);
+    out.push_str(&format!(
+        "\nconversation cut back {cut} message(s) — the next round no longer knows the rewound tasks"
+    ));
     out
 }
 
@@ -1016,6 +1087,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Flag,
     },
     CmdSpec {
+        name: "/rewind",
+        args: "[n]",
+        help: "undo the last n tasks on disk AND in the conversation",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
         name: "/init",
         args: "[force]",
         help: "scan this project and write KAZI.md conventions",
@@ -1077,7 +1154,7 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/permission",
-        args: "[read-only|review|edit|yolo]",
+        args: "[plan|read-only|review|edit|yolo]",
         help: "show or set the permission mode",
         arg: ArgKind::Permission,
     },
@@ -1941,6 +2018,12 @@ mod slug_tests {
         assert!(works_while_busy("/queue"));
         assert!(!works_while_busy("/compact"));
         assert!(!works_while_busy("/undo"));
+        // /rewind cuts the history: it needs the agent, never runs mid-task
+        assert!(!works_while_busy("/rewind"));
+        assert_eq!(
+            spec_of("/rewind").map(|c| c.help),
+            Some("undo the last n tasks on disk AND in the conversation")
+        );
     }
 
     #[test]

@@ -1,4 +1,55 @@
 # Changelog
+## [0.28.0] - 2026-11-18
+
+The plan-and-rewind batch: a fifth permission mode that proposes instead of
+editing, a session-level rewind that takes the conversation back with the
+files, and checkpoint epochs that finally say which task they belong to.
+
+### Added
+
+- **Plan mode** — the fifth permission tier (`plan`), for "decide together
+  before anything lands". Writes and commands are refused with an instructive
+  error (`propose, don't edit — build the plan with todo_write`) instead of a
+  flat no, so the model gathers context, presents the change and writes a
+  checklist; read tools and `todo_write` keep working and no approval prompt
+  ever fires. The Shift+Tab cycle is now `plan → edit → review → read-only →
+  yolo`, so one key from the accepted plan starts the work; `/plan` ends with
+  that hint while the mode is on. Reached by `--permission-mode plan`,
+  `agent.permission_mode = "plan"`, `/permission plan` or the cycle; the
+  status-line pill and welcome card name it like every other mode, and the
+  post-edit feedback command stays silent in it.
+- **`/rewind [n]`** — undo that takes the conversation with it. Replays the
+  newest n checkpointed tasks of THIS conversation on disk (same semantics
+  as `/undo`) AND truncates the agent history back to where the oldest of
+  them began, so the next round cannot cite work that was rolled back; the
+  boundary is translated through whatever the context budget dropped since
+  the task ran. The stored session is written immediately, so quitting after
+  a rewind does not resurrect the rewound turns. Epochs of another
+  conversation — or an earlier process, restart included — are skipped
+  (their history is not in this window); they remain reachable through
+  `/undo`, which stays global on purpose.
+- **Epoch metadata.** Every task's checkpoint epoch now records `meta.json`:
+  the task text, the conversation boundary where it started, the head-drop
+  count at open, the time, the session name and a per-launch id. `/undo`'s
+  multi-task report names each task (`task 41 · fix the flaky test`), and the
+  review-mode changeset overlay titles itself `review changes · task N` —
+  the same numbering `/undo` would name for the same work.
+- `History::head_dropped` (cumulative head drains, so recorded boundaries
+  stay translatable after trims and compactions) and
+  `History::truncate_to` (the tail cut `/rewind` uses, which keeps earlier
+  pins' absolute indexes).
+
+### Tests
+
+`cargo test` — 335 unit tests + 2 doc-tests passing (was 327 + 2): plan-mode
+parse/cycle/cell round-trip and refusal wording, an engine-level plan task
+landing nothing while the model still answers, epoch-meta round-trip,
+conversation-scoped rewind skipping foreign and older-process epochs,
+`/rewind` restoring files and cutting history exactly to the recorded
+boundary, truncate-to keeping earlier pins, head-drop translation landing a
+cut precisely before a recorded task, and the `/rewind` table row staying out
+of the works-while-busy set.
+
 
 All notable changes to this project are documented in this file.
 

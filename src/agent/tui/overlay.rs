@@ -282,14 +282,18 @@ pub struct Changeset {
     pub files: Vec<ChangesetFile>,
     pub cursor: usize,
     pub scroll: usize,
+    /// The checkpoint epoch this batch belongs to: shown as the task label,
+    /// so it matches what `/undo` would name for the same work.
+    pub epoch: Option<u64>,
 }
 
 impl Changeset {
-    pub fn new(files: Vec<ChangesetFile>) -> Self {
+    pub fn new(files: Vec<ChangesetFile>, epoch: Option<u64>) -> Self {
         Self {
             files,
             cursor: 0,
             scroll: 0,
+            epoch,
         }
     }
 
@@ -554,11 +558,15 @@ impl Search {
 fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Changeset) {
     let rect = centred(screen, 120, screen.height.saturating_sub(2).max(6));
     let (accepted, rejected) = cs.tally();
+    let title = match cs.epoch {
+        Some(epoch) => format!("review changes · task {epoch}"),
+        None => "review changes".to_string(),
+    };
     clear_block(
         f,
         rect,
         theme,
-        "review changes",
+        &title,
         Some(&format!("{accepted} accepted")),
     );
     let inner = Rect {

@@ -47,10 +47,8 @@ impl Tool for ApplyPatch {
 
         let path = ctx.cwd.join(rel);
         crate::tools::file::ensure_sandbox(ctx.sandbox_root.as_deref(), &path)?;
-        if !ctx.permission.get().writes_allowed() {
-            return Err(ToolError::new(
-                "apply_patch is blocked in read-only permission mode (Shift+Tab / /permission to change)",
-            ));
+        if let Some(e) = ctx.write_refusal(self.name()) {
+            return Err(e);
         }
 
         if find.is_empty() {

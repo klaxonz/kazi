@@ -386,7 +386,7 @@ fn startup_mode(cfg: &config::Config, args: &EngineArgs) -> crate::tools::Permis
     if let Some(raw) = cfg.agent.permission_mode.as_deref() {
         if crate::tools::PermissionMode::parse(raw).is_none() {
             eprintln!(
-                "{YELLOW}config agent.permission_mode = \"{raw}\" is not a mode (read-only | review | edit | yolo) — using edit{RESET}"
+                "{YELLOW}config agent.permission_mode = \"{raw}\" is not a mode (plan | read-only | review | edit | yolo) — using edit{RESET}"
             );
         }
     }
@@ -399,7 +399,9 @@ fn parse_permission_mode(s: &str) -> Result<String, String> {
     crate::tools::PermissionMode::parse(s)
         .map(|m| m.as_str().to_string())
         .ok_or_else(|| {
-            format!("unknown permission mode `{s}` (allowed: read-only | review | edit | yolo)")
+            format!(
+                "unknown permission mode `{s}` (allowed: plan | read-only | review | edit | yolo)"
+            )
         })
 }
 
