@@ -300,6 +300,14 @@ impl Provider for OpenAiProvider {
                             if let Some(u) = v["usage"].as_object() {
                                 usage.input_tokens = u["prompt_tokens"].as_u64();
                                 usage.output_tokens = u["completion_tokens"].as_u64();
+                                // cached share + the true prompt total, same
+                                // as the non-streaming parse — a streamed
+                                // round must not look cacheless
+                                usage.cache_read_tokens = u["prompt_tokens_details"]
+                                    ["cached_tokens"]
+                                    .as_u64()
+                                    .or_else(|| u["prompt_cache_hit_tokens"].as_u64());
+                                usage.prompt_total_tokens = u["prompt_tokens"].as_u64();
                             }
                         }
                     }

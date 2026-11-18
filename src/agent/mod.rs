@@ -466,7 +466,8 @@ pub enum AgentEvent {
     RoundDone {
         round: u32,
         usage: crate::llm::Usage,
-        /// Calibrated context estimate (`est × observed ratio`).
+        /// Calibrated whole-prompt estimate: (history + tool catalog) × the
+        /// observed estimate/reality ratio.
         est_tokens: u64,
         /// Task cost so far, absent when the model has no price entry.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -719,10 +720,25 @@ impl Agent {
         self.usage.clone()
     }
 
-    /// History estimate × the observed estimate/reality ratio: the number the
-    /// budget bar and the compaction trigger actually compare against.
+    /// Rough token weight of the tool catalog — the same formula `/context`
+    /// prints. The wire bills it on every round, so every estimate that is
+    /// compared against a real prompt size must include it.
+    fn tools_est_tokens(&self) -> u64 {
+        self.registry
+            .specs()
+            .iter()
+            .map(|t| {
+                (t.name.len() + t.description.len() + t.parameters.to_string().len()) as u64 / 4
+            })
+            .sum()
+    }
+
+    /// Whole-prompt estimate (history + tool catalog) × the observed
+    /// estimate/reality ratio: the number the budget bar and the compaction
+    /// trigger actually compare against.
     pub fn calibrated_est_tokens(&self) -> u64 {
-        (self.history.estimate_tokens() as f64 * self.token_calib).round() as u64
+        let raw = self.history.estimate_tokens() + self.tools_est_tokens();
+        (raw as f64 * self.token_calib).round() as u64
     }
 
     /// The estimate→reality ratio observed so far (1.0 until a round with
@@ -745,7 +761,8 @@ impl Agent {
     const CALIB_MAX: f64 = 4.0;
 
     /// Compare the prompt tokens the provider just billed against our
-    /// character estimate and keep the ratio. Called right after a round
+    /// character estimate — history AND tool catalog, because that is what
+    /// the wire bills — and keep the ratio. Called right after a round
     /// resolves, while the history still matches what was sent.
     fn observe_prompt_tokens(&mut self, usage: &Usage) {
         let Some(measured) = usage.prompt_total_tokens.or(usage.input_tokens) else {
@@ -754,7 +771,7 @@ impl Agent {
         if measured < Self::CALIB_FLOOR_TOKENS {
             return;
         }
-        let est = self.history.estimate_tokens();
+        let est = self.history.estimate_tokens() + self.tools_est_tokens();
         if est == 0 {
             return;
         }
@@ -1039,8 +1056,10 @@ impl Agent {
         if (self.calibrated_est_tokens() as f64) < budget as f64 * Self::COMPACT_THRESHOLD {
             return None;
         }
-        // trim targets live in RAW estimate space — scale them back so the
-        // calibrated result lands on target
+        // trim targets live in RAW history-estimate space — scale by the
+        // calibration, then take the tool catalog off the top (it is billed
+        // every round and trimming cannot shrink it)
+        // goal: (R' + tools) × calib ≤ budget × target  →  R' ≤ budget×target/calib − tools
         let raw_target = ((budget as f64 * Self::COMPACT_TARGET) / self.token_calib) as u64;
         let dropped = self.history.take_beyond_text(raw_target)?;
         on_event(AgentEvent::AutoCompactStarted);
@@ -1059,8 +1078,10 @@ impl Agent {
             _ => {
                 // summarizer unavailable → fall back to silent trimming so
                 // the next round still fits
-                self.history
-                    .trim_to_tokens((budget as f64 / self.token_calib) as u64);
+                self.history.trim_to_tokens(
+                    ((budget as f64 / self.token_calib) as u64)
+                        .saturating_sub(self.tools_est_tokens()),
+                );
                 "auto-compacted: older turns dropped (summarizer unavailable)".into()
             }
         };

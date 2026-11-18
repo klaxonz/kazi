@@ -372,6 +372,21 @@ impl Provider for AnthropicProvider {
                                         _ => {}
                                     }
                                 }
+                                "message_start" => {
+                                    // prompt tokens and cache traffic ride the
+                                    // OPENING event; the closing message_delta
+                                    // only carries output_tokens
+                                    let u = &v["message"]["usage"];
+                                    usage.input_tokens = u["input_tokens"].as_u64();
+                                    usage.cache_read_tokens =
+                                        u["cache_read_input_tokens"].as_u64();
+                                    usage.cache_write_tokens =
+                                        u["cache_creation_input_tokens"].as_u64();
+                                    usage.prompt_total_tokens = usage.input_tokens.map(|i| {
+                                        i + usage.cache_read_tokens.unwrap_or(0)
+                                            + usage.cache_write_tokens.unwrap_or(0)
+                                    });
+                                }
                                 "message_delta" => {
                                     if let Some(s) = v["delta"]["stop_reason"].as_str() {
                                         stop_reason = Some(s.to_string());
@@ -381,7 +396,7 @@ impl Provider for AnthropicProvider {
                                     }
                                 }
                                 "message_stop" => break 'outer,
-                                _ => {} // message_start, content_block_stop, ping
+                                _ => {} // content_block_stop, ping
                             }
                         }
                     }
@@ -651,6 +666,8 @@ mod tests {
         assert_eq!(r.tool_calls[0].id, "tu1");
         assert_eq!(r.tool_calls[0].arguments["path"], ".");
         assert_eq!(r.stop_reason.as_deref(), Some("tool_use"));
+        // input EXCLUDES the cached shares on this wire: the total is the sum
+        assert_eq!(r.usage.prompt_total_tokens, Some(10));
     }
 
     #[test]
