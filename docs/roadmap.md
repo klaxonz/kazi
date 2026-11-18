@@ -469,6 +469,16 @@ epoch meta 除设计里的三项外,补了**会话名 + launch id** 两个字段
   过的轮次不重放(沿用现有 retry 的「不重放已发内容」语义)。
 - **`kazi run --output json` 契约**:补 `usage` / `cost` / `tool_calls` 字段并加
   快照测试 —— 这是脚本用户的接口,不能再靠人工核对。
+- **回合级观测(速度与缓存)**:双模型要可比,先得有数字。`RoundEnd` 增加
+  `latency_ms` 与首 token 延迟;`/usage` 补上 cache_read 与命中率
+  (cache_read / (cache_read + input));页脚在任务结束追加 `· 34 tok/s · 缓存 72%`
+  (仅当缓存非零)。顺带:retry 的退避改为先读 429 的 `Retry-After` 头
+  (src/llm/retry.rs 现在只有盲目的指数退避),服务端明说的等待优先。
+- **上下文窗口对齐**:预算从全局常量(60k,src/agent/mod.rs:34)改为按模型覆盖
+  (`[models."provider/model"] context_tokens = 200_000`,未配置沿用现值);
+  每回合拿 API 返回的真实 `input_tokens` 校准 4字符≈1token 的估算(维护一个比例
+  系数),`/context` 同时显示「估算/实测」两个数,误差超过阈值时以实测为准重算预算。
+  200k 窗口的模型不该被 60k 的默认值偷偷砍掉一半记忆。
 
 ### 0.30 「多模态与会话库」
 
