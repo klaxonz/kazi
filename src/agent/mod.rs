@@ -1061,6 +1061,7 @@ impl Agent {
         // every round and trimming cannot shrink it)
         // goal: (R' + tools) × calib ≤ budget × target  →  R' ≤ budget×target/calib − tools
         let raw_target = ((budget as f64 * Self::COMPACT_TARGET) / self.token_calib) as u64;
+        let raw_target = raw_target.saturating_sub(self.tools_est_tokens());
         let dropped = self.history.take_beyond_text(raw_target)?;
         on_event(AgentEvent::AutoCompactStarted);
         let note: String = match self.summarize_dropped(&dropped).await {
