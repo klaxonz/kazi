@@ -4,11 +4,11 @@
  The fixture shares a mutable directory between tests.                                              
  ✓ Task complete · 2.4s · Explain why the test sometimes fails                                      
    Check failed · No recorded file changes                                                          
-   Enter review                                                                                     
+   › Task details                                                                                   
                                                                                                     
                                                                                                     
                                                                                                     
-           ╭ ◆ Task 3 ──────────────────────────────────────────────────────────── 2.4s ╮           
+           ╭ ◆ Task 3 details ──────────────────────────────────────────────────── 2.4s ╮           
            │ Task complete                                                              │           
            │ Goal    Explain why the test sometimes fails                               │           
            │ Changes No recorded file changes                                           │           

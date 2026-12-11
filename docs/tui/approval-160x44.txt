@@ -7,22 +7,22 @@
    • read the failing test                                                                                                  │                                  │
    • reproduce it                                                                                                           │                                  │
    • patch the assertion                                                                                                    │                                  │
- ▸ ✓ read_file src/agent/context.rs · 0.1s                                                                                  │                                  │
-   └ fn compact(msgs: &mut Vec<Message>) {                                                                                  │                                  │
-   │     // keep the pinned tail                                                                                            │                                  │
-   │ }                                                                                                                      │                                  │
- ▸ ✗ run_command cargo test --lib · 0.8s                                                                                    │                                  │
-   └ error[E0308]: mismatched types                                                                                         │                                  │
+ › Read src/agent/context.rs  · 3 lines  · 0.1s                                                                             │                                  │
+ ✗ Run cargo test --lib  · 0.8s                                                                                             │                                  │
+   │ error[E0308]: mismatched types                                                                                         │                                  │
    │   --> src/agent/context.rs:42:9                                                                                        │                                  │
    │    |                                                                                                                   │                                  │
-   │ 42 |     let n = compact(&mut msgs);                                                                                   │                                  │
-   │    |             ^^^^^^^ expected `usize`, found `()`                                                                  │                                  │
- ▸ ✓ apply_patch src/agent/context.rs +2 −1                                                                                 │                                  │
-   └ @@ -40,7 +40,7 @@                                                                                                      │                                  │
-   │ -    let n = compact(&mut msgs);                                                                                       │                                  │
-   ╰ … 2 more lines                                                                                                         │                                  │
+   │ … 2 more lines                                                                                                         │                                  │
+ › Patch src/agent/context.rs  +2  -1                                                                                       │                                  │
                                                                                                                             │                                  │
 The failure was a stale let n = binding —                                                                                   │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
+                                                                                                                            │                                  │
                                                                                                                             │                                  │
                                                                                                                             │                                  │
                                                                                                                             │                                  │

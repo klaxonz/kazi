@@ -809,6 +809,22 @@ async fn tui_inner(
                                     }
                                     _ => {}
                                 },
+                                Overlay::Output(view) => match key.code {
+                                    KeyCode::Esc | KeyCode::Char('q') => close = true,
+                                    KeyCode::Up => view.scroll_rows(-1),
+                                    KeyCode::Down => view.scroll_rows(1),
+                                    KeyCode::PageUp => view.scroll_page(-1),
+                                    KeyCode::PageDown => view.scroll_page(1),
+                                    KeyCode::Home => view.scroll_rows(isize::MIN),
+                                    KeyCode::End => view.scroll_rows(isize::MAX),
+                                    KeyCode::Left => view.scroll_columns(-8),
+                                    KeyCode::Right => view.scroll_columns(8),
+                                    KeyCode::Char('c' | 'C') => {
+                                        copy_text = Some(view.raw().to_owned());
+                                        close = true;
+                                    }
+                                    _ => {}
+                                },
                                 Overlay::Sessions(s) => {
                                     if !s.handle_delete_key(key) {
                                         match key.code {
@@ -967,7 +983,7 @@ async fn tui_inner(
                             match copy_to_clipboard(&text) {
                                 Ok(how) => screen.push_notice(
                                     Level::Success,
-                                    format!("copied the diff ({} chars, {how})", text.chars().count()),
+                                    format!("copied {} chars ({how})", text.chars().count()),
                                 ),
                                 Err(e) => {
                                     screen.push_notice(Level::Error, format!("copy failed: {e}"))
@@ -1138,7 +1154,7 @@ async fn tui_inner(
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
                             if let Some(idx) = screen.transcript.last_tool() {
-                                screen.transcript.toggle_entry(idx);
+                                screen.open_transcript_entry(idx);
                             }
                         }
                         KeyCode::Char('j')
@@ -1390,11 +1406,7 @@ async fn tui_inner(
                                 let row = (me.row - area.y) as usize;
                                 let owner = screen.hit_owner.borrow().get(row).copied();
                                 if let Some(idx) = owner.filter(|idx| *idx != usize::MAX) {
-                                    if let Some(id) = screen.transcript.task_receipt_at(idx).map(|receipt| receipt.id) {
-                                        screen.open_task_receipt(Some(id));
-                                    } else {
-                                        screen.transcript.toggle_entry(idx);
-                                    }
+                                    screen.open_transcript_entry(idx);
                                 }
                             }
                         }
@@ -1495,14 +1507,8 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
             screen.focus.set(None);
         }
         K::Enter if !ctrl => {
-            if let Some(id) = focus
-                .and_then(|idx| screen.transcript.task_receipt_at(idx))
-                .map(|receipt| receipt.id)
-            {
-                screen.open_task_receipt(Some(id));
-            } else {
-                screen.browse.set(false);
-                screen.focus.set(None);
+            if let Some(index) = focus {
+                screen.open_transcript_entry(index);
             }
         }
         K::Char('i') if !ctrl => {
@@ -1533,11 +1539,6 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
             if let Some(i) = screen.transcript.last_interactable() {
                 screen.focus.set(Some(i));
                 screen.scroll_to_entry(i);
-            }
-        }
-        K::Char('o') | K::Char(' ') => {
-            if let Some(i) = focus {
-                screen.transcript.toggle_entry(i);
             }
         }
         K::Char('y') => {

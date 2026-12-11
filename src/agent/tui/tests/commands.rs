@@ -331,6 +331,48 @@ async fn tui_commands_cover_the_shared_command_set() {
     assert!(matches!(screen.overlay, Some(Overlay::Settings(_))));
     screen.close_overlay();
 
+    let output = "start\n".to_owned() + &"long output\n".repeat(300) + "final line";
+    screen
+        .transcript
+        .start_tool("first", "run_command", "print report");
+    screen
+        .transcript
+        .finish_tool("first", "run_command", false, output.clone(), None, 1);
+    screen.transcript.start_tool("second", "read_file", "x.txt");
+    screen
+        .transcript
+        .finish_tool("second", "read_file", false, "1: contents", None, 1);
+    {
+        let mut guard = slot.lock().await;
+        let history = &mut guard.as_mut().unwrap().history;
+        history.push(crate::llm::Message::tool_result(
+            "first",
+            output.clone(),
+            false,
+        ));
+        history.push(crate::llm::Message::tool_result(
+            "second",
+            "1: contents",
+            false,
+        ));
+    }
+    run_command(
+        "last 2",
+        &mut screen,
+        &slot,
+        &mut sess,
+        &allows,
+        &perm,
+        &bg_tx,
+    )
+    .await;
+    assert!(matches!(&screen.overlay, Some(Overlay::Output(view)) if view.raw() == output));
+    screen.close_overlay();
+    let mut term = Terminal::new(TestBackend::new(70, 20)).unwrap();
+    term.draw(|f| screen.draw(f)).unwrap();
+    let frame = frame_rows(&term).join("\n");
+    assert!(!frame.contains("final line"), "{frame}");
+
     screen.current_task = 32;
     screen.last_task = Some("inspect a config".into());
     screen.show_task_result(crate::agent::tui::transcript::TaskStatus::Completed, None);

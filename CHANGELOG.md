@@ -1,4 +1,10 @@
 # Changelog
+
+## [Unreleased]
+
+- Tool rows show concise results for reads, searches, commands and edits. Both preview densities fit a fixed row budget. Click a result, use `Enter` in browse mode or press `Ctrl+E` to open the latest result. `/last` opens retained output in a scrollable reader.
+- Finished tasks show a details or changes entry. The pending changes panel surfaces the action that applies the selected files.
+
 ## [0.28.0] - 2026-11-18
 
 The plan-and-rewind batch: a fifth permission mode that proposes instead of

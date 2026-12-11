@@ -7,34 +7,34 @@
    • read the failing test      │   /rewind [n]                 undo the last n tasks on disk AND in the conversation          │                               │
    • reproduce it               │   /init [force]               scan this project and write KAZI.md conventions                │                               │
    • patch the assertion        │   /exit                       save session and leave (Ctrl+C also quits)                     │                               │
- ▸ ✓ read_file src/agent/context│   /quit                       alias for /exit                                                │                               │
-   └ fn compact(msgs: &mut Vec<M│   /new [name]                 fresh session (optional name); the old one keeps on exit       │                               │
-   │     // keep the pinned tail│   /clear                      forget history; autosave moves to a fresh session file         │                               │
-   │ }                          │   /compact [force]            summarize old turns away (only over budget; force = always)    │                               │
- ▸ ✗ run_command cargo test --li│   /resume <prefix>            load a stored session (bare opens the browser)                 │                               │
-   └ error[E0308]: mismatched ty│   /provider <nick|#>          switch provider (bare opens the picker)                        │                               │
-   │   --> src/agent/context.rs:│   /model <name|#>             switch model (bare opens the picker)                           │                               │
-   │    |                       │   /yolo [on|off]              toggle command auto-approval                                   │                               │
-   │ 42 |     let n = compact(&m│   /permission [plan|read-on…  show or set the permission mode                                │                               │
-   │    |             ^^^^^^^ ex│   /plan                       show the model's full todo checklist                           │                               │
- ▸ ✓ apply_patch src/agent/conte│   /allow [clear]              show or clear commands approved for this session               │                               │
-   └ @@ -40,7 +40,7 @@          │   /context                    show the estimated token distribution                          │                               │
-   │ -    let n = compact(&mut m│   /jobs [id|kill <id>]        background jobs: list, show one's output, or stop it           │                               │
-   ╰ … 2 more lines             │   /tools                      list built-in tools (+ MCP servers)                            │                               │
+ › Read src/agent/context.rs  · │   /quit                       alias for /exit                                                │                               │
+ ✗ Run cargo test --lib  · 0.8s │   /new [name]                 fresh session (optional name); the old one keeps on exit       │                               │
+   │ error[E0308]: mismatched ty│   /clear                      forget history; autosave moves to a fresh session file         │                               │
+   │   --> src/agent/context.rs:│   /compact [force]            summarize old turns away (only over budget; force = always)    │                               │
+   │    |                       │   /resume <prefix>            load a stored session (bare opens the browser)                 │                               │
+   │ … 2 more lines             │   /provider <nick|#>          switch provider (bare opens the picker)                        │                               │
+ › Patch src/agent/context.rs  +│   /model [name|back|test]     choose a model, switch back, or test the active model          │                               │
+                                │   /yolo [on|off]              toggle command auto-approval                                   │                               │
+The failure was a stale let n = │   /permission [plan|read-on…  show or set the permission mode                                │                               │
+                                │   /plan                       show the model's full todo checklist                           │                               │
+                                │   /allow [clear]              show or clear commands approved for this session               │                               │
+                                │   /context                    show the estimated token distribution                          │                               │
+                                │   /jobs [id|kill <id>]        background jobs: list, show one's output, or stop it           │                               │
+                                │   /tools                      list built-in tools (+ MCP servers)                            │                               │
                                 │   /mcp                        MCP servers: transport, bridged tools, resources/prompts tooli…│                               │
-The failure was a stale let n = │   /instructions               project files (KAZI.md / AGENTS.md) loaded into the system pro…│                               │
+                                │   /instructions               project files (KAZI.md / AGENTS.md) loaded into the system pro…│                               │
                                 │   /skills [name]              list project skills, or print one's procedure                  │                               │
                                 │   /hooks                      project hooks (pre_tool / post_tool / post_task) and their pol…│                               │
                                 │   /status                     provider, model, rounds, usage                                 │                               │
                                 │   /usage [reset]              session-wide token totals (reset clears them)                  │                               │
-                                │   /last [n]                   show the newest tool output in full (n = how many back)        │                               │
+                                │   /last [n]                   view the latest tool result (n = how many back)                │                               │
                                 │   /diff [n|task [epoch]]      view a tool diff (n = older) or a completed task's changes     │                               │
-                                │   /task [id]                  open a completed task receipt (latest by default)              │                               │
-                                │   /queue [clear|drop <n>]     show or edit follow-ups waiting for the running task           │                               │
+                                │   /task [id]                  open a finished task's details and actions (latest by default) │                               │
+                                │   /queue [resume|clear|drop…  show, resume, or edit queued follow-ups                        │                               │
                                 │   /auth                       where the current provider's API key comes from                │                               │
                                 │   /settings                   open the settings panel (F2)                                   │                               │
                                 │   /theme [name]               switch the colour theme (dark | light | nord | solarized | mon…│                               │
-                                │   /details [on|off]           expand or collapse full tool output (Ctrl+O)                   │                               │
+                                │   /details [on|off]           switch between compact and detailed tool previews (Ctrl+O)     │                               │
                                 │   /sidebar [on|off]           show or hide the workspace sidebar on wide terminals (Ctrl+B)  │                               │
                                 │   /sessions                   browse saved sessions (Enter resumes one)                      │rl+B hide                      │
                                 │   /export [path]              write the conversation to a markdown file                      │───────────────────────────────╯

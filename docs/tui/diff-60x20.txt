@@ -1,10 +1,10 @@
  ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
-   └ fn compact(msgs: &mut Vec<Message>) {                 │
-   │     // keep the pinned tail                           │
-   │ }                                                     │
- ▸ ✗ run_command cargo test --lib · 0.8s                   │
- ╭ ◆ diff · apply_patch src/agent/context.rs ──────── 7/7 ╮│
- │   1 │ @@ -40,7 +40,7 @@                                ││
+ I will look at the test first, then run it to see the     │
+ failure.                                                  │
+                                                           │
+   • read the failing test                                 ▐
+ ╭ ◆ diff · apply_patch src/agent/context.rs ──────── 7/7 ╮▐
+ │   1 │ @@ -40,7 +40,7 @@                                │▐
  │   2 │ -    let n = compact(&mut msgs);                 │▐
  │   3 │ +    compact(&mut msgs);                         │▐
  │   4 │ +    let n = msgs.len();                         │▐

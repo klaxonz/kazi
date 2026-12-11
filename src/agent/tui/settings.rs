@@ -58,7 +58,7 @@ impl Row {
             Self::Effort => "Effort",
             Self::Edit(Setting::Approvals) => "Permissions",
             Self::Edit(Setting::Theme) => "Theme",
-            Self::Edit(Setting::ToolOutput) => "Tool output",
+            Self::Edit(Setting::ToolOutput) => "Tool previews",
             Self::Edit(Setting::Sidebar) => "Sidebar",
             Self::Edit(Setting::Bell) => "Bell",
         }
@@ -93,8 +93,8 @@ impl Row {
 
     fn display_value(self, value: &str) -> &str {
         match (self, value) {
-            (Self::Edit(Setting::ToolOutput), "on") => "Full",
-            (Self::Edit(Setting::ToolOutput), "off") => "Collapsed",
+            (Self::Edit(Setting::ToolOutput), "on") => "Detailed",
+            (Self::Edit(Setting::ToolOutput), "off") => "Compact",
             (Self::Edit(Setting::Sidebar | Setting::Bell), "on") => "On",
             (Self::Edit(Setting::Sidebar | Setting::Bell), "off") => "Off",
             _ => value,

@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use ratatui::text::Line;
-use unicode_width::UnicodeWidthStr;
 
 use super::super::theme::Theme;
 use super::{Level, TaskCheck, TaskReceipt, TaskStatus, ToolState, Transcript, MAX_ENTRIES};
@@ -73,9 +72,9 @@ fn tool_card_matches_start_and_end_by_id() {
     t.finish_tool("b", "search_files", true, "no matches", None, 3);
     let r = t.rendered(theme, 80);
     let text = text_of(&r.lines);
-    assert!(text.contains("read_file src/main.rs"), "got: {text}");
-    assert!(text.contains("search_files needle"));
-    assert_eq!(text.matches("read_file").count(), 1);
+    assert!(text.contains("Read src/main.rs"), "got: {text}");
+    assert!(text.contains("Search needle"));
+    assert_eq!(text.matches("Read src/main.rs").count(), 1);
 }
 
 #[test]
@@ -91,12 +90,17 @@ fn tool_diffs_are_rendered_with_counts() {
         Some("@@ -1,2 +1,2 @@\n old\n-new\n+new2".to_string()),
         5,
     );
-    let idx = t.entries.len() - 1;
-    t.toggle_entry(idx);
+    let compact = text_of(&t.rendered(theme, 80).lines);
+    assert!(
+        compact.contains("Write src/x.rs (10B)  +1  -1"),
+        "{compact}"
+    );
+    assert!(!compact.contains("+new2"), "{compact}");
+    t.set_details(true);
     let r = t.rendered(theme, 80);
     let text = text_of(&r.lines);
     assert!(text.contains("+1"), "added count: {text}");
-    assert!(text.contains("−1"), "removed count: {text}");
+    assert!(text.contains("-1"), "removed count: {text}");
     assert!(text.contains("-new"));
     assert!(text.contains("+new2"));
     assert!(r
@@ -107,32 +111,20 @@ fn tool_diffs_are_rendered_with_counts() {
 }
 
 #[test]
-fn cards_expand_and_collapse() {
+fn command_previews_never_reach_the_tail_of_large_output() {
     let theme = Theme::default();
     let mut t = Transcript::new();
     t.start_tool("a", "run_command", "cargo test");
     let output: String = (1..=30).map(|i| format!("line {i}\n")).collect();
     t.finish_tool("a", "run_command", false, output, None, 1200);
-    let collapsed = {
-        let r = t.rendered(theme, 80);
-        text_of(&r.lines).clone()
-    };
-    assert!(collapsed.contains("more lines"), "{collapsed}");
-    assert!(
-        !collapsed.contains("Ctrl+O"),
-        "no key hint per row: {collapsed}"
-    );
-    // the fold marker is the card's affordance, drawn before the tool
-    // name (inside the card's corner)
-    assert!(collapsed.contains("▸ ✓ run_command"), "{collapsed}");
-    assert!(!collapsed.contains("line 30"));
-    let idx = t.entries.len() - 1;
-    assert_eq!(t.toggle_entry(idx), Some(true));
-    let expanded = {
-        let r = t.rendered(theme, 80);
-        text_of(&r.lines).clone()
-    };
-    assert!(expanded.contains("line 30"));
+    let compact = text_of(&t.rendered(theme, 80).lines);
+    assert!(compact.contains("› Run cargo test"), "{compact}");
+    assert!(compact.contains("28 more lines"), "{compact}");
+    assert!(!compact.contains("line 30"), "{compact}");
+    t.set_details(true);
+    let detailed = text_of(&t.rendered(theme, 80).lines);
+    assert!(detailed.contains("line 5"), "{detailed}");
+    assert!(!detailed.contains("line 30"), "{detailed}");
 }
 
 #[test]
@@ -170,13 +162,13 @@ fn a_failed_command_keeps_its_code_and_stderr() {
         "a",
         "run_command",
         true,
-        "exit code: 1\n--- stdout ---\n\n--- stderr ---\nboom: not found\n--- end (5 ms) ---",
+        "exit code: 1\n--- stdout ---\nnoise 1\nnoise 2\nnoise 3\nnoise 4\n--- stderr ---\nboom: not found\n--- end (5 ms) ---",
         None,
         5,
     );
     let r = t.rendered(theme, 80);
     let text = text_of(&r.lines);
-    assert!(text.contains("exit code: 1"), "{text}");
+    assert!(text.contains("exit 1"), "{text}");
     assert!(text.contains("boom: not found"), "{text}");
     assert!(!text.contains("--- stdout ---"), "{text}");
 }
@@ -201,45 +193,47 @@ fn consecutive_tool_rows_stack_and_prose_gets_the_blank() {
 }
 
 #[test]
-fn a_tool_row_uses_tree_connector_and_rail() {
+fn file_and_search_tools_report_the_result_without_dumping_a_listing() {
     let theme = Theme::default();
     let mut t = Transcript::new();
     t.start_tool("a", "read_file", "a.txt");
-    t.finish_tool("a", "read_file", false, "one\ntwo\nthree", None, 200);
-    let r = t.rendered(theme, 80);
-    let text = text_of(&r.lines);
-    // head + three content rows: the third line is shown because a marker
-    // would have cost the same row
-    assert_eq!(text.lines().count(), 4, "{text}");
-    assert!(text.starts_with(" ▸ ✓ read_file a.txt"), "{text}");
-    assert!(!text.contains('╭'), "no card frame: {text}");
-    assert!(text.contains(theme.glyphs.tree_elbow), "elbow: {text}");
-    assert!(text.contains(theme.glyphs.vbar), "guide rail: {text}");
-    assert!(!text.contains("more line"), "{text}");
-
-    // a genuinely longer result folds, and the marker counts the rest
-    let mut long = Transcript::new();
-    long.start_tool("a", "run_command", "x");
-    long.finish_tool("a", "run_command", false, "l1\nl2\nl3\nl4\nl5", None, 5);
-    let r = long.rendered(theme, 80);
-    let text = text_of(&r.lines);
-    assert!(text.contains("… 3 more lines"), "{text}");
-    assert!(
-        !text.contains("Ctrl+O"),
-        "the key is not repeated per row: {text}"
+    t.finish_tool(
+        "a",
+        "read_file",
+        false,
+        "1: one\n2: two\n...[showing lines 1..2]",
+        None,
+        200,
     );
-}
-
-#[test]
-fn details_toggle_expands_everything() {
-    let theme = Theme::default();
-    let mut t = Transcript::new();
-    t.start_tool("a", "run_command", "x");
-    let output: String = (1..=20).map(|i| format!("row {i}\n")).collect();
-    t.finish_tool("a", "run_command", false, output, None, 10);
-    t.set_details(true);
-    let r = t.rendered(theme, 80);
-    assert!(text_of(&r.lines).contains("row 20"));
+    t.start_tool("b", "search_files", "phrase");
+    t.finish_tool(
+        "b",
+        "search_files",
+        false,
+        "no matches for `phrase` under .",
+        None,
+        1,
+    );
+    t.start_tool("c", "glob", "*.rs");
+    t.finish_tool("c", "glob", false, "one.rs\ntwo.rs", None, 1);
+    t.start_tool("d", "write_file", "draft.txt");
+    t.finish_tool(
+        "d",
+        "write_file",
+        false,
+        "staged draft.txt (20 bytes) for review — nothing written yet",
+        None,
+        1,
+    );
+    let text = text_of(&t.rendered(theme, 80).lines);
+    assert_eq!(text.lines().count(), 4, "{text}");
+    assert!(text.contains("Read a.txt  · 2 lines"), "{text}");
+    assert!(text.contains("Search phrase  · no matches"), "{text}");
+    assert!(text.contains("Find files *.rs  · 2 paths"), "{text}");
+    assert!(
+        text.contains("Write draft.txt  · staged for review"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -276,6 +270,7 @@ fn owner_map_points_rows_at_entries() {
 fn receipt_review_rows_include_a_failed_check_without_changes() {
     let mut t = Transcript::new();
     t.start_tool("read", "read_file", "src/lib.rs");
+    t.finish_tool("read", "read_file", false, "contents", None, 1);
     t.push_task_receipt(TaskReceipt {
         id: 42,
         goal: "Inspect \x1b[31mfiles in the source directory and report back".into(),
@@ -308,7 +303,7 @@ fn receipt_review_rows_include_a_failed_check_without_changes() {
     let text = text_of(rows);
     assert!(text.contains("Task complete · 2.4s · Inspect files"));
     assert!(text.contains("Check failed · No recorded file changes"));
-    assert!(text.contains("Enter review"));
+    assert!(text.contains("› Task details"));
 }
 
 #[test]
@@ -467,24 +462,25 @@ fn copy_targets_walk_back_through_tool_cards() {
 }
 
 #[test]
-fn long_output_wraps_within_width() {
+fn a_long_cjk_output_line_uses_one_preview_row_even_in_detailed_mode() {
     let theme = Theme::default();
     let mut t = Transcript::new();
-    t.start_tool("a", "read_file", "a.txt");
-    t.finish_tool("a", "read_file", false, "x".repeat(200), None, 1);
-    let r = t.rendered(theme, 40);
-    for line in &r.lines {
-        let w: usize = line
-            .spans
-            .iter()
-            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-            .sum();
-        assert!(w <= 40, "row too wide ({w}): {line:?}");
+    let output = format!("{}\nvisible next line", "宽".repeat(4000));
+    t.start_tool("a", "run_command", "print report");
+    t.finish_tool("a", "run_command", false, output, None, 1);
+    for detailed in [false, true] {
+        t.set_details(detailed);
+        let r = t.rendered(theme, 38);
+        assert_eq!(r.lines.len(), 3, "{}", text_of(&r.lines));
+        assert!(r.lines.iter().all(|line| line.width() <= 38));
+        let text = text_of(&r.lines);
+        assert!(text.contains("…\n"), "{text}");
+        assert!(text.contains("visible next line"), "{text}");
     }
 }
 
 #[test]
-fn errors_show_more_rows_while_collapsed() {
+fn errors_have_room_for_diagnostics_but_stay_bounded() {
     let theme = Theme::default();
     let mut t = Transcript::new();
     t.start_tool("a", "run_command", "false");
@@ -492,8 +488,9 @@ fn errors_show_more_rows_while_collapsed() {
     t.finish_tool("a", "run_command", true, output, None, 4);
     let r = t.rendered(theme, 80);
     let text = text_of(&r.lines);
-    assert!(text.contains("err 6"), "errors show 6 rows: {text}");
-    assert!(!text.contains("err 7"));
+    assert!(text.contains("err 3"), "{text}");
+    assert!(text.contains("9 more lines"), "{text}");
+    assert!(!text.contains("err 4"), "{text}");
 }
 
 #[test]

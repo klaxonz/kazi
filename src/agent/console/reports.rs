@@ -41,12 +41,11 @@ pub fn parse_back(arg: &str) -> Option<usize> {
     }
 }
 
-/// `/last [n]` — the newest tool output in full, `n` results back. The TUI
-/// only ever shows a one-line preview; this is how you audit what the model
-/// actually read.
-pub fn last_tool_text(agent: &Agent, back: usize) -> String {
-    const CAP_LINES: usize = 200;
-    const CAP_CHARS: usize = 12_000;
+/// The selected result and its heading from the model's retained history.
+pub(in crate::agent) fn last_tool_result(
+    agent: &Agent,
+    back: usize,
+) -> Result<(String, &crate::llm::Message), String> {
     let msgs = &agent.history.msgs;
 
     // tool call id → tool name, taken from the assistant turns that asked
@@ -62,11 +61,11 @@ pub fn last_tool_text(agent: &Agent, back: usize) -> String {
         .collect();
     let total = tools.len();
     if total == 0 {
-        return "no tool output in this session yet".to_string();
+        return Err("no tool output in this session yet".to_string());
     }
     let back = back.max(1);
     if back > total {
-        return format!("only {total} tool result(s) in this session");
+        return Err(format!("only {total} tool result(s) in this session"));
     }
     let m = tools[total - back];
     let name = m
@@ -74,6 +73,21 @@ pub fn last_tool_text(agent: &Agent, back: usize) -> String {
         .as_deref()
         .and_then(|id| names.get(id).copied())
         .unwrap_or("tool");
+    let title = format!(
+        "tool output {back} of {total} — {name}{}",
+        if m.is_error { " (ERROR)" } else { "" }
+    );
+    Ok((title, m))
+}
+
+/// A bounded, standalone text report for console callers.
+pub fn last_tool_text(agent: &Agent, back: usize) -> String {
+    const CAP_LINES: usize = 200;
+    const CAP_CHARS: usize = 12_000;
+    let (title, m) = match last_tool_result(agent, back) {
+        Ok(result) => result,
+        Err(error) => return error,
+    };
     let mut text: String = m
         .text()
         .lines()
@@ -86,10 +100,7 @@ pub fn last_tool_text(agent: &Agent, back: usize) -> String {
     if text.chars().count() > CAP_CHARS {
         text = text.chars().take(CAP_CHARS).collect::<String>() + "\n…[truncated]";
     }
-    format!(
-        "tool output {back} of {total} — {name}{}\n{text}",
-        if m.is_error { " (ERROR)" } else { "" }
-    )
+    format!("{title}\n{text}")
 }
 
 /// `/context`: where the estimated tokens go right now, plus what the

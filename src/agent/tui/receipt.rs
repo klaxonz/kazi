@@ -108,7 +108,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
     }
     lines.push(Line::default());
     let rect = centred(area, 78, (lines.len() + actions.len() + 3) as u16);
-    let title = format!("Task {}", receipt.id);
+    let title = format!("Task {} details", receipt.id);
     let elapsed = format!("{:.1}s", receipt.elapsed.as_secs_f64());
     clear_block(
         f,

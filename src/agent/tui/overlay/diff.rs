@@ -125,10 +125,10 @@ impl DiffView {
 /// the user must be able to READ what is about to be written.
 pub(super) fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Changeset) {
     let rect = centred(screen, 120, screen.height.saturating_sub(2).max(6));
-    let (accepted, rejected) = cs.tally();
+    let (accepted, _) = cs.tally();
     let title = match cs.epoch {
-        Some(epoch) => format!("review changes · task {epoch}"),
-        None => "review changes".to_string(),
+        Some(epoch) => format!("Pending changes · task {epoch}"),
+        None => "Pending changes".to_string(),
     };
     clear_block(
         f,
@@ -148,11 +148,12 @@ pub(super) fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Cha
     }
     let list_h = (cs.files.len() as u16).clamp(1, (inner.height / 3).max(1));
     let div_h = u16::from(inner.height >= list_h + 4);
+    let footer_h = if inner.height >= 7 { 2 } else { 1 };
     let [list_area, div_area, diff_area, foot_area] = Layout::vertical([
         Constraint::Length(list_h),
         Constraint::Length(div_h),
         Constraint::Min(1),
-        Constraint::Length(1),
+        Constraint::Length(footer_h),
     ])
     .areas(inner);
 
@@ -236,18 +237,22 @@ pub(super) fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Cha
         f.render_widget(Paragraph::new(rendered), diff_area);
     }
 
-    f.render_widget(
-        Paragraph::new(Line::styled(
-            clip(
-                &format!(
-                    " ↑/↓ pick · space accept/deny · a all · n none · Enter write {accepted} · Esc cancel   ({accepted} accepted, {rejected} rejected)"
-                ),
-                foot_area.width as usize,
-            ),
-            Style::default().fg(theme.warn),
-        )),
-        foot_area,
-    );
+    let apply = if accepted == 0 {
+        "Enter reject all".to_owned()
+    } else {
+        format!("Enter apply {accepted}")
+    };
+    let mut keys = vec![Line::styled(
+        format!(" {apply} · Esc cancel"),
+        Style::default().fg(theme.warn),
+    )];
+    if footer_h == 2 {
+        keys.push(Line::styled(
+            " Up/Down file · Space toggle · a all · n none",
+            Style::default().fg(theme.dim),
+        ));
+    }
+    f.render_widget(Paragraph::new(keys), foot_area);
 }
 
 /// Full-screen diff viewer: every hunk row, coloured, with a scrollbar-ish

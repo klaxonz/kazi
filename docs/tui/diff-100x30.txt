@@ -7,7 +7,7 @@
    • read the failing test                                                                          
    • reproduce it                                                                                   
    • patch the assertion                                                                            
- ▸ ✓ read_file src/agent/context.rs · 0.1s                                                          
+ › Read src/agent/context.rs  · 3 lines  · 0.1s                                                     
  ╭ ◆ diff · apply_patch src/agent/context.rs ──────────────────────────────────────────────── 7/7 ╮ 
  │   1 │ @@ -40,7 +40,7 @@                                                                        │ 
  │   2 │ -    let n = compact(&mut msgs);                                                         │ 
@@ -15,14 +15,14 @@
  │   4 │ +    let n = msgs.len();                                                                 │ 
  │   5 │ @@ -52,3 +52,2 @@                                                                        │ 
  │   6 │ -    // stale                                                                            │ 
- │   7 │  continued                                                                               │ 
+T│   7 │  continued                                                                               │ 
  │ ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close                                         │ 
  ╰────────────────────────────────────────────────────────────────────────────────────────────────╯ 
-   └ @@ -40,7 +40,7 @@                                                                              
-   │ -    let n = compact(&mut msgs);                                                               
-   ╰ … 2 more lines                                                                                 
                                                                                                     
-The failure was a stale let n = binding —                                                           
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
                                                                                                     
                                                                                                     
                                                                                                     

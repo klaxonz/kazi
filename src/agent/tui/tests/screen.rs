@@ -200,7 +200,10 @@ fn events_build_markdown_and_tool_cards() {
     });
     let text = screen_text(&s);
     assert!(text.contains("looking **now**"));
-    assert!(text.contains("read_file"));
+    let mut term = Terminal::new(TestBackend::new(70, 20)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let frame = frame_rows(&term).join("\n");
+    assert!(frame.contains("Read src/main.rs"), "{frame}");
     assert_eq!(s.todos.len(), 1);
     assert!(!s.busy);
 }
@@ -505,12 +508,10 @@ fn browse_mode_walks_cards_and_returns_to_typing() {
     handle_browse(&mut s, &key(KeyCode::Char('G')));
     assert_eq!(s.focus.get(), Some(2), "G jumps to the newest card");
 
-    // o folds the focused card: the card is open after the toggle, and
-    // toggling it again closes it — i.e. `o` really flipped card 2
+    handle_browse(&mut s, &key(KeyCode::Enter));
+    assert!(matches!(&s.overlay, Some(Overlay::Output(view)) if view.raw() == "contents"));
+    s.close_overlay();
     assert_eq!(s.focus.get(), Some(2));
-    handle_browse(&mut s, &key(KeyCode::Char('o')));
-    assert_eq!(s.transcript.toggle_entry(2), Some(false), "o closed it");
-    s.transcript.toggle_entry(2);
 
     // i returns to the editor; q is the explicit quit
     handle_browse(&mut s, &key(KeyCode::Char('i')));
@@ -558,18 +559,20 @@ fn pill_reports_new_rows_and_is_clickable() {
 
 #[test]
 fn browse_status_names_its_own_keys() {
-    let s = test_screen();
-    s.browse.set(true);
+    let mut s = test_screen();
+    s.transcript
+        .finish_tool("t", "run_command", false, "output", None, 5);
+    handle_work_area_escape(&mut s, None);
     let mut term = Terminal::new(TestBackend::new(120, 16)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     let status = frame_rows(&term).last().cloned().unwrap_or_default();
     assert!(status.contains("j/k"), "{status:?}");
-    assert!(status.contains("fold"), "{status:?}");
+    assert!(status.contains("Enter view output"), "{status:?}");
     assert!(status.contains("i type"), "{status:?}");
 }
 
 #[test]
-fn click_toggles_the_tool_card_under_the_cursor() {
+fn clicking_a_tool_card_opens_its_output_without_expanding_the_conversation() {
     let mut s = test_screen();
     s.consume(AgentEvent::ToolStart {
         id: "a".into(),
@@ -592,13 +595,21 @@ fn click_toggles_the_tool_card_under_the_cursor() {
     let row = owners.iter().position(|o| *o == 0).expect("tool card row");
     // simulate the click dispatch exactly like the event loop does
     let idx = owners.get(row).copied().unwrap();
-    assert_eq!(s.transcript.toggle_entry(idx), Some(true));
+    let before = s.transcript.rendered(s.theme, 69).lines.len();
+    s.open_transcript_entry(idx);
+    term.draw(|f| s.draw(f)).unwrap();
+    let Some(Overlay::Output(view)) = &mut s.overlay else {
+        panic!("tool click should open the output viewer");
+    };
+    view.scroll_rows(isize::MAX);
     term.draw(|f| s.draw(f)).unwrap();
     let text = frame_rows(&term).join("\n");
     assert!(
         text.contains("row 20"),
-        "expanded card shows all rows:\n{text}"
+        "the viewer reaches the last line:\n{text}"
     );
+    s.close_overlay();
+    assert_eq!(s.transcript.rendered(s.theme, 69).lines.len(), before);
 }
 
 #[test]
@@ -667,6 +678,10 @@ fn draw_never_panics_at_small_or_odd_sizes() {
             Overlay::Diff(overlay::DiffView::new(
                 "apply_patch src/x.rs",
                 "@@ -1 +1 @@\n-old\n+new",
+            )),
+            Overlay::Output(overlay::OutputView::new(
+                "Run example".into(),
+                "output".into(),
             )),
         ] {
             s.overlay = Some(overlay);

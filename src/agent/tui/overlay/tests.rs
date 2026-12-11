@@ -141,6 +141,48 @@ fn diff_view_scrolls_and_clamps() {
 }
 
 #[test]
+fn tool_output_reader_reaches_the_end_of_a_wide_line() {
+    let mut screen = super::super::tests::test_screen();
+    let output = format!("{}\x1b[31mright edge\x1b[0m", "界".repeat(600));
+    screen.open_tool_output("Run example".into(), output.clone());
+    let mut term = Terminal::new(TestBackend::new(45, 12)).unwrap();
+    term.draw(|f| screen.draw(f)).unwrap();
+    let before = super::super::tests::frame_rows(&term).join("\n");
+    assert!(!before.contains("right edge"), "{before}");
+    let Some(Overlay::Output(view)) = &mut screen.overlay else {
+        panic!("expected output viewer");
+    };
+    view.scroll_columns(isize::MAX);
+    assert_eq!(view.raw(), output);
+    term.draw(|f| screen.draw(f)).unwrap();
+    let after = super::super::tests::frame_rows(&term).join("\n");
+    assert!(after.contains("right edge"), "{after}");
+    assert!(!after.contains("[31m"), "{after}");
+}
+
+#[test]
+fn pending_changes_show_the_write_action_at_narrow_widths() {
+    use super::{Changeset, ChangesetFile};
+
+    let mut screen = super::super::tests::test_screen();
+    screen.overlay = Some(Overlay::Changeset(Changeset::new(
+        vec![ChangesetFile {
+            path: "src/lib.rs".into(),
+            added: 1,
+            removed: 0,
+            diff: "@@ -0,0 +1 @@\n+new line".into(),
+            accepted: true,
+        }],
+        Some(3),
+    )));
+    let mut term = Terminal::new(TestBackend::new(55, 16)).unwrap();
+    term.draw(|f| screen.draw(f)).unwrap();
+    let frame = super::super::tests::frame_rows(&term).join("\n");
+    assert!(frame.contains("Pending changes"), "{frame}");
+    assert!(frame.contains("Enter apply 1 · Esc cancel"), "{frame}");
+}
+
+#[test]
 fn model_picker_shows_full_long_names_and_expands_on_narrow_screens() {
     let long_a = "magpie/remote-magpie/auto-router/claude-sonnet-4-5-20250929".to_string();
     let long_b = "magpie/commandcode/Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8".to_string();

@@ -474,6 +474,24 @@ impl Screen {
         self.overlay = self.overlay_parents.pop();
     }
 
+    fn open_tool_output(&mut self, title: String, output: String) {
+        self.overlay = Some(Overlay::Output(overlay::OutputView::new(title, output)));
+    }
+
+    fn open_transcript_entry(&mut self, index: usize) {
+        if let Some(receipt) = self.transcript.task_receipt_at(index) {
+            self.open_task_receipt(Some(receipt.id));
+        } else if let Some(card) = self.transcript.tool_at(index) {
+            let label = transcript::tool_label(&card.name);
+            let title = format!("{label} {}", card.summary);
+            if let Some(diff) = &card.diff {
+                self.overlay = Some(Overlay::Diff(overlay::DiffView::new(title, diff.clone())));
+            } else {
+                self.open_tool_output(title, card.output.clone());
+            }
+        }
+    }
+
     fn open_task_diff(&mut self, epoch: Option<u64>) {
         let Some(receipt) = self.transcript.task_receipt_for_epoch(epoch) else {
             self.push_notice(Level::Info, "No recorded task changes to review here");
@@ -762,7 +780,7 @@ impl Screen {
             }
             Overlay::Settings(panel) => panel.select(idx),
             Overlay::Receipt(panel) => panel.cursor = idx,
-            Overlay::Help(_) | Overlay::Diff(_) => return false,
+            Overlay::Help(_) | Overlay::Diff(_) | Overlay::Output(_) => return false,
         }
         true
     }
@@ -800,6 +818,7 @@ impl Screen {
                 h.scroll = (h.scroll.min(max) as isize + delta * 3).clamp(0, max as isize) as usize;
             }
             Overlay::Diff(d) => d.scroll_by(delta * 3, body_height as usize),
+            Overlay::Output(view) => view.scroll_rows(delta * 3),
             Overlay::Settings(panel) => panel.move_cursor(delta),
             Overlay::Receipt(panel) => {
                 if let Some(receipt) = self.transcript.task_receipt(panel.id) {

@@ -21,6 +21,7 @@ mod choices;
 mod diff;
 mod help;
 mod list;
+mod output;
 mod sessions;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ pub use choices::{fuzzy_score, Palette, Picker, Search};
 pub use diff::{Changeset, ChangesetFile, DiffView};
 pub use help::{help_lines, Help, KEY_BINDINGS};
 pub use list::Hit;
+pub(super) use output::OutputView;
 pub use sessions::Sessions;
 
 #[derive(Debug, Clone)]
@@ -38,6 +40,7 @@ pub enum Overlay {
     Picker(Picker),
     Help(Help),
     Diff(DiffView),
+    Output(OutputView),
     Sessions(Sessions),
     Search(Search),
     Changeset(Changeset),
@@ -79,6 +82,10 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
         }
         Overlay::Diff(d) => {
             diff::draw_diff(f, screen, theme, d);
+            None
+        }
+        Overlay::Output(view) => {
+            output::draw(f, screen, theme, view);
             None
         }
         Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s),

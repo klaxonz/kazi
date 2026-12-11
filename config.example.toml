@@ -38,7 +38,7 @@ provider = "deepseek"
 
 # [ui]
 # theme = "dark"                   # dark | light | nord | solarized | mono (the TUI's /theme changes this line)
-# details = false                  # start with full tool output expanded (Ctrl+O toggles; /details writes this line)
+# details = false                  # use detailed tool previews (Ctrl+O or /details)
 # bell = false                     # ring the terminal when a task finishes
 # sidebar = true                   # show file edits and jobs on wide terminals (Ctrl+B / /sidebar toggles)
 

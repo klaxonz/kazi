@@ -1,10 +1,10 @@
  ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
-   └ fn compact(msgs: &mut Vec<Message>) {                 │
+ I will look at the test first, then run it to see the     │
  ╭ ◆ help ────────────────── PgUp/PgDn scroll · Esc close ╮│
  │ ◆ commands                                             ││
- │  /help                      show this help             ││
- │  /undo [n]                 restore files changed by the││
- │                            last n tasks (default 1)    ││
+ │  /help                      show this help             │▐
+ │  /undo [n]                 restore files changed by the│▐
+ │                            last n tasks (default 1)    │▐
  │  /rewind [n]               undo the last n tasks on    │▐
  │                            disk AND in the conversation│▐
  │  /init [force]             scan this project and write │▐

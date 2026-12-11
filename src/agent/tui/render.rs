@@ -479,15 +479,21 @@ impl Screen {
         let pairs: Vec<(&str, &str)> = if self.has_approval() || self.overlay.is_some() {
             Vec::new()
         } else if self.browse.get() {
-            if self
-                .focus
-                .get()
-                .and_then(|idx| self.transcript.task_receipt_at(idx))
-                .is_some()
-            {
-                vec![("Enter", "review"), ("j/k", "move"), ("i", "type")]
+            if let Some(index) = self.focus.get() {
+                let action = if self.transcript.task_receipt_at(index).is_some() {
+                    "task details"
+                } else if self
+                    .transcript
+                    .tool_at(index)
+                    .is_some_and(|card| card.diff.is_some())
+                {
+                    "view changes"
+                } else {
+                    "view output"
+                };
+                vec![("Enter", action), ("j/k", "move"), ("i", "type")]
             } else {
-                vec![("j/k", "card"), ("o", "fold"), ("i", "type")]
+                vec![("j/k", "move"), ("i", "type")]
             }
         } else if self.busy {
             vec![("Esc", "interrupt")]

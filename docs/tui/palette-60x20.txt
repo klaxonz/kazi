@@ -2,9 +2,9 @@
  ╭ ◆ commands ──────────────────────────────── 43 matches ╮│
  │ ❯ █ type to filter commands…                           ││
  │────────────────────────────────────────────────────────││
- │ ❯ /help                    show this help              ││
- │   /undo [n]                restore files changed by th…││
- │   /rewind [n]              undo the last n tasks on di…││
+ │ ❯ /help                    show this help              │▐
+ │   /undo [n]                restore files changed by th…│▐
+ │   /rewind [n]              undo the last n tasks on di…│▐
  │   /init [force]            scan this project and write…│▐
  │   /exit                    save session and leave (Ctr…│▐
  │   /quit                    alias for /exit             │▐
@@ -13,7 +13,7 @@
  │   /compact [force]         summarize old turns away (o…│▐
  │   /resume <prefix>         load a stored session (bare…│▐
  │   /provider <nick|#>       switch provider (bare opens…│▐
-T│   /model <name|#>          switch model (bare opens th…│▐
+T│   /model [name|back|test]  choose a model, switch back…│▐
  │   /yolo [on|off]           toggle command auto-approval│ 
  │ ↑/↓ move · Enter fill · Esc cancel                     │ 
  ╰────────────────────────────────────────────────────────╯ 

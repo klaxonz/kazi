@@ -194,7 +194,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/last",
         args: "[n]",
-        help: "show the newest tool output in full (n = how many back)",
+        help: "view the latest tool result (n = how many back)",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -206,7 +206,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/task",
         args: "[id]",
-        help: "open a completed task receipt (latest by default)",
+        help: "open a finished task's details and actions (latest by default)",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -236,7 +236,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/details",
         args: "[on|off]",
-        help: "expand or collapse full tool output (Ctrl+O)",
+        help: "switch between compact and detailed tool previews (Ctrl+O)",
         arg: ArgKind::Toggle,
     },
     CmdSpec {

@@ -92,9 +92,8 @@ pub struct Glyphs {
     pub ellipsis: &'static str,
     /// Closing row of a framed block (a fenced code block).
     pub block_end: &'static str,
-    /// Tool card opened / folded (the card's own affordance).
-    pub fold_open: &'static str,
-    pub fold_closed: &'static str,
+    /// Opens a separate view for the selected item.
+    pub open: &'static str,
     /// Brand mark (welcome hero, session bar accent).
     pub diamond: &'static str,
     /// Status dot (permission mode, composer state).
@@ -107,8 +106,6 @@ pub struct Glyphs {
     pub warn_tri: &'static str,
     /// Left accent bar for user turns and blockquotes.
     pub user_bar: &'static str,
-    /// Tree connector for the first output row of a tool call.
-    pub tree_elbow: &'static str,
     /// Top-left corner for framed code blocks.
     pub rail_top: &'static str,
     /// Filled cell of a compact usage meter.
@@ -126,15 +123,13 @@ const UNICODE: Glyphs = Glyphs {
     hbar: "─",
     ellipsis: "…",
     block_end: "╰",
-    fold_open: "▾",
-    fold_closed: "▸",
+    open: "›",
     diamond: "◆",
     dot: "●",
     play: "▶",
     open_circle: "○",
     warn_tri: "▲",
     user_bar: "▍",
-    tree_elbow: "└",
     rail_top: "╭",
     meter_fill: "▰",
     meter_empty: "▱",
@@ -149,15 +144,13 @@ const ASCII: Glyphs = Glyphs {
     hbar: "-",
     ellipsis: "...",
     block_end: "+",
-    fold_open: "v",
-    fold_closed: ">",
+    open: ">",
     diamond: "*",
     dot: "o",
     play: ">",
     open_circle: "o",
     warn_tri: "^",
     user_bar: "|",
-    tree_elbow: "\\",
     rail_top: "+",
     meter_fill: "#",
     meter_empty: "-",

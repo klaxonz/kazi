@@ -20,6 +20,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 mod text;
+mod tool;
 
 use render::CacheKey;
 use text::clip;
@@ -28,6 +29,7 @@ pub(super) use receipt::{TaskCheck, TaskReceipt, TaskStatus};
 pub(crate) use render::Rendered;
 pub(super) use text::clip_spans;
 pub use text::wrap_plain;
+pub(super) use tool::label as tool_label;
 
 /// At most this many entries are retained; old conversations fall off the top
 /// so a marathon session cannot grow memory or redraw cost without bound.
@@ -67,8 +69,12 @@ pub struct ToolCard {
     pub output: String,
     pub diff: Option<String>,
     pub elapsed_ms: u64,
-    /// User toggled this card (click or Ctrl+E).
-    pub expanded: bool,
+}
+
+impl ToolCard {
+    pub(super) fn has_result(&self) -> bool {
+        self.state != ToolState::Running && (self.diff.is_some() || !self.output.trim().is_empty())
+    }
 }
 
 #[derive(Debug)]
@@ -90,7 +96,11 @@ impl Entry {
     }
 
     fn is_interactable(&self) -> bool {
-        matches!(self, Self::Tool(_) | Self::TaskReceipt(_))
+        match self {
+            Self::Tool(card) => card.has_result(),
+            Self::TaskReceipt(_) => true,
+            _ => false,
+        }
     }
 
     /// Plain text used by transcript search.
@@ -286,6 +296,9 @@ impl Transcript {
             if let Entry::Tool(card) = &mut self.entries[idx] {
                 card.state = ToolState::Running;
                 card.summary = summary.into();
+                card.output.clear();
+                card.diff = None;
+                card.elapsed_ms = 0;
                 self.bump();
                 return;
             }
@@ -298,7 +311,6 @@ impl Transcript {
             output: String::new(),
             diff: None,
             elapsed_ms: 0,
-            expanded: false,
         }));
     }
 
@@ -346,7 +358,6 @@ impl Transcript {
             output: output.into(),
             diff,
             elapsed_ms,
-            expanded: false,
         }));
     }
 
@@ -356,16 +367,11 @@ impl Transcript {
             .rposition(|e| matches!(e, Entry::Tool(c) if c.id == id))
     }
 
-    /// Flip one entry's expansion. Returns `Some(new_state)` when the entry was
-    /// a tool card.
-    pub fn toggle_entry(&mut self, idx: usize) -> Option<bool> {
-        if let Some(Entry::Tool(card)) = self.entries.get_mut(idx) {
-            card.expanded = !card.expanded;
-            let state = card.expanded;
-            self.bump();
-            return Some(state);
+    pub(super) fn tool_at(&self, index: usize) -> Option<&ToolCard> {
+        match self.entries.get(index)? {
+            Entry::Tool(card) if card.has_result() => Some(card),
+            _ => None,
         }
-        None
     }
 
     /// A task ended abnormally: nothing will ever finish these cards, so stop
@@ -419,11 +425,11 @@ impl Transcript {
         })
     }
 
-    /// Index of the newest tool card (Ctrl+E expands it).
+    /// Index of the newest tool card with a result (Ctrl+E opens it).
     pub fn last_tool(&self) -> Option<usize> {
         self.entries
             .iter()
-            .rposition(|e| matches!(e, Entry::Tool(_)))
+            .rposition(|entry| matches!(entry, Entry::Tool(card) if card.has_result()))
     }
 
     /// Index of the newest tool card or task receipt for transcript browsing.

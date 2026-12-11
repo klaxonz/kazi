@@ -764,11 +764,15 @@ pub(super) async fn run_command(
                 screen.show_text(console::usage_for("/last"));
                 return None;
             };
-            let text = match slot.lock().await.as_ref() {
-                Some(a) => console::last_tool_text(a, back),
-                None => BUSY_TEXT.to_string(),
-            };
-            screen.show_text(text);
+            let guard = slot.lock().await;
+            let result = guard
+                .as_ref()
+                .ok_or_else(|| BUSY_TEXT.to_string())
+                .and_then(|agent| console::last_tool_result(agent, back));
+            match result {
+                Ok((title, message)) => screen.open_tool_output(title, message.text().to_owned()),
+                Err(error) => screen.show_text(error),
+            }
         }
         "task" => {
             if arg.is_empty() {

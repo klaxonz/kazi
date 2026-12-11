@@ -1,24 +1,24 @@
  ◆ plan 2/4  ▶ patch the assertion                                       ▰▰▰▱▱▱ 
-   • read the failing test                                                     │
- ╭ ◆ help ────────────────────────────────────── PgUp/PgDn scroll · Esc close ╮│
- │ ◆ commands                                                                 ││
- │  /help                      show this help                                 │▐
- │  /undo [n]                 restore files changed by the last n tasks       │▐
- │                            (default 1)                                     │▐
- │  /rewind [n]               undo the last n tasks on disk AND in the        │▐
- │                            conversation                                    │▐
- │  /init [force]              scan this project and write KAZI.md conventions│▐
- │  /exit                      save session and leave (Ctrl+C also quits)     │▐
- │  /quit                      alias for /exit                                │▐
- │  /new [name]               fresh session (optional name); the old one keeps│▐
- │                            on exit                                         │▐
- │  /clear                    forget history; autosave moves to a fresh       │▐
- │                            session file                                    │▐
- │  /compact [force]          summarize old turns away (only over budget;     │▐
- │                            force = always)                                 │▐
- │  /resume <prefix>           load a stored session (bare opens the browser) │▐
-T│  /provider <nick|#>         switch provider (bare opens the picker)        │▐
- │  /model <name|#>            switch model (bare opens the picker)           │ 
+                                                                                
+ ╭ ◆ help ────────────────────────────────────── PgUp/PgDn scroll · Esc close ╮ 
+ │ ◆ commands                                                                 │ 
+ │  /help                      show this help                                 │ 
+ │  /undo [n]                 restore files changed by the last n tasks       │ 
+ │                            (default 1)                                     │ 
+ │  /rewind [n]               undo the last n tasks on disk AND in the        │ 
+ │                            conversation                                    │ 
+ │  /init [force]              scan this project and write KAZI.md conventions│ 
+ │  /exit                      save session and leave (Ctrl+C also quits)     │ 
+ │  /quit                      alias for /exit                                │ 
+ │  /new [name]               fresh session (optional name); the old one keeps│ 
+ │                            on exit                                         │ 
+ │  /clear                    forget history; autosave moves to a fresh       │ 
+ │                            session file                                    │ 
+ │  /compact [force]          summarize old turns away (only over budget;     │ 
+T│                            force = always)                                 │ 
+ │  /resume <prefix>           load a stored session (bare opens the browser) │ 
+ │  /provider <nick|#>         switch provider (bare opens the picker)        │ 
+ │  /model [name|back|test]   choose a model, switch back, or test the active │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 
   ● edit  · ⠋ working 0s                deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 

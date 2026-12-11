@@ -33,7 +33,10 @@ impl Screen {
                 (
                     "details",
                     on.to_string(),
-                    format!("tool detail -> {}", if on { "full" } else { "collapsed" }),
+                    format!(
+                        "tool previews -> {}",
+                        if on { "detailed" } else { "compact" }
+                    ),
                 )
             }
             Preference::Sidebar(on) => {

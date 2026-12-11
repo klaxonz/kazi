@@ -18,12 +18,15 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Tab", "complete a command, argument, or @path"),
     ("Ctrl+Z / Ctrl+Y", "undo / redo the input"),
     ("Ctrl+← / Ctrl+→", "move by word"),
-    ("Ctrl+O", "toggle full tool output"),
+    (
+        "Ctrl+O",
+        "switch between compact and detailed tool previews",
+    ),
     ("Ctrl+B", "toggle the workspace sidebar on wide terminals"),
     ("Ctrl+F", "search the transcript"),
     ("Ctrl+R", "browse saved sessions"),
     ("Ctrl+T", "cycle the colour theme"),
-    ("Ctrl+E", "expand the newest tool card"),
+    ("Ctrl+E", "open the latest tool result"),
     ("F1", "open this help"),
     (
         "F2",
@@ -34,11 +37,11 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("PgUp/PgDn", "scroll (Ctrl+Home/End jump)"),
     (
         "Mouse",
-        "wheel scrolls · click a card/list row · right-click copies",
+        "wheel scrolls · click a result to open it · right-click copies",
     ),
     (
         "space / a / n",
-        "review: toggle file · accept all · reject all",
+        "pending changes: toggle file · accept all · reject all",
     ),
     (
         "Esc",
@@ -48,13 +51,10 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
         "j / k · g / G",
         "browse: next / previous item · first / newest",
     ),
+    ("y / n", "browse: copy the focused item / copy the answer"),
     (
-        "o / y / n",
-        "browse: fold the focused card · copy it · copy the answer",
-    ),
-    (
-        "i / Enter",
-        "browse: type / open a task receipt or return to typing",
+        "Enter / i",
+        "browse: open the focused result or task details / type",
     ),
     ("Ctrl+C", "quit and save the session"),
     ("y / a / n", "approval: once / always this command / deny"),

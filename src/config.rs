@@ -94,7 +94,7 @@ pub struct HookCfg {
 pub struct UiCfg {
     /// Colour theme: `dark` (default), `light`, `mono`.
     pub theme: Option<String>,
-    /// Start with full tool output expanded (`Ctrl+O` toggles at runtime).
+    /// Start with detailed tool previews (`Ctrl+O` toggles at runtime).
     pub details: Option<bool>,
     /// Ring the terminal bell when a task finishes (default false).
     pub bell: Option<bool>,

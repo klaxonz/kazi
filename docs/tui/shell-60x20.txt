@@ -1,15 +1,15 @@
+ › Run date /t & time /t                                   │
+   │ 2026/10/22 星 期 四                                      │
    │ 16:12:03.44                                           │
- ▸ ✓ run_command powershell -NoProfile -Command "Get-Date -│
-   └ 2026-10-22 星 期 四  16:12                               │
- ▸ ✗ run_command wmic os get localdatetime                 │
-   └ exit code: 1                                          ▐
-   │ 'wmic' is not recognized as an internal or external   ▐
-   │ command                                               ▐
- ▸ ✓ run_command chcp 65001 >nul & powershell -NoProfile -C▐
-   └ Active code page: 65001                               ▐
+ › Run powershell -NoProfile -Command "Get-Date -F…  · 0.2s▐
+   │ 2026-10-22 星 期 四  16:12                               ▐
+ ✗ Run wmic os get localdatetime  · exit 1                 ▐
+   │ 'wmic' is not recognized as an internal or external c…▐
+ › Run chcp 65001 >nul & powershell -NoProfile -Co…  · 0.2s▐
+   │ Active code page: 65001                               ▐
    │ 2026-10-22                                            ▐
- ▸ ✓ run_command git status --short                        ▐
-   └  M src/agent/tui.rs                                   ▐
+ › Run git status --short                                  ▐
+   │  M src/agent/tui.rs                                   ▐
    │  M src/agent/tui/transcript.rs                        ▐
    │ ?? docs/tui/DESIGN.md                                 ▐
                                                            ▐

@@ -55,9 +55,15 @@ pub(in crate::agent::tui) struct TaskReceipt {
     pub undone: bool,
 }
 
-const REVIEW: &str = "Enter review";
-
 impl TaskReceipt {
+    pub(in crate::agent::tui) fn action_label(&self) -> &'static str {
+        if self.changes.is_some() {
+            "Changes & task actions"
+        } else {
+            "Task details"
+        }
+    }
+
     fn elapsed_label(&self) -> String {
         format!("{:.1}s", self.elapsed.as_secs_f64())
     }
@@ -83,8 +89,6 @@ impl TaskReceipt {
         if let Some(check) = &self.check {
             let _ = write!(text, "\n{} · {}", check.label(), check.command);
         }
-        text.push('\n');
-        text.push_str(REVIEW);
         if let Some(changes) = &self.changes {
             let _ = write!(text, "\n/diff task {}", changes.epoch);
         }
@@ -100,7 +104,7 @@ impl TaskReceipt {
     ) {
         let (mark, color) = match self.status {
             TaskStatus::Completed => (theme.glyphs.ok, theme.ok),
-            TaskStatus::Cancelled => ("!", theme.warn),
+            TaskStatus::Cancelled => (theme.glyphs.warn_tri, theme.warn),
             TaskStatus::Failed => (theme.glyphs.err, theme.err),
         };
         let dim = Style::default().fg(theme.dim);
@@ -136,7 +140,7 @@ impl TaskReceipt {
         let action = vec![
             Span::raw(padding),
             Span::styled(
-                REVIEW,
+                format!("{} {}", theme.glyphs.open, self.action_label()),
                 Style::default()
                     .fg(theme.accent)
                     .add_modifier(Modifier::UNDERLINED),

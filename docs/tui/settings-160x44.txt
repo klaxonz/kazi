@@ -21,7 +21,7 @@
                                           │   Permissions  edit                                        Shift+Tab     │                                          
                                           │ Interface                                                                │                                          
                                           │   Theme        dark                                        Ctrl+T        │                                          
-                                          │   Tool output  Collapsed                                   Ctrl+O        │                                          
+                                          │   Tool previe  Compact                                     Ctrl+O        │                                          
                                           │   Sidebar      On                                          Ctrl+B        │                                          
                                           │   Bell         Off                                                       │                                          
                                           │ Session only                                                             │                                          

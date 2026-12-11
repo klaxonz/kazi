@@ -74,7 +74,7 @@ provider = "deepseek"            # default when --provider is omitted
 
 [ui]
 theme = "dark"                   # dark | light | nord | solarized | mono (Ctrl+T / /theme switch live)
-# details = true                 # start with full tool output expanded (Ctrl+O)
+# details = true                 # start with detailed tool previews (Ctrl+O)
 # bell = true                    # ring the terminal when a task finishes
 
 [agent]
@@ -145,27 +145,23 @@ a log:
 - **Answers are rendered.** Markdown is formatted, fenced code is syntax
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
   SQL, HTML, CSS), tables become tables, and long lines wrap by display width.
-- **Tool calls are compact tree rows.** `▸ ✓ read_file src/x.rs · 0.1s` with
-  a subtle `└`/`│` guide rail under up to two preview lines (six for an error);
-  `▸`/`▾` says whether the row is folded, `Ctrl+O` expands everything, `Ctrl+E`
-  the newest row, and clicking a row toggles it. The preview shows the *content*:
-  a shell result's `exit code` / `--- stdout ---` / `--- end (ms) ---` envelope is
-  stripped, so a folded `date /t` shows the date instead of two rows of
-  scaffolding, and a failure keeps its non-zero code and stderr. Consecutive
-  calls stack with no blank row between them, and a folded row ends in
-  `╰ … N more lines` rather than repeating a key hint on every row.
-  `write_file`/`apply_patch` show `+added`/`−removed` and a tinted unified diff;
-  `/diff` opens the newest patch in a full-screen, scrollable reader (`c` copies
-  it).
+- **Tool results stay compact.** Reads and searches show counts, file edits show
+  added and removed lines, and commands show a short excerpt. Failed commands
+  surface the exit code and stderr. Long lines are clipped to the width of the
+  transcript. Click a result or use `Ctrl+E` for the latest result to open the
+  output or diff reader. `Ctrl+O` switches between compact and detailed
+  previews. Both fit a fixed number of rows per tool. `/last [n]` opens retained
+  tool output, and `/diff [n]` opens a patch. In either reader `c` copies and
+  `Esc` returns to the conversation.
 - **Session status stays by the input.** The bottom line prioritizes the current action in narrow terminals. An approval replaces the composer and status line. If a draft is in progress, typing continues in the draft until you press `Tab` to focus the approval.
 - **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. `Ctrl+B` or `/sidebar [on|off]` controls it. The plan stays above the conversation.
-- **Every finished task gets a receipt.** Click it, press `Enter` while it has browse focus, or run `/task [id]`. It shows the outcome, elapsed time, recorded changes, and the last configured check when one ran. From the receipt you can inspect the patch, confirm undo for checkpointed files, or run the original task again. Receipts stay available in the current transcript view. `/diff task [epoch]` opens a patch by checkpoint number.
+- **Every finished task has details.** Click `Task details` or `Changes & task actions`, press `Enter` on the task in browse mode, or run `/task [id]`. The panel shows the outcome, elapsed time, recorded changes, and the last configured check when one ran. It can open the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
 - **Turns have shape.** A user turn is a quiet tinted card with a `▍ ❯` accent
   bar; fenced code blocks sit in `code_bg` panels; answers are plain markdown
   prose; modals dim the conversation behind them rather than wiping the screen
   blank.
 - **A fresh session shows the project directory and a few example tasks.** `/` opens commands and `F1` opens the key reference.
-- **Browse mode.** At idle, `Esc` moves the keyboard from the composer to the transcript and preserves the draft. `j`/`k` move between tool rows and receipts, `g`/`G` jump to the first or newest item, and `o` or `space` fold a tool row. `Enter` opens a focused receipt. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
+- **Browse mode.** At idle, `Esc` moves the keyboard from the composer to the transcript and preserves the draft. `j`/`k` move between tools and finished tasks, `g`/`G` jump to the first or newest item, and `Enter` opens the focused item. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
 - **The input stays yours.** Click anywhere in the composer to put the caret
   there; `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
   word, `Ctrl+Delete`/`Ctrl+Backspace` delete one. `Enter` while the agent is
@@ -184,15 +180,14 @@ commands, their arguments and `@path` (a unique command also shows a dim ghost
 remainder as you type) · `Ctrl+K` fuzzy command palette · `F1`
 help overlay · `F2` settings · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
 `Ctrl+R` session browser (`Enter` resumes, `Delete` opens a named confirmation,
-and wide terminals show a preview) · `Ctrl+O` full tool output · `Ctrl+B` toggle
-workspace sidebar · `Ctrl+E` expand
-newest row · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
+and wide terminals show a preview) · `Ctrl+O` switch tool preview density · `Ctrl+B` toggle
+workspace sidebar · `Ctrl+E` open the latest tool result · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
 word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
 `Shift+Tab` cycles permission mode · `Esc` closes an overlay or interrupts a
 running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` quits from anywhere. Approval prompts take `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
-wheel scrolls lists and the transcript, clicking a tool row/list row selects it,
-and hold `Shift` while dragging to select text natively.
+wheel scrolls lists and the transcript. Clicking a result opens it and clicking a list row selects it.
+Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`,
