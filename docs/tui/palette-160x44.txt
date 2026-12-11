@@ -1,33 +1,34 @@
  ◆ plan 2/4  ▶ patch the assertion                                                                                   ▰▰▰▱▱▱ ╭ ◆ workspace ─────────────────────╮
- ───────────────────────────────╭ ◆ commands ────────────────────────────────────────────────────────────────────── 40 matches ╮epseek-chat · deep             │
-                                │ ❯ █ type to filter commands…                                                                 │edit · fix-flaky-test          │
- ▍ ❯ fix the flaky test in src/a│──────────────────────────────────────────────────────────────────────────────────────────────│▰▰▰▰▰▰▱▱▱▱ 73%                 │
-                                │ ❯ /help                       show this help                                                 │4k / 60k tok                   │
- I will look at the test first, │   /undo [n]                   restore files changed by the last n tasks (default 1)          │und 3/5 · $0.01                │
-                                │   /init [force]               scan this project and write KAZI.md conventions                │                               │
-   • read the failing test      │   /exit                       save session and leave (Ctrl+C also quits)                     │Plan (2/4)                     │
-   • reproduce it               │   /quit                       alias for /exit                                                │read the failing test          │
-   • patch the assertion        │   /new [name]                 fresh session (optional name); the old one keeps on exit       │reproduce it                   │
- ▸ ✓ read_file src/agent/context│   /clear                      forget history; autosave moves to a fresh session file         │patch the assertion            │
-   └ fn compact(msgs: &mut Vec<M│   /compact [force]            summarize old turns away (only over budget; force = always)    │run the suite again            │
-   │     // keep the pinned tail│   /resume <prefix>            load a stored session (bare opens the browser)                 │                               │
-   │ }                          │   /provider <nick|#>          switch provider (bare /provider lists them)                    │Changes (1)                    │
- ▸ ✗ run_command cargo test --li│   /model <name|#>             switch model (bare /model lists them)                          │c/agent/context.rs       +2 −1 │
-   └ error[E0308]: mismatched ty│   /yolo [on|off]              toggle command auto-approval                                   │                               │
-   │   --> src/agent/context.rs:│   /permission [read-only|re…  show or set the permission mode                                │Activity                       │
-   │    |                       │   /plan                       show the model's full todo checklist                           │1 job running                  │
-   │ 42 |     let n = compact(&m│   /allow [clear]              show or clear commands approved for this session               │                               │
-   │    |             ^^^^^^^ ex│   /context                    show the estimated token distribution                          │                               │
- ▸ ✓ apply_patch src/agent/conte│   /jobs [id|kill <id>]        background jobs: list, show one's output, or stop it           │                               │
-   └ @@ -40,7 +40,7 @@          │   /tools                      list built-in tools (+ MCP servers)                            │                               │
-   │ -    let n = compact(&mut m│   /mcp                        MCP servers: transport, bridged tools, resources/prompts tooli…│                               │
-   ╰ … 2 more lines             │   /instructions               project files (KAZI.md / AGENTS.md) loaded into the system pro…│                               │
+                                ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 41 matches ╮Changes (1)                    │
+ ▍ ❯ fix the flaky test in src/a│ ❯ █ type to filter commands…                                                                 │c/agent/context.rs       +2 −1 │
+                                │──────────────────────────────────────────────────────────────────────────────────────────────│                               │
+ I will look at the test first, │ ❯ /help                       show this help                                                 │Activity                       │
+                                │   /undo [n]                   restore files changed by the last n tasks (default 1)          │running                        │
+   • read the failing test      │   /rewind [n]                 undo the last n tasks on disk AND in the conversation          │                               │
+   • reproduce it               │   /init [force]               scan this project and write KAZI.md conventions                │                               │
+   • patch the assertion        │   /exit                       save session and leave (Ctrl+C also quits)                     │                               │
+ ▸ ✓ read_file src/agent/context│   /quit                       alias for /exit                                                │                               │
+   └ fn compact(msgs: &mut Vec<M│   /new [name]                 fresh session (optional name); the old one keeps on exit       │                               │
+   │     // keep the pinned tail│   /clear                      forget history; autosave moves to a fresh session file         │                               │
+   │ }                          │   /compact [force]            summarize old turns away (only over budget; force = always)    │                               │
+ ▸ ✗ run_command cargo test --li│   /resume <prefix>            load a stored session (bare opens the browser)                 │                               │
+   └ error[E0308]: mismatched ty│   /provider <nick|#>          switch provider (bare /provider lists them)                    │                               │
+   │   --> src/agent/context.rs:│   /model <name|#>             switch model (bare /model lists them)                          │                               │
+   │    |                       │   /yolo [on|off]              toggle command auto-approval                                   │                               │
+   │ 42 |     let n = compact(&m│   /permission [plan|read-on…  show or set the permission mode                                │                               │
+   │    |             ^^^^^^^ ex│   /plan                       show the model's full todo checklist                           │                               │
+ ▸ ✓ apply_patch src/agent/conte│   /allow [clear]              show or clear commands approved for this session               │                               │
+   └ @@ -40,7 +40,7 @@          │   /context                    show the estimated token distribution                          │                               │
+   │ -    let n = compact(&mut m│   /jobs [id|kill <id>]        background jobs: list, show one's output, or stop it           │                               │
+   ╰ … 2 more lines             │   /tools                      list built-in tools (+ MCP servers)                            │                               │
+                                │   /mcp                        MCP servers: transport, bridged tools, resources/prompts tooli…│                               │
+The failure was a stale let n = │   /instructions               project files (KAZI.md / AGENTS.md) loaded into the system pro…│                               │
                                 │   /skills [name]              list project skills, or print one's procedure                  │                               │
-The failure was a stale let n = │   /hooks                      project hooks (pre_tool / post_tool / post_task) and their pol…│                               │
+                                │   /hooks                      project hooks (pre_tool / post_tool / post_task) and their pol…│                               │
                                 │   /status                     provider, model, rounds, usage                                 │                               │
                                 │   /usage [reset]              session-wide token totals (reset clears them)                  │                               │
                                 │   /last [n]                   show the newest tool output in full (n = how many back)        │                               │
-                                │   /diff [n]                   open the newest file diff in a scrollable viewer (n = older)   │                               │
+                                │   /diff [n|task [epoch]]      view a tool diff (n = older) or a completed task's changes     │                               │
                                 │   /queue [clear|drop <n>]     show or edit follow-ups waiting for the running task           │                               │
                                 │   /auth                       where the current provider's API key comes from                │                               │
                                 │   /theme [name]               switch the colour theme (dark | light | mono)                  │                               │
@@ -35,10 +36,9 @@ The failure was a stale let n = │   /hooks                      project hooks 
                                 │   /sidebar [on|off]           show or hide the workspace sidebar on wide terminals (Ctrl+B)  │                               │
                                 │   /sessions                   browse saved sessions (Enter resumes one)                      │                               │
                                 │   /export [path]              write the conversation to a markdown file                      │                               │
-                                │   /copy [all|tool [n]|diff …  copy the last answer, a tool output, a diff, a code block, or …│                               │
-                                │   /rename <name>              rename the auto-save target (the old session file is kept)     │                               │
-                                │   /retry                      run the last task again                                        │                               │
-╭ queue follow-up ──────────────│   /effort [fast|balanced|de…  swap the request preset (temperature, output budget, reasoning…│                               │
-│ ❯ Queue a follow-up…          │ ↑/↓ move · Enter fill · Esc cancel                                                           │rl+B hide                      │
+                                │   /copy [all|tool [n]|diff …  copy the last answer, a tool output, a diff, a code block, or …│rl+B hide                      │
+                                │   /rename <name>              rename the auto-save target (the old session file is kept)     │───────────────────────────────╯
+╭───────────────────────────────│   /retry                      run the last task again                                        │───────────────────────────────╮
+│                               │ ↑/↓ move · Enter fill · Esc cancel                                                           │                               │
 ╰───────────────────────────────╰──────────────────────────────────────────────────────────────────────────────────────────────╯───────────────────────────────╯
- ⠋ working 0s · fix-flaky-test · Esc interrupt                                                                          deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 
+  ● edit  · ⠋ working 0s · fix-flaky-test                                                                                       deepseek-chat · ▰▰▰▱▱ · ctx 73% 

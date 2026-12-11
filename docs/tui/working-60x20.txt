@@ -17,4 +17,4 @@ The failure was a stale let n = binding —                  ▐
 ╭ queue follow-up ─────────────────────────────────────────╮
 │ ❯ Queue a follow-up…                                     │
 ╰──────────────────────────────────────────────────────────╯
- ⠋ working 0s · fix-flaky-test · Esc interrupt      ctx 73% 
+  ● edit  · ⠋ working 0s · fix-flaky-test   1 job · ctx 73% 

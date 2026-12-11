@@ -14,7 +14,7 @@
    ╰ … 2 more lines                                        ▐
                                                            ▐
 The failure was a stale let n = binding —                  ▐
-╭ approval pending ────────────────────────────────────────╮
-│ ❯ Queue a follow-up…                                     │
+╭──────────────────────────────────────────────────────────╮
+│                                                          │
 ╰──────────────────────────────────────────────────────────╯
-  ● approval pending  · fix-flaky-test      1 job · ctx 73% 
+  ● edit  · awaiting approval · fix-flaky-test      ctx 73% 

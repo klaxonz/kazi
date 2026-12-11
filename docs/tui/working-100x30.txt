@@ -1,5 +1,4 @@
  ◆ plan 2/4  ▶ patch the assertion                                                           ▰▰▰▱▱▱ 
- ───────────────────────────── ◆ kazi · sess · deepseek/deepseek-chat ───────────────────────────── 
                                                                                                     
  ▍ ❯ fix the flaky test in src/agent/context.rs and show me the diff                                
                                                                                                     
@@ -24,7 +23,8 @@
    ╰ … 2 more lines                                                                                 
                                                                                                     
 The failure was a stale let n = binding —                                                           
+                                                                                                    
 ╭ queue follow-up ─────────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Queue a follow-up…                                                                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ⠋ working 0s · fix-flaky-test · Esc interrupt              deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 
+  ● edit  · ⠋ working 0s · fix-flaky-test · Esc interrupt   deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 

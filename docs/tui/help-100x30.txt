@@ -1,9 +1,10 @@
  ◆ plan 2/4  ▶ patch the assertion                                                           ▰▰▰▱▱▱ 
- ───────────────────────────── ◆ kazi · sess · deepseek/deepseek-chat ───────────────────────────── 
+                                                                                                    
  ╭ ◆ help ────────────────────────────────────────────────────────── PgUp/PgDn scroll · Esc close ╮ 
  │ ◆ commands                                                                                     │ 
  │  /help                      show this help                                                     │ 
  │  /undo [n]                  restore files changed by the last n tasks (default 1)              │ 
+ │  /rewind [n]                undo the last n tasks on disk AND in the conversation              │ 
  │  /init [force]              scan this project and write KAZI.md conventions                    │ 
  │  /exit                      save session and leave (Ctrl+C also quits)                         │ 
  │  /quit                      alias for /exit                                                    │ 
@@ -14,17 +15,16 @@
  │  /provider <nick|#>         switch provider (bare /provider lists them)                        │ 
  │  /model <name|#>            switch model (bare /model lists them)                              │ 
  │  /yolo [on|off]             toggle command auto-approval                                       │ 
- │  /permission [read-only|review|edit|yolo] show or set the permission mode                      │ 
+ │  /permission [plan|read-only|review|edit|yolo] show or set the permission mode                 │ 
  │  /plan                      show the model's full todo checklist                               │ 
  │  /allow [clear]             show or clear commands approved for this session                   │ 
  │  /context                   show the estimated token distribution                              │ 
  │  /jobs [id|kill <id>]       background jobs: list, show one's output, or stop it               │ 
  │  /tools                     list built-in tools (+ MCP servers)                                │ 
  │  /mcp                       MCP servers: transport, bridged tools, resources/prompts tooling   │ 
- │  /instructions              project files (KAZI.md / AGENTS.md) loaded into the system prompt  │ 
+T│  /instructions              project files (KAZI.md / AGENTS.md) loaded into the system prompt  │ 
  │  /skills [name]             list project skills, or print one's procedure                      │ 
-T│  /hooks                     project hooks (pre_tool / post_tool / post_task) and their policies│ 
-╭│  /status                    provider, model, rounds, usage                                     │╮
+╭│  /hooks                     project hooks (pre_tool / post_tool / post_task) and their policies│╮
 │╰────────────────────────────────────────────────────────────────────────────────────────────────╯│
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ⠋ working 0s · fix-flaky-test · Esc interrupt              deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 
+  ● edit  · ⠋ working 0s · fix-flaky-test                   deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 

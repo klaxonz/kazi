@@ -1,30 +1,30 @@
  ◆ plan 2/4  ▶ patch the assertion                                                           ▰▰▰▱▱▱ 
- ─╭ ◆ commands ────────────────────────────────────────────────────────────────────── 40 matches ╮─ 
-  │ ❯ █ type to filter commands…                                                                 │  
- ▍│──────────────────────────────────────────────────────────────────────────────────────────────│  
-  │ ❯ /help                       show this help                                                 │  
- I│   /undo [n]                   restore files changed by the last n tasks (default 1)          │  
+  ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 41 matches ╮  
+ ▍│ ❯ █ type to filter commands…                                                                 │  
+  │──────────────────────────────────────────────────────────────────────────────────────────────│  
+ I│ ❯ /help                       show this help                                                 │  
+  │   /undo [n]                   restore files changed by the last n tasks (default 1)          │  
+  │   /rewind [n]                 undo the last n tasks on disk AND in the conversation          │  
   │   /init [force]               scan this project and write KAZI.md conventions                │  
   │   /exit                       save session and leave (Ctrl+C also quits)                     │  
-  │   /quit                       alias for /exit                                                │  
+ ▸│   /quit                       alias for /exit                                                │  
   │   /new [name]                 fresh session (optional name); the old one keeps on exit       │  
- ▸│   /clear                      forget history; autosave moves to a fresh session file         │  
+  │   /clear                      forget history; autosave moves to a fresh session file         │  
   │   /compact [force]            summarize old turns away (only over budget; force = always)    │  
-  │   /resume <prefix>            load a stored session (bare opens the browser)                 │  
+ ▸│   /resume <prefix>            load a stored session (bare opens the browser)                 │  
   │   /provider <nick|#>          switch provider (bare /provider lists them)                    │  
- ▸│   /model <name|#>             switch model (bare /model lists them)                          │  
+  │   /model <name|#>             switch model (bare /model lists them)                          │  
   │   /yolo [on|off]              toggle command auto-approval                                   │  
-  │   /permission [read-only|re…  show or set the permission mode                                │  
+  │   /permission [plan|read-on…  show or set the permission mode                                │  
   │   /plan                       show the model's full todo checklist                           │  
-  │   /allow [clear]              show or clear commands approved for this session               │  
+ ▸│   /allow [clear]              show or clear commands approved for this session               │  
   │   /context                    show the estimated token distribution                          │  
- ▸│   /jobs [id|kill <id>]        background jobs: list, show one's output, or stop it           │  
+  │   /jobs [id|kill <id>]        background jobs: list, show one's output, or stop it           │  
   │   /tools                      list built-in tools (+ MCP servers)                            │  
   │   /mcp                        MCP servers: transport, bridged tools, resources/prompts tooli…│  
-  │   /instructions               project files (KAZI.md / AGENTS.md) loaded into the system pro…│  
+Th│   /instructions               project files (KAZI.md / AGENTS.md) loaded into the system pro…│  
   │   /skills [name]              list project skills, or print one's procedure                  │  
-Th│   /hooks                      project hooks (pre_tool / post_tool / post_task) and their pol…│  
-╭ │   /status                     provider, model, rounds, usage                                 │─╮
+╭─│   /hooks                      project hooks (pre_tool / post_tool / post_task) and their pol…│─╮
 │ │ ↑/↓ move · Enter fill · Esc cancel                                                           │ │
 ╰─╰──────────────────────────────────────────────────────────────────────────────────────────────╯─╯
- ⠋ working 0s · fix-flaky-test · Esc interrupt              deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 
+  ● edit  · ⠋ working 0s · fix-flaky-test                   deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 

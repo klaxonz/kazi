@@ -42,7 +42,7 @@ use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -51,8 +51,9 @@ use ratatui::widgets::{
 use ratatui::{Frame, Terminal};
 
 use super::{Agent, AgentEvent};
+use crate::tools::checkpoint::TaskChanges;
 use crate::tools::{Approver, Decision, PermissionMode};
-use overlay::{Help, Overlay, Palette, Picker, PickerKind, Search, Sessions};
+use overlay::{Help, Overlay, Palette, Picker, Search, Sessions};
 use theme::{Theme, ThemeName};
 use transcript::{Level, SearchHit, Transcript};
 
@@ -795,15 +796,9 @@ impl Input {
 /// the UI keeps drawing (spinner + elapsed) instead of freezing on MCP/HTTP
 /// work.
 enum BackgroundEvent {
-    Switched {
-        agent: Box<Agent>,
-        provider: Option<String>,
-        model: Option<String>,
-        desc: String,
-    },
-    Failed {
-        agent: Box<Agent>,
-        note: String,
+    SwitchFinished {
+        id: u64,
+        result: Result<SwitchedAgent, SwitchError>,
     },
     Compacted {
         agent: Box<Agent>,
@@ -811,9 +806,78 @@ enum BackgroundEvent {
     },
     /// Live model candidates for the open picker (rows are `nick/model`).
     Choices {
+        picker_id: u64,
         rows: Vec<String>,
-        current: Option<String>,
     },
+}
+
+#[derive(Clone, Copy)]
+enum SwitchKind {
+    Rebuild,
+    Model { picker_id: Option<u64> },
+}
+
+impl SwitchKind {
+    fn picker_id(self) -> Option<u64> {
+        match self {
+            Self::Rebuild => None,
+            Self::Model { picker_id } => picker_id,
+        }
+    }
+
+    fn verifies_model(self) -> bool {
+        matches!(self, Self::Model { .. })
+    }
+}
+
+struct PendingSwitch {
+    id: u64,
+    kind: SwitchKind,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+struct SwitchedAgent {
+    agent: Box<Agent>,
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct SwitchError {
+    summary: String,
+    details: String,
+}
+
+impl SwitchError {
+    fn rejected(previous: &str, error: &super::AgentError) -> Self {
+        use super::AgentError::Provider;
+        use crate::llm::LlmError;
+
+        let details = error.to_string();
+        let reason = if details.contains("ENTITLEMENT_ERROR") {
+            if details.contains("ClinePass") {
+                "ClinePass requires an upstream plan for this model."
+            } else {
+                "The upstream provider requires a plan that includes this model."
+            }
+        } else {
+            match error {
+                Provider(LlmError::Auth(_)) => "The provider denied access to this model.",
+                Provider(LlmError::Api { status: 404, .. }) => {
+                    "The provider could not find this model."
+                }
+                Provider(LlmError::RateLimited { .. }) => "The provider is rate-limiting requests.",
+                Provider(LlmError::Network(_)) => {
+                    "Could not reach the provider to validate this model."
+                }
+                _ => "The provider could not validate this model.",
+            }
+        };
+        Self {
+            summary: format!("{reason} Still using {previous}."),
+            details,
+        }
+    }
 }
 
 struct PendingApproval {
@@ -936,6 +1000,7 @@ struct Screen {
     queued: VecDeque<String>,
     /// The last submitted task (`/retry`).
     last_task: Option<String>,
+    task_check: Option<(String, bool)>,
     /// Approval prompts waiting for a keystroke, oldest first. A single slot
     /// used to be enough only because two sources never asked at once; a
     /// provider rebuild or a `delegate` sub-task made that false, and the
@@ -976,6 +1041,11 @@ struct Screen {
     /// Cache hit rate of the last finished task (percent; cached rounds only).
     last_cache_pct: Option<u64>,
     overlay: Option<Overlay>,
+    model_provider: Option<String>,
+    /// Verified provider/model IDs, most recently used first.
+    recent_models: Vec<String>,
+    model_event_id: u64,
+    switching: Option<PendingSwitch>,
     /// Clickable list area of the open overlay (mouse hit-testing).
     overlay_hit: std::cell::Cell<Option<overlay::Hit>>,
     /// Approximate inner height of the open modal (scroll bounds).
@@ -1048,6 +1118,7 @@ impl Screen {
             busy: false,
             queued: VecDeque::new(),
             last_task: None,
+            task_check: None,
             approvals: VecDeque::new(),
             current_task: 0,
             cache_read: 0,
@@ -1064,6 +1135,10 @@ impl Screen {
             last_toks: None,
             last_cache_pct: None,
             overlay: None,
+            model_provider: None,
+            recent_models: Vec::new(),
+            model_event_id: 0,
+            switching: None,
             overlay_hit: std::cell::Cell::new(None),
             overlay_body: std::cell::Cell::new(20),
             cmd_sel: std::cell::Cell::new(0),
@@ -1071,6 +1146,43 @@ impl Screen {
             mode: PermissionMode::Edit,
             theme,
             quit: false,
+        }
+    }
+
+    fn next_model_event_id(&mut self) -> u64 {
+        self.model_event_id += 1;
+        self.model_event_id
+    }
+
+    fn active_model_id(&self) -> Option<String> {
+        self.model_provider
+            .as_ref()
+            .map(|nick| format!("{nick}/{}", self.provider_model))
+    }
+
+    fn remember_model_success(&mut self) {
+        const RECENT_LIMIT: usize = 6;
+        if let Some(id) = self.active_model_id() {
+            if self.recent_models.first() != Some(&id) {
+                self.recent_models.retain(|recent| recent != &id);
+                self.recent_models.insert(0, id);
+                self.recent_models.truncate(RECENT_LIMIT);
+            }
+        }
+    }
+
+    fn model_picker_mut(&mut self, id: u64) -> Option<&mut Picker> {
+        match self.overlay.as_mut() {
+            Some(Overlay::Picker(p)) if p.model_id() == Some(id) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn abort_switch(&mut self) {
+        if let Some(switch) = self.switching.take() {
+            switch.handle.abort();
+            self.busy = false;
+            self.started.set(None);
         }
     }
 
@@ -1167,6 +1279,7 @@ impl Screen {
                 preview,
             } => {
                 self.flush_streaming();
+                self.task_check = Some((command.clone(), ok));
                 if ok {
                     self.push_notice(
                         Level::Success,
@@ -1247,12 +1360,66 @@ impl Screen {
         self.flush_streaming();
         self.transcript.push_user(task);
         self.last_task = Some(task.to_string());
+        self.task_check = None;
         self.busy = true;
         self.cancelling = false;
         self.highlight.set(None);
         self.started.set(Some(std::time::Instant::now()));
         self.spinner.set(0);
         self.scroll_to_bottom();
+    }
+
+    fn show_task_result(&mut self, changes: TaskChanges, status: &str, level: Level) {
+        let count = changes.files.len();
+        let files = if count == 1 { "file" } else { "files" };
+        let (check, level) = match self.task_check.take() {
+            Some((cmd, true)) => (
+                format!("last check passed ({})", first_lines(&cmd, 1)),
+                level,
+            ),
+            Some((cmd, false)) => {
+                let level = if level == Level::Error {
+                    level
+                } else {
+                    Level::Warn
+                };
+                (
+                    format!("last check failed ({})", first_lines(&cmd, 1)),
+                    level,
+                )
+            }
+            None => ("no configured check ran".to_string(), level),
+        };
+        self.transcript.push_task_result(
+            level,
+            format!("{status} · {count} tracked {files} changed · {check}"),
+            changes,
+        );
+    }
+
+    fn open_task_diff(&mut self, epoch: Option<u64>) {
+        let Some(changes) = self.transcript.task_result(epoch) else {
+            self.push_notice(Level::Info, "No recorded task changes to review here");
+            return;
+        };
+        let mut diff = String::new();
+        for file in &changes.files {
+            let shown = file.path.strip_prefix(&self.cwd).unwrap_or(&file.path);
+            diff.push_str(&format!("  {}\n", shown.display()));
+        }
+        for file in &changes.files {
+            diff.push('\n');
+            diff.push_str(&file.unified_diff());
+            if !diff.ends_with('\n') {
+                diff.push('\n');
+            }
+        }
+        let allow_undo = !self.busy && self.transcript.can_undo_task_result(changes.epoch);
+        self.overlay = Some(Overlay::Diff(overlay::DiffView::for_task(
+            changes.epoch,
+            diff,
+            allow_undo,
+        )));
     }
 
     /// Fold the finished task's per-round counters into the session totals.
@@ -1482,24 +1649,32 @@ impl Screen {
 
     /// Mouse click inside the open list overlay: move the selection to the
     /// clicked row. Returns `true` when the click was consumed.
-    fn overlay_click(&mut self, row: u16) -> bool {
+    fn overlay_click(&mut self, position: Position) -> bool {
         let Some(hit) = self.overlay_hit.get() else {
             return false;
         };
         let Some(ov) = self.overlay.as_mut() else {
             return false;
         };
-        if row < hit.area.y || row >= hit.area.y.saturating_add(hit.area.height) {
+        if let Overlay::Picker(p) = ov {
+            if hit.feedback.is_some_and(|area| area.contains(position)) {
+                return p.toggle_details();
+            }
+            if p.model_id().is_some() && !hit.area.contains(position) {
+                return false;
+            }
+        }
+        if position.y < hit.area.y || position.y >= hit.area.bottom() {
             return false;
         }
-        let offset = (row - hit.area.y) as usize;
+        let offset = (position.y - hit.area.y) as usize;
         if offset >= hit.shown {
             return false;
         }
         let idx = hit.start + offset;
         match ov {
             Overlay::Palette(p) => p.cursor = idx,
-            Overlay::Picker(p) => p.cursor = idx,
+            Overlay::Picker(p) => p.click(idx),
             Overlay::Sessions(s) => {
                 s.cursor = idx;
                 s.confirm_delete = None;
@@ -1517,13 +1692,22 @@ impl Screen {
 
     /// Mouse wheel while a modal is open: lists move their cursor, the long
     /// viewers scroll. The transcript behind the overlay stays put.
-    fn overlay_scroll(&mut self, delta: isize, body_height: u16) {
+    fn overlay_scroll(&mut self, delta: isize, body_height: u16, position: Position) {
         let Some(ov) = self.overlay.as_mut() else {
             return;
         };
         match ov {
             Overlay::Palette(p) => p.move_cursor(delta),
-            Overlay::Picker(p) => p.move_cursor(delta),
+            Overlay::Picker(p) => {
+                let over_feedback = self
+                    .overlay_hit
+                    .get()
+                    .and_then(|hit| hit.feedback)
+                    .is_some_and(|area| area.contains(position));
+                if !over_feedback || !p.scroll_details(delta) {
+                    p.move_cursor(delta);
+                }
+            }
             Overlay::Sessions(s) => {
                 s.move_cursor(delta);
             }
@@ -1614,22 +1798,17 @@ impl Screen {
         if area.width < 12 || area.height < 4 {
             return;
         }
-        // Bands: full-width bottom status bar, plus an adaptive workspace +
-        // optional right-hand sidebar above it on wide terminals.
         let plan_rows = u16::from(!self.todos.is_empty());
-        // a floating "new output" pill sits on the last transcript row
-        let mut pill_rows = u16::from(self.pill_visible()) * u16::from(area.width > 40);
+        let mut pill_rows = u16::from(self.pill_visible() && area.width > 40);
         let mut status_rows = 1u16;
-        let can_sidebar = self.sidebar && area.width >= 116 && area.height.saturating_sub(1) >= 10;
-        let sidebar_w = if can_sidebar {
-            ((area.width as usize * 25) / 100).clamp(28, 36) as u16
+        let files = if self.sidebar && area.width >= 116 && area.height >= 15 {
+            self.transcript.touched_files()
         } else {
-            0
+            Vec::new()
         };
-        let workspace_w = area.width.saturating_sub(sidebar_w);
-        let bordered_input = area.height.saturating_sub(1) >= 8 && workspace_w >= 20;
+        let bordered_input = area.height.saturating_sub(1) >= 8 && area.width >= 20;
         let min_input = if bordered_input { 3u16 } else { 2u16 };
-        let mut input_rows = self.input_rows(workspace_w, bordered_input);
+        let mut input_rows = self.input_rows(area.width, bordered_input);
         // Priority when the terminal is too short: drop the status line, then
         // the pill, before taking rows from the composer.
         while plan_rows + pill_rows + input_rows + status_rows + 1 > area.height {
@@ -1643,23 +1822,26 @@ impl Screen {
                 break;
             }
         }
-        let [main_area, status] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(status_rows)]).areas(area);
-        let show_sidebar = self.sidebar && main_area.width >= 116 && main_area.height >= 10;
+        let [main_area, input, status] = Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(input_rows),
+            Constraint::Length(status_rows),
+        ])
+        .areas(area);
+        let show_sidebar = self.sidebar
+            && area.width >= 116
+            && main_area.height >= 10
+            && (!files.is_empty() || self.jobs_running > 0);
         let (workspace, sidebar_area) = if show_sidebar {
-            let [ws, sb] =
-                Layout::horizontal([Constraint::Min(76), Constraint::Length(sidebar_w.max(28))])
-                    .areas(main_area);
+            let sidebar_w = (area.width / 4).clamp(28, 36);
+            let [ws, sb] = Layout::horizontal([Constraint::Min(76), Constraint::Length(sidebar_w)])
+                .areas(main_area);
             (ws, Some(sb))
         } else {
             (main_area, None)
         };
-        let [plan, body, input] = Layout::vertical([
-            Constraint::Length(plan_rows),
-            Constraint::Min(1),
-            Constraint::Length(input_rows),
-        ])
-        .areas(workspace);
+        let [plan, body] =
+            Layout::vertical([Constraint::Length(plan_rows), Constraint::Min(1)]).areas(workspace);
 
         self.draw_plan(f, plan);
         self.draw_body(f, body);
@@ -1668,10 +1850,10 @@ impl Screen {
         }
         self.draw_input(f, input, bordered_input);
         if let Some(sb) = sidebar_area {
-            self.draw_sidebar(f, sb);
+            self.draw_sidebar(f, sb, &files);
         }
         if status.height > 0 {
-            self.draw_status(f, status);
+            self.draw_status(f, status, show_sidebar);
         }
 
         if let Some(pending) = self.front_approval() {
@@ -1703,220 +1885,42 @@ impl Screen {
         }
     }
 
-    /// The welcome: a branded hero, a compact environment card, and three
-    /// copyable starter prompts. No command catalog, no numbered menu.
+    /// The project directory and examples for a new conversation.
     fn draw_welcome(&self, f: &mut Frame, area: Rect) {
-        let theme = self.theme;
         if area.height < 3 || area.width < 24 {
             return;
         }
-        let width = area.width as usize;
-        let pad = 2usize;
-
-        // Row 0: brand hero + version + optional tagline (dropped whole if too narrow).
-        const TAGLINE: &str = "a coding agent that reads, runs, and edits with you";
-        let version = concat!("v", env!("CARGO_PKG_VERSION"));
-        let mut head = vec![
-            Span::raw(" ".repeat(pad)),
-            Span::styled(
-                format!("{} ", theme.glyphs.diamond),
-                Style::default().fg(theme.accent),
-            ),
-            Span::styled(
-                "kazi",
+        let theme = self.theme;
+        let lines = vec![
+            Line::styled(
+                concat!("kazi v", env!("CARGO_PKG_VERSION")),
                 Style::default()
                     .fg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(format!(" {version}"), Style::default().fg(theme.accent_alt)),
+            Line::styled(self.cwd.as_str(), Style::default().fg(theme.dim)),
+            Line::default(),
+            Line::styled(
+                "Try: explain the layout of this project",
+                Style::default().fg(theme.text),
+            ),
+            Line::styled(
+                "     find and fix the failing test",
+                Style::default().fg(theme.text),
+            ),
         ];
-        let head_used = pad + 2 + 4 + 1 + version.len();
-        if head_used + 5 + UnicodeWidthStr::width(TAGLINE) <= width {
-            head.push(Span::styled("  —  ", Style::default().fg(theme.border)));
-            head.push(Span::styled(TAGLINE, Style::default().fg(theme.dim)));
-        }
         f.render_widget(
-            Paragraph::new(Line::from(head)),
+            Paragraph::new(lines),
             Rect {
-                x: area.x,
-                y: area.y,
-                width: area.width,
-                height: 1,
+                x: area.x + 2,
+                width: area.width - 2,
+                ..area
             },
         );
-
-        let model = short_model(&self.provider_model);
-        let mut y = area.y + 2;
-        if area.height >= 11 && area.width >= 36 {
-            let card_w = area.width.saturating_sub(4).min(76);
-            let card_rect = Rect {
-                x: area.x + 2,
-                y,
-                width: card_w,
-                height: 4,
-            };
-            let card = Block::default()
-                .borders(Borders::ALL)
-                .border_set(theme.border_set())
-                .border_style(Style::default().fg(theme.border))
-                .style(Style::default().bg(theme.panel_bg));
-            let inner = card.inner(card_rect);
-            f.render_widget(card, card_rect);
-            let iw = inner.width as usize;
-            let cwd_shown = if self.cwd.is_empty() {
-                "(no directory)".to_string()
-            } else {
-                clip(&self.cwd, iw.saturating_sub(13).max(4))
-            };
-            let row0 = Line::from(vec![
-                Span::styled(" directory  ", Style::default().fg(theme.faint)),
-                Span::styled(cwd_shown, Style::default().fg(theme.text)),
-            ]);
-            let mut row1_spans = vec![Span::styled(
-                " model      ",
-                Style::default().fg(theme.faint),
-            )];
-            if !model.is_empty() {
-                row1_spans.push(Span::styled(
-                    clip(&model, iw.saturating_sub(24).max(8)),
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ));
-                row1_spans.push(Span::styled(
-                    format!("  {}  ", theme.glyphs.bullet),
-                    Style::default().fg(theme.faint),
-                ));
-            }
-            row1_spans.push(Span::styled(
-                self.mode.as_str(),
-                Style::default().fg(theme.dim),
-            ));
-            row1_spans.push(Span::styled(
-                format!("  {}  {}", theme.glyphs.bullet, self.preset),
-                Style::default().fg(theme.dim),
-            ));
-            f.render_widget(
-                Paragraph::new(vec![row0, Line::from(clip_spans(row1_spans, iw))]),
-                inner,
-            );
-            y = card_rect.bottom() + 1;
-        } else if y < area.bottom() {
-            let mut where_ = vec![
-                Span::raw(" ".repeat(pad)),
-                Span::styled(
-                    clip(&self.cwd, width.saturating_sub(pad + 2)),
-                    Style::default().fg(theme.dim),
-                ),
-            ];
-            let used = pad + UnicodeWidthStr::width(self.cwd.as_str());
-            if !model.is_empty() && used + 6 + UnicodeWidthStr::width(model.as_str()) <= width {
-                where_.push(Span::styled(
-                    format!("  {}  ", theme.glyphs.bullet),
-                    Style::default().fg(theme.faint),
-                ));
-                where_.push(Span::styled(model, Style::default().fg(theme.dim)));
-            }
-            f.render_widget(
-                Paragraph::new(Line::from(clip_spans(where_, width))),
-                Rect {
-                    x: area.x,
-                    y,
-                    width: area.width,
-                    height: 1,
-                },
-            );
-            y += 2;
-        }
-
-        if area.height >= 14 && y + 4 < area.bottom() {
-            f.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::raw(" ".repeat(pad)),
-                    Span::styled(
-                        format!("{} ", theme.glyphs.diamond),
-                        Style::default().fg(theme.accent),
-                    ),
-                    Span::styled(
-                        "starters",
-                        Style::default()
-                            .fg(theme.faint)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ])),
-                Rect {
-                    x: area.x,
-                    y,
-                    width: area.width,
-                    height: 1,
-                },
-            );
-            y += 1;
-        }
-
-        let starters: Vec<&str> = if self.cwd.is_empty() {
-            vec![
-                "explain what this project does",
-                "find the flaky test and fix it",
-            ]
-        } else {
-            vec![
-                "explain the layout of this project",
-                "find and fix the failing test",
-                "run the tests and summarise failures",
-            ]
-        };
-        for what in starters {
-            if y >= area.bottom() {
-                break;
-            }
-            if pad + 2 + UnicodeWidthStr::width(what) > width {
-                continue;
-            }
-            f.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::raw(" ".repeat(pad)),
-                    Span::styled(
-                        format!("{} ", theme.glyphs.prompt),
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(what, Style::default().fg(theme.text)),
-                ])),
-                Rect {
-                    x: area.x,
-                    y,
-                    width: area.width,
-                    height: 1,
-                },
-            );
-            y += 1;
-        }
-
-        if y + 1 < area.bottom() {
-            y += 1;
-            const HINT: &str = "Type a task below · @file attaches context · / opens commands";
-            if pad + UnicodeWidthStr::width(HINT) <= width {
-                f.render_widget(
-                    Paragraph::new(Line::from(vec![
-                        Span::raw(" ".repeat(pad)),
-                        Span::styled(HINT, Style::default().fg(theme.faint)),
-                    ])),
-                    Rect {
-                        x: area.x,
-                        y,
-                        width: area.width,
-                        height: 1,
-                    },
-                );
-            }
-        }
     }
 
-    /// Adaptive wide-screen workspace inspector: session/context meter, active
-    /// plan steps, modified files (`+added -removed`), and running jobs/queue.
-    fn draw_sidebar(&self, f: &mut Frame, area: Rect) {
+    /// File edits and active jobs on wide screens.
+    fn draw_sidebar(&self, f: &mut Frame, area: Rect, files: &[transcript::TouchedFile]) {
         let theme = self.theme;
         let block = Block::default()
             .borders(Borders::ALL)
@@ -1937,204 +1941,7 @@ impl Screen {
         let w = inner.width.saturating_sub(2) as usize;
         let mut lines: Vec<Line<'static>> = Vec::new();
 
-        // 1) Session & Model
-        let model = short_model(&self.provider_model);
-        let preset_w = UnicodeWidthStr::width(self.preset.as_str());
-        let model_room = w.saturating_sub(preset_w + 3).max(6);
-        let mut m_spans = vec![
-            Span::raw(" "),
-            Span::styled(
-                clip(&model, model_room),
-                Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
-            ),
-        ];
-        if !self.preset.is_empty() && w >= 16 {
-            m_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
-            m_spans.push(Span::styled(
-                self.preset.clone(),
-                Style::default().fg(theme.dim),
-            ));
-        }
-        lines.push(Line::from(clip_spans(m_spans, inner.width as usize)));
-
-        let mode_color = mode_color(theme, self.mode);
-        let mut s_spans = vec![
-            Span::raw(" "),
-            Span::styled(
-                format!("{} {}", theme.glyphs.dot, self.mode.as_str()),
-                Style::default().fg(mode_color),
-            ),
-        ];
-        if !self.session_name.is_empty() && !is_auto_session_name(&self.session_name) {
-            let left = spans_width(&s_spans);
-            let room = (inner.width as usize).saturating_sub(left + 4);
-            if room >= 4 {
-                s_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
-                s_spans.push(Span::styled(
-                    clip(&self.session_name, room),
-                    Style::default().fg(theme.dim),
-                ));
-            }
-        }
-        lines.push(Line::from(clip_spans(s_spans, inner.width as usize)));
-
-        // 2) Context Gauge
-        let pct = self
-            .est_tokens
-            .saturating_mul(100)
-            .checked_div(self.max_context)
-            .unwrap_or(0)
-            .min(100);
-        let bar_w = 12usize.min(w.saturating_sub(6)).max(4);
-        let mut filled = (pct as usize * bar_w) / 100;
-        if self.est_tokens > 0 && filled == 0 {
-            filled = 1;
-        }
-        let bar_color = theme.usage_color(self.est_tokens, self.max_context);
-        lines.push(Line::from(clip_spans(
-            vec![
-                Span::raw(" "),
-                Span::styled(
-                    theme.glyphs.meter_fill.repeat(filled),
-                    Style::default().fg(bar_color),
-                ),
-                Span::styled(
-                    theme
-                        .glyphs
-                        .meter_empty
-                        .repeat(bar_w.saturating_sub(filled)),
-                    Style::default().fg(theme.faint),
-                ),
-                Span::styled(
-                    format!(" {pct}%"),
-                    Style::default().fg(bar_color).add_modifier(Modifier::BOLD),
-                ),
-            ],
-            inner.width as usize,
-        )));
-        lines.push(Line::from(vec![
-            Span::raw(" "),
-            Span::styled(
-                format!(
-                    "~{}k / {}k tok",
-                    self.est_tokens / 1000,
-                    self.max_context / 1000
-                ),
-                Style::default().fg(theme.faint),
-            ),
-        ]));
-
-        if self.rounds > 0 || self.cost_known || self.task_cost.is_some() {
-            let mut r_spans = vec![
-                Span::raw(" "),
-                Span::styled(
-                    format!("round {}/{}", self.rounds, self.max_rounds),
-                    Style::default().fg(theme.dim),
-                ),
-            ];
-            let shown_cost = self
-                .task_cost
-                .map(|c| c + self.session_cost)
-                .or(self.cost_known.then_some(self.session_cost));
-            if let Some(cost) = shown_cost {
-                r_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
-                r_spans.push(Span::styled(
-                    super::console::money(cost),
-                    Style::default().fg(theme.dim),
-                ));
-            }
-            // live speed while a task runs, the last task's numbers after it
-            let speed = if self.busy && self.llm_ms > 0 && self.tokens_out > 0 {
-                Some(self.tokens_out * 1000 / self.llm_ms)
-            } else {
-                self.last_toks
-            };
-            if let Some(toks) = speed {
-                r_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
-                r_spans.push(Span::styled(
-                    format!("{toks} tok/s"),
-                    Style::default().fg(theme.dim),
-                ));
-            }
-            let cache_pct = if self.busy {
-                self.cache_pct()
-            } else {
-                self.last_cache_pct
-            };
-            if let Some(pct) = cache_pct {
-                r_spans.push(Span::styled(" · ", Style::default().fg(theme.faint)));
-                r_spans.push(Span::styled(
-                    format!("缓存 {pct}%"),
-                    Style::default().fg(theme.dim),
-                ));
-            }
-            lines.push(Line::from(clip_spans(r_spans, inner.width as usize)));
-        }
-
-        // 3) Plan Checklist
-        if !self.todos.is_empty() {
-            let done = self.todos.iter().filter(|(_, s)| s == "completed").count();
-            lines.push(Line::default());
-            lines.push(Line::from(clip_spans(
-                vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        format!("{} ", theme.glyphs.diamond),
-                        Style::default().fg(theme.accent),
-                    ),
-                    Span::styled(
-                        format!("Plan ({done}/{})", self.todos.len()),
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ],
-                inner.width as usize,
-            )));
-            for (content, status) in self.todos.iter().take(7) {
-                let (mark, mstyle, tstyle) = match status.as_str() {
-                    "completed" => (
-                        theme.glyphs.ok,
-                        Style::default().fg(theme.ok),
-                        Style::default().fg(theme.dim),
-                    ),
-                    "in_progress" => (
-                        theme.glyphs.play,
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                        Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
-                    ),
-                    _ => (
-                        theme.glyphs.open_circle,
-                        Style::default().fg(theme.faint),
-                        Style::default().fg(theme.dim),
-                    ),
-                };
-                lines.push(Line::from(clip_spans(
-                    vec![
-                        Span::raw(" "),
-                        Span::styled(format!("{mark} "), mstyle),
-                        Span::styled(clip(content, w.saturating_sub(2)), tstyle),
-                    ],
-                    inner.width as usize,
-                )));
-            }
-            if self.todos.len() > 7 {
-                lines.push(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        format!("{} +{} more", theme.glyphs.ellipsis, self.todos.len() - 7),
-                        Style::default().fg(theme.faint),
-                    ),
-                ]));
-            }
-        }
-
-        // 4) Modified Files
-        let files = self.transcript.touched_files();
         if !files.is_empty() {
-            lines.push(Line::default());
             lines.push(Line::from(clip_spans(
                 vec![
                     Span::raw(" "),
@@ -2211,9 +2018,10 @@ impl Screen {
             }
         }
 
-        // 5) Active Jobs & Queue
-        if self.jobs_running > 0 || !self.queued.is_empty() {
-            lines.push(Line::default());
+        if self.jobs_running > 0 {
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
             lines.push(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(
@@ -2227,33 +2035,10 @@ impl Screen {
                         .add_modifier(Modifier::BOLD),
                 ),
             ]));
-            if self.jobs_running > 0 {
-                lines.push(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        format!(
-                            "{} {} job{} running",
-                            theme.glyphs.dot,
-                            self.jobs_running,
-                            if self.jobs_running == 1 { "" } else { "s" }
-                        ),
-                        Style::default().fg(theme.accent),
-                    ),
-                ]));
-            }
-            if !self.queued.is_empty() {
-                lines.push(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        format!(
-                            "{} {} follow-up queued",
-                            theme.glyphs.bullet,
-                            self.queued.len()
-                        ),
-                        Style::default().fg(theme.dim),
-                    ),
-                ]));
-            }
+            lines.push(Line::from(Span::styled(
+                format!(" {} running", self.jobs_running),
+                Style::default().fg(theme.accent),
+            )));
         }
 
         let reserve_hint = inner.height as usize > lines.len() + 1;
@@ -2292,7 +2077,7 @@ impl Screen {
     /// here. Right: the facts worth a glance (model, background jobs, paused
     /// tail, context budget). Everything is all-or-nothing and the facts
     /// yield to the state, which is the thing the eye needs first.
-    fn draw_status(&self, f: &mut Frame, area: Rect) {
+    fn draw_status(&self, f: &mut Frame, area: Rect, show_sidebar: bool) {
         let theme = self.theme;
         let width = area.width as usize;
         let bar_bg = if theme.name == ThemeName::Mono {
@@ -2315,7 +2100,7 @@ impl Screen {
             spans.extend(hint);
         }
         let right_cap = width.saturating_sub(used + 3).max(5);
-        let right = self.status_right(right_cap as u16);
+        let right = self.status_right(right_cap as u16, show_sidebar);
         let right_w = if right.is_empty() {
             0
         } else {
@@ -2337,25 +2122,30 @@ impl Screen {
         }
     }
 
-    /// What kazi is doing, in the fewest words that stay true: a spinner and
-    /// the elapsed time while a task runs, the permission mode otherwise.
+    /// Permission and what the session is doing now.
     fn status_left(&self) -> Vec<Span<'static>> {
         let theme = self.theme;
         let mut spans = vec![Span::raw(" ")];
+        let color = mode_color(theme, self.mode);
+        let mut pill = if theme.name == ThemeName::Mono {
+            Style::default()
+        } else {
+            Style::default().fg(color).bg(theme.surface(color, 18))
+        };
+        if self.mode == PermissionMode::Yolo {
+            pill = pill.add_modifier(Modifier::BOLD);
+        }
+        spans.push(Span::styled(
+            format!(" {} {} ", theme.glyphs.dot, self.mode.as_str()),
+            pill,
+        ));
         if self.has_approval() {
-            let pill = if theme.name == ThemeName::Mono {
-                Style::default().add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-                    .fg(theme.warn)
-                    .bg(theme.surface(theme.warn, 18))
-                    .add_modifier(Modifier::BOLD)
-            };
             spans.push(Span::styled(
-                format!(" {} approval pending ", theme.glyphs.dot),
-                pill,
+                " · awaiting approval",
+                Style::default().fg(theme.warn),
             ));
         } else if self.busy {
+            spans.push(Span::raw(" · "));
             if self.cancelling {
                 spans.push(Span::styled(
                     format!("{} cancelling…", theme.spinner(self.spinner.get())),
@@ -2384,20 +2174,6 @@ impl Screen {
                     Style::default().fg(theme.accent),
                 ));
             }
-        } else {
-            let color = mode_color(theme, self.mode);
-            let mut pill = if theme.name == ThemeName::Mono {
-                Style::default()
-            } else {
-                Style::default().fg(color).bg(theme.surface(color, 18))
-            };
-            if self.mode == PermissionMode::Yolo {
-                pill = pill.add_modifier(Modifier::BOLD);
-            }
-            spans.push(Span::styled(
-                format!(" {} {} ", theme.glyphs.dot, self.mode.as_str()),
-                pill,
-            ));
         }
         if !self.session_name.is_empty() && !is_auto_session_name(&self.session_name) {
             spans.push(Span::styled(
@@ -2423,7 +2199,7 @@ impl Screen {
     /// ends the line — never a half-spelled key.
     fn status_hint(&self, room: usize) -> Option<Vec<Span<'static>>> {
         let theme = self.theme;
-        let pairs: Vec<(&str, &str)> = if self.has_approval() {
+        let pairs: Vec<(&str, &str)> = if self.has_approval() || self.overlay.is_some() {
             Vec::new()
         } else if self.browse.get() {
             vec![("j/k", "card"), ("o", "fold"), ("i", "type"), ("q", "exit")]
@@ -2459,7 +2235,7 @@ impl Screen {
 
     /// The right cluster: facts, in order of what a glance is worth. Groups
     /// are dropped from the front — never cut — until the row fits in `cap`.
-    fn status_right(&self, cap: u16) -> Vec<Span<'static>> {
+    fn status_right(&self, cap: u16, show_sidebar: bool) -> Vec<Span<'static>> {
         let theme = self.theme;
         let mut groups: Vec<(bool, Vec<Span<'static>>)> = Vec::new();
         let model = short_model(&self.provider_model);
@@ -2469,7 +2245,7 @@ impl Screen {
                 vec![Span::styled(model, Style::default().fg(theme.faint))],
             ));
         }
-        if self.jobs_running > 0 {
+        if self.jobs_running > 0 && !show_sidebar {
             groups.push((
                 false,
                 vec![Span::styled(
@@ -2761,9 +2537,8 @@ impl Screen {
             self.input_hit.set(None);
             return;
         }
-        let border_color = if self.has_approval() {
-            theme.warn
-        } else if self.browse.get() {
+        let blocked = self.has_approval() || self.overlay.is_some() || self.browse.get();
+        let border_color = if blocked {
             theme.faint
         } else if !self.input.text.is_empty() {
             theme.accent
@@ -2783,9 +2558,7 @@ impl Screen {
                 .style(panel_bg);
             let title = if self.browse.get() {
                 Some(" browse · i to type ")
-            } else if self.has_approval() {
-                Some(" approval pending ")
-            } else if self.busy {
+            } else if self.busy && !blocked {
                 Some(" queue follow-up ")
             } else {
                 None
@@ -2844,6 +2617,10 @@ impl Screen {
         } else {
             Style::default().fg(theme.text).bg(theme.panel_bg)
         };
+        if blocked && self.input.text.trim().is_empty() {
+            self.input_hit.set(None);
+            return;
+        }
         if self.input.text.trim().is_empty() {
             f.render_widget(
                 Paragraph::new(Line::from(vec![
@@ -3248,7 +3025,10 @@ fn first_lines(text: &str, n: usize) -> String {
 
 enum Pump {
     Ev(AgentEvent),
-    Done(Result<String, super::AgentError>),
+    Done {
+        result: Result<String, super::AgentError>,
+        changes: std::io::Result<Option<TaskChanges>>,
+    },
 }
 
 /// Take the agent out of the slot and run one task, streaming events to `tx`.
@@ -3288,13 +3068,25 @@ async fn launch_task(
     let tx2 = tx.clone();
     let handle = tokio::spawn(async move {
         let mut owned = owned;
+        let checkpoint = owned.ctx.checkpointing.clone();
+        let before = checkpoint.as_ref().and_then(|cp| cp.current_epoch());
         let out = owned
             .run_task_with_images(&expanded, images, |ev| {
                 let _ = tx2.send(Pump::Ev(ev));
             })
             .await;
+        let changes = match checkpoint
+            .and_then(|cp| cp.current_epoch())
+            .filter(|epoch| Some(*epoch) != before)
+        {
+            Some(epoch) => super::console::task_changes(&owned, epoch),
+            None => Ok(None),
+        };
         slot2.lock().await.replace(owned);
-        let _ = tx2.send(Pump::Done(out));
+        let _ = tx2.send(Pump::Done {
+            result: out,
+            changes,
+        });
     });
     Some((handle, cancel))
 }
@@ -3519,6 +3311,17 @@ pub async fn chat_loop_tui(
     );
     screen.mode = permission.get();
     screen.preset = agent.preset().to_string();
+    screen.provider_model = agent.provider().model_hint();
+    screen.model_provider = if agent.nick().is_empty() {
+        sess.provider.clone().or_else(|| {
+            sess.cfg
+                .resolve(None, sess.model.as_deref())
+                .ok()
+                .map(|r| r.nick)
+        })
+    } else {
+        Some(agent.nick().to_string())
+    };
     // project commands are discovered once at startup: editing one mid-session
     // is a restart, which keeps the dropdown and the help text consistent
     screen.customs = super::custom::discover(std::path::Path::new(&screen.cwd));
@@ -3877,7 +3680,7 @@ async fn run_command(
                 permission,
                 sess.provider.clone(),
                 sess.model.clone(),
-                false,
+                SwitchKind::Rebuild,
                 bg_tx,
             )
             .await;
@@ -4065,7 +3868,6 @@ async fn run_command(
                         .clone()
                         .or_else(|| sess.cfg.resolve(None, None).ok().map(|r| r.nick));
                     screen.overlay = Some(Overlay::Picker(Picker::new(
-                        PickerKind::Provider,
                         "select provider",
                         nicks,
                         current.as_deref(),
@@ -4081,7 +3883,7 @@ async fn run_command(
                     permission,
                     Some(arg.to_string()),
                     None,
-                    false,
+                    SwitchKind::Rebuild,
                     bg_tx,
                 )
                 .await;
@@ -4089,46 +3891,38 @@ async fn run_command(
         }
         "model" => {
             if arg.is_empty() {
-                let current_nick = sess
-                    .provider
-                    .clone()
-                    .or_else(|| sess.cfg.resolve(None, None).ok().map(|r| r.nick));
-                let current_model = sess.model.clone();
+                let picker_id = screen.next_model_event_id();
+                let current_nick = screen.model_provider.clone();
+                let current_model = screen.provider_model.clone();
                 let rows = console::model_choices_static(
                     &sess.cfg,
                     current_nick.as_deref(),
-                    current_model.as_deref(),
+                    Some(&current_model),
                 );
-                let current = match (&current_nick, &current_model) {
-                    (Some(n), Some(m)) => Some(format!("{n}/{m}")),
-                    _ => None,
-                };
-                let mut picker = Picker::new(
-                    PickerKind::Model,
-                    "select model (provider/model)",
+                let current = screen.active_model_id();
+                screen.overlay = Some(Overlay::Picker(Picker::models(
+                    picker_id,
                     rows,
                     current.as_deref(),
-                );
-                picker.loading = true;
-                screen.overlay = Some(Overlay::Picker(picker));
-                // live candidates arrive later and merge into the open list
+                    &screen.recent_models,
+                )));
                 let cfg = sess.cfg.clone();
                 let tx = bg_tx.clone();
                 tokio::spawn(async move {
                     let rows = console::all_model_choices(
                         &cfg,
                         current_nick.as_deref(),
-                        current_model.as_deref(),
+                        Some(&current_model),
                     )
                     .await;
-                    let _ = tx.send(BackgroundEvent::Choices {
-                        rows,
-                        current: None,
-                    });
+                    let _ = tx.send(BackgroundEvent::Choices { picker_id, rows });
                 });
             } else {
-                let (provider, model) =
-                    split_model_choice(&sess.cfg, sess.provider.as_deref(), arg);
+                let current = screen
+                    .model_provider
+                    .as_deref()
+                    .or(sess.provider.as_deref());
+                let (provider, model) = split_model_choice(&sess.cfg, current, arg);
                 start_switch(
                     screen,
                     slot,
@@ -4138,7 +3932,7 @@ async fn run_command(
                     permission,
                     provider,
                     Some(model),
-                    true,
+                    SwitchKind::Model { picker_id: None },
                     bg_tx,
                 )
                 .await;
@@ -4417,6 +4211,18 @@ async fn run_command(
             screen.show_text(text);
         }
         "diff" => {
+            let mut words = arg.split_whitespace();
+            if words.next() == Some("task") {
+                match (words.next(), words.next()) {
+                    (None, _) => screen.open_task_diff(None),
+                    (Some(epoch), None) => match epoch.parse::<u64>() {
+                        Ok(epoch) => screen.open_task_diff(Some(epoch)),
+                        Err(_) => screen.show_text(console::usage_for("/diff")),
+                    },
+                    _ => screen.show_text(console::usage_for("/diff")),
+                }
+                return None;
+            }
             let back = if arg.trim().is_empty() {
                 1
             } else {
@@ -4745,48 +4551,38 @@ async fn run_command(
 async fn apply_selection(
     screen: &mut Screen,
     slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
-    sess: &mut SessionState,
+    sess: &SessionState,
     ask_tx: &tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
     session_allows: &SessionAllows,
     permission: &crate::tools::Permission,
     bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
-    kind: PickerKind,
+    picker_id: Option<u64>,
     chosen: String,
 ) {
-    match kind {
-        PickerKind::Provider => {
-            start_switch(
-                screen,
-                slot,
-                sess,
-                ask_tx,
-                session_allows,
-                permission,
-                Some(chosen),
-                None,
-                false,
-                bg_tx,
-            )
-            .await;
-        }
-        PickerKind::Model => {
-            let (provider, model) =
-                split_model_choice(&sess.cfg, sess.provider.as_deref(), &chosen);
-            start_switch(
-                screen,
-                slot,
-                sess,
-                ask_tx,
-                session_allows,
-                permission,
-                provider,
-                Some(model),
-                true,
-                bg_tx,
-            )
-            .await;
-        }
-    }
+    let (provider, model, kind) = if picker_id.is_some() {
+        let current = screen
+            .model_provider
+            .as_deref()
+            .or(sess.provider.as_deref());
+        let (provider, model) = split_model_choice(&sess.cfg, current, &chosen);
+        (provider, Some(model), SwitchKind::Model { picker_id })
+    } else {
+        screen.overlay = None;
+        (Some(chosen), None, SwitchKind::Rebuild)
+    };
+    start_switch(
+        screen,
+        slot,
+        sess,
+        ask_tx,
+        session_allows,
+        permission,
+        provider,
+        model,
+        kind,
+        bg_tx,
+    )
+    .await;
 }
 
 /// `/pin` argument handling: `[n]` pins, `off` clears, bare lists.
@@ -4841,8 +4637,8 @@ fn pin_report(agent: &mut Agent, arg: &str) -> (String, Option<usize>) {
     }
 }
 
-/// Start a provider/model switch in the background; the rebuilt agent arrives
-/// over `bg_tx` with the conversation carried along.
+/// Build and validate a candidate in the background while the current agent
+/// keeps its slot and conversation. Only the event loop commits the switch.
 #[allow(clippy::too_many_arguments)]
 async fn start_switch(
     screen: &mut Screen,
@@ -4853,22 +4649,35 @@ async fn start_switch(
     permission: &crate::tools::Permission,
     provider: Option<String>,
     model: Option<String>,
-    probe: bool,
+    kind: SwitchKind,
     bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
 ) {
-    let Some(old) = slot.lock().await.take() else {
+    if screen.busy || slot.lock().await.is_none() {
         screen.show_text(BUSY_TEXT);
         return;
-    };
-    let label = match (&provider, &model) {
-        (Some(p), Some(m)) => format!("{p} / {m}"),
-        (Some(p), None) => p.clone(),
-        (None, Some(m)) => m.clone(),
-        (None, None) => "the current provider".to_string(),
-    };
+    }
+    if let Some(id) = kind.picker_id() {
+        let Some(picker) = screen.model_picker_mut(id) else {
+            return;
+        };
+        picker.begin_validation();
+    } else {
+        let label = match (&provider, &model) {
+            (Some(p), Some(m)) => format!("{p} / {m}"),
+            (Some(p), None) => p.clone(),
+            (None, Some(m)) => m.clone(),
+            (None, None) => "the current provider".to_string(),
+        };
+        screen.push_notice(Level::Info, format!("switching -> {label} …"));
+    }
     screen.busy = true;
     screen.started.set(Some(std::time::Instant::now()));
-    screen.push_notice(Level::Info, format!("switching -> {label} …"));
+    let id = screen.next_model_event_id();
+    let previous = kind.verifies_model().then(|| {
+        screen
+            .active_model_id()
+            .unwrap_or_else(|| screen.provider_model.clone())
+    });
 
     let cfg = sess.cfg.clone();
     let approver: Arc<dyn Approver> = Arc::new(TuiApprover::with_allows(
@@ -4877,46 +4686,109 @@ async fn start_switch(
     ));
     let mode = permission.get();
     let tx = bg_tx.clone();
-    tokio::spawn(async move {
-        let mut old = old;
-        match old
-            .rebuilt_with(&cfg, provider.as_deref(), model.as_deref(), approver, mode)
-            .await
-        {
+    let slot = slot.clone();
+    let handle = tokio::spawn(async move {
+        let rebuilt = {
+            let slot = slot.lock().await;
+            let active = slot
+                .as_ref()
+                .expect("the active agent stays available during a switch");
+            active
+                .rebuilt_with(&cfg, provider.as_deref(), model.as_deref(), approver, mode)
+                .await
+        };
+        let result = match rebuilt {
             Ok(mut agent) => {
-                // the preset is part of the request, not of the provider
                 agent.set_preset(cfg.active_preset().0);
-                if probe {
-                    if let Err(e) = agent.probe().await {
-                        let note = format!(
-                            "model rejected by provider, staying on {}\n{e}",
-                            old.provider().describe()
-                        );
-                        let _ = tx.send(BackgroundEvent::Failed {
-                            agent: Box::new(old),
-                            note,
-                        });
-                        return;
-                    }
-                }
-                let desc = agent.provider().describe();
-                agent.history =
-                    std::mem::replace(&mut old.history, super::context::History::new(None));
-                let _ = tx.send(BackgroundEvent::Switched {
+                let validation = if let Some(previous) = &previous {
+                    agent
+                        .probe()
+                        .await
+                        .map_err(|e| SwitchError::rejected(previous, &e))
+                } else {
+                    Ok(())
+                };
+                validation.map(|()| SwitchedAgent {
                     agent: Box::new(agent),
                     provider,
                     model,
-                    desc,
-                });
+                })
             }
-            Err(e) => {
-                let _ = tx.send(BackgroundEvent::Failed {
-                    agent: Box::new(old),
-                    note: format!("switch failed: {e}"),
-                });
+            Err(e) => Err(SwitchError {
+                summary: previous.map_or_else(
+                    || "switch failed".into(),
+                    |previous| format!("Could not prepare this model. Still using {previous}."),
+                ),
+                details: e.to_string(),
+            }),
+        };
+        let _ = tx.send(BackgroundEvent::SwitchFinished { id, result });
+    });
+    screen.switching = Some(PendingSwitch { id, kind, handle });
+}
+
+async fn finish_switch(
+    screen: &mut Screen,
+    slot: &tokio::sync::Mutex<Option<Agent>>,
+    sess: &mut SessionState,
+    id: u64,
+    result: Result<SwitchedAgent, SwitchError>,
+) -> bool {
+    let Some(pending) = screen.switching.as_ref().filter(|pending| pending.id == id) else {
+        return false;
+    };
+    let kind = pending.kind;
+    screen.switching = None;
+    screen.busy = false;
+    screen.started.set(None);
+    match result {
+        Ok(SwitchedAgent {
+            mut agent,
+            provider,
+            model,
+        }) => {
+            let desc = agent.provider().describe();
+            screen.preset = agent.preset().to_string();
+            screen.model_provider = Some(agent.nick().to_string());
+            screen.provider_model = agent.provider().model_hint();
+            screen.provider_endpoint = split_provider_desc(&desc).1;
+            screen.provider_desc = desc.clone();
+            let mut slot = slot.lock().await;
+            let active = slot
+                .take()
+                .expect("the active agent stays available during a switch");
+            agent.history = active.history;
+            agent.ctx.permission = active.ctx.permission.clone();
+            *slot = Some(*agent);
+            sess.provider = provider;
+            sess.model = model;
+            if kind.verifies_model() {
+                screen.remember_model_success();
+            }
+            if kind
+                .picker_id()
+                .is_some_and(|id| screen.model_picker_mut(id).is_some())
+            {
+                screen.overlay = None;
+            }
+            screen.push_notice(Level::Success, format!("switched -> {desc}"));
+        }
+        Err(error) => {
+            if let Some(id) = kind.picker_id() {
+                if let Some(picker) = screen.model_picker_mut(id) {
+                    picker.fail_validation(error);
+                }
+            } else if kind.verifies_model() {
+                screen.push_notice(
+                    Level::Error,
+                    format!("{}\n{}", error.summary, error.details),
+                );
+            } else {
+                screen.push_notice(Level::Error, format!("switch failed: {}", error.details));
             }
         }
-    });
+    }
+    true
 }
 
 /// `/model <nick/model>` picks provider AND model in one step; a bare name (or
@@ -5102,24 +4974,17 @@ async fn tui_inner(
 
             Some(done) = background.recv() => {
                 match done {
-                    BackgroundEvent::Switched { agent, provider, model, desc } => {
-                        screen.busy = false;
-                        screen.started.set(None);
-                        screen.preset = agent.preset().to_string();
-                        *shared_agent.lock().await = Some(*agent);
-                        sess.provider = provider;
-                        sess.model = model;
-                        screen.provider_desc = desc.clone();
-                        let (m, e) = split_provider_desc(&desc);
-                        screen.provider_model = m;
-                        screen.provider_endpoint = e;
-                        screen.push_notice(Level::Success, format!("switched -> {desc}"));
-                    }
-                    BackgroundEvent::Failed { agent, note } => {
-                        screen.busy = false;
-                        screen.started.set(None);
-                        *shared_agent.lock().await = Some(*agent);
-                        screen.push_notice(Level::Error, note);
+                    BackgroundEvent::SwitchFinished { id, result } => {
+                        if finish_switch(screen, &shared_agent, sess, id, result).await {
+                            if let Some(next) = screen.queued.pop_front() {
+                                if let Some((handle, cancel)) =
+                                    launch_task(screen, &shared_agent, &tx, next).await
+                                {
+                                    runner = Some(handle);
+                                    current_cancel = Some(cancel);
+                                }
+                            }
+                        }
                     }
                     BackgroundEvent::Compacted { agent, note } => {
                         screen.busy = false;
@@ -5128,15 +4993,9 @@ async fn tui_inner(
                         *shared_agent.lock().await = Some(*agent);
                         screen.push_notice(Level::Info, note);
                     }
-                    BackgroundEvent::Choices { rows, current } => {
-                        if let Some(Overlay::Picker(p)) = screen.overlay.as_mut() {
-                            if p.kind == PickerKind::Model {
-                                p.loading = false;
-                                let added = p.merge(rows, current);
-                                if added > 0 {
-                                    screen.push_notice(Level::Info, format!("+{added} live model(s) merged in"));
-                                }
-                            }
+                    BackgroundEvent::Choices { picker_id, rows } => {
+                        if let Some(Overlay::Picker(picker)) = screen.overlay.as_mut() {
+                            picker.merge_models(picker_id, rows);
                         }
                     }
                 }
@@ -5163,14 +5022,24 @@ async fn tui_inner(
             }
 
             maybe = rx.recv(), if runner.is_some() => match maybe {
-                Some(Pump::Ev(ev)) => screen.consume(ev),
-                Some(Pump::Done(res)) => {
+                Some(Pump::Ev(ev)) => {
+                    if matches!(&ev, AgentEvent::RoundDone { round: 1, .. }) {
+                        screen.remember_model_success();
+                    }
+                    screen.consume(ev);
+                }
+                Some(Pump::Done { result: res, changes }) => {
                     screen.flush_streaming();
                     if res.is_err() {
                         screen
                             .transcript
                             .abandon_running("(interrupted before the tool finished)");
                     }
+                    let (status, level) = match &res {
+                        Ok(_) => ("Task complete", Level::Success),
+                        Err(super::AgentError::Cancelled) => ("Task cancelled", Level::Warn),
+                        Err(_) => ("Task failed", Level::Error),
+                    };
                     match res {
                         Err(super::AgentError::Cancelled) => {
                             screen.push_notice(Level::Info, "(cancelled)");
@@ -5185,6 +5054,11 @@ async fn tui_inner(
                             screen.push_notice(Level::Error, format!("error: {text}"));
                         }
                         Ok(_) => {}
+                    }
+                    match changes {
+                        Ok(Some(changes)) => screen.show_task_result(changes, status, level),
+                        Ok(None) => {},
+                        Err(error) => screen.push_notice(Level::Warn, format!("Could not read task changes: {error}")),
                     }
                     if let Some(t) = screen.started.get() {
                         screen.last_elapsed.set(Some(t.elapsed()));
@@ -5246,10 +5120,12 @@ async fn tui_inner(
                     // 2) an open overlay owns the keyboard
                     if screen.overlay.is_some() {
                         let mut close = false;
-                        let mut accept: Option<(PickerKind, String)> = None;
+                        let mut accept = None;
+                        let mut cancel_switch = false;
                         let mut jump: Option<usize> = None;
                         let mut resume: Option<String> = None;
                         let mut copy_text: Option<String> = None;
+                        let mut undo_epoch = None;
                         let mut search_snapshot: Option<(Vec<SearchHit>, usize)> = None;
                         let mut changeset_done: Option<(Vec<overlay::ChangesetFile>, bool)> = None;
                         let mut notices: Vec<(Level, String)> = Vec::new();
@@ -5279,17 +5155,29 @@ async fn tui_inner(
                                         }
                                     }
                                 },
+                                Overlay::Picker(p) if p.checking() => {
+                                    if key.code == KeyCode::Esc {
+                                        close = true;
+                                        cancel_switch = true;
+                                    }
+                                }
                                 Overlay::Picker(p) => match key.code {
                                     KeyCode::Up => p.move_cursor(-1),
                                     KeyCode::Down => p.move_cursor(1),
+                                    KeyCode::PageUp if p.scroll_details(-1) => {}
+                                    KeyCode::PageDown if p.scroll_details(1) => {}
                                     KeyCode::PageUp => p.move_cursor(-page),
                                     KeyCode::PageDown => p.move_cursor(page),
-                                    KeyCode::Home => p.cursor = 0,
-                                    KeyCode::End => p.move_cursor(p.all.len() as isize),
+                                    KeyCode::Home => p.move_cursor(isize::MIN),
+                                    KeyCode::End => p.move_cursor(isize::MAX),
+                                    KeyCode::Tab => p.toggle_catalog(),
+                                    KeyCode::F(2) => {
+                                        p.toggle_details();
+                                    }
                                     KeyCode::Esc => close = true,
                                     KeyCode::Backspace => p.pop_filter(),
                                     KeyCode::Enter => {
-                                        accept = p.selected().map(|s| (p.kind, s));
+                                        accept = p.activate().map(|chosen| (p.model_id(), chosen));
                                     }
                                     code => {
                                         if let Some(ch) = accepted_char(&code, key.modifiers) {
@@ -5308,6 +5196,17 @@ async fn tui_inner(
                                     _ => {}
                                 },
                                 Overlay::Diff(d) => match key.code {
+                                    KeyCode::Char('u' | 'U') if d.undo_epoch.is_some() && !screen.busy => {
+                                        d.confirm_undo = true;
+                                        d.undo_notice = None;
+                                    }
+                                    KeyCode::Char('y' | 'Y') if d.confirm_undo && !screen.busy => {
+                                        undo_epoch = d.undo_epoch;
+                                        d.confirm_undo = false;
+                                    }
+                                    KeyCode::Esc | KeyCode::Char('n' | 'N') if d.confirm_undo => {
+                                        d.confirm_undo = false;
+                                    }
                                     KeyCode::Esc | KeyCode::Char('q') => close = true,
                                     KeyCode::Up => d.scroll_by(-1, body_h),
                                     KeyCode::Down => d.scroll_by(1, body_h),
@@ -5407,6 +5306,31 @@ async fn tui_inner(
                         for (level, text) in notices {
                             screen.push_notice(level, text);
                         }
+                        if let Some(epoch) = undo_epoch {
+                            let guard = shared_agent.lock().await;
+                            let result = match (guard.as_ref(), screen.transcript.task_result(Some(epoch))) {
+                                (Some(agent), Some(changes)) => super::console::undo_task_changes(agent, changes),
+                                _ => Err("This task is unavailable for undo".to_string()),
+                            };
+                            drop(guard);
+                            match result {
+                                Ok(outcome) if outcome.failed.is_empty() => {
+                                    screen.transcript.mark_task_undone(epoch);
+                                    screen.push_notice(Level::Success, format!("Task {epoch} undone · {} restored · {} removed", outcome.restored.len(), outcome.removed.len()));
+                                    close = true;
+                                }
+                                Ok(outcome) => {
+                                    if let Some(Overlay::Diff(d)) = &mut screen.overlay {
+                                        d.undo_notice = Some(format!("{} restored · {} removed · {} files could not be undone", outcome.restored.len(), outcome.removed.len(), outcome.failed.len()));
+                                    }
+                                }
+                                Err(error) => {
+                                    if let Some(Overlay::Diff(d)) = &mut screen.overlay {
+                                        d.undo_notice = Some(error);
+                                    }
+                                }
+                            }
+                        }
                         if let Some(text) = copy_text {
                             match copy_to_clipboard(&text) {
                                 Ok(how) => screen.push_notice(
@@ -5418,11 +5342,13 @@ async fn tui_inner(
                                 }
                             }
                         }
+                        if cancel_switch {
+                            screen.abort_switch();
+                        }
                         if close {
                             screen.overlay = None;
                         }
-                        if let Some((kind, chosen)) = accept {
-                            screen.overlay = None;
+                        if let Some((picker_id, chosen)) = accept {
                             apply_selection(
                                 screen,
                                 &shared_agent,
@@ -5431,7 +5357,7 @@ async fn tui_inner(
                                 session_allows,
                                 permission,
                                 bg_tx,
-                                kind,
+                                picker_id,
                                 chosen,
                             )
                             .await;
@@ -5846,11 +5772,12 @@ async fn tui_inner(
                     }
                     if screen.overlay.is_some() {
                         let body = screen.overlay_body.get();
+                        let position = Position::new(me.column, me.row);
                         match me.kind {
-                            MouseEventKind::ScrollUp => screen.overlay_scroll(-1, body),
-                            MouseEventKind::ScrollDown => screen.overlay_scroll(1, body),
+                            MouseEventKind::ScrollUp => screen.overlay_scroll(-1, body, position),
+                            MouseEventKind::ScrollDown => screen.overlay_scroll(1, body, position),
                             MouseEventKind::Down(MouseButton::Left) => {
-                                screen.overlay_click(me.row);
+                                screen.overlay_click(position);
                             }
                             _ => {}
                         }
@@ -5898,9 +5825,11 @@ async fn tui_inner(
                                 && me.row < area.bottom()
                             {
                                 let row = (me.row - area.y) as usize;
-                                let owners = screen.hit_owner.borrow();
-                                if let Some(idx) = owners.get(row).copied() {
-                                    if idx != usize::MAX {
+                                let owner = screen.hit_owner.borrow().get(row).copied();
+                                if let Some(idx) = owner.filter(|idx| *idx != usize::MAX) {
+                                    if let Some(epoch) = screen.transcript.task_result_epoch_at(idx) {
+                                        screen.open_task_diff(Some(epoch));
+                                    } else {
                                         screen.transcript.toggle_entry(idx);
                                     }
                                 }
@@ -5937,8 +5866,12 @@ async fn tui_inner(
                     }
                 }
                 Some(Ok(CtEvent::Paste(text))) => {
-                    if !screen.has_approval() && screen.overlay.is_none() {
-                        screen.input.insert_str(&text);
+                    if !screen.has_approval() {
+                        match &mut screen.overlay {
+                            Some(Overlay::Picker(p)) => p.paste_filter(&text),
+                            None => screen.input.insert_str(&text),
+                            _ => {}
+                        }
                     }
                 }
                 Some(Ok(_)) => {}
@@ -5947,6 +5880,7 @@ async fn tui_inner(
         }
     }
 
+    screen.abort_switch();
     if let Some(flag) = &current_cancel {
         flag.store(true, Ordering::Relaxed);
     }
@@ -6580,23 +6514,25 @@ mod tests {
     #[test]
     fn mouse_click_selects_an_overlay_row() {
         let mut s = test_screen();
-        s.overlay = Some(Overlay::Picker(Picker::new(
-            PickerKind::Model,
-            "models",
+        let mut picker = Picker::models(
+            1,
             vec!["a/one".into(), "a/two".into(), "a/three".into()],
-            None,
-        )));
+            Some("a/one"),
+            &[],
+        );
+        picker.toggle_catalog();
+        s.overlay = Some(Overlay::Picker(picker));
         let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
         let hit = s.overlay_hit.get().expect("list hit map");
         assert!(hit.shown >= 3);
-        assert!(s.overlay_click(hit.area.y + 2));
+        assert!(s.overlay_click(Position::new(hit.area.x, hit.area.y + 2)));
         match s.overlay.as_ref().unwrap() {
             Overlay::Picker(p) => assert_eq!(p.cursor, 2),
             other => panic!("unexpected overlay: {other:?}"),
         }
         // a click outside the list rows is ignored
-        assert!(!s.overlay_click(0));
+        assert!(!s.overlay_click(Position::new(hit.area.x, 0)));
     }
 
     #[test]
@@ -7206,11 +7142,11 @@ mod tests {
             for overlay in [
                 Overlay::Palette(Palette::default()),
                 Overlay::Help(Help::default()),
-                Overlay::Picker(Picker::new(
-                    PickerKind::Model,
-                    "models",
+                Overlay::Picker(Picker::models(
+                    1,
                     vec!["a/b".into(), "c/d".into()],
-                    None,
+                    Some("a/b"),
+                    &[],
                 )),
                 Overlay::Sessions(Sessions::default()),
                 Overlay::Search(Search::default()),
@@ -7779,12 +7715,12 @@ mod tests {
             let narrow_text = frame_rows(&narrow).join("\n");
             assert!(!narrow_text.contains("workspace"), "{narrow_text}");
 
-            // Wide screen (140 cols): sidebar displays workspace, Plan, and Changes
+            // A populated sidebar shows file edits on a wide screen.
             let mut wide = Terminal::new(TestBackend::new(140, 34)).unwrap();
             wide.draw(|f| s.draw(f)).unwrap();
             let wide_text = frame_rows(&wide).join("\n");
             assert!(wide_text.contains("workspace"), "{wide_text}");
-            assert!(wide_text.contains("Plan (1/2)"), "{wide_text}");
+            assert_eq!(wide_text.matches("plan 1/2").count(), 1, "{wide_text}");
             assert!(wide_text.contains("Changes (1)"), "{wide_text}");
             assert!(wide_text.contains("src/agent/tui.rs"), "{wide_text}");
 
@@ -7803,7 +7739,7 @@ mod tests {
             assert!(!s.sidebar);
             wide.draw(|f| s.draw(f)).unwrap();
             let hidden_text = frame_rows(&wide).join("\n");
-            assert!(!hidden_text.contains("Plan (1/2)"), "{hidden_text}");
+            assert!(!hidden_text.contains("workspace"), "{hidden_text}");
 
             let saved = std::fs::read_to_string(&path).unwrap();
             let parsed: crate::config::Config = toml::from_str(&saved).unwrap();
@@ -7995,6 +7931,68 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn model_picker_keeps_filter_and_agent_after_entitlement_failure() {
+        let mut screen = test_screen();
+        let active_id = "magpie/auto/deepseek-v4.1-flash";
+        let attempted_id = "magpie/remote-magpie/auto/deepseek-v4.1-flash-1017";
+        let mut picker = Picker::models(1, vec![attempted_id.into()], Some(active_id), &[]);
+        picker.paste_filter("1017");
+        picker.begin_validation();
+        screen.overlay = Some(Overlay::Picker(picker));
+        screen.busy = true;
+        screen.switching = Some(PendingSwitch {
+            id: 2,
+            kind: SwitchKind::Model { picker_id: Some(1) },
+            handle: tokio::spawn(async {}),
+        });
+        let mut active = stub_agent();
+        active
+            .history
+            .push(crate::llm::Message::user("existing conversation"));
+        let slot = tokio::sync::Mutex::new(Some(active));
+        let mut sess = SessionState {
+            cfg: crate::config::Config::default(),
+            provider: Some("magpie".into()),
+            model: Some("auto/deepseek-v4.1-flash".into()),
+            session_name: "sess".into(),
+            config_file: None,
+            jobs: None,
+        };
+        let error = crate::llm::LlmError::http(
+            403,
+            r#"{"error":{"message":"Remote magpie: ClinePass: model plan required (ENTITLEMENT_ERROR)"}}"#,
+        );
+        let failure = SwitchError::rejected(active_id, &error.into());
+        assert!(!finish_switch(&mut screen, &slot, &mut sess, 0, Err(failure.clone())).await);
+        assert!(screen.model_picker_mut(1).unwrap().checking());
+        assert!(finish_switch(&mut screen, &slot, &mut sess, 2, Err(failure)).await);
+        assert_eq!(slot.lock().await.as_ref().unwrap().history.msgs_len(), 1);
+        assert_eq!(sess.model.as_deref(), Some("auto/deepseek-v4.1-flash"));
+        assert_eq!(
+            screen.model_picker_mut(1).unwrap().activate().as_deref(),
+            Some(attempted_id)
+        );
+
+        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let collapsed = frame_rows(&term).join("\n");
+        assert!(collapsed.contains("filter: 1017"), "{collapsed}");
+        assert!(
+            collapsed.contains("ClinePass requires an upstream plan"),
+            "{collapsed}"
+        );
+        assert!(collapsed.contains(active_id), "{collapsed}");
+        assert!(!collapsed.contains("ENTITLEMENT_ERROR"), "{collapsed}");
+        assert!(!screen_text(&screen).contains("ClinePass"));
+
+        let feedback = screen.overlay_hit.get().unwrap().feedback.unwrap();
+        assert!(screen.overlay_click(Position::new(feedback.x, feedback.y)));
+        term.draw(|f| screen.draw(f)).unwrap();
+        let expanded = frame_rows(&term).join("\n");
+        assert!(expanded.contains("ENTITLEMENT_ERROR"), "{expanded}");
+    }
+
     #[test]
     fn transcript_helper_text_and_details() {
         let mut s = test_screen();
@@ -8163,8 +8161,6 @@ mod tests {
     }
 
     fn snap_working(s: &mut Screen) {
-        s.transcript
-            .push_rule("kazi · sess · deepseek/deepseek-chat");
         s.transcript
             .push_user("fix the flaky test in src/agent/context.rs and show me the diff");
         s.transcript.push_assistant(

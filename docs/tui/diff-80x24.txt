@@ -2,7 +2,7 @@
    • read the failing test                                                     │
    • reproduce it                                                              │
    • patch the assertion                                                       │
- ▸ ✓ read_file src/agent/context.rs · 0.1s                                     │
+ ▸ ✓ read_file src/agent/context.rs · 0.1s                                     ▐
    └ fn compact(msgs: &mut Vec<Message>) {                                     ▐
    │     // keep the pinned tail                                               ▐
  ╭ ◆ diff · apply_patch src/agent/context.rs ──────────────────────────── 7/7 ╮▐
@@ -13,12 +13,12 @@
  │   5 │ @@ -52,3 +52,2 @@                                                    │▐
  │   6 │ -    // stale                                                        │▐
  │   7 │  continued                                                           │▐
- │ ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close        7/7          │▐
+ │ ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close                     │▐
  ╰────────────────────────────────────────────────────────────────────────────╯▐
    ╰ … 2 more lines                                                            ▐
                                                                                ▐
 The failure was a stale let n = binding —                                      ▐
-╭ queue follow-up ─────────────────────────────────────────────────────────────╮
-│ ❯ Queue a follow-up…                                                         │
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ⠋ working 0s · fix-flaky-test · Esc interrupt  deepseek-chat · 1 job · ctx 73% 
+  ● edit  · ⠋ working 0s · fix-flaky-test       deepseek-chat · 1 job · ctx 73% 

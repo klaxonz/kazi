@@ -17,4 +17,4 @@
 ╭ queue follow-up ─────────────────────────────────────────╮
 │ ❯ Queue a follow-up…                                     │
 ╰──────────────────────────────────────────────────────────╯
- ⠋ working 0s · Esc interrupt                       ctx 20% 
+  ● yolo  · ⠋ working 0s · Esc interrupt            ctx 20% 

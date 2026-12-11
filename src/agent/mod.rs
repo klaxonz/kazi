@@ -1376,7 +1376,7 @@ impl Agent {
                     },
                     _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
                         if self.cancelled() {
-                            set.abort_all();
+                            set.shutdown().await;
                             return Err(AgentError::Cancelled);
                         }
                     }

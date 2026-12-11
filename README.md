@@ -157,31 +157,14 @@ a log:
   `write_file`/`apply_patch` show `+added`/`−removed` and a tinted unified diff;
   `/diff` opens the newest patch in a full-screen, scrollable reader (`c` copies
   it).
-- **One status line.** Full-width under the composer, in three zones. Left: a
-  tinted permission badge (or a spinner and elapsed seconds while a task runs),
-  the viewport's own `paused`/`details`, and the session name — only when a
-  human chose it, since `chat-6ad9c9ce` is the autosave default and says
-  nothing. Middle: one hint, and only when there is something to press
-  (`/ commands` on an empty prompt, `Esc interrupt` while working, the browse
-  keys while browsing). Right: the model as a human says it
-  (`clinepass/cline-pass/deepseek-v4.1-flash` shows as `deepseek-v4.1-flash`),
-  background jobs, a compact context gauge, and a labelled `ctx 24%`. Every fact
-  is all-or-nothing — a narrow terminal drops the gauge and model before the
-  budget, and never cuts a fact into `deeps…`. There is no title bar repeating
-  any of it.
-- **Adaptive workspace.** Terminals narrower than 116 columns use the full width
-  for the conversation, rounded composer, and framed command dropdown. Wide
-  terminals (≥ 116 columns) automatically open a right-hand **workspace sidebar**
-  showing the live context meter, plan checklist, modified files (`+added
-  −removed`), and active jobs (`Ctrl+B` or `/sidebar [on|off]` toggles it).
+- **Session status stays by the input.** The bottom line shows permission, current activity, model, and context usage. A narrow terminal drops whole secondary fields to keep the current action visible. An approval takes focus while your draft stays in place.
+- **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. `Ctrl+B` or `/sidebar [on|off]` controls it. The plan stays above the conversation.
+- **Review a finished task.** A task with checkpointed file changes ends with a file count, the result of the configured check when one ran, and a link to review the patch. Click the result or use `/diff task [epoch]`. In the task diff, press `u` and confirm to restore the selected task's files. Undo applies only while those files still match the task result. Checkpoints cover Kazi's file-writing tools.
 - **Turns have shape.** A user turn is a quiet tinted card with a `▍ ❯` accent
   bar; fenced code blocks sit in `code_bg` panels; answers are plain markdown
   prose; modals dim the conversation behind them rather than wiping the screen
   blank.
-- **A fresh session says three things.** The brand line, a compact environment
-  card (directory, model, mode, preset), and three starters worth copying. No
-  numbered menu, no command catalog and no key wall: `/` lists every command
-  and `F1` every binding.
+- **A fresh session shows the project directory and a few example tasks.** `/` opens commands and `F1` opens the key reference.
 - **Browse mode.** `Esc` no longer quits from an empty prompt; it moves the
   keyboard into the transcript so you can read without leaving. `j`/`k` step
   through tool rows, `g`/`G` jump to the first/newest, `o` or `space` folds
@@ -226,7 +209,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/usage [reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/diff [n]`, `/queue [clear|drop <n>]`, `/auth`, `/theme`, `/details`, `/sidebar`,
+`/diff [n|task [epoch]]`, `/queue [clear|drop <n>]`, `/auth`, `/theme`, `/details`, `/sidebar`,
 `/export [path]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
 `/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find <text>`,
 `/jobs [id|kill <id>]`, `/mcp`, `/skills [name]`, `/instructions`, `/hooks`,
@@ -245,25 +228,11 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 `xclip`, `xsel`) and fall back to the terminal's OSC 52 escape over SSH (or with
 `KAZI_OSC52=1`), so a remote session can copy without extra tooling.
 
-Picking a provider or model never means typing a name from memory:
-
-- Bare `/model` opens ONE list of `provider/model` rows (the current pick
-  first, config + built-in candidates immediately, live model lists merged
-  in a moment later), so a single selection switches provider and model
-  together; type to filter, `↑/↓` to move, `Enter` to switch, `Esc` to
-  cancel. `/model <provider>/<model>` is the direct form, and bare
-  `/provider` stays for provider-only switches. Switching keeps the
-  conversation — only the wire changes — and it runs in the background with
-  the spinner visible instead of freezing the screen. `/resume` repoints
-  autosave at the session it loaded.
+- **Switch models with `/model`.** The picker opens on the current model and recently successful choices. Use `Tab` to browse the full catalog, or type to search it from either view. `Enter` validates the selected model before making it active. On failure, the picker keeps your search and selection and shows which model is still active. `F2` shows the provider error details. `/model <provider>/<model>` switches directly, and `/provider` opens a provider-only picker.
 - Slash commands complete as you type: the dropdown highlights the matching
   rows and `Tab`/`Enter` accept them (also `@path` for file attachments, and
   an ambiguous prefix such as `/co` lists its candidates).
-- Candidates come from the provider's `models = [...]` config list, a live
-  `GET /models` query (parallel, capped at 1.2 s each), and a built-in
-  fallback — merged and deduped, so the picker works offline and never blocks
-  on a dead endpoint. First run (missing key) walks you through choosing a
-  provider and model before asking for the key.
+- The full model catalog combines configured models, live gateway results, and built-in suggestions. A model listed by a gateway may require an upstream subscription. First run walks you through choosing a provider and model before asking for a key when required.
 
 Appearance: `[ui] theme` picks `dark` (default), `light`, `nord`, `solarized`
 or `mono`, and `details = true` starts with full tool output; `bell = true`

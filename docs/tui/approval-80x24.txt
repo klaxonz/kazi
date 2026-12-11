@@ -2,7 +2,7 @@
    • read the failing test                                                     │
    • reproduce it                                                              │
    • patch the assertion                                                       │
- ▸ ✓ read_file src/agent/context.rs · 0.1s                                     │
+ ▸ ✓ read_file src/agent/context.rs · 0.1s                                     ▐
    └ fn compact(msgs: &mut Vec<Message>) {                                     ▐
    │     // keep the pinned tail                                               ▐
    │ }                                                                         ▐
@@ -18,7 +18,7 @@
    ╰ … 2 more lines                                                            ▐
                                                                                ▐
 The failure was a stale let n = binding —                                      ▐
-╭ approval pending ────────────────────────────────────────────────────────────╮
-│ ❯ Queue a follow-up…                                                         │
+╭──────────────────────────────────────────────────────────────────────────────╮
+│                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ● approval pending  · fix-flaky-test  deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 
+  ● edit  · awaiting approval · fix-flaky-test  deepseek-chat · 1 job · ctx 73% 

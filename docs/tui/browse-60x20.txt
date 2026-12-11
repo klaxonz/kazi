@@ -15,6 +15,6 @@
    └ test result: ok. 12 passed; 0 failed                  │
                                      ↓ 192 new · Ctrl+End  │
 ╭ browse · i to type ──────────────────────────────────────╮
-│ ❯ Ask kazi…                                              │
+│                                                          │
 ╰──────────────────────────────────────────────────────────╯
   ● edit  · fix-flaky-test · paused · j/k card · o  ctx 96% 

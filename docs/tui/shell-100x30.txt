@@ -27,4 +27,4 @@
 ╭ queue follow-up ─────────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Queue a follow-up…                                                                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- ⠋ working 0s · Esc interrupt                                 deepseek-v4.1-flash · ▰▱▱▱▱ · ctx 20% 
+  ● yolo  · ⠋ working 0s · Esc interrupt                      deepseek-v4.1-flash · ▰▱▱▱▱ · ctx 20% 

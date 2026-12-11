@@ -1,9 +1,10 @@
  ◆ plan 2/4  ▶ patch the assertion                                       ▰▰▰▱▱▱ 
- ╭ ◆ commands ──────────────────────────────────────────────────── 40 matches ╮│
+ ╭ ◆ commands ──────────────────────────────────────────────────── 41 matches ╮│
  │ ❯ █ type to filter commands…                                               ││
  │────────────────────────────────────────────────────────────────────────────││
- │ ❯ /help                       show this help                               ││
+ │ ❯ /help                       show this help                               │▐
  │   /undo [n]                   restore files changed by the last n tasks (d…│▐
+ │   /rewind [n]                 undo the last n tasks on disk AND in the con…│▐
  │   /init [force]               scan this project and write KAZI.md conventi…│▐
  │   /exit                       save session and leave (Ctrl+C also quits)   │▐
  │   /quit                       alias for /exit                              │▐
@@ -14,11 +15,10 @@
  │   /provider <nick|#>          switch provider (bare /provider lists them)  │▐
  │   /model <name|#>             switch model (bare /model lists them)        │▐
  │   /yolo [on|off]              toggle command auto-approval                 │▐
- │   /permission [read-only|re…  show or set the permission mode              │▐
+ │   /permission [plan|read-on…  show or set the permission mode              │▐
  │   /plan                       show the model's full todo checklist         │▐
- │   /allow [clear]              show or clear commands approved for this ses…│▐
-T│   /context                    show the estimated token distribution        │▐
-╭│   /jobs [id|kill <id>]        background jobs: list, show one's output, or…│╮
+T│   /allow [clear]              show or clear commands approved for this ses…│▐
+╭│   /context                    show the estimated token distribution        │╮
 ││ ↑/↓ move · Enter fill · Esc cancel                                         ││
 ╰╰────────────────────────────────────────────────────────────────────────────╯╯
- ⠋ working 0s · fix-flaky-test · Esc interrupt  deepseek-chat · 1 job · ctx 73% 
+  ● edit  · ⠋ working 0s · fix-flaky-test       deepseek-chat · 1 job · ctx 73% 

@@ -63,106 +63,271 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("r", "approval: deny and type a reason for the model"),
 ];
 
-/// Which list a [`Picker`] is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PickerKind {
-    Provider,
-    Model,
+enum PickerRow {
+    // Indices into the append-only candidate list identify exact choices even
+    // when filtered rows get reranked by live discovery.
+    Choice(usize),
+    BrowseAll,
+    BackToRecent,
+}
+
+#[derive(Debug, Clone)]
+struct ModelPicker {
+    id: u64,
+    recent_count: usize,
+    current_verified: bool,
+    browsing: bool,
+    loading: bool,
+    validation: ModelValidation,
+}
+
+#[derive(Debug, Clone)]
+enum ModelValidation {
+    Ready,
+    Checking,
+    Failed(PickerFailure),
+}
+
+#[derive(Debug, Clone)]
+struct PickerFailure {
+    error: super::SwitchError,
+    detail_scroll: Option<std::cell::Cell<usize>>,
 }
 
 /// A filtered list of choices drawn as a centred modal.
 #[derive(Debug, Clone)]
 pub struct Picker {
-    pub kind: PickerKind,
-    pub title: String,
-    pub all: Vec<String>,
-    pub filter: String,
+    title: String,
+    all: Vec<String>,
+    filter: String,
     pub cursor: usize,
-    pub current: Option<String>,
-    /// Live discovery still running (model lists): shown in the footer.
-    pub loading: bool,
+    current: Option<String>,
+    model: Option<ModelPicker>,
 }
 
 impl Picker {
-    pub fn new(
-        kind: PickerKind,
-        title: impl Into<String>,
-        all: Vec<String>,
-        current: Option<&str>,
-    ) -> Self {
+    pub fn new(title: impl Into<String>, all: Vec<String>, current: Option<&str>) -> Self {
         let cursor = current
             .and_then(|c| all.iter().position(|m| m == c))
             .unwrap_or(0);
         Self {
-            kind,
             title: title.into(),
             all,
             filter: String::new(),
             cursor,
             current: current.map(str::to_string),
-            loading: false,
+            model: None,
         }
     }
 
-    pub fn filtered(&self) -> Vec<&String> {
-        if self.filter.trim().is_empty() {
-            return self.all.iter().collect();
-        }
-        let needle = self.filter.to_lowercase();
-        let mut exact: Vec<&String> = self
-            .all
-            .iter()
-            .filter(|m| m.to_lowercase().contains(&needle))
-            .collect();
-        exact.sort_by_key(|m| {
-            let lower = m.to_lowercase();
-            (
-                !lower.starts_with(&needle),
-                lower.find(&needle).unwrap_or(usize::MAX),
-            )
+    pub(super) fn models(
+        id: u64,
+        mut catalog: Vec<String>,
+        current: Option<&str>,
+        recent: &[String],
+    ) -> Self {
+        let mut all: Vec<_> = current.into_iter().map(str::to_owned).collect();
+        all.extend(
+            recent
+                .iter()
+                .filter(|id| Some(id.as_str()) != current)
+                .cloned(),
+        );
+        let recent_count = all.len();
+        catalog.retain(|id| !all.contains(id));
+        all.append(&mut catalog);
+        let mut picker = Self::new("select model", all, current);
+        picker.model = Some(ModelPicker {
+            id,
+            recent_count,
+            current_verified: current.is_some_and(|id| recent.iter().any(|seen| seen == id)),
+            browsing: false,
+            loading: true,
+            validation: ModelValidation::Ready,
         });
-        exact
+        picker
+    }
+
+    pub(super) fn model_id(&self) -> Option<u64> {
+        self.model.as_ref().map(|model| model.id)
+    }
+
+    fn rows(&self) -> Vec<PickerRow> {
+        if !self.filter.trim().is_empty() {
+            let needle = self.filter.to_lowercase();
+            let mut matches: Vec<_> = self
+                .all
+                .iter()
+                .enumerate()
+                .filter_map(|(i, id)| id.to_lowercase().find(&needle).map(|rank| (rank, i)))
+                .collect();
+            matches.sort_unstable();
+            return matches
+                .into_iter()
+                .map(|(_, i)| PickerRow::Choice(i))
+                .collect();
+        }
+        match &self.model {
+            Some(model) if model.browsing => std::iter::once(PickerRow::BackToRecent)
+                .chain((0..self.all.len()).map(PickerRow::Choice))
+                .collect(),
+            Some(model) => (0..model.recent_count)
+                .map(PickerRow::Choice)
+                .chain(std::iter::once(PickerRow::BrowseAll))
+                .collect(),
+            None => (0..self.all.len()).map(PickerRow::Choice).collect(),
+        }
+    }
+
+    pub(super) fn toggle_catalog(&mut self) {
+        if let Some(model) = self
+            .model
+            .as_mut()
+            .filter(|_| self.filter.trim().is_empty())
+        {
+            model.browsing = !model.browsing;
+            self.cursor = usize::from(model.browsing && !self.all.is_empty());
+            model.validation = ModelValidation::Ready;
+        }
+    }
+
+    pub(super) fn checking(&self) -> bool {
+        self.model
+            .as_ref()
+            .is_some_and(|p| matches!(p.validation, ModelValidation::Checking))
+    }
+
+    pub(super) fn begin_validation(&mut self) {
+        if let Some(model) = self.model.as_mut() {
+            model.validation = ModelValidation::Checking;
+        }
+    }
+
+    pub(super) fn fail_validation(&mut self, error: super::SwitchError) {
+        if let Some(model) = self.model.as_mut() {
+            model.validation = ModelValidation::Failed(PickerFailure {
+                error,
+                detail_scroll: None,
+            });
+        }
+    }
+
+    fn failure(&self) -> Option<&PickerFailure> {
+        match &self.model.as_ref()?.validation {
+            ModelValidation::Failed(failure) => Some(failure),
+            _ => None,
+        }
+    }
+
+    pub(super) fn toggle_details(&mut self) -> bool {
+        if let Some(ModelPicker {
+            validation: ModelValidation::Failed(failure),
+            ..
+        }) = self.model.as_mut()
+        {
+            failure.detail_scroll = failure.detail_scroll.is_none().then(Default::default);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn scroll_details(&self, delta: isize) -> bool {
+        if let Some(scroll) = self
+            .failure()
+            .and_then(|failure| failure.detail_scroll.as_ref())
+        {
+            scroll.set(scroll.get().saturating_add_signed(delta));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear_failure(&mut self) {
+        if self.failure().is_some() {
+            self.model
+                .as_mut()
+                .expect("only model pickers validate")
+                .validation = ModelValidation::Ready;
+        }
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
-        let len = self.filtered().len();
-        if len == 0 {
-            self.cursor = 0;
+        if self.checking() {
             return;
         }
-        let cur = self.cursor.min(len - 1) as isize;
-        self.cursor = (cur + delta).clamp(0, len as isize - 1) as usize;
+        let last = self.rows().len().saturating_sub(1);
+        let next = self.cursor.min(last).saturating_add_signed(delta).min(last);
+        if next != self.cursor {
+            self.cursor = next;
+            self.clear_failure();
+        }
     }
 
-    pub fn selected(&self) -> Option<String> {
-        self.filtered().get(self.cursor).map(|m| (*m).clone())
+    pub(super) fn click(&mut self, cursor: usize) {
+        if self.checking() {
+            return;
+        }
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            self.clear_failure();
+        }
+        if matches!(
+            self.rows().get(cursor),
+            Some(PickerRow::BrowseAll | PickerRow::BackToRecent)
+        ) {
+            self.toggle_catalog();
+        }
+    }
+
+    pub(super) fn activate(&mut self) -> Option<String> {
+        match *self.rows().get(self.cursor)? {
+            PickerRow::Choice(i) => Some(self.all[i].clone()),
+            PickerRow::BrowseAll | PickerRow::BackToRecent => {
+                self.toggle_catalog();
+                None
+            }
+        }
     }
 
     pub fn push_filter(&mut self, c: char) {
         self.filter.push(c);
         self.cursor = 0;
+        self.clear_failure();
     }
 
     pub fn pop_filter(&mut self) {
-        self.filter.pop();
+        if self.filter.pop().is_some() {
+            self.clear_failure();
+        }
         self.cursor = 0;
     }
 
-    /// Merge late-arriving candidates into the open list.
-    pub fn merge(&mut self, rows: Vec<String>, current: Option<String>) -> usize {
-        let mut added = 0;
+    pub(super) fn paste_filter(&mut self, text: &str) {
+        if self.model.is_some() && !self.checking() && !text.trim().is_empty() {
+            self.filter.push_str(text.trim());
+            self.cursor = 0;
+            self.clear_failure();
+        }
+    }
+
+    /// Ignore discovery from another opening of the modal.
+    pub(super) fn merge_models(&mut self, id: u64, rows: Vec<String>) {
+        let Some(model) = self.model.as_mut().filter(|model| model.id == id) else {
+            return;
+        };
+        model.loading = false;
+        let chosen = self.rows().get(self.cursor).copied();
         for row in rows {
             if !self.all.contains(&row) {
                 self.all.push(row);
-                added += 1;
             }
         }
-        if let Some(cur) = current {
-            if self.all.contains(&cur) {
-                self.current = Some(cur);
-            }
-        }
-        added
+        self.cursor = chosen
+            .and_then(|row| self.rows().iter().position(|candidate| *candidate == row))
+            .unwrap_or(0);
     }
 }
 
@@ -348,6 +513,9 @@ pub struct DiffView {
     pub title: String,
     pub diff: String,
     pub scroll: usize,
+    pub(super) undo_epoch: Option<u64>,
+    pub(super) confirm_undo: bool,
+    pub(super) undo_notice: Option<String>,
 }
 
 impl DiffView {
@@ -355,7 +523,14 @@ impl DiffView {
         Self {
             title: title.into(),
             diff: diff.into(),
-            scroll: 0,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn for_task(epoch: u64, diff: String, can_undo: bool) -> Self {
+        Self {
+            undo_epoch: can_undo.then_some(epoch),
+            ..Self::new(format!("Task {epoch} changes"), diff)
         }
     }
 
@@ -381,6 +556,7 @@ pub struct Hit {
     pub area: Rect,
     pub start: usize,
     pub shown: usize,
+    pub(super) feedback: Option<Rect>,
 }
 
 /// Saved-session browser (`Ctrl+R`, bare `/resume`).
@@ -706,6 +882,7 @@ struct ListModal<'a> {
     /// Show the selected row's full left column wrapped above the footer when
     /// a narrow terminal still had to clip it in the list.
     expand_clipped: bool,
+    failure: Option<&'a PickerFailure>,
 }
 
 /// Dim the underlying frame instead of wiping it solid, so modals read as
@@ -755,60 +932,112 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                     footer: "↑/↓ move · Enter fill · Esc cancel".to_string(),
                     max_width: 96,
                     expand_clipped: false,
+                    failure: None,
                 },
             )
         }
         Overlay::Picker(p) => {
-            let visible = p.filtered();
-            let rows: Vec<(String, String)> = visible
+            let model = p.model.as_ref();
+            let rows: Vec<(String, String)> = p
+                .rows()
                 .iter()
-                .map(|m| {
-                    let current = Some(m.as_str()) == p.current.as_deref();
-                    (
-                        (*m).clone(),
-                        if current {
+                .map(|row| match *row {
+                    PickerRow::Choice(i) => {
+                        let id = &p.all[i];
+                        let current = Some(id.as_str()) == p.current.as_deref();
+                        let status = if let Some(model) = model {
+                            match (
+                                current,
+                                i < model.recent_count && (!current || model.current_verified),
+                            ) {
+                                (true, true) => "verified · current",
+                                (true, false) => "unverified · current",
+                                (false, true) => "verified",
+                                (false, false) => "unverified",
+                            }
+                            .to_string()
+                        } else if current {
                             format!("{} current", theme.glyphs.dot)
                         } else {
                             String::new()
-                        },
-                    )
+                        };
+                        (id.clone(), status)
+                    }
+                    PickerRow::BrowseAll => ("Browse all models".into(), String::new()),
+                    PickerRow::BackToRecent => ("Back to recent models".into(), String::new()),
                 })
                 .collect();
-            let badge = format!(
-                "{} choice{}{}",
-                rows.len(),
-                if rows.len() == 1 { "" } else { "s" },
-                if p.loading { " · loading…" } else { "" }
-            );
-            // Measure against `p.all` rather than the filtered slice so typing
-            // a filter query never makes the modal borders jump horizontally.
+            let (title, placeholder, badge, mut footer) = if let Some(model) = model {
+                let searching = !p.filter.trim().is_empty();
+                let (title, navigation) = if searching {
+                    ("search models", "")
+                } else if model.browsing {
+                    ("all models", "Tab recent · ")
+                } else {
+                    (p.title.as_str(), "Tab all models · ")
+                };
+                (
+                    title,
+                    "type to search all models…",
+                    if model.loading {
+                        "discovering…".into()
+                    } else {
+                        String::new()
+                    },
+                    format!("{navigation}↑/↓ move · Enter select · Esc close"),
+                )
+            } else {
+                (
+                    p.title.as_str(),
+                    "type to filter…",
+                    format!(
+                        "{} choice{}",
+                        rows.len(),
+                        if rows.len() == 1 { "" } else { "s" }
+                    ),
+                    "↑/↓ move · Enter select · Esc cancel".to_string(),
+                )
+            };
+            let failure = p.failure();
+            if p.checking() {
+                footer = "Validating model… · Esc cancel".into();
+            } else if let Some(failure) = failure {
+                footer = if failure.detail_scroll.is_some() {
+                    "F2 hide details · PgUp/PgDn scroll · Enter select · Esc close".into()
+                } else {
+                    format!("F2 details · {footer}")
+                };
+            }
+            // Keep the border width steady as the filter changes.
             let longest = p
                 .all
                 .iter()
-                .map(|m| UnicodeWidthStr::width(m.as_str()))
+                .map(|id| UnicodeWidthStr::width(id.as_str()))
                 .max()
                 .unwrap_or(0);
-            let right_w = if p.current.is_some() {
+            let right_w = if model.is_some() {
+                UnicodeWidthStr::width("unverified · current") + 2
+            } else if p.current.is_some() {
                 UnicodeWidthStr::width(theme.glyphs.dot) + " current".len() + 2
             } else {
                 0
             };
-            let max_width = (longest + right_w + 6).clamp(96, 160) as u16;
             draw_list(
                 f,
                 screen,
                 theme,
                 ListModal {
-                    title: &p.title,
+                    title,
                     rows: &rows,
                     cursor: p.cursor,
                     filter_label: Some("filter:"),
                     filter_query: &p.filter,
-                    filter_placeholder: "type to filter…",
+                    filter_placeholder: placeholder,
                     badge,
-                    footer: "↑/↓ move · Enter select · Esc cancel".to_string(),
-                    max_width,
+                    footer,
+                    max_width: (longest + right_w + 6).clamp(96, 160) as u16,
                     expand_clipped: true,
+                    failure,
                 },
             )
         }
@@ -856,6 +1085,7 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                 footer,
                 max_width: 124,
                 expand_clipped: false,
+                failure: None,
             };
             if screen.width >= 100 && !s.preview.is_empty() {
                 draw_sessions(f, screen, theme, modal, &s.preview)
@@ -898,6 +1128,7 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
                     footer: "↑/↓ move · Enter jump · Esc close".to_string(),
                     max_width: 96,
                     expand_clipped: false,
+                    failure: None,
                 },
             )
         }
@@ -968,6 +1199,24 @@ fn draw_filter_bar(
     );
 }
 
+fn feedback_lines(text: &str, inner_width: usize) -> Vec<Line<'static>> {
+    let width = inner_width.saturating_sub(2);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        if UnicodeWidthStr::width(line) <= width {
+            rows.push(Line::raw(format!(" {line}")));
+        } else {
+            let chars: Vec<_> = line.chars().collect();
+            for (start, end) in super::wrap_ranges(&chars, width) {
+                let mut row = String::from(" ");
+                row.extend(chars[start..end].iter());
+                rows.push(Line::raw(row));
+            }
+        }
+    }
+    rows
+}
+
 fn draw_list(f: &mut Frame, screen: Rect, theme: Theme, modal: ListModal<'_>) -> Option<Hit> {
     let chrome = if modal.filter_label.is_some() {
         6u16
@@ -992,8 +1241,19 @@ fn draw_list(f: &mut Frame, screen: Rect, theme: Theme, modal: ListModal<'_>) ->
     } else {
         1 + detail_lines.len() as u16
     };
-    let height = (modal.rows.len() as u16 + chrome + want_detail)
-        .clamp(6, screen.height.saturating_sub(2).max(6));
+    let mut summary = Vec::new();
+    let mut technical = Vec::new();
+    let mut technical_scroll = None;
+    if let Some(failure) = modal.failure {
+        summary = feedback_lines(&failure.error.summary, inner_w);
+        if let Some(scroll) = &failure.detail_scroll {
+            technical = feedback_lines(&failure.error.details, inner_w);
+            technical_scroll = Some(scroll);
+        }
+    }
+    let height =
+        (modal.rows.len() + usize::from(chrome + want_detail) + summary.len() + technical.len())
+            .clamp(6, usize::from(screen.height.saturating_sub(2).max(6))) as u16;
     let rect = centred(screen, modal.max_width, height);
     clear_block(f, rect, theme, modal.title, Some(&modal.badge));
 
@@ -1016,6 +1276,15 @@ fn draw_list(f: &mut Frame, screen: Rect, theme: Theme, modal: ListModal<'_>) ->
     }
     let top_used = if show_filter { 2u16 } else { 0u16 };
     let avail_above_footer = inner.height.saturating_sub(top_used + 1);
+    let summary_h = summary
+        .len()
+        .min(avail_above_footer.saturating_sub(1) as usize) as u16;
+    let technical_h = technical
+        .len()
+        .min(avail_above_footer.saturating_sub(summary_h + 1) as usize / 2)
+        as u16;
+    let feedback_h = summary_h + technical_h;
+    let avail_above_footer = avail_above_footer.saturating_sub(feedback_h);
     let detail_h = if want_detail > 0 && avail_above_footer >= want_detail + 2 {
         want_detail
     } else {
@@ -1094,6 +1363,41 @@ fn draw_list(f: &mut Frame, screen: Rect, theme: Theme, modal: ListModal<'_>) ->
         );
     }
 
+    let feedback = (feedback_h != 0).then(|| {
+        Rect::new(
+            inner.x,
+            list_area.bottom() + detail_h,
+            inner.width,
+            feedback_h,
+        )
+    });
+    if let Some(area) = feedback {
+        f.render_widget(
+            Paragraph::new(summary).style(Style::default().fg(theme.err)),
+            Rect {
+                height: summary_h,
+                ..area
+            },
+        );
+        if let Some(scroll) = technical_scroll.filter(|_| technical_h > 0) {
+            let offset = scroll.get().min(technical.len() - technical_h as usize);
+            scroll.set(offset);
+            let lines: Vec<_> = technical
+                .into_iter()
+                .skip(offset)
+                .take(technical_h as usize)
+                .collect();
+            f.render_widget(
+                Paragraph::new(lines).style(Style::default().fg(theme.dim)),
+                Rect {
+                    y: area.y + summary_h,
+                    height: technical_h,
+                    ..area
+                },
+            );
+        }
+    }
+
     let footer_text = if show_filter || modal.filter_query.is_empty() {
         modal.footer
     } else {
@@ -1126,6 +1430,7 @@ fn draw_list(f: &mut Frame, screen: Rect, theme: Theme, modal: ListModal<'_>) ->
         },
         start,
         shown,
+        feedback,
     })
 }
 
@@ -1246,6 +1551,7 @@ fn draw_sessions(
         },
         start,
         shown,
+        feedback: None,
     })
 }
 
@@ -1256,7 +1562,11 @@ fn draw_diff(f: &mut Frame, screen: Rect, theme: Theme, view: &DiffView) {
     // bottom: a seven-line patch in a full-height box is mostly empty, and an
     // empty box reads as "still loading". Keep a floor so a long patch does
     // not open in a three-line window.
-    let body = (view.line_count() as u16).saturating_add(3);
+    let total = view.line_count();
+    let extra_rows = u16::from(view.undo_notice.is_some()) * 3;
+    let body = u16::try_from(total)
+        .unwrap_or(u16::MAX)
+        .saturating_add(3 + extra_rows);
     let rect = centred(
         screen,
         140,
@@ -1266,8 +1576,16 @@ fn draw_diff(f: &mut Frame, screen: Rect, theme: Theme, view: &DiffView) {
             .max(9.min(screen.height)),
     );
     let inner_h = rect.height.saturating_sub(2);
-    let body_h = inner_h.saturating_sub(1) as usize;
-    let total = view.line_count();
+    let inner_w = rect.width.saturating_sub(2);
+    let notices = view.undo_notice.as_ref().map_or_else(Vec::new, |notice| {
+        wrap_identifier(
+            notice,
+            inner_w.saturating_sub(2) as usize,
+            inner_h.saturating_sub(2).min(3) as usize,
+        )
+    });
+    let footer_h = 1 + notices.len() as u16;
+    let body_h = inner_h.saturating_sub(footer_h) as usize;
     let off = view.scroll.min(total.saturating_sub(body_h));
     let end = (off + body_h).min(total);
     let title = format!("diff · {}", clip(&view.title, 80));
@@ -1275,7 +1593,7 @@ fn draw_diff(f: &mut Frame, screen: Rect, theme: Theme, view: &DiffView) {
     let inner = Rect {
         x: rect.x + 1,
         y: rect.y + 1,
-        width: rect.width.saturating_sub(2),
+        width: inner_w,
         height: inner_h,
     };
     if inner.height == 0 || inner.width == 0 {
@@ -1311,21 +1629,32 @@ fn draw_diff(f: &mut Frame, screen: Rect, theme: Theme, view: &DiffView) {
         lines.push(Line::from(spans));
     }
     f.render_widget(Paragraph::new(lines), inner);
+    let keys = if view.confirm_undo {
+        " Restore this task's files? y restore · Esc cancel"
+    } else if view.undo_epoch.is_some() {
+        " u undo this task · ↑/↓ scroll · c copy · Esc close"
+    } else {
+        " ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close"
+    };
+    let mut footer: Vec<_> = notices
+        .into_iter()
+        .map(|line| Line::styled(format!(" {line}"), Style::default().fg(theme.warn)))
+        .collect();
+    let style = if view.confirm_undo {
+        theme.warn
+    } else {
+        theme.dim
+    };
+    footer.push(Line::styled(
+        clip(keys, inner.width as usize),
+        Style::default().fg(style),
+    ));
     f.render_widget(
-        Paragraph::new(Line::styled(
-            clip(
-                &format!(
-                    " ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close        {end}/{total} "
-                ),
-                inner.width as usize,
-            ),
-            Style::default().fg(theme.dim),
-        )),
+        Paragraph::new(footer),
         Rect {
-            x: inner.x,
-            y: inner.bottom().saturating_sub(1),
-            width: inner.width,
-            height: 1,
+            y: inner.bottom().saturating_sub(footer_h),
+            height: footer_h,
+            ..inner
         },
     );
 }
@@ -2045,22 +2374,55 @@ mod tests {
     #[test]
     fn picker_filters_sorts_and_clamps() {
         let mut p = Picker::new(
-            PickerKind::Model,
             "models",
             vec!["gpt-4o".into(), "gpt-4o-mini".into(), "claude".into()],
             Some("gpt-4o"),
         );
-        assert_eq!(p.filtered().len(), 3);
+        assert_eq!(p.rows().len(), 3);
         p.push_filter('g');
-        assert_eq!(p.filtered().len(), 2);
+        assert_eq!(p.rows().len(), 2);
         p.move_cursor(-5);
         assert_eq!(p.cursor, 0);
         p.move_cursor(99);
         assert_eq!(p.cursor, 1);
-        assert_eq!(p.selected().as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(p.activate().as_deref(), Some("gpt-4o-mini"));
         p.pop_filter();
         assert_eq!(p.filter, "");
-        assert_eq!(p.merge(vec!["gpt-4o".into(), "new".into()], None), 1);
+    }
+
+    #[test]
+    fn model_picker_preserves_exact_selection_across_late_discovery() {
+        let mut p = Picker::models(
+            2,
+            vec!["long-gateway/model".into(), "gateway/current".into()],
+            Some("gateway/current"),
+            &["gateway/recent".into()],
+        );
+        assert_eq!(
+            p.rows(),
+            vec![
+                PickerRow::Choice(0),
+                PickerRow::Choice(1),
+                PickerRow::BrowseAll
+            ]
+        );
+        p.click(2);
+        assert_eq!(p.rows().len(), 4, "the catalog is reachable by mouse");
+        p.toggle_catalog();
+        p.paste_filter("model");
+        assert_eq!(p.activate().as_deref(), Some("long-gateway/model"));
+
+        p.merge_models(1, vec!["model/stale".into()]);
+        assert!(p.model.as_ref().unwrap().loading);
+        assert_eq!(p.rows().len(), 1);
+        p.merge_models(
+            2,
+            vec!["model/better-match".into(), "long-gateway/model".into()],
+        );
+        assert_eq!(p.rows().len(), 2);
+        assert_eq!(p.activate().as_deref(), Some("long-gateway/model"));
+        p.move_cursor(-1);
+        assert_eq!(p.activate().as_deref(), Some("model/better-match"));
     }
 
     #[test]
@@ -2068,7 +2430,6 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
         let theme = Theme::default();
         let p = Picker::new(
-            PickerKind::Provider,
             "select provider",
             vec!["deepseek".into(), "ollama".into()],
             Some("deepseek"),
@@ -2199,6 +2560,7 @@ mod tests {
                     footer: "↑/↓ · Enter open".into(),
                     max_width: 124,
                     expand_clipped: false,
+                    failure: None,
                 },
                 "demo\nD:/work/demo\nyou: fix the test",
             );
@@ -2219,12 +2581,9 @@ mod tests {
     fn model_picker_shows_full_long_names_and_expands_on_narrow_screens() {
         let long_a = "magpie/remote-magpie/auto-router/claude-sonnet-4-5-20250929".to_string();
         let long_b = "magpie/commandcode/Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8".to_string();
-        let picker = Picker::new(
-            PickerKind::Model,
-            "select model (provider/model)",
-            vec![long_a.clone(), long_b.clone()],
-            Some(&long_a),
-        );
+        let mut picker =
+            Picker::models(1, vec![long_a.clone(), long_b.clone()], Some(&long_a), &[]);
+        picker.toggle_catalog();
 
         // Wide terminal: full model names and the `current` badge both fit
         // inline without truncation.
@@ -2279,12 +2638,7 @@ mod tests {
     fn modal_backdrop_dims_without_erasing_underlying_frame() {
         let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
         let theme = Theme::default();
-        let p = Picker::new(
-            PickerKind::Provider,
-            "select provider",
-            vec!["deepseek".into()],
-            Some("deepseek"),
-        );
+        let p = Picker::new("select provider", vec!["deepseek".into()], Some("deepseek"));
         term.draw(|f| {
             let area = f.area();
             f.render_widget(

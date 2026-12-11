@@ -40,6 +40,28 @@ pub fn undo_tasks(agent: &Agent, tasks: usize) -> std::io::Result<Vec<(u64, chec
     }
 }
 
+/// Capture the checkpoint opened by the task that just returned, including
+/// one that failed or was cancelled after making edits.
+pub fn task_changes(agent: &Agent, epoch: u64) -> std::io::Result<Option<checkpoint::TaskChanges>> {
+    match &agent.ctx.checkpointing {
+        Some(cp) => cp.task_changes(epoch),
+        None => Ok(None),
+    }
+}
+
+/// Undo the changes captured for this task in the current conversation.
+pub fn undo_task_changes(
+    agent: &Agent,
+    changes: &checkpoint::TaskChanges,
+) -> Result<checkpoint::Undone, String> {
+    agent
+        .ctx
+        .checkpointing
+        .as_ref()
+        .ok_or_else(|| "no checkpoints in this session".to_string())?
+        .undo_task_changes(changes)
+}
+
 /// Listing cap for the undo report — a big refactor can touch many files.
 const UNDO_LIST_CAP: usize = 25;
 
@@ -1252,8 +1274,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/diff",
-        args: "[n]",
-        help: "open the newest file diff in a scrollable viewer (n = older)",
+        args: "[n|task [epoch]]",
+        help: "view a tool diff (n = older) or a completed task's changes",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -1558,6 +1580,7 @@ pub fn arg_completions(
         "/effort" => cfg.preset_names(),
         "/yolo" | "/details" | "/sidebar" => ["on", "off"].iter().map(|s| s.to_string()).collect(),
         "/compact" => vec!["force".to_string()],
+        "/diff" => vec!["task".to_string()],
         _ => return None,
     };
     candidates.retain(|c| c.to_ascii_lowercase().starts_with(&prefix));

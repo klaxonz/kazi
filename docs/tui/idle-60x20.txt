@@ -1,14 +1,14 @@
-  ◆ kazi v0.27.0                                            
+  kazi v0.28.0                                              
+  D:/Code/init/kazi                                         
                                                             
-  ╭─────────────────────────────────────────────────────╮   
-  │ directory  D:/Code/init/kazi                        │   
-  │ model      deepseek-chat  •  edit  •  balanced      │   
-  ╰─────────────────────────────────────────────────────╯   
+  Try: explain the layout of this project                   
+       find and fix the failing test                        
                                                             
-  ◆ starters                                                
-  ❯ explain the layout of this project                      
-  ❯ find and fix the failing test                           
-  ❯ run the tests and summarise failures                    
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
                                                             
                                                             
                                                             

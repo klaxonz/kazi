@@ -2,9 +2,11 @@
    • read the failing test                                                     │
  ╭ ◆ help ────────────────────────────────────── PgUp/PgDn scroll · Esc close ╮│
  │ ◆ commands                                                                 ││
- │  /help                      show this help                                 ││
+ │  /help                      show this help                                 │▐
  │  /undo [n]                 restore files changed by the last n tasks       │▐
  │                            (default 1)                                     │▐
+ │  /rewind [n]               undo the last n tasks on disk AND in the        │▐
+ │                            conversation                                    │▐
  │  /init [force]              scan this project and write KAZI.md conventions│▐
  │  /exit                      save session and leave (Ctrl+C also quits)     │▐
  │  /quit                      alias for /exit                                │▐
@@ -15,10 +17,8 @@
  │  /compact [force]          summarize old turns away (only over budget;     │▐
  │                            force = always)                                 │▐
  │  /resume <prefix>           load a stored session (bare opens the browser) │▐
- │  /provider <nick|#>         switch provider (bare /provider lists them)    │▐
- │  /model <name|#>            switch model (bare /model lists them)          │▐
-T│  /yolo [on|off]             toggle command auto-approval                   │▐
-╭│  /permission [read-only|review|edit|yolo] show or set the permission mode  │╮
+T│  /provider <nick|#>         switch provider (bare /provider lists them)    │▐
+╭│  /model <name|#>            switch model (bare /model lists them)          │╮
 │╰────────────────────────────────────────────────────────────────────────────╯│
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ⠋ working 0s · fix-flaky-test · Esc interrupt  deepseek-chat · 1 job · ctx 73% 
+  ● edit  · ⠋ working 0s · fix-flaky-test       deepseek-chat · 1 job · ctx 73% 

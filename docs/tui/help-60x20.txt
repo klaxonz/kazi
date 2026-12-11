@@ -5,16 +5,16 @@
  │  /help                      show this help             ││
  │  /undo [n]                 restore files changed by the││
  │                            last n tasks (default 1)    ││
+ │  /rewind [n]               undo the last n tasks on    │▐
+ │                            disk AND in the conversation│▐
  │  /init [force]             scan this project and write │▐
  │                            KAZI.md conventions         │▐
  │  /exit                     save session and leave      │▐
  │                            (Ctrl+C also quits)         │▐
  │  /quit                      alias for /exit            │▐
  │  /new [name]               fresh session (optional     │▐
- │                            name); the old one keeps on │▐
- │                            exit                        │▐
-T│  /clear                    forget history; autosave    │▐
-╭│                            moves to a fresh session    │╮
+T│                            name); the old one keeps on │▐
+╭│                            exit                        │╮
 │╰────────────────────────────────────────────────────────╯│
 ╰──────────────────────────────────────────────────────────╯
- ⠋ working 0s · fix-flaky-test · Esc interrupt      ctx 73% 
+  ● edit  · ⠋ working 0s · fix-flaky-test   1 job · ctx 73% 

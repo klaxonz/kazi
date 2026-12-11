@@ -17,6 +17,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use crate::tools::checkpoint::TaskChanges;
+
 use super::markdown;
 use super::theme::{Theme, ThemeName};
 
@@ -68,13 +70,28 @@ pub struct ToolCard {
     pub expanded: bool,
 }
 
-#[derive(Debug, Clone)]
-pub enum Entry {
-    User { text: String },
-    Assistant { text: String },
+#[derive(Debug)]
+enum Entry {
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+    },
     Tool(ToolCard),
-    Notice { level: Level, text: String },
-    Rule { label: String },
+    Notice {
+        level: Level,
+        text: String,
+    },
+    TaskResult {
+        level: Level,
+        text: String,
+        changes: TaskChanges,
+        undone: bool,
+    },
+    Rule {
+        label: String,
+    },
 }
 
 impl Entry {
@@ -95,6 +112,9 @@ impl Entry {
                 s
             }
             Entry::Notice { text, .. } => text.clone(),
+            Entry::TaskResult { text, changes, .. } => {
+                format!("{text}\nReview changes: /diff task {}", changes.epoch)
+            }
             Entry::Rule { label } => label.clone(),
         }
     }
@@ -207,6 +227,54 @@ impl Transcript {
 
     pub fn push_assistant(&mut self, text: impl Into<String>) {
         self.push_entry(Entry::Assistant { text: text.into() });
+    }
+
+    pub(super) fn push_task_result(&mut self, level: Level, text: String, changes: TaskChanges) {
+        self.push_entry(Entry::TaskResult {
+            level,
+            text,
+            changes,
+            undone: false,
+        });
+    }
+
+    pub(super) fn task_result(&self, epoch: Option<u64>) -> Option<&TaskChanges> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::TaskResult { changes, .. }
+                if epoch.is_none() || epoch == Some(changes.epoch) =>
+            {
+                Some(changes)
+            }
+            _ => None,
+        })
+    }
+
+    pub(super) fn task_result_epoch_at(&self, index: usize) -> Option<u64> {
+        match self.entries.get(index)? {
+            Entry::TaskResult { changes, .. } => Some(changes.epoch),
+            _ => None,
+        }
+    }
+
+    pub(super) fn can_undo_task_result(&self, epoch: u64) -> bool {
+        self.entries.iter().rev().any(|entry| {
+            matches!(entry, Entry::TaskResult { changes, undone: false, .. } if changes.epoch == epoch)
+        })
+    }
+
+    pub(super) fn mark_task_undone(&mut self, epoch: u64) {
+        for entry in self.entries.iter_mut().rev() {
+            if let Entry::TaskResult {
+                changes, undone, ..
+            } = entry
+            {
+                if changes.epoch == epoch {
+                    *undone = true;
+                    self.bump();
+                    break;
+                }
+            }
+        }
     }
 
     pub fn push_notice(&mut self, level: Level, text: impl Into<String>) {
@@ -790,7 +858,7 @@ fn render_entry_at(
             }));
         }
         Entry::Tool(card) => render_tool(card, theme, width, details, indent, out),
-        Entry::Notice { level, text } => {
+        Entry::Notice { level, text } | Entry::TaskResult { level, text, .. } => {
             let (mark, style) = match level {
                 Level::Info => ("·", Style::default().fg(theme.dim)),
                 Level::Success => (theme.glyphs.ok, Style::default().fg(theme.ok)),
@@ -809,6 +877,25 @@ fn render_entry_at(
                 prefix,
                 cont,
             ));
+            if let Entry::TaskResult {
+                changes, undone, ..
+            } = entry
+            {
+                let action = if *undone {
+                    "View reverted changes"
+                } else {
+                    "Review changes"
+                };
+                out.extend(wrap_plain(
+                    &format!("{action} · /diff task {}", changes.epoch),
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::UNDERLINED),
+                    wrap_budget(indent + 2, width),
+                    vec![Span::raw(" ".repeat(indent + 2))],
+                    vec![Span::raw(" ".repeat(indent + 2))],
+                ));
+            }
         }
         Entry::Rule { label } => {
             // measure the label in columns, not bytes: a rule whose label has
