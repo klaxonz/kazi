@@ -30,7 +30,9 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("F1", "open this help"),
     ("/settings", "open settings"),
     ("F3 / Shift+F3", "next / previous transcript search hit"),
-    ("Shift+Tab", "cycle permission mode"),
+    ("Ctrl+P", "switch to the next permission mode"),
+    ("Shift+Tab", "next reasoning preset while idle"),
+    ("Shift+↑/↓", "next / previous reasoning preset while idle"),
     ("PgUp/PgDn", "scroll (Ctrl+Home/End jump)"),
     (
         "Mouse",
@@ -187,7 +189,7 @@ pub fn help_lines(theme: Theme) -> Vec<Line<'static>> {
     }
     out.push(Line::default());
     out.push(Line::styled(
-        "  @path attaches a file's contents · /permission or Shift+Tab controls what runs unattended",
+        "  @path attaches a file's contents · Ctrl+P or /permission controls what runs unattended",
         Style::default().fg(theme.dim),
     ));
     out.push(Line::styled(

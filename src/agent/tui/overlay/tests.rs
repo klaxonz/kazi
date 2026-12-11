@@ -101,7 +101,9 @@ fn help_lists_commands_and_keys() {
     let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(text.contains("/compact"));
     assert!(text.contains("Ctrl+F"));
+    assert!(text.contains("Ctrl+P"));
     assert!(text.contains("Shift+Tab"));
+    assert!(text.contains("Shift+↑/↓"));
 }
 
 #[test]

@@ -328,8 +328,14 @@ fn composer_border_links_match_their_drawn_fields() {
         screen.composer_hits.borrow().at(position)
     };
     assert_eq!(action_at(&s, "D:/tmp"), Some(ComposerAction::Directory));
-    assert_eq!(action_at(&s, "edit"), Some(ComposerAction::Permission));
-    assert_eq!(action_at(&s, "balanced"), Some(ComposerAction::Effort));
+    assert_eq!(
+        action_at(&s, "edit"),
+        Some(ComposerAction::Command("permission"))
+    );
+    assert_eq!(
+        action_at(&s, "balanced"),
+        Some(ComposerAction::Command("effort"))
+    );
     assert_eq!(
         action_at(&s, "stub-provider"),
         Some(ComposerAction::Command("model"))

@@ -171,8 +171,7 @@ impl PermissionMode {
         }
     }
 
-    /// Every mode, in `Shift+Tab` order. `Plan` sits right before `Edit`, so
-    /// the "confirm the plan and start working" gesture is one key.
+    /// Every mode, in cycle order. `Plan` sits immediately before `Edit`.
     pub const ALL: [PermissionMode; 5] = [
         Self::Plan,
         Self::Edit,
@@ -181,7 +180,7 @@ impl PermissionMode {
         Self::Yolo,
     ];
 
-    /// Next mode in the Shift+Tab cycle.
+    /// Next mode in the permission cycle.
     pub fn cycle(&self) -> Self {
         match self {
             Self::Plan => Self::Edit,
@@ -199,8 +198,7 @@ impl PermissionMode {
     }
 }
 
-/// Shared, atomically switchable permission mode (`Shift+Tab` and `/permission`
-/// in the TUI, config at startup all point at the same cell).
+/// Shared permission state for the TUI and the tools that enforce it.
 #[derive(Clone)]
 pub struct Permission {
     mode: Arc<std::sync::atomic::AtomicU8>,
@@ -258,7 +256,7 @@ impl ToolCtx {
                  reviews it and switches to edit mode to let the work land"
             ))),
             PermissionMode::ReadOnly => Some(ToolError::new(format!(
-                "{tool} is blocked in read-only permission mode (Shift+Tab / /permission to change)"
+                "{tool} is blocked in read-only permission mode (Ctrl+P or /permission to change)"
             ))),
             _ => None,
         }
@@ -803,8 +801,7 @@ mod tests {
         assert_eq!(PermissionMode::parse("plan"), Some(Plan));
         assert_eq!(Plan.as_str(), "plan");
         assert!(!Plan.writes_allowed(), "plan mode refuses writes");
-        // Shift+Tab: one key from plan lands in edit — "confirm the plan and
-        // start working" must never be more than one press away
+        // Advancing from plan enables edits with one switch.
         assert_eq!(Plan.cycle(), Edit);
         assert_eq!(Edit.cycle(), Review);
         assert_eq!(Review.cycle(), ReadOnly);

@@ -4,6 +4,7 @@
 
 - Tool rows show concise results for reads, searches, commands and edits. Both preview densities fit a fixed row budget. Click a result, use `Enter` in browse mode or press `Ctrl+E` to open the latest result. `/last` opens retained output in a scrollable reader.
 - Routine replies end with the answer. File changes, failed checks, cancellations, and failures add a one-line entry. `/task` opens details for any finished task in the conversation. The pending changes panel shows the action that applies the selected files.
+- `Shift+Tab` advances the reasoning preset while idle. `Shift+↑/↓` switches presets in either direction, and `Ctrl+P` advances the permission mode. Clicking either value in the composer border advances it too. Successful switches update the border without adding transcript entries.
 
 ## [0.28.0] - 2026-11-18
 

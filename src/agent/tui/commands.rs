@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::clipboard::copy_to_clipboard;
-use super::model_switch::{split_model_choice, switch_agent};
+use super::model_switch::{set_effort, split_model_choice, switch_agent, EffortChoice};
 use super::overlay::{self, Overlay, Picker, Sessions};
 use super::preferences::Preference;
 use super::runtime::{BackgroundEvent, Compaction};
@@ -28,16 +28,6 @@ Steps:
 4. Keep it under 60 lines. When done, tell the user to restart kazi so KAZI.md is loaded."#;
 
 pub(super) const BUSY_TEXT: &str = "the agent is busy — try again when the task finishes";
-
-pub(super) fn mode_note(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::ReadOnly => "inspect only",
-        PermissionMode::Review => "writes staged for your review",
-        PermissionMode::Plan => "propose, don't edit — Shift+Tab starts the work",
-        PermissionMode::Edit => "writes allowed, commands gated",
-        PermissionMode::Yolo => "no prompts",
-    }
-}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_command(
@@ -227,43 +217,12 @@ pub(super) async fn run_command(
                 screen.show_text(BUSY_TEXT);
                 return None;
             }
-            let (current, _) = sess.cfg.active_preset();
-            let name = if arg.is_empty() {
-                // bare /effort cycles, so one keystroke is enough during a task
-                let names = sess.cfg.preset_names();
-                let pos = names.iter().position(|n| n == &current).unwrap_or(0);
-                names[(pos + 1) % names.len().max(1)].clone()
+            let choice = if arg.is_empty() {
+                EffortChoice::Step(1)
             } else {
-                arg.to_string()
+                EffortChoice::Named(arg)
             };
-            if !sess.cfg.preset_names().iter().any(|n| n == &name) {
-                screen.show_text(format!(
-                    "usage: /effort [{}]",
-                    sess.cfg.preset_names().join("|")
-                ));
-                return None;
-            }
-            let old = sess.cfg.agent.preset.replace(name.clone());
-            let provider = sess.provider.clone();
-            let model = sess.model.clone();
-            if let Err(error) = switch_agent(screen, slot, sess, provider, model).await {
-                sess.cfg.agent.preset = old;
-                screen.push_notice(Level::Error, format!("Could not set effort: {error}"));
-                return None;
-            }
-            let note = match sess.config_file.as_ref() {
-                Some(path) => match crate::config::set_table_setting(
-                    path,
-                    "[agent]",
-                    "preset",
-                    &format!("\"{name}\""),
-                ) {
-                    Ok(()) => " · saved",
-                    Err(_) => " · not saved",
-                },
-                None => "",
-            };
-            screen.push_notice(Level::Info, format!("Effort → {name}{note}"));
+            set_effort(screen, slot, sess, choice).await;
         }
         "theme" => {
             let next = if arg.is_empty() {
@@ -521,26 +480,18 @@ pub(super) async fn run_command(
             } else {
                 PermissionMode::Edit
             };
-            let note = screen.set_permission(permission, next);
-            screen.push_notice(Level::Warn, note);
+            screen.set_permission(permission, next);
         }
         "permission" => {
-            if arg.is_empty() {
-                screen.push_notice(
-                    Level::Info,
-                    format!(
-                        "permission mode: {} ({}) · Shift+Tab cycles",
-                        permission.get().as_str(),
-                        mode_note(permission.get())
-                    ),
-                );
-            } else if let Some(mode) = PermissionMode::parse(arg) {
-                let note = screen.set_permission(permission, mode);
-                screen.push_notice(Level::Warn, note);
+            let next = if arg.is_empty() {
+                Some(permission.get().cycle())
             } else {
-                screen.show_text(
-                    "usage: /permission [plan|read-only|review|edit|yolo] — or Shift+Tab to cycle",
-                );
+                PermissionMode::parse(arg)
+            };
+            if let Some(mode) = next {
+                screen.set_permission(permission, mode);
+            } else {
+                screen.show_text("usage: /permission [plan|read-only|review|edit|yolo]");
             }
         }
         "allow" | "allows" => {
@@ -691,7 +642,7 @@ pub(super) async fn run_command(
             if permission.get() == PermissionMode::Plan {
                 screen.push_notice(
                     Level::Warn,
-                    "plan mode — review the steps, then Shift+Tab (or /permission edit) switches to edit so the work can land",
+                    "plan mode — review the steps, then press Ctrl+P or run /permission edit to enable edits",
                 );
             }
         }

@@ -122,7 +122,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/permission",
         args: "[plan|read-only|review|edit|yolo]",
-        help: "show or set the permission mode",
+        help: "cycle or set the permission mode",
         arg: ArgKind::Permission,
     },
     CmdSpec {

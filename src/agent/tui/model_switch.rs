@@ -185,6 +185,53 @@ pub(super) async fn switch_agent(
     Ok(())
 }
 
+pub(super) enum EffortChoice<'a> {
+    Step(isize),
+    Named(&'a str),
+}
+
+pub(super) async fn set_effort(
+    screen: &mut Screen,
+    slot: &Mutex<Option<Agent>>,
+    sess: &mut SessionState,
+    choice: EffortChoice<'_>,
+) {
+    let names = sess.cfg.preset_names();
+    let name: &str = match choice {
+        EffortChoice::Step(step) => {
+            let current = names
+                .iter()
+                .position(|name| name == &screen.preset)
+                .expect("the active preset is available");
+            let next = (current as isize + step).rem_euclid(names.len() as isize);
+            &names[next as usize]
+        }
+        EffortChoice::Named(name) if names.iter().any(|preset| preset == name) => name,
+        EffortChoice::Named(_) => {
+            screen.show_text(format!("usage: /effort [{}]", names.join("|")));
+            return;
+        }
+    };
+    let old = sess.cfg.agent.preset.replace(name.to_owned());
+    let provider = sess.provider.clone();
+    let model = sess.model.clone();
+    if let Err(error) = switch_agent(screen, slot, sess, provider, model).await {
+        sess.cfg.agent.preset = old;
+        screen.push_notice(Level::Error, format!("Could not set effort: {error}"));
+        return;
+    }
+    if let Some(path) = &sess.config_file {
+        if let Err(error) = crate::config::set_table_setting(
+            path,
+            "[agent]",
+            "preset",
+            &toml::Value::String(name.to_owned()).to_string(),
+        ) {
+            screen.push_notice(Level::Warn, format!("Could not save effort: {error}"));
+        }
+    }
+}
+
 /// `/model <nick/model>` picks provider AND model in one step; a bare name (or
 /// number) stays on the current provider.
 pub(super) fn split_model_choice(

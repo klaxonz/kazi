@@ -1,4 +1,3 @@
-use super::commands::mode_note;
 use super::session::persist_note;
 use super::theme::ThemeName;
 use super::{theme_named, Screen, SessionState};
@@ -62,13 +61,8 @@ impl Screen {
         format!("{label}{persistence}")
     }
 
-    pub(super) fn set_permission(
-        &mut self,
-        permission: &Permission,
-        mode: PermissionMode,
-    ) -> String {
+    pub(super) fn set_permission(&mut self, permission: &Permission, mode: PermissionMode) {
         permission.set(mode);
         self.mode = mode;
-        format!("permission mode -> {} ({})", mode.as_str(), mode_note(mode))
     }
 }

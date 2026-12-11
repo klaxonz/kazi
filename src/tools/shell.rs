@@ -126,7 +126,7 @@ impl Tool for RunCommand {
         match ctx.permission.get() {
             crate::tools::PermissionMode::ReadOnly => {
                 return Err(ToolError::new(
-                    "run_command is blocked in read-only permission mode (Shift+Tab / /permission to change)",
+                    "run_command is blocked in read-only permission mode (Ctrl+P or /permission to change)",
                 ));
             }
             crate::tools::PermissionMode::Plan => {

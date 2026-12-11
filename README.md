@@ -153,7 +153,7 @@ a log:
   previews. Both fit a fixed number of rows per tool. `/last [n]` opens retained
   tool output, and `/diff [n]` opens a patch. In either reader `c` copies and
   `Esc` returns to the conversation.
-- **Session controls sit in the composer's upper border.** The left shows the working directory and permission mode. The right shows the provider and model, reasoning effort or preset, and context usage. Click the directory for its full path, the percentage for a breakdown, or the mode to choose permissions. Click the model or effort while idle to change it. An approval replaces the composer. If a draft is in progress, `Tab` moves focus from the draft to the approval.
+- **Session controls sit in the composer's upper border.** The left shows the working directory and permission mode. The right shows the provider and model, reasoning effort or preset, and context usage. Click the directory for its full path or the percentage for a breakdown. Click the mode or effort to advance one step. Effort changes and the model picker are available while idle. An approval replaces the composer. If a draft is in progress, `Tab` moves focus from the draft to the approval.
 - **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. `Ctrl+B` or `/sidebar [on|off]` controls it. The plan stays above the conversation.
 - **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. File changes, failed checks, cancellations, and failures leave a compact entry that also opens the panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
 - **Turns have shape.** A user turn is a quiet tinted card with a `▍ ❯` accent
@@ -181,7 +181,7 @@ help overlay · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
 and wide terminals show a preview) · `Ctrl+O` switch tool preview density · `Ctrl+B` toggle
 workspace sidebar · `Ctrl+E` open the latest tool result · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
 word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
-`Shift+Tab` cycles permission mode · `Esc` closes an overlay or interrupts a
+`Ctrl+P` switches to the next permission mode · `Shift+Tab` switches to the next reasoning preset while idle · `Esc` closes an overlay or interrupts a
 running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` quits from anywhere. Approval prompts take `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
 wheel scrolls lists and the transcript. Clicking a slash suggestion fills the composer. Press `Enter` to run it.
@@ -235,10 +235,9 @@ stages every write as a changeset you accept file by file, `plan` refuses
 writes and commands with a "propose, don't edit" instruction (the model reads,
 plans via `todo_write`, and answers; read tools keep working), `read-only`
 refuses anything that writes without the planning guidance, and `yolo` runs
-unattended. `Shift+Tab` cycles them — from `plan`, one press lands in `edit`,
-so approving the plan and starting the work is a single key — and
-`/permission` sets them (both in the TUI); `--permission-mode` picks the
-startup one. `@file` in a task attaches a file's contents (the TUI
+unattended. In the TUI, `Ctrl+P` and `/permission` advance one step in the cycle.
+Use `/permission <mode>` to set a specific mode. The composer border shows the
+current mode. `--permission-mode` picks the startup one. `@file` in a task attaches a file's contents (the TUI
 echoes `attaching @a.rs, @b.rs` when the task starts), and `/context` shows
 where the token budget goes. `@screenshot.png` (png / jpg / webp / gif, up to
 5 MiB) is sent as an **image** rather than inlined as text, on both wires; a
@@ -255,8 +254,8 @@ so `/undo` covers them.
 **Plan mode** is for deciding together before anything lands: the model gathers
 context and proposes (its writes come back as errors that say *plan mode —
 propose, don't edit, build the plan with todo_write*), and when the plan looks
-right one `Shift+Tab` moves to `edit`. `/plan` shows the checklist and, in plan
-mode, the way out. **`/rewind [n]`** goes one step further than `/undo`: it
+right, press `Ctrl+P` once to move to `edit`. `/plan` shows the checklist and
+how to enable editing. **`/rewind [n]`** goes one step further than `/undo`: it
 replays the last n checkpointed tasks of *this conversation* and also cuts the
 chat history back to where the oldest of them began — the model forgets the
 work at the same moment the files forget it, and the stored session is saved
@@ -271,9 +270,12 @@ rounds instead of blowing a budget. Prompt caching is on for the Anthropic wire
 `/usage` shows session cache share and last-task speed. The character-based
 context estimate is calibrated against the prompt tokens the provider reports.
 
-`/effort` swaps the request preset in one keystroke (`fast`, `balanced`, `deep`
-or a `[agent.presets.*]` entry): temperature, output budget and reasoning
-effort, written back to `config.toml` and shown next to the model name.
+While idle, `Shift+Tab` and `Shift+↑` advance to the next request preset and
+`Shift+↓` goes back one preset. The keys wrap around at either end. `/effort`
+advances to the next preset. Use `/effort <preset>` for `fast`, `balanced`, `deep` or a
+`[agent.presets.*]` entry.
+The preset controls temperature, output budget, and reasoning effort. Kazi saves
+the choice to `config.toml` and shows the active effort or preset next to the model.
 
 **Background jobs** are for the things that never finish: say "start the dev server"
 and the model calls `run_command` with `background: true`, getting a job id back

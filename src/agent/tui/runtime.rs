@@ -22,7 +22,7 @@ use super::clipboard::{copy_entry, copy_text, copy_to_clipboard};
 use super::commands::{run_command, BUSY_TEXT};
 use super::composer::ComposerAction;
 use super::input::accepted_char;
-use super::model_switch::apply_selection;
+use super::model_switch::{apply_selection, set_effort, EffortChoice};
 use super::overlay::{self, Overlay, Palette, Search, Sessions};
 use super::preferences::Preference;
 use super::receipt::{ReceiptAction, ReceiptPanel};
@@ -894,8 +894,12 @@ async fn tui_inner(
                             SettingsAction::Set(setting, value) => {
                                 let on = value == "on";
                                 let feedback = match setting {
-                                    Setting::Approvals => PermissionMode::parse(&value)
-                                        .map(|mode| screen.set_permission(permission, mode)),
+                                    Setting::Approvals => {
+                                        if let Some(mode) = PermissionMode::parse(&value) {
+                                            screen.set_permission(permission, mode);
+                                        }
+                                        None
+                                    }
                                     Setting::Theme => theme::ThemeName::parse(&value)
                                         .map(|name| screen.set_preference(sess, Preference::Theme(name))),
                                     Setting::ToolOutput => Some(screen.set_preference(sess, Preference::ToolOutput(on))),
@@ -1074,6 +1078,24 @@ async fn tui_inner(
                         continue;
                     }
 
+                    match (key.code, key.modifiers) {
+                        (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
+                            if key.kind == KeyEventKind::Press {
+                                screen.set_permission(permission, permission.get().cycle());
+                            }
+                            continue;
+                        }
+                        (KeyCode::BackTab, KeyModifiers::NONE | KeyModifiers::SHIFT)
+                        | (KeyCode::Tab | KeyCode::Up | KeyCode::Down, KeyModifiers::SHIFT) => {
+                            if key.kind == KeyEventKind::Press && !screen.busy {
+                                let step = if key.code == KeyCode::Down { -1 } else { 1 };
+                                set_effort(screen, &shared_agent, sess, EffortChoice::Step(step)).await;
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+
                     // 3) Ctrl+B toggles the workspace sidebar in both browse and editor modes
                     if key.code == KeyCode::Char('b')
                         && key.modifiers.contains(KeyModifiers::CONTROL)
@@ -1169,10 +1191,6 @@ async fn tui_inner(
                         {
                             screen.transcript.clear();
                             screen.scroll_to_bottom();
-                        }
-                        KeyCode::BackTab => {
-                            let note = screen.set_permission(permission, permission.get().cycle());
-                            screen.push_notice(Level::Warn, note);
                         }
                         KeyCode::Enter if !screen.busy => {
                             if let Some(complete) = screen.resolve_command_input() {
@@ -1374,14 +1392,6 @@ async fn tui_inner(
                             let action = screen.composer_hits.borrow().at(position);
                             if let Some(action) = action {
                                 match action {
-                                    ComposerAction::Permission => {
-                                        let panel = Screen::settings_panel(sess).permissions(screen.mode);
-                                        screen.overlay = Some(Overlay::Settings(panel));
-                                    }
-                                    ComposerAction::Effort => {
-                                        let panel = Screen::settings_panel(sess).effort(&screen.preset);
-                                        screen.overlay = Some(Overlay::Settings(panel));
-                                    }
                                     ComposerAction::Directory => {
                                         screen.open_tool_output("Working directory".into(), screen.cwd.clone());
                                     }

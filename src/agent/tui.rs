@@ -465,11 +465,10 @@ impl Screen {
     }
 
     fn open_settings(&mut self, sess: &SessionState) {
-        self.overlay = Some(Overlay::Settings(Self::settings_panel(sess)));
-    }
-
-    fn settings_panel(sess: &SessionState) -> settings::SettingsPanel {
-        settings::SettingsPanel::new(sess.config_file.is_some(), sess.cfg.preset_names())
+        self.overlay = Some(Overlay::Settings(settings::SettingsPanel::new(
+            sess.config_file.is_some(),
+            sess.cfg.preset_names(),
+        )));
     }
 
     fn push_overlay(&mut self, overlay: Overlay) {

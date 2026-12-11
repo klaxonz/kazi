@@ -286,7 +286,19 @@ async fn tui_commands_cover_the_shared_command_set() {
         "definitely-not-a-command",
         "retry",
     ] {
+        let before = screen_text(&screen);
         let follow = run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+        let mode = match cmd {
+            "permission" => Some(PermissionMode::Review),
+            "permission read-only" => Some(PermissionMode::ReadOnly),
+            "yolo" => Some(PermissionMode::Yolo),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            assert_eq!(perm.get(), mode);
+            assert_eq!(screen.mode, mode);
+            assert_eq!(screen_text(&screen), before);
+        }
         if cmd == "retry" {
             assert!(follow.is_none(), "no previous task to retry");
         }
@@ -296,13 +308,7 @@ async fn tui_commands_cover_the_shared_command_set() {
     assert!(text.contains("provider/model:"), "status:\n{text}");
     assert!(text.contains("no tool output"), "last:\n{text}");
     assert!(text.contains("context estimate"), "context:\n{text}");
-    assert!(
-        text.contains("permission mode -> read-only"),
-        "permission set:\n{text}"
-    );
-    assert!(text.contains("permission mode -> yolo"), "yolo:\n{text}");
     assert!(text.contains("unknown command"), "unknown:\n{text}");
-    assert_eq!(perm.get(), PermissionMode::Yolo);
 
     // `/help` opens the overlay rather than dumping text
     run_command(

@@ -13,8 +13,6 @@ use crate::tools::PermissionMode;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ComposerAction {
     Directory,
-    Permission,
-    Effort,
     Command(&'static str),
     Follow,
 }
@@ -237,7 +235,7 @@ impl Screen {
                 false,
             );
         }
-        header.place(mode, Some(Action::Permission), false);
+        header.place(mode, Some(Action::Command("permission")), false);
 
         if self.busy {
             let spinner = theme.spinner(self.spinner.get());
@@ -318,7 +316,7 @@ impl Screen {
         }
         header.place(
             Line::styled(effort, Style::default().fg(theme.text)),
-            (!self.busy).then_some(Action::Effort),
+            (!self.busy).then_some(Action::Command("effort")),
             true,
         );
         if let Some(model) = model {
