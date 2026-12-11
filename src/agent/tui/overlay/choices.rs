@@ -22,17 +22,8 @@ enum PickerRow {
 struct ModelPicker {
     id: u64,
     recent_count: usize,
-    current_verified: bool,
     browsing: bool,
     loading: bool,
-    validation: ModelValidation,
-}
-
-#[derive(Debug, Clone)]
-enum ModelValidation {
-    Ready,
-    Checking,
-    Failed(PickerFailure),
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +41,7 @@ pub struct Picker {
     pub cursor: usize,
     current: Option<String>,
     model: Option<ModelPicker>,
+    failure: Option<PickerFailure>,
 }
 
 impl Picker {
@@ -64,6 +56,7 @@ impl Picker {
             cursor,
             current: current.map(str::to_string),
             model: None,
+            failure: None,
         }
     }
 
@@ -87,10 +80,8 @@ impl Picker {
         picker.model = Some(ModelPicker {
             id,
             recent_count,
-            current_verified: current.is_some_and(|id| recent.iter().any(|seen| seen == id)),
             browsing: false,
             loading: true,
-            validation: ModelValidation::Ready,
         });
         picker
     }
@@ -134,44 +125,19 @@ impl Picker {
         {
             model.browsing = !model.browsing;
             self.cursor = usize::from(model.browsing && !self.all.is_empty());
-            model.validation = ModelValidation::Ready;
+            self.failure = None;
         }
     }
 
-    pub(in super::super) fn checking(&self) -> bool {
-        self.model
-            .as_ref()
-            .is_some_and(|p| matches!(p.validation, ModelValidation::Checking))
-    }
-
-    pub(in super::super) fn begin_validation(&mut self) {
-        if let Some(model) = self.model.as_mut() {
-            model.validation = ModelValidation::Checking;
-        }
-    }
-
-    pub(in super::super) fn fail_validation(&mut self, error: SwitchError) {
-        if let Some(model) = self.model.as_mut() {
-            model.validation = ModelValidation::Failed(PickerFailure {
-                error,
-                detail_scroll: None,
-            });
-        }
-    }
-
-    fn failure(&self) -> Option<&PickerFailure> {
-        match &self.model.as_ref()?.validation {
-            ModelValidation::Failed(failure) => Some(failure),
-            _ => None,
-        }
+    pub(in super::super) fn show_error(&mut self, error: SwitchError) {
+        self.failure = Some(PickerFailure {
+            error,
+            detail_scroll: None,
+        });
     }
 
     pub(in super::super) fn toggle_details(&mut self) -> bool {
-        if let Some(ModelPicker {
-            validation: ModelValidation::Failed(failure),
-            ..
-        }) = self.model.as_mut()
-        {
+        if let Some(failure) = self.failure.as_mut() {
             failure.detail_scroll = failure.detail_scroll.is_none().then(Default::default);
             true
         } else {
@@ -181,7 +147,8 @@ impl Picker {
 
     pub(in super::super) fn scroll_details(&self, delta: isize) -> bool {
         if let Some(scroll) = self
-            .failure()
+            .failure
+            .as_ref()
             .and_then(|failure| failure.detail_scroll.as_ref())
         {
             scroll.set(scroll.get().saturating_add_signed(delta));
@@ -191,34 +158,19 @@ impl Picker {
         }
     }
 
-    fn clear_failure(&mut self) {
-        if self.failure().is_some() {
-            self.model
-                .as_mut()
-                .expect("only model pickers validate")
-                .validation = ModelValidation::Ready;
-        }
-    }
-
     pub fn move_cursor(&mut self, delta: isize) {
-        if self.checking() {
-            return;
-        }
         let last = self.rows().len().saturating_sub(1);
         let next = self.cursor.min(last).saturating_add_signed(delta).min(last);
         if next != self.cursor {
             self.cursor = next;
-            self.clear_failure();
+            self.failure = None;
         }
     }
 
     pub(in super::super) fn click(&mut self, cursor: usize) {
-        if self.checking() {
-            return;
-        }
         if cursor != self.cursor {
             self.cursor = cursor;
-            self.clear_failure();
+            self.failure = None;
         }
         if matches!(
             self.rows().get(cursor),
@@ -241,21 +193,20 @@ impl Picker {
     pub fn push_filter(&mut self, c: char) {
         self.filter.push(c);
         self.cursor = 0;
-        self.clear_failure();
+        self.failure = None;
     }
 
     pub fn pop_filter(&mut self) {
-        if self.filter.pop().is_some() {
-            self.clear_failure();
-        }
+        self.filter.pop();
+        self.failure = None;
         self.cursor = 0;
     }
 
     pub(in super::super) fn paste_filter(&mut self, text: &str) {
-        if self.model.is_some() && !self.checking() && !text.trim().is_empty() {
+        if !text.trim().is_empty() {
             self.filter.push_str(text.trim());
             self.cursor = 0;
-            self.clear_failure();
+            self.failure = None;
         }
     }
 
@@ -438,24 +389,12 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, theme: Theme, p: &Picker)
         .map(|row| match *row {
             PickerRow::Choice(i) => {
                 let id = &p.all[i];
-                let current = Some(id.as_str()) == p.current.as_deref();
-                let status = if let Some(model) = model {
-                    match (
-                        current,
-                        i < model.recent_count && (!current || model.current_verified),
-                    ) {
-                        (true, true) => "verified · current",
-                        (true, false) => "unverified · current",
-                        (false, true) => "verified",
-                        (false, false) => "unverified",
-                    }
-                    .to_string()
-                } else if current {
-                    format!("{} current", theme.glyphs.dot)
+                let status = if Some(id.as_str()) == p.current.as_deref() {
+                    "current"
                 } else {
-                    String::new()
+                    ""
                 };
-                (id.clone(), status)
+                (id.clone(), status.to_string())
             }
             PickerRow::BrowseAll => ("Browse all models".into(), String::new()),
             PickerRow::BackToRecent => ("Back to recent models".into(), String::new()),
@@ -492,10 +431,8 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, theme: Theme, p: &Picker)
             "↑/↓ move · Enter select · Esc cancel".to_string(),
         )
     };
-    let failure = p.failure();
-    if p.checking() {
-        footer = "Validating model… · Esc cancel".into();
-    } else if let Some(failure) = failure {
+    let failure = p.failure.as_ref();
+    if let Some(failure) = failure {
         footer = if failure.detail_scroll.is_some() {
             "F2 hide details · PgUp/PgDn scroll · Enter select · Esc close".into()
         } else {
@@ -509,10 +446,8 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, theme: Theme, p: &Picker)
         .map(|id| UnicodeWidthStr::width(id.as_str()))
         .max()
         .unwrap_or(0);
-    let right_w = if model.is_some() {
-        UnicodeWidthStr::width("unverified · current") + 2
-    } else if p.current.is_some() {
-        UnicodeWidthStr::width(theme.glyphs.dot) + " current".len() + 2
+    let right_w = if p.current.is_some() {
+        "current".len() + 2
     } else {
         0
     };

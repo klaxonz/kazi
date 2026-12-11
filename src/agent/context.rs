@@ -105,14 +105,12 @@ impl History {
             .collect();
     }
 
-    /// The turn containing a pinned message starts at this index (the nearest
-    /// user message at or before it): pining one line keeps its whole task.
-    fn pin_floor(&self) -> Option<usize> {
-        let first = *self.pinned.iter().next()?;
-        let start = (0..=first.min(self.msgs.len().saturating_sub(1)))
+    /// Start of the oldest pinned turn in the prospective remaining history.
+    fn pin_floor(&self, start: usize) -> Option<usize> {
+        let first = *self.pinned.range(start..).next()?;
+        (start..=first.min(self.msgs.len() - 1))
             .rev()
-            .find(|i| self.msgs[*i].role == Role::User)?;
-        Some(start)
+            .find(|&i| self.msgs[i].role == Role::User)
     }
 
     pub fn msgs_len(&self) -> usize {
@@ -138,52 +136,29 @@ impl History {
     /// Messages only, no system prompt — the `/context` breakdown needs the
     /// two numbers separately.
     pub fn estimate_msgs_tokens(&self) -> u64 {
-        let mut n: u64 = 0;
-        for m in &self.msgs {
-            n += estimate_str(m.text());
-            for tc in &m.tool_calls {
-                n += estimate_str(&tc.name) + estimate_str(&tc.arguments.to_string()) + 32;
-            }
-            n += 32;
-        }
-        n
+        self.msgs.iter().map(estimate_msg_tokens).sum()
     }
 
     /// Drop whole turns (from oldest) until under `budget`. The most recent
     /// turn is never dropped — even if that means overshooting.
     pub fn trim_to_tokens(&mut self, budget: u64) {
-        while self.estimate_tokens() > budget {
-            let mut cut = self.turn_cut();
-            if let (Some(c), Some(floor)) = (cut, self.pin_floor()) {
-                cut = (c <= floor).then_some(c);
-            }
-            match cut {
-                Some(i) if i > 0 => {
-                    self.msgs.drain(0..i);
-                    self.rebase_pins(i);
-                    self.head_dropped += i;
-                }
-                _ => break,
-            };
+        let cut = self.trim_boundary(self.estimate_tokens(), budget, Self::turn_cut);
+        if cut > 0 {
+            self.drop_head(cut);
         }
     }
 
     /// Index of the *second* user message, i.e. the boundary after the first
     /// complete turn, or `None` when fewer than two turns exist.
-    fn turn_cut(&self) -> Option<usize> {
-        let users: Vec<usize> = self
-            .msgs
-            .iter()
+    fn turn_cut(msgs: &[Message]) -> Option<usize> {
+        msgs.iter()
             .enumerate()
-            .filter(|(_, m)| m.role == Role::User)
-            .map(|(i, _)| i)
-            .collect();
-        users.get(1).copied()
+            .filter_map(|(i, m)| (m.role == Role::User).then_some(i))
+            .nth(1)
     }
 
-    /// Compaction path: pull the oldest droppable messages out (serialized as
-    /// a transcript for summarization) until the history fits `target_tokens`
-    /// — or nothing is left to drop.
+    /// Plan removal of the oldest droppable messages until the history fits
+    /// `target_tokens` or nothing is left to drop. Serialize only that prefix.
     ///
     /// Two granularities, oldest first:
     /// 1. **Whole completed turns** — everything before the second user
@@ -196,57 +171,64 @@ impl History {
     ///    is always kept intact so the next provider call stays legal.
     ///
     /// `None` = already under `target_tokens` / nothing droppable.
+    pub(super) fn plan_compaction(
+        &self,
+        tokens: u64,
+        target_tokens: u64,
+    ) -> Option<(usize, String)> {
+        let cut = self.trim_boundary(tokens, target_tokens, |msgs| {
+            Self::turn_cut(msgs).or_else(|| Self::last_round_cut(msgs))
+        });
+        (cut > 0).then(|| (cut, serialize_turns(&self.msgs[..cut])))
+    }
+
+    /// Automatic compaction drops the planned messages before summarizing.
     pub fn take_beyond_text(&mut self, target_tokens: u64) -> Option<String> {
-        if self.estimate_tokens() <= target_tokens {
-            return None;
-        }
-        let mut dropped: Vec<Message> = Vec::new();
-        loop {
-            if self.estimate_tokens() <= target_tokens {
-                break;
-            }
-            // turns first, then rounds of the one remaining task. `cut > 0`
-            // guards the mid-task case where the newest round *starts* at the
-            // head: nothing older is left to drop, so stop instead of spinning.
-            let mut cut = self
-                .turn_cut()
-                .or_else(|| self.last_round_cut())
-                .filter(|cut| *cut > 0);
-            // never cut into (or past) a pinned turn: trimming stops at its
-            // start, so the pinned constraint stays in the window
-            if let (Some(c), Some(floor)) = (cut, self.pin_floor()) {
-                cut = (c <= floor).then_some(c);
-            }
-            let Some(cut) = cut.filter(|cut| *cut > 0) else {
+        let (cut, transcript) = self.plan_compaction(self.estimate_tokens(), target_tokens)?;
+        self.drop_head(cut);
+        Some(transcript)
+    }
+
+    fn trim_boundary(
+        &self,
+        mut tokens: u64,
+        target_tokens: u64,
+        next_cut: impl Fn(&[Message]) -> Option<usize>,
+    ) -> usize {
+        let mut start = 0;
+        while tokens > target_tokens {
+            let remaining = &self.msgs[start..];
+            let Some(cut) = next_cut(remaining).filter(|&cut| cut > 0) else {
                 break;
             };
-            dropped.extend(self.msgs.drain(0..cut));
-            self.rebase_pins(cut);
-            self.head_dropped += cut;
+            let end = start + cut;
+            if self.pin_floor(start).is_some_and(|floor| end > floor) {
+                break;
+            }
+            tokens -= remaining[..cut]
+                .iter()
+                .map(estimate_msg_tokens)
+                .sum::<u64>();
+            start = end;
         }
-        if dropped.is_empty() {
-            None
-        } else {
-            Some(serialize_turns(&dropped))
-        }
+        start
+    }
+
+    pub(super) fn drop_head(&mut self, cut: usize) {
+        self.msgs.drain(..cut);
+        self.rebase_pins(cut);
+        self.head_dropped += cut;
     }
 
     /// Boundary before the second-to-last assistant-with-tool-calls message,
     /// so everything before it (older rounds) can be summarized away while
     /// the newest round — and whatever it is still executing — stays whole.
-    fn last_round_cut(&self) -> Option<usize> {
-        let calls: Vec<usize> = self
-            .msgs
-            .iter()
+    fn last_round_cut(msgs: &[Message]) -> Option<usize> {
+        msgs.iter()
             .enumerate()
-            .filter(|(_, m)| !m.tool_calls.is_empty())
-            .map(|(i, _)| i)
-            .collect();
-        if calls.len() < 2 {
-            return None;
-        }
-        // everything from the second-to-last call boundary onward stays
-        Some(cutsweep(calls))
+            .rev()
+            .filter_map(|(i, m)| (!m.tool_calls.is_empty()).then_some(i))
+            .nth(1)
     }
 
     /// Append a compaction summary to the system prompt — it rides along on
@@ -258,12 +240,6 @@ impl History {
             None => label,
         });
     }
-}
-
-/// For boundaries `[c0, c1, ..., cn]` return `c(n-1)` — the older side of it
-/// is droppable, everything from it onward is the newest round.
-fn cutsweep(calls: Vec<usize>) -> usize {
-    calls[calls.len() - 2]
 }
 
 fn serialize_turns(msgs: &[Message]) -> String {
@@ -295,6 +271,14 @@ fn first_lines(text: &str, max: usize) -> String {
         out.push_str(" | ...");
     }
     out
+}
+
+fn estimate_msg_tokens(m: &Message) -> u64 {
+    let mut tokens = estimate_str(m.text()) + 32;
+    for tc in &m.tool_calls {
+        tokens += estimate_str(&tc.name) + estimate_str(&tc.arguments.to_string()) + 32;
+    }
+    tokens
 }
 
 fn estimate_str(s: &str) -> u64 {

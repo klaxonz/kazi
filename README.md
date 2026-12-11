@@ -170,7 +170,8 @@ a log:
   there; `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
   word, `Ctrl+Delete`/`Ctrl+Backspace` delete one. `Enter` while the agent is
   busy *queues* the follow-up (the status line shows `N queued`) and runs it
-  automatically when the task ends; `/queue` lists, drops or clears them.
+  when work finishes. A failed first request after a model change pauses the
+  queue. Use `/queue resume` to send the follow-ups with the active model.
   `Ctrl+J` starts a new line, the box grows to six rows, `↑/↓` walks input
   history (or lines inside a multi-line task), and pasting a block keeps it as
   one task.
@@ -182,8 +183,8 @@ Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` complete
 commands, their arguments and `@path` (a unique command also shows a dim ghost
 remainder as you type) · `Ctrl+K` fuzzy command palette · `F1`
 help overlay · `F2` settings · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
-`Ctrl+R` session browser (with a
-preview pane on wide terminals) · `Ctrl+O` full tool output · `Ctrl+B` toggle
+`Ctrl+R` session browser (`Enter` resumes, `Delete` opens a named confirmation,
+and wide terminals show a preview) · `Ctrl+O` full tool output · `Ctrl+B` toggle
 workspace sidebar · `Ctrl+E` expand
 newest row · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
 word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
@@ -200,7 +201,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/usage [reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/task [id]`, `/diff [n|task [epoch]]`, `/queue [clear|drop <n>]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
+`/task [id]`, `/diff [n|task [epoch]]`, `/queue [resume|clear|drop <n>]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
 `/export [path]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
 `/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find <text>`,
 `/jobs [id|kill <id>]`, `/mcp`, `/skills [name]`, `/instructions`, `/hooks`,
@@ -219,7 +220,7 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 `xclip`, `xsel`) and fall back to the terminal's OSC 52 escape over SSH (or with
 `KAZI_OSC52=1`), so a remote session can copy without extra tooling.
 
-- **Switch models with `/model`.** The picker opens on the current model and recently successful choices. Use `Tab` to browse the full catalog, or type to search it from either view. `Enter` validates the selected model before making it active. On failure, the picker keeps your search and selection and shows which model is still active. `F2` shows the provider error details. `/model <provider>/<model>` switches directly, and `/provider` opens a provider-only picker.
+- **Switch models with `/model`.** Use `Tab` to browse the full catalog or type to search it. `Enter` makes the selection active immediately. `/model <provider>/<model>` does the same from the composer, and `/provider` opens a provider-only picker. `/model test` sends an explicit connection test with a five-second deadline. If the first request on a new model fails, `/model back` restores the previous model and `/retry` resends the original prompt.
 - Slash commands complete as you type: the dropdown highlights the matching
   rows and `Tab`/`Enter` accept them (also `@path` for file attachments, and
   an ambiguous prefix such as `/co` lists its candidates).
@@ -475,6 +476,8 @@ Both are read-only and unapproved, like every other inspection tool. A server
 that does not implement `resources/*` or `prompts/*` says so instead of
 looking empty — MCP marks both capabilities optional. `/mcp` prints each
 configured server with its transport and the tools it bridged.
+Interactive chat opens while the servers connect, shows pending connections in
+the status line, and adds the discovered tools before the next task.
 
 ## Reliability & bookkeeping
 
@@ -487,11 +490,10 @@ configured server with its transport and the tools it bridged.
   time and time-to-first-token.
 - The context budget honors `[models."<model>"] context_tokens` over the
   global default: a 200k-window model is not trimmed to 60k. `/compact` acts
-  only when the context is over budget (it reports how many messages it
-  replaced and says plainly when the summarizer failed and the drop was
-  lossy); `/compact force` drops anyway. `/context` shows the budget, the
-  auto-compact threshold, the estimate-vs-billed calibration, and how many
-  summaries ride in the system prompt.
+  when the context is over budget. `/compact force` summarizes all eligible
+  older turns. Both replace those turns only after receiving a summary. A
+  failed request or cancellation with `Esc` preserves the conversation.
+  `/context` shows the budget, estimates, and how many summaries are present.
 
 Saved conversations are visible and exportable:
 

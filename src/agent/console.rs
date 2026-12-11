@@ -40,7 +40,7 @@ pub use providers::{
     resolve_model_arg,
 };
 pub use reports::{
-    compact_text, context_report, cost_report, last_tool_text, money, parse_back, status_text,
+    context_report, cost_report, last_tool_text, money, parse_back, status_text,
     status_text_with_cost, CostContext,
 };
 pub use sessions::{

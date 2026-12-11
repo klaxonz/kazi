@@ -109,8 +109,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/model",
-        args: "<name|#>",
-        help: "switch model (bare opens the picker)",
+        args: "[name|back|test]",
+        help: "choose a model, switch back, or test the active model",
         arg: ArgKind::Model,
     },
     CmdSpec {
@@ -211,8 +211,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/queue",
-        args: "[clear|drop <n>]",
-        help: "show or edit follow-ups waiting for the running task",
+        args: "[resume|clear|drop <n>]",
+        help: "show, resume, or edit queued follow-ups",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -510,7 +510,11 @@ pub fn arg_completions(
     let prefix = arg.to_ascii_lowercase();
     let mut candidates: Vec<String> = match verb {
         "/provider" => cfg.nicks(),
-        "/model" => model_choices_static(cfg, current_provider, current_model),
+        "/model" => {
+            let mut models = model_choices_static(cfg, current_provider, current_model);
+            models.extend(["back".into(), "test".into()]);
+            models
+        }
         "/resume" => session::list(),
         "/permission" => crate::tools::PermissionMode::ALL
             .iter()
@@ -519,6 +523,7 @@ pub fn arg_completions(
         "/effort" => cfg.preset_names(),
         "/yolo" | "/details" | "/sidebar" => ["on", "off"].iter().map(|s| s.to_string()).collect(),
         "/compact" => vec!["force".to_string()],
+        "/queue" => ["resume", "clear", "drop"].map(str::to_string).into(),
         "/diff" => vec!["task".to_string()],
         _ => return None,
     };
@@ -578,6 +583,7 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/cost"
             | "/find"
             | "/jobs"
+            | "/mcp"
     )
 }
 

@@ -419,8 +419,13 @@ impl Screen {
                     .get()
                     .map(|t| t.elapsed().as_secs())
                     .unwrap_or(0);
+                let action = if self.compaction.is_some() {
+                    "compacting"
+                } else {
+                    "working"
+                };
                 spans.push(Span::styled(
-                    format!("{} working", theme.spinner(self.spinner.get())),
+                    format!("{} {action}", theme.spinner(self.spinner.get())),
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
@@ -430,12 +435,28 @@ impl Screen {
                     Style::default().fg(theme.faint),
                 ));
             }
-            if !self.queued.is_empty() {
-                spans.push(Span::styled(
-                    format!("  {} queued", self.queued.len()),
-                    Style::default().fg(theme.accent),
-                ));
-            }
+        }
+        if !self.queued.is_empty() {
+            let (label, color) = if self.queue_paused {
+                ("paused in queue", theme.warn)
+            } else {
+                ("queued", theme.accent)
+            };
+            spans.push(Span::styled(
+                format!(" · {} {label}", self.queued.len()),
+                Style::default().fg(color),
+            ));
+        }
+        let mcp_connecting = self
+            .mcp_status
+            .values()
+            .filter(|status| matches!(status, super::runtime::McpStatus::Connecting))
+            .count();
+        if mcp_connecting > 0 {
+            spans.push(Span::styled(
+                format!(" · MCP connecting ({mcp_connecting})"),
+                Style::default().fg(theme.dim),
+            ));
         }
         // The viewport's own state belongs next to the mode, not among the
         // facts: "paused" is about the reader, not about the model.
@@ -470,6 +491,8 @@ impl Screen {
             }
         } else if self.busy {
             vec![("Esc", "interrupt")]
+        } else if self.queue_paused {
+            vec![("/queue resume", "send follow-ups")]
         } else if self.input.text.trim().is_empty() {
             vec![("/", "commands"), ("F2", "settings")]
         } else {

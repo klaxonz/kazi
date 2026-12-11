@@ -21,7 +21,7 @@ use super::approval::{handle_approval, PendingApproval};
 use super::clipboard::{copy_entry, copy_text, copy_to_clipboard};
 use super::commands::{run_command, BUSY_TEXT};
 use super::input::accepted_char;
-use super::model_switch::{apply_selection, finish_switch, SwitchError, SwitchedAgent};
+use super::model_switch::apply_selection;
 use super::overlay::{self, Overlay, Palette, Search, Sessions};
 use super::preferences::Preference;
 use super::receipt::{ReceiptAction, ReceiptPanel};
@@ -40,19 +40,64 @@ use crate::tools::{Approver, PermissionMode};
 /// the UI keeps drawing (spinner + elapsed) instead of freezing on MCP/HTTP
 /// work.
 pub(super) enum BackgroundEvent {
-    SwitchFinished {
-        id: u64,
-        result: Result<SwitchedAgent, SwitchError>,
+    ModelTested {
+        model: String,
+        result: Result<(), String>,
     },
-    Compacted {
-        agent: Box<Agent>,
-        note: String,
+    Compacted(Option<Result<String, crate::agent::AgentError>>),
+    McpServer {
+        nick: String,
+        result: Result<Vec<String>, String>,
     },
+    McpReady(Vec<Arc<dyn crate::tools::Tool>>),
     /// Live model candidates for the open picker (rows are `nick/model`).
     Choices {
         picker_id: u64,
         rows: Vec<String>,
     },
+}
+
+pub(super) enum McpStatus {
+    Connecting,
+    Connected(Vec<String>),
+    Failed(String),
+}
+
+pub(super) struct Compaction {
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Compaction {
+    pub(super) fn start(
+        mut agent: Agent,
+        force: bool,
+        slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
+        tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
+    ) -> Self {
+        let (cancel, stopped) = tokio::sync::oneshot::channel();
+        let slot = slot.clone();
+        let tx = tx.clone();
+        let handle = tokio::spawn(async move {
+            let result = tokio::select! {
+                biased;
+                _ = stopped => None,
+                result = agent.compact(force) => Some(result),
+            };
+            slot.lock().await.replace(agent);
+            let _ = tx.send(BackgroundEvent::Compacted(result));
+        });
+        Self {
+            cancel: Some(cancel),
+            handle,
+        }
+    }
+
+    fn cancel(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            let _ = cancel.send(());
+        }
+    }
 }
 
 enum Pump {
@@ -172,27 +217,17 @@ pub async fn chat_loop_with_config(
         }
     };
     let (ask_tx, ask_rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
-    let ask_tx_rebuild = ask_tx.clone();
     let (review_tx, review_rx) = tokio::sync::mpsc::unbounded_channel::<ChangesetAsk>();
-    let review_tx_rebuild = review_tx.clone();
     let session_allows = SessionAllows::default();
-    let approver: Arc<dyn Approver> = if mode == PermissionMode::Yolo {
-        Arc::new(crate::tools::AutoApprover)
-    } else {
-        Arc::new(TuiApprover::with_allows(ask_tx, session_allows.clone()))
-    };
-    let mut agent = match Agent::default_cli_with_approver(
+    let approver: Arc<dyn Approver> =
+        Arc::new(TuiApprover::with_allows(ask_tx, session_allows.clone()));
+    let mut agent = Agent::local_cli_with_approver(
         &cfg,
         provider.as_deref(),
         model.as_deref(),
         approver,
         mode,
-    )
-    .await
-    {
-        Ok(a) => a,
-        Err(e) => anyhow::bail!("{e}"),
-    };
+    )?;
     // review mode: the changeset modal answers the engine's reviewer, and
     // stamps each ask with the task's checkpoint epoch
     let checkpointing = agent.ctx.checkpointing.clone();
@@ -248,10 +283,8 @@ pub async fn chat_loop_with_config(
         save,
         ask_rx,
         &mut sess,
-        ask_tx_rebuild,
         session_allows,
         review_rx,
-        review_tx_rebuild,
     )
     .await
     {
@@ -268,8 +301,8 @@ pub async fn chat_loop_with_config(
     }
 }
 
-/// Run the TUI chat loop. `chat_loop_tui` owns its terminal; stdout is
-/// restored on every return path.
+/// Run the TUI with a locally assembled agent. Configured MCP servers connect
+/// in the background while the terminal is available.
 #[allow(clippy::too_many_arguments)]
 pub async fn chat_loop_tui(
     agent: Agent,
@@ -277,10 +310,8 @@ pub async fn chat_loop_tui(
     on_session_save: impl Fn(&str, &Agent),
     mut approvals: tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
     sess: &mut SessionState,
-    ask_tx: tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
     session_allows: SessionAllows,
     mut review_rx: tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
-    review_tx: tokio::sync::mpsc::UnboundedSender<ChangesetAsk>,
 ) -> anyhow::Result<u8> {
     let provider_desc = agent.provider().describe();
     let max_rounds = agent.max_rounds();
@@ -360,6 +391,36 @@ pub async fn chat_loop_tui(
     }
     replay_history(&mut screen, &agent);
 
+    screen.mcp_status.extend(
+        sess.cfg
+            .mcp
+            .servers
+            .keys()
+            .cloned()
+            .map(|nick| (nick, McpStatus::Connecting)),
+    );
+    let mcp = (!screen.mcp_status.is_empty()).then(|| {
+        let mcp_cfg = sess.cfg.mcp.clone();
+        let tx = bg_tx.clone();
+        tokio::spawn(async move {
+            let tools = crate::mcp::load_mcp_tools_with_progress(
+                &mcp_cfg,
+                std::time::Duration::from_secs(crate::mcp::MCP_CALL_TIMEOUT_SECS),
+                |nick, result| {
+                    let result = result
+                        .map(|tools| tools.iter().map(|tool| tool.name().to_string()).collect())
+                        .map_err(|error| error.to_string());
+                    let _ = tx.send(BackgroundEvent::McpServer {
+                        nick: nick.to_string(),
+                        result,
+                    });
+                },
+            )
+            .await;
+            let _ = tx.send(BackgroundEvent::McpReady(tools));
+        })
+    });
+
     let res = tui_inner(
         &mut terminal,
         &mut screen,
@@ -368,14 +429,15 @@ pub async fn chat_loop_tui(
         &mut approvals,
         &permission,
         sess,
-        &ask_tx,
         &session_allows,
         &mut background,
         &bg_tx,
         &mut review_rx,
-        &review_tx,
     )
     .await;
+    if let Some(mcp) = mcp {
+        mcp.abort();
+    }
 
     disable_raw_mode()?;
     execute!(
@@ -420,12 +482,10 @@ async fn tui_inner(
     approvals: &mut tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
     permission: &crate::tools::Permission,
     sess: &mut SessionState,
-    ask_tx: &tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
     session_allows: &SessionAllows,
     background: &mut tokio::sync::mpsc::UnboundedReceiver<BackgroundEvent>,
     bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
     reviews: &mut tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
-    _review_tx: &tokio::sync::mpsc::UnboundedSender<ChangesetAsk>,
 ) -> anyhow::Result<Option<Agent>> {
     let shared_agent: Arc<tokio::sync::Mutex<Option<Agent>>> =
         Arc::new(tokio::sync::Mutex::new(Some(agent)));
@@ -433,12 +493,32 @@ async fn tui_inner(
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Pump>();
     let mut runner: Option<tokio::task::JoinHandle<()>> = None;
     let mut current_cancel: Option<Arc<AtomicBool>> = None;
+    let mut pending_mcp = None;
 
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(200));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     while !screen.quit {
+        if !screen.busy {
+            if let Some(tools) = pending_mcp.take() {
+                let mut slot = shared_agent.lock().await;
+                slot.as_mut()
+                    .expect("an idle session owns its agent")
+                    .install_mcp_tools(tools);
+                screen.push_notice(Level::Success, "MCP tools are ready");
+            }
+            if !screen.queue_paused {
+                if let Some(next) = screen.queued.pop_front() {
+                    if let Some((handle, cancel)) =
+                        launch_task(screen, &shared_agent, &tx, next).await
+                    {
+                        runner = Some(handle);
+                        current_cancel = Some(cancel);
+                    }
+                }
+            }
+        }
         // cheap enough per frame (a handful of jobs) and always current
         screen.jobs_running = sess.jobs.as_ref().map(|t| t.running()).unwrap_or(0);
         let _ = terminal.draw(|f| screen.draw(f));
@@ -450,24 +530,41 @@ async fn tui_inner(
 
             Some(done) = background.recv() => {
                 match done {
-                    BackgroundEvent::SwitchFinished { id, result } => {
-                        if finish_switch(screen, &shared_agent, sess, id, result).await {
-                            if let Some(next) = screen.queued.pop_front() {
-                                if let Some((handle, cancel)) =
-                                    launch_task(screen, &shared_agent, &tx, next).await
-                                {
-                                    runner = Some(handle);
-                                    current_cancel = Some(cancel);
-                                }
+                    BackgroundEvent::ModelTested { model, result } => match result {
+                        Ok(()) => screen.push_notice(Level::Success, format!("{model} responded to the connection test")),
+                        Err(error) => screen.push_notice(Level::Error, format!("{model} connection test failed: {error}")),
+                    },
+                    BackgroundEvent::Compacted(result) => {
+                        screen.compaction = None;
+                        screen.busy = false;
+                        screen.cancelling = false;
+                        screen.started.set(None);
+                        match result {
+                            Some(Ok(note)) => {
+                                let slot = shared_agent.lock().await;
+                                let agent = slot.as_ref().expect("the compaction returned its agent");
+                                screen.est_tokens = agent.calibrated_est_tokens();
+                                on_session_save(&sess.session_name, agent);
+                                screen.push_notice(Level::Info, note);
                             }
+                            Some(Err(error)) => screen.push_notice(Level::Error, format!("Compaction failed. Your conversation was preserved. {error}")),
+                            None => screen.push_notice(Level::Info, "Compaction cancelled"),
                         }
                     }
-                    BackgroundEvent::Compacted { agent, note } => {
-                        screen.busy = false;
-                        screen.started.set(None);
-                        screen.est_tokens = agent.history.estimate_tokens();
-                        *shared_agent.lock().await = Some(*agent);
-                        screen.push_notice(Level::Info, note);
+                    BackgroundEvent::McpServer { nick, result } => {
+                        let status = match result {
+                            Ok(names) => McpStatus::Connected(names),
+                            Err(error) => {
+                                screen.push_notice(Level::Warn, format!("MCP {nick} could not connect: {error}"));
+                                McpStatus::Failed(error)
+                            }
+                        };
+                        screen.mcp_status.insert(nick, status);
+                    }
+                    BackgroundEvent::McpReady(tools) => {
+                        if !tools.is_empty() {
+                            pending_mcp = Some(tools);
+                        }
                     }
                     BackgroundEvent::Choices { picker_id, rows } => {
                         if let Some(Overlay::Picker(picker)) = screen.overlay.as_mut() {
@@ -477,31 +574,27 @@ async fn tui_inner(
                 }
             }
 
-            review = reviews.recv() => {
-                if let Some(ask) = review {
-                    // one changeset at a time: the engine is blocked on it
-                    screen.changeset_reply = Some((ask.paths, ask.reply));
-                    screen.push_overlay(Overlay::Changeset(overlay::Changeset::new(ask.files, ask.epoch)));
-                }
+            Some(ask) = reviews.recv() => {
+                screen.changeset_reply = Some((ask.paths, ask.reply));
+                screen.push_overlay(Overlay::Changeset(overlay::Changeset::new(ask.files, ask.epoch)));
             }
 
-            ask = approvals.recv() => {
-                if let Some(mut ask) = ask {
-                    if runner.is_some() {
-                        ask.task = screen.current_task;
-                    }
-                    screen.push_approval(PendingApproval {
-                        ask,
-                        reason_mode: false,
-                        reason: String::new(),
-                        scroll: 0,
-                    });
+            Some(mut ask) = approvals.recv() => {
+                if runner.is_some() {
+                    ask.task = screen.current_task;
                 }
+                screen.push_approval(PendingApproval {
+                    ask,
+                    reason_mode: false,
+                    reason: String::new(),
+                    scroll: 0,
+                });
             }
 
             maybe = rx.recv(), if runner.is_some() => match maybe {
                 Some(Pump::Ev(ev)) => {
                     if matches!(&ev, AgentEvent::RoundDone { round: 1, .. }) {
+                        screen.model_trial = false;
                         screen.remember_model_success();
                     }
                     screen.consume(ev);
@@ -528,6 +621,9 @@ async fn tui_inner(
                                 .map(|a| a.error_text(&e))
                                 .unwrap_or_else(|| e.to_string());
                             screen.push_notice(Level::Error, format!("error: {text}"));
+                            if screen.model_trial && matches!(e, crate::agent::AgentError::Provider(_) | crate::agent::AgentError::VisionUnsupported { .. }) {
+                                screen.pause_queue_after_model_failure();
+                            }
                         }
                         Ok(_) => {}
                     }
@@ -556,16 +652,6 @@ async fn tui_inner(
                         let mut out = std::io::stdout();
                         let _ = out.write_all(b"\x07");
                         let _ = out.flush();
-                    }
-                    // queued follow-ups: run the next one immediately
-                    if let Some(next) = screen.queued.pop_front() {
-                        match launch_task(screen, &shared_agent, &tx, next).await {
-                            Some((handle, cancel)) => {
-                                runner = Some(handle);
-                                current_cancel = Some(cancel);
-                            }
-                            None => screen.busy = false,
-                        }
                     }
                 }
                 None => { screen.busy = false; runner = None; current_cancel = None; }
@@ -607,7 +693,6 @@ async fn tui_inner(
                     if screen.overlay.is_some() {
                         let mut close = false;
                         let mut accept = None;
-                        let mut cancel_switch = false;
                         let mut jump: Option<usize> = None;
                         let mut resume: Option<String> = None;
                         let mut copy_text: Option<String> = None;
@@ -616,7 +701,6 @@ async fn tui_inner(
                         let mut receipt_action = None;
                         let mut search_snapshot: Option<(Vec<SearchHit>, usize)> = None;
                         let mut changeset_done: Option<(Vec<overlay::ChangesetFile>, bool)> = None;
-                        let mut notices: Vec<(Level, String)> = Vec::new();
                         let body_h = screen.overlay_body.get() as usize;
                         let page = (body_h as isize).max(1);
                         {
@@ -666,12 +750,6 @@ async fn tui_inner(
                                         }
                                     }
                                 },
-                                Overlay::Picker(p) if p.checking() => {
-                                    if key.code == KeyCode::Esc {
-                                        close = true;
-                                        cancel_switch = true;
-                                    }
-                                }
                                 Overlay::Picker(p) => match key.code {
                                     KeyCode::Up => p.move_cursor(-1),
                                     KeyCode::Down => p.move_cursor(1),
@@ -732,41 +810,19 @@ async fn tui_inner(
                                     _ => {}
                                 },
                                 Overlay::Sessions(s) => {
-                                    let mut delete: Option<String> = None;
-                                    match key.code {
-                                        KeyCode::Up => s.move_cursor(-1),
-                                        KeyCode::Down => s.move_cursor(1),
-                                        KeyCode::Esc => close = true,
-                                        KeyCode::Backspace => s.pop(),
-                                        KeyCode::Enter => {
-                                            resume = s.selected().map(|x| x.name.clone());
-                                            close = true;
-                                        }
-                                        KeyCode::Char('d') | KeyCode::Char('D') => {
-                                            if s.confirm_delete == Some(s.cursor) {
-                                                delete = s.selected().map(|x| x.name.clone());
-                                            } else {
-                                                s.confirm_delete = Some(s.cursor);
+                                    if !s.handle_delete_key(key) {
+                                        match key.code {
+                                            KeyCode::Up => s.move_cursor(-1),
+                                            KeyCode::Down => s.move_cursor(1),
+                                            KeyCode::Esc => close = true,
+                                            KeyCode::Backspace => s.pop(),
+                                            KeyCode::Enter => resume = s.selected().map(|entry| entry.name.clone()),
+                                            code => {
+                                                if let Some(ch) = accepted_char(&code, key.modifiers) {
+                                                    s.push(ch);
+                                                }
                                             }
                                         }
-                                        code => {
-                                            if let Some(ch) = accepted_char(&code, key.modifiers) {
-                                                s.push(ch);
-                                            }
-                                        }
-                                    }
-                                    if let Some(name) = delete {
-                                        let note = match crate::agent::session::delete(&name) {
-                                            Ok(Some(n)) => format!("deleted session `{n}`"),
-                                            Ok(None) => format!("no session matched `{name}`"),
-                                            Err(e) => format!("delete failed: {e}"),
-                                        };
-                                        s.rows = crate::agent::session::list_summaries();
-                                        s.confirm_delete = None;
-                                        // the deleted row may have been selected
-                                        s.cursor = s.cursor.min(s.rows.len().saturating_sub(1));
-                                        s.refresh_preview();
-                                        notices.push((Level::Warn, note));
                                     }
                                 }
                                 Overlay::Changeset(c) => match key.code {
@@ -839,9 +895,11 @@ async fn tui_inner(
                                     }
                                 } else {
                                     let parent = screen.overlay.take();
-                                    run_command(command.trim_start_matches('/'), screen, &shared_agent, sess, ask_tx, session_allows, permission, bg_tx).await;
-                                    if matches!(screen.overlay, Some(Overlay::Picker(_))) {
+                                    run_command(command.trim_start_matches('/'), screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
+                                    if screen.overlay.is_some() {
                                         screen.overlay_parents.extend(parent);
+                                    } else {
+                                        screen.overlay = parent;
                                     }
                                 }
                             }
@@ -877,9 +935,6 @@ async fn tui_inner(
                                     screen.focus.set(None);
                                 }
                             }
-                        }
-                        for (level, text) in notices {
-                            screen.push_notice(level, text);
                         }
                         if let Some(epoch) = undo_epoch {
                             let guard = shared_agent.lock().await;
@@ -919,25 +974,11 @@ async fn tui_inner(
                                 }
                             }
                         }
-                        if cancel_switch {
-                            screen.abort_switch();
-                        }
                         if close {
                             screen.close_overlay();
                         }
                         if let Some((picker_id, chosen)) = accept {
-                            apply_selection(
-                                screen,
-                                &shared_agent,
-                                sess,
-                                ask_tx,
-                                session_allows,
-                                permission,
-                                bg_tx,
-                                picker_id,
-                                chosen,
-                            )
-                            .await;
+                            apply_selection(screen, &shared_agent, sess, picker_id, chosen).await;
                         }
                         if let Some((hits, pos)) = search_snapshot {
                             screen.remember_search(hits, pos);
@@ -998,11 +1039,18 @@ async fn tui_inner(
                             screen.highlight.set(Some(entry));
                         }
                         if let Some(prefix) = resume {
-                            if screen.busy {
-                                screen.push_notice(Level::Warn, BUSY_TEXT);
+                            let result = if screen.busy {
+                                Err(BUSY_TEXT.to_string())
                             } else {
-                                resume_session(screen, &shared_agent, sess, &prefix).await;
-                                screen.scroll_to_bottom();
+                                resume_session(screen, &shared_agent, sess, &prefix).await
+                            };
+                            match result {
+                                Ok(()) => screen.close_overlay(),
+                                Err(error) => {
+                                    if let Some(Overlay::Sessions(browser)) = &mut screen.overlay {
+                                        browser.show_error(error);
+                                    }
+                                }
                             }
                         }
                         continue;
@@ -1120,7 +1168,6 @@ async fn tui_inner(
                                         screen,
                                         &shared_agent,
                                         sess,
-                                        ask_tx,
                                         session_allows,
                                         permission,
                                         bg_tx,
@@ -1147,40 +1194,20 @@ async fn tui_inner(
                             }
                         }
                         KeyCode::Enter => {
+                            if let Some(cmdline) = screen.input.text.trim().strip_prefix('/') {
+                                let verb = cmdline.split_whitespace().next().unwrap_or_default();
+                                if !crate::agent::console::works_while_busy(&format!("/{verb}")) {
+                                    screen.push_notice(Level::Warn, format!("`/{verb}` is available when work finishes"));
+                                    continue;
+                                }
+                            }
                             if let Some(text) = screen.input.submit() {
                                 crate::agent::console::remember_input(&text);
                                 if let Some(cmdline) = text.strip_prefix('/') {
-                                    let verb = cmdline
-                                        .split_whitespace()
-                                        .next()
-                                        .map(|v| format!("/{v}"))
-                                        .unwrap_or_default();
-                                    if crate::agent::console::works_while_busy(&verb) {
-                                        run_command(
-                                            cmdline.trim(),
-                                            screen,
-                                            &shared_agent,
-                                            sess,
-                                            ask_tx,
-                                            session_allows,
-                                            permission,
-                                            bg_tx,
-                                        )
-                                        .await;
-                                    } else {
-                                        screen.push_notice(
-                                            Level::Warn,
-                                            format!(
-                                                "`{verb}` needs the agent — wait for this task, or Esc to interrupt"
-                                            ),
-                                        );
-                                    }
+                                    run_command(cmdline.trim(), screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
                                 } else {
-                                    screen.queued.push_back(text.clone());
-                                    screen.transcript.push_notice(
-                                        Level::Info,
-                                        format!("queued: {}", first_lines(&text, 2)),
-                                    );
+                                    screen.transcript.push_notice(Level::Info, format!("queued: {}", first_lines(&text, 2)));
+                                    screen.queued.push_back(text);
                                 }
                             }
                         }
@@ -1422,7 +1449,10 @@ async fn tui_inner(
         }
     }
 
-    screen.abort_switch();
+    if let Some(mut compaction) = screen.compaction.take() {
+        compaction.cancel();
+        let _ = compaction.handle.await;
+    }
     if let Some(flag) = &current_cancel {
         flag.store(true, Ordering::Relaxed);
     }
@@ -1438,12 +1468,14 @@ async fn tui_inner(
 
 pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&AtomicBool>) {
     if screen.busy {
-        if let Some(flag) = cancel.filter(|_| !screen.cancelling) {
-            flag.store(true, Ordering::Relaxed);
+        if !screen.cancelling {
+            if let Some(compaction) = screen.compaction.as_mut() {
+                compaction.cancel();
+            } else if let Some(flag) = cancel {
+                flag.store(true, Ordering::Relaxed);
+            }
             screen.cancelling = true;
-            screen.push_notice(Level::Info, "cancelling…");
-        } else if screen.switching.is_some() {
-            screen.abort_switch();
+            screen.push_notice(Level::Info, "Cancelling…");
         }
     } else {
         screen.browse.set(true);

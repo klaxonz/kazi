@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::Arc;
 
 use crate::llm::{LlmRequest, Message, Provider};
@@ -180,23 +181,7 @@ impl Agent {
                 settings.api_key = key;
                 None
             }
-            Err(e) => {
-                let env_name = cfg
-                    .key_sources(&resolved.nick)
-                    .map(|(env, _, _)| env)
-                    .unwrap_or_default();
-                eprintln!("warning: {e}");
-                eprintln!("         fix it with: kazi auth set {}", resolved.nick);
-                Some(format!(
-                    "no usable key for `{nick}`: run `kazi auth set {nick}`{env} — then reconnect this session with /provider {nick}",
-                    nick = resolved.nick,
-                    env = if env_name.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" (or export {env_name})")
-                    },
-                ))
-            }
+            Err(error) => Some(error.to_string()),
         };
         Ok((settings, resolved.nick, hint))
     }
@@ -273,35 +258,49 @@ impl Agent {
         agent
     }
 
-    /// Rebuild for a provider/model switch: same tool registry, same cwd, no
-    /// MCP re-handshake, no config re-read of everything else.
-    pub async fn rebuilt_with(
+    /// Rebuild the provider locally, reusing the registered tools and session tool context.
+    pub fn rebuilt_with(
         &self,
         cfg: &crate::config::Config,
         provider: Option<&str>,
         model_override: Option<&str>,
-        given_approver: Arc<dyn crate::tools::Approver>,
-        mode: crate::tools::PermissionMode,
     ) -> anyhow::Result<Self> {
         let (settings, nick, hint) = Self::resolved_settings(cfg, provider, model_override)?;
         let wrapped = Self::provider_arc(cfg, settings)?;
-        let mut ctx = self.ctx.clone();
-        ctx.approver = given_approver;
-        ctx.permission = crate::tools::Permission::new(mode);
         Ok(Self::assemble(
             wrapped,
             self.registry.clone(),
-            ctx,
+            self.ctx.clone(),
             cfg,
             nick,
             hint,
         ))
     }
 
-    /// Like [`Agent::default_cli`], but the caller supplies the approver —
-    /// the TUI injects a channel-based one so prompts never touch stdin —
-    /// and the startup permission mode.
+    /// Like [`Agent::default_cli`], but the caller supplies the approver and permission mode.
     pub async fn default_cli_with_approver(
+        cfg: &crate::config::Config,
+        provider: Option<&str>,
+        model_override: Option<&str>,
+        given_approver: Arc<dyn crate::tools::Approver>,
+        mode: crate::tools::PermissionMode,
+    ) -> anyhow::Result<Self> {
+        let mut agent =
+            Self::local_cli_with_approver(cfg, provider, model_override, given_approver, mode)?;
+        if let Some(hint) = agent.auth_hint() {
+            eprintln!("warning: {hint}");
+        }
+        let tools = crate::mcp::load_mcp_tools(
+            &cfg.mcp,
+            std::time::Duration::from_secs(crate::mcp::MCP_CALL_TIMEOUT_SECS),
+        )
+        .await;
+        agent.install_mcp_tools(tools);
+        Ok(agent)
+    }
+
+    /// Prepare a CLI agent with built-in tools and project skills.
+    pub(crate) fn local_cli_with_approver(
         cfg: &crate::config::Config,
         provider: Option<&str>,
         model_override: Option<&str>,
@@ -310,32 +309,37 @@ impl Agent {
     ) -> anyhow::Result<Self> {
         let (settings, nick, auth_hint) = Self::resolved_settings(cfg, provider, model_override)?;
         let wrapped = Self::provider_arc(cfg, settings)?;
-        let mut registry = crate::tools::ToolRegistry::builtin();
-        for tool in crate::mcp::load_mcp_tools(
-            &cfg.mcp,
-            std::time::Duration::from_secs(crate::mcp::MCP_CALL_TIMEOUT_SECS),
-        )
-        .await
-        {
-            registry = registry.register(tool);
-        }
+        let registry = ToolRegistry::builtin();
         let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
         let ctx = crate::tools::tool_ctx(&cfg.tools, &cwd, given_approver, mode);
         Ok(Self::assemble(wrapped, registry, ctx, cfg, nick, auth_hint))
     }
 
-    /// Minimal provider reachability/model-validity probe: one non-streaming
-    /// round with a trivial prompt and no tools. Used by `/model` (and any
-    /// embedder) to verify a model name BEFORE switching, since an invalid
-    /// name otherwise surfaces only on the next real call. Never touches
-    /// history or usage.
+    /// Append the tools discovered for this session before accepting another task.
+    pub(crate) fn install_mcp_tools(&mut self, tools: Vec<Arc<dyn crate::tools::Tool>>) {
+        self.registry = tools
+            .into_iter()
+            .fold(std::mem::take(&mut self.registry), ToolRegistry::register);
+    }
+
+    /// Diagnose provider reachability and model validity by sending a non-streaming
+    /// request with no tools. Leaves history and usage untouched.
     pub async fn probe(&mut self) -> Result<(), AgentError> {
-        let req = LlmRequest {
-            messages: vec![Message::user("ping")],
-            tools: vec![],
-        };
-        self.provider.complete(req).await?;
-        Ok(())
+        self.connection_probe().await
+    }
+
+    pub(crate) fn connection_probe(
+        &self,
+    ) -> impl Future<Output = Result<(), AgentError>> + Send + 'static {
+        let provider = self.provider.clone();
+        async move {
+            let req = LlmRequest {
+                messages: vec![Message::user("ping")],
+                tools: vec![],
+            };
+            provider.complete(req).await?;
+            Ok(())
+        }
     }
 }
 

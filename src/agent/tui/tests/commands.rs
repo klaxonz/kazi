@@ -7,7 +7,7 @@ use super::{frame_rows, screen_text, stub_agent, test_screen};
 use crate::agent::tui::commands::run_command;
 use crate::agent::tui::overlay::Overlay;
 use crate::agent::tui::runtime::BackgroundEvent;
-use crate::agent::tui::{ApprovalAsk, SessionAllows, SessionState};
+use crate::agent::tui::{SessionAllows, SessionState};
 use crate::tools::PermissionMode;
 
 #[test]
@@ -81,7 +81,6 @@ fn queue_report_lists_and_drops_follow_ups() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
         let mut sess = SessionState {
             cfg: crate::config::Config::default(),
             provider: None,
@@ -96,13 +95,13 @@ fn queue_report_lists_and_drops_follow_ups() {
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
         screen.queued.push_back("first task".into());
         screen.queued.push_back("second task".into());
+        screen.pause_queue_after_model_failure();
 
         run_command(
             "queue",
             &mut screen,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,
@@ -111,13 +110,13 @@ fn queue_report_lists_and_drops_follow_ups() {
         let text = screen_text(&screen);
         assert!(text.contains("1. first task"), "{text}");
         assert!(text.contains("2. second task"), "{text}");
+        assert!(text.contains("2 paused follow-up(s)"), "{text}");
 
         run_command(
             "queue drop 1",
             &mut screen,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,
@@ -125,13 +124,25 @@ fn queue_report_lists_and_drops_follow_ups() {
         .await;
         assert_eq!(screen.queued.len(), 1);
         assert_eq!(screen.queued[0], "second task");
+        assert!(screen.queue_paused);
+        run_command(
+            "queue resume",
+            &mut screen,
+            &slot,
+            &mut sess,
+            &allows,
+            &perm,
+            &bg_tx,
+        )
+        .await;
+        assert!(!screen.queue_paused);
+        assert_eq!(screen.queued[0], "second task");
 
         run_command(
             "queue clear",
             &mut screen,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,
@@ -145,7 +156,6 @@ fn queue_report_lists_and_drops_follow_ups() {
             &mut screen,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,
@@ -157,7 +167,6 @@ fn queue_report_lists_and_drops_follow_ups() {
             &mut screen,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,
@@ -182,7 +191,6 @@ fn queue_report_lists_and_drops_follow_ups() {
                 &mut screen,
                 &busy_slot,
                 &mut sess,
-                &tx,
                 &allows,
                 &perm,
                 &bg_tx,
@@ -198,7 +206,6 @@ fn queue_report_lists_and_drops_follow_ups() {
 #[tokio::test]
 async fn a_project_command_expands_into_the_task() {
     let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
     let mut sess = SessionState {
         cfg: crate::config::Config::default(),
         provider: None,
@@ -225,7 +232,6 @@ async fn a_project_command_expands_into_the_task() {
         &mut screen,
         &slot,
         &mut sess,
-        &tx,
         &allows,
         &perm,
         &bg_tx,
@@ -244,7 +250,6 @@ async fn a_project_command_expands_into_the_task() {
 #[tokio::test]
 async fn tui_commands_cover_the_shared_command_set() {
     let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
     let mut sess = SessionState {
         cfg: crate::config::Config::default(),
         provider: None,
@@ -256,7 +261,7 @@ async fn tui_commands_cover_the_shared_command_set() {
     let mut screen = test_screen();
     let perm = crate::tools::Permission::default();
     let allows = SessionAllows::default();
-    let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
+    let (bg_tx, mut bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
     for cmd in [
         "help",
@@ -281,17 +286,7 @@ async fn tui_commands_cover_the_shared_command_set() {
         "definitely-not-a-command",
         "retry",
     ] {
-        let follow = run_command(
-            cmd,
-            &mut screen,
-            &slot,
-            &mut sess,
-            &tx,
-            &allows,
-            &perm,
-            &bg_tx,
-        )
-        .await;
+        let follow = run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
         if cmd == "retry" {
             assert!(follow.is_none(), "no previous task to retry");
         }
@@ -315,7 +310,6 @@ async fn tui_commands_cover_the_shared_command_set() {
         &mut screen,
         &slot,
         &mut sess,
-        &tx,
         &allows,
         &perm,
         &bg_tx,
@@ -329,7 +323,6 @@ async fn tui_commands_cover_the_shared_command_set() {
         &mut screen,
         &slot,
         &mut sess,
-        &tx,
         &allows,
         &perm,
         &bg_tx,
@@ -346,7 +339,6 @@ async fn tui_commands_cover_the_shared_command_set() {
         &mut screen,
         &slot,
         &mut sess,
-        &tx,
         &allows,
         &perm,
         &bg_tx,
@@ -361,7 +353,6 @@ async fn tui_commands_cover_the_shared_command_set() {
         &mut screen,
         &slot,
         &mut sess,
-        &tx,
         &allows,
         &perm,
         &bg_tx,
@@ -380,14 +371,20 @@ async fn tui_commands_cover_the_shared_command_set() {
         &mut screen,
         &slot,
         &mut sess,
-        &tx,
         &allows,
         &perm,
         &bg_tx,
     )
     .await;
     assert!(screen.busy);
-    assert!(screen_text(&screen).contains("compacting"));
+    let Some(BackgroundEvent::Compacted(Some(Ok(note)))) = bg_rx.recv().await else {
+        panic!("the compact command did not finish successfully");
+    };
+    assert!(note.contains("already within budget"), "{note}");
+    assert!(
+        slot.lock().await.is_some(),
+        "the next task can use the agent"
+    );
 }
 
 #[test]
@@ -398,7 +395,6 @@ fn rename_repoints_autosave_and_keeps_the_old_file() {
         if let Some(a) = slot.lock().await.as_mut() {
             a.history.push(crate::llm::Message::user("hello"));
         }
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
         let mut sess = SessionState {
             cfg: crate::config::Config::default(),
             provider: None,
@@ -418,7 +414,6 @@ fn rename_repoints_autosave_and_keeps_the_old_file() {
             &mut screen,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,
@@ -439,7 +434,6 @@ fn rename_repoints_autosave_and_keeps_the_old_file() {
             &mut screen,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,
@@ -466,7 +460,6 @@ fn ui_choices_are_persisted_to_the_config_file() {
         .unwrap();
 
         let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
         let mut sess = SessionState {
             cfg: crate::config::Config::default(),
             provider: None,
@@ -481,17 +474,7 @@ fn ui_choices_are_persisted_to_the_config_file() {
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
         for cmd in ["theme nord", "details on"] {
-            run_command(
-                cmd,
-                &mut screen,
-                &slot,
-                &mut sess,
-                &tx,
-                &allows,
-                &perm,
-                &bg_tx,
-            )
-            .await;
+            run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
         }
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# keep"), "comments survive:\n{text}");
@@ -513,7 +496,6 @@ fn ui_choices_are_persisted_to_the_config_file() {
             &mut screen,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,
@@ -534,7 +516,6 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
         std::fs::write(&path, "[providers.a]\ntype = \"openai\"\nmodel = \"m\"\n").unwrap();
 
         let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
         let mut sess = SessionState {
             cfg: crate::config::Config::default(),
             provider: None,
@@ -584,7 +565,6 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
             &mut s,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,
@@ -605,7 +585,6 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
 #[tokio::test]
 async fn init_runs_as_a_task_and_respects_existing_conventions() {
     let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
     let mut sess = SessionState {
         cfg: crate::config::Config::default(),
         provider: None,
@@ -635,7 +614,6 @@ async fn init_runs_as_a_task_and_respects_existing_conventions() {
         &mut screen,
         &slot,
         &mut sess,
-        &tx,
         &allows,
         &perm,
         &bg_tx,
@@ -650,7 +628,6 @@ async fn init_runs_as_a_task_and_respects_existing_conventions() {
         &mut screen,
         &slot,
         &mut sess,
-        &tx,
         &allows,
         &perm,
         &bg_tx,
@@ -664,7 +641,6 @@ async fn init_runs_as_a_task_and_respects_existing_conventions() {
         &mut screen,
         &slot,
         &mut sess,
-        &tx,
         &allows,
         &perm,
         &bg_tx,
@@ -677,7 +653,6 @@ async fn init_runs_as_a_task_and_respects_existing_conventions() {
 #[tokio::test]
 async fn undo_counts_tasks_and_rejects_junk() {
     let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
     let mut sess = SessionState {
         cfg: crate::config::Config::default(),
         provider: None,
@@ -691,31 +666,11 @@ async fn undo_counts_tasks_and_rejects_junk() {
     let allows = SessionAllows::default();
     let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
     for cmd in ["undo 2", "undo"] {
-        run_command(
-            cmd,
-            &mut screen,
-            &slot,
-            &mut sess,
-            &tx,
-            &allows,
-            &perm,
-            &bg_tx,
-        )
-        .await;
+        run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
         assert!(screen_text(&screen).contains("nothing to undo"), "{cmd}");
     }
     for cmd in ["undo 0", "undo x", "undo -1"] {
-        run_command(
-            cmd,
-            &mut screen,
-            &slot,
-            &mut sess,
-            &tx,
-            &allows,
-            &perm,
-            &bg_tx,
-        )
-        .await;
+        run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
         assert!(
             screen_text(&screen).contains("usage: /undo"),
             "{cmd} must show usage"
@@ -728,7 +683,6 @@ fn retry_returns_the_last_task() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
         let mut sess = SessionState {
             cfg: crate::config::Config::default(),
             provider: None,
@@ -747,7 +701,6 @@ fn retry_returns_the_last_task() {
             &mut screen,
             &slot,
             &mut sess,
-            &tx,
             &allows,
             &perm,
             &bg_tx,

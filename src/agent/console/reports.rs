@@ -92,15 +92,6 @@ pub fn last_tool_text(agent: &Agent, back: usize) -> String {
     )
 }
 
-/// `/compact [force]` — squeeze the oldest messages into a system-prompt
-/// summary. Without `force` it acts only when the context is over budget.
-pub async fn compact_text(agent: &mut Agent, force: bool) -> String {
-    match agent.compact(force).await {
-        Ok(note) => note,
-        Err(e) => format!("compact failed: {e}"),
-    }
-}
-
 /// `/context`: where the estimated tokens go right now, plus what the
 /// automatic machinery will do next — the numbers a user actually asks about.
 /// `/context`: where the estimated tokens go right now, plus what the

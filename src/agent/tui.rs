@@ -33,7 +33,7 @@ mod settings;
 mod theme;
 mod transcript;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use ratatui::layout::{Position, Rect};
 use unicode_width::UnicodeWidthChar;
@@ -43,7 +43,7 @@ use crate::tools::checkpoint::TaskChanges;
 use crate::tools::PermissionMode;
 use approval::PendingApproval;
 use input::{wrap_ranges, Input};
-use model_switch::{split_provider_desc, PendingSwitch, SwitchError};
+use model_switch::{split_provider_desc, SwitchError};
 use overlay::{Help, Overlay};
 use receipt::ReceiptPanel;
 use theme::{Theme, ThemeName};
@@ -129,6 +129,9 @@ struct Screen {
     busy: bool,
     /// Follow-ups typed while a task runs; started automatically when it ends.
     queued: VecDeque<String>,
+    queue_paused: bool,
+    compaction: Option<runtime::Compaction>,
+    mcp_status: BTreeMap<String, runtime::McpStatus>,
     /// The last submitted task (`/retry`).
     last_task: Option<String>,
     task_check: Option<(String, bool)>,
@@ -179,7 +182,8 @@ struct Screen {
     /// Verified provider/model IDs, most recently used first.
     recent_models: Vec<String>,
     model_event_id: u64,
-    switching: Option<PendingSwitch>,
+    previous_model: Option<(String, String)>,
+    model_trial: bool,
     /// Clickable list area of the open overlay (mouse hit-testing).
     overlay_hit: std::cell::Cell<Option<overlay::Hit>>,
     /// Approximate inner height of the open modal (scroll bounds).
@@ -248,6 +252,9 @@ impl Screen {
             spinner: std::cell::Cell::new(0),
             busy: false,
             queued: VecDeque::new(),
+            queue_paused: false,
+            compaction: None,
+            mcp_status: BTreeMap::new(),
             last_task: None,
             task_check: None,
             approvals: VecDeque::new(),
@@ -271,7 +278,8 @@ impl Screen {
             model_provider: None,
             recent_models: Vec::new(),
             model_event_id: 0,
-            switching: None,
+            previous_model: None,
+            model_trial: false,
             overlay_hit: std::cell::Cell::new(None),
             overlay_body: std::cell::Cell::new(20),
             cmd_sel: std::cell::Cell::new(0),
@@ -746,11 +754,7 @@ impl Screen {
         match ov {
             Overlay::Palette(p) => p.cursor = idx,
             Overlay::Picker(p) => p.click(idx),
-            Overlay::Sessions(s) => {
-                s.cursor = idx;
-                s.confirm_delete = None;
-                s.refresh_preview();
-            }
+            Overlay::Sessions(s) => s.select(idx),
             Overlay::Search(s) => s.cursor = idx,
             Overlay::Changeset(c) => {
                 c.cursor = idx;

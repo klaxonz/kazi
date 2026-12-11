@@ -1,79 +1,14 @@
-use std::sync::Arc;
+use tokio::sync::Mutex;
 
 use super::commands::BUSY_TEXT;
-use super::overlay::{Overlay, Picker};
-use super::runtime::BackgroundEvent;
+use super::overlay::Overlay;
 use super::transcript::Level;
-use super::{Agent, ApprovalAsk, Screen, SessionAllows, SessionState, TuiApprover};
-use crate::tools::Approver;
-
-#[derive(Clone, Copy)]
-pub(super) enum SwitchKind {
-    Rebuild,
-    Model { picker_id: Option<u64> },
-}
-
-impl SwitchKind {
-    fn picker_id(self) -> Option<u64> {
-        match self {
-            Self::Rebuild => None,
-            Self::Model { picker_id } => picker_id,
-        }
-    }
-
-    fn verifies_model(self) -> bool {
-        matches!(self, Self::Model { .. })
-    }
-}
-
-pub(super) struct PendingSwitch {
-    id: u64,
-    kind: SwitchKind,
-    pub(super) handle: tokio::task::JoinHandle<()>,
-}
-
-pub(super) struct SwitchedAgent {
-    agent: Box<Agent>,
-    provider: Option<String>,
-    model: Option<String>,
-}
+use super::{Agent, Screen, SessionState};
 
 #[derive(Debug, Clone)]
 pub(super) struct SwitchError {
     pub(super) summary: String,
     pub(super) details: String,
-}
-
-impl SwitchError {
-    pub(super) fn rejected(previous: &str, error: &crate::agent::AgentError) -> Self {
-        use crate::agent::AgentError::Provider;
-        use crate::llm::LlmError;
-
-        let details = error.to_string();
-        let reason = if details.contains("ENTITLEMENT_ERROR") {
-            if details.contains("ClinePass") {
-                "ClinePass requires an upstream plan for this model."
-            } else {
-                "The upstream provider requires a plan that includes this model."
-            }
-        } else {
-            match error {
-                Provider(LlmError::Auth(_)) => "The provider denied access to this model.",
-                Provider(LlmError::Api { status: 404, .. }) => {
-                    "The provider could not find this model."
-                }
-                Provider(LlmError::RateLimited { .. }) => "The provider is rate-limiting requests.",
-                Provider(LlmError::Network(_)) => {
-                    "Could not reach the provider to validate this model."
-                }
-                _ => "The provider could not validate this model.",
-            }
-        };
-        Self {
-            summary: format!("{reason} Still using {previous}."),
-            details,
-        }
-    }
 }
 
 /// Split a provider description into the two facts the UI shows separately,
@@ -146,214 +81,107 @@ impl Screen {
         }
     }
 
-    pub(super) fn model_picker_mut(&mut self, id: u64) -> Option<&mut Picker> {
-        match self.overlay.as_mut() {
-            Some(Overlay::Picker(p)) if p.model_id() == Some(id) => Some(p),
-            _ => None,
-        }
-    }
-
-    pub(super) fn abort_switch(&mut self) {
-        if let Some(switch) = self.switching.take() {
-            switch.handle.abort();
-            self.busy = false;
-            self.started.set(None);
+    pub(super) fn pause_queue_after_model_failure(&mut self) {
+        let model = self
+            .active_model_id()
+            .unwrap_or_else(|| self.provider_model.clone());
+        let back = if self.previous_model.is_some() {
+            " · /model back to switch back"
+        } else {
+            ""
+        };
+        self.push_notice(
+            Level::Warn,
+            format!("First request on {model} failed · /retry resends the prompt{back}"),
+        );
+        if !self.queued.is_empty() {
+            self.queue_paused = true;
+            self.push_notice(
+                Level::Info,
+                "Follow-ups paused · /queue resume sends them on the active model",
+            );
         }
     }
 }
 
-/// Apply a completed picker choice. Model rows are `nick/model`, so one
-/// selection can switch provider AND model together.
-#[allow(clippy::too_many_arguments)]
+/// Pickers and direct commands commit locally through the same path.
 pub(super) async fn apply_selection(
     screen: &mut Screen,
-    slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
-    sess: &SessionState,
-    ask_tx: &tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
-    session_allows: &SessionAllows,
-    permission: &crate::tools::Permission,
-    bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
+    slot: &Mutex<Option<Agent>>,
+    sess: &mut SessionState,
     picker_id: Option<u64>,
     chosen: String,
 ) {
-    let (provider, model, kind) = if picker_id.is_some() {
-        let current = screen
-            .model_provider
-            .as_deref()
-            .or(sess.provider.as_deref());
-        let (provider, model) = split_model_choice(&sess.cfg, current, &chosen);
-        (provider, Some(model), SwitchKind::Model { picker_id })
+    let (provider, model) = if picker_id.is_some() {
+        let (provider, model) =
+            split_model_choice(&sess.cfg, screen.model_provider.as_deref(), &chosen);
+        (provider, Some(model))
     } else {
-        screen.close_overlay();
-        (Some(chosen), None, SwitchKind::Rebuild)
+        (Some(chosen), None)
     };
-    start_switch(
-        screen,
-        slot,
-        sess,
-        ask_tx,
-        session_allows,
-        permission,
-        provider,
-        model,
-        kind,
-        bg_tx,
-    )
-    .await;
+    match switch_agent(screen, slot, sess, provider, model).await {
+        Ok(()) => screen.close_overlay(),
+        Err(error) => {
+            if let Some(Overlay::Picker(picker)) = screen.overlay.as_mut() {
+                picker.show_error(SwitchError {
+                    summary: "Could not switch. The current model is still active.".into(),
+                    details: error.to_string(),
+                });
+            }
+        }
+    }
 }
 
-/// Build and validate a candidate in the background while the current agent
-/// keeps its slot and conversation. Only the event loop commits the switch.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn start_switch(
+pub(super) async fn switch_agent(
     screen: &mut Screen,
-    slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
-    sess: &SessionState,
-    ask_tx: &tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
-    session_allows: &SessionAllows,
-    permission: &crate::tools::Permission,
+    slot: &Mutex<Option<Agent>>,
+    sess: &mut SessionState,
     provider: Option<String>,
     model: Option<String>,
-    kind: SwitchKind,
-    bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
-) {
-    if screen.busy || slot.lock().await.is_none() {
-        screen.show_text(BUSY_TEXT);
-        return;
+) -> anyhow::Result<()> {
+    anyhow::ensure!(!screen.busy, "{BUSY_TEXT}");
+    let mut slot = slot.lock().await;
+    let active = slot.as_mut().expect("an idle session owns its agent");
+    if provider.as_deref() == Some(active.nick())
+        && model.as_deref() == Some(&screen.provider_model)
+        && active.preset() == sess.cfg.active_preset().0
+    {
+        return Ok(());
     }
-    if let Some(id) = kind.picker_id() {
-        let Some(picker) = screen.model_picker_mut(id) else {
-            return;
-        };
-        picker.begin_validation();
-    } else {
-        let label = match (&provider, &model) {
-            (Some(p), Some(m)) => format!("{p} / {m}"),
-            (Some(p), None) => p.clone(),
-            (None, Some(m)) => m.clone(),
-            (None, None) => "the current provider".to_string(),
-        };
-        screen.push_notice(Level::Info, format!("switching -> {label} …"));
+    let mut agent = active.rebuilt_with(&sess.cfg, provider.as_deref(), model.as_deref())?;
+    let desc = agent.provider().describe();
+    let model_name = agent.provider().model_hint();
+    let model_changed = screen.model_provider.as_deref() != Some(agent.nick())
+        || screen.provider_model != model_name;
+    if model_changed {
+        screen.previous_model = screen
+            .model_provider
+            .take()
+            .map(|nick| (nick, std::mem::take(&mut screen.provider_model)));
+        screen.model_trial = true;
     }
-    screen.busy = true;
-    screen.started.set(Some(std::time::Instant::now()));
-    let id = screen.next_model_event_id();
-    let previous = kind.verifies_model().then(|| {
-        screen
-            .active_model_id()
-            .unwrap_or_else(|| screen.provider_model.clone())
-    });
-
-    let cfg = sess.cfg.clone();
-    let approver: Arc<dyn Approver> = Arc::new(TuiApprover::with_allows(
-        ask_tx.clone(),
-        session_allows.clone(),
-    ));
-    let mode = permission.get();
-    let tx = bg_tx.clone();
-    let slot = slot.clone();
-    let handle = tokio::spawn(async move {
-        let rebuilt = {
-            let slot = slot.lock().await;
-            let active = slot
-                .as_ref()
-                .expect("the active agent stays available during a switch");
-            active
-                .rebuilt_with(&cfg, provider.as_deref(), model.as_deref(), approver, mode)
-                .await
-        };
-        let result = match rebuilt {
-            Ok(mut agent) => {
-                agent.set_preset(cfg.active_preset().0);
-                let validation = if let Some(previous) = &previous {
-                    agent
-                        .probe()
-                        .await
-                        .map_err(|e| SwitchError::rejected(previous, &e))
-                } else {
-                    Ok(())
-                };
-                validation.map(|()| SwitchedAgent {
-                    agent: Box::new(agent),
-                    provider,
-                    model,
-                })
-            }
-            Err(e) => Err(SwitchError {
-                summary: previous.map_or_else(
-                    || "switch failed".into(),
-                    |previous| format!("Could not prepare this model. Still using {previous}."),
-                ),
-                details: e.to_string(),
-            }),
-        };
-        let _ = tx.send(BackgroundEvent::SwitchFinished { id, result });
-    });
-    screen.switching = Some(PendingSwitch { id, kind, handle });
-}
-
-pub(super) async fn finish_switch(
-    screen: &mut Screen,
-    slot: &tokio::sync::Mutex<Option<Agent>>,
-    sess: &mut SessionState,
-    id: u64,
-    result: Result<SwitchedAgent, SwitchError>,
-) -> bool {
-    let Some(pending) = screen.switching.as_ref().filter(|pending| pending.id == id) else {
-        return false;
-    };
-    let kind = pending.kind;
-    screen.switching = None;
-    screen.busy = false;
-    screen.started.set(None);
-    match result {
-        Ok(SwitchedAgent {
-            mut agent,
-            provider,
-            model,
-        }) => {
-            let desc = agent.provider().describe();
-            screen.preset = agent.preset().to_string();
-            screen.model_provider = Some(agent.nick().to_string());
-            screen.provider_model = agent.provider().model_hint();
-            screen.provider_endpoint = split_provider_desc(&desc).1;
-            screen.provider_desc = desc.clone();
-            let mut slot = slot.lock().await;
-            let active = slot
-                .take()
-                .expect("the active agent stays available during a switch");
-            agent.history = active.history;
-            agent.ctx.permission = active.ctx.permission.clone();
-            *slot = Some(*agent);
-            sess.provider = provider;
-            sess.model = model;
-            if kind.verifies_model() {
-                screen.remember_model_success();
-            }
-            if kind
-                .picker_id()
-                .is_some_and(|id| screen.model_picker_mut(id).is_some())
-            {
-                screen.close_overlay();
-            }
-            screen.push_notice(Level::Success, format!("switched -> {desc}"));
-        }
-        Err(error) => {
-            if let Some(id) = kind.picker_id() {
-                if let Some(picker) = screen.model_picker_mut(id) {
-                    picker.fail_validation(error);
-                }
-            } else if kind.verifies_model() {
-                screen.push_notice(
-                    Level::Error,
-                    format!("{}\n{}", error.summary, error.details),
-                );
-            } else {
-                screen.push_notice(Level::Error, format!("switch failed: {}", error.details));
-            }
+    screen.model_provider = Some(agent.nick().to_string());
+    screen.provider_model = model_name;
+    screen.provider_endpoint = split_provider_desc(&desc).1;
+    screen.provider_desc = desc;
+    screen.preset = agent.preset().to_string();
+    std::mem::swap(&mut agent.history, &mut active.history);
+    screen.max_rounds = agent.max_rounds();
+    screen.max_context = agent.max_context_tokens();
+    screen.est_tokens = agent.calibrated_est_tokens();
+    if model_changed {
+        screen.push_notice(
+            Level::Success,
+            format!("Model → {}/{}", agent.nick(), screen.provider_model),
+        );
+        if let Some(hint) = agent.auth_hint() {
+            screen.push_notice(Level::Warn, hint.to_string());
         }
     }
-    true
+    *active = agent;
+    sess.provider = provider;
+    sess.model = model;
+    Ok(())
 }
 
 /// `/model <nick/model>` picks provider AND model in one step; a bare name (or
@@ -373,16 +201,10 @@ pub(super) fn split_model_choice(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        finish_switch, split_model_choice, split_provider_desc, PendingSwitch, SwitchError,
-        SwitchKind,
-    };
-    use crate::agent::tui::overlay::{Overlay, Picker};
-    use crate::agent::tui::tests::{frame_rows, screen_text, stub_agent, test_screen};
+    use super::{split_model_choice, split_provider_desc, switch_agent};
+    use crate::agent::tui::tests::{stub_agent, test_screen};
     use crate::agent::tui::SessionState;
-    use ratatui::backend::TestBackend;
-    use ratatui::layout::Position;
-    use ratatui::Terminal;
+    use tokio::sync::Mutex;
 
     #[test]
     fn provider_desc_splits_into_model_and_endpoint() {
@@ -444,64 +266,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn model_picker_keeps_filter_and_agent_after_entitlement_failure() {
+    async fn model_switch_commits_locally_and_retains_the_conversation() {
         let mut screen = test_screen();
-        let active_id = "magpie/auto/deepseek-v4.1-flash";
-        let attempted_id = "magpie/remote-magpie/auto/deepseek-v4.1-flash-1017";
-        let mut picker = Picker::models(1, vec![attempted_id.into()], Some(active_id), &[]);
-        picker.paste_filter("1017");
-        picker.begin_validation();
-        screen.overlay = Some(Overlay::Picker(picker));
-        screen.busy = true;
-        screen.switching = Some(PendingSwitch {
-            id: 2,
-            kind: SwitchKind::Model { picker_id: Some(1) },
-            handle: tokio::spawn(async {}),
-        });
-        let mut active = stub_agent();
-        active
-            .history
-            .push(crate::llm::Message::user("existing conversation"));
-        let slot = tokio::sync::Mutex::new(Some(active));
+        screen.model_provider = Some("gateway".into());
+        screen.provider_model = "before".into();
+        let mut agent = stub_agent();
+        agent.history.push(crate::llm::Message::user("keep this"));
+        let slot = Mutex::new(Some(agent));
         let mut sess = SessionState {
-            cfg: crate::config::Config::default(),
-            provider: Some("magpie".into()),
-            model: Some("auto/deepseek-v4.1-flash".into()),
-            session_name: "sess".into(),
+            cfg: toml::from_str("[providers.gateway]\ntype = 'openai'\nbase_url = 'http://127.0.0.1:1'\nno_auth = true\nmodel = 'before'").unwrap(),
+            provider: Some("gateway".into()),
+            model: Some("before".into()),
+            session_name: "session".into(),
             config_file: None,
             jobs: None,
         };
-        let error = crate::llm::LlmError::http(
-            403,
-            r#"{"error":{"message":"Remote magpie: ClinePass: model plan required (ENTITLEMENT_ERROR)"}}"#,
-        );
-        let failure = SwitchError::rejected(active_id, &error.into());
-        assert!(!finish_switch(&mut screen, &slot, &mut sess, 0, Err(failure.clone())).await);
-        assert!(screen.model_picker_mut(1).unwrap().checking());
-        assert!(finish_switch(&mut screen, &slot, &mut sess, 2, Err(failure)).await);
-        assert_eq!(slot.lock().await.as_ref().unwrap().history.msgs_len(), 1);
-        assert_eq!(sess.model.as_deref(), Some("auto/deepseek-v4.1-flash"));
-        assert_eq!(
-            screen.model_picker_mut(1).unwrap().activate().as_deref(),
-            Some(attempted_id)
-        );
-
-        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
-        term.draw(|f| screen.draw(f)).unwrap();
-        let collapsed = frame_rows(&term).join("\n");
-        assert!(collapsed.contains("filter: 1017"), "{collapsed}");
-        assert!(
-            collapsed.contains("ClinePass requires an upstream plan"),
-            "{collapsed}"
-        );
-        assert!(collapsed.contains(active_id), "{collapsed}");
-        assert!(!collapsed.contains("ENTITLEMENT_ERROR"), "{collapsed}");
-        assert!(!screen_text(&screen).contains("ClinePass"));
-
-        let feedback = screen.overlay_hit.get().unwrap().feedback.unwrap();
-        assert!(screen.overlay_click(Position::new(feedback.x, feedback.y)));
-        term.draw(|f| screen.draw(f)).unwrap();
-        let expanded = frame_rows(&term).join("\n");
-        assert!(expanded.contains("ENTITLEMENT_ERROR"), "{expanded}");
+        switch_agent(
+            &mut screen,
+            &slot,
+            &mut sess,
+            Some("gateway".into()),
+            Some("after".into()),
+        )
+        .await
+        .unwrap();
+        let agent = slot.lock().await;
+        let agent = agent.as_ref().unwrap();
+        assert_eq!(agent.provider().model_hint(), "after");
+        assert_eq!(agent.history.msgs[0].text(), "keep this");
+        assert_eq!(screen.previous_model.unwrap().1, "before");
     }
 }

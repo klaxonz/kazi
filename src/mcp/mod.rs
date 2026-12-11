@@ -5,9 +5,8 @@
 //! - **streamable HTTP** (`http.rs`): remote servers; POST per message,
 //!   plain-JSON or SSE responses, `Mcp-Session-Id` + Bearer auth.
 //!
-//! Configured servers load at agent build time; a server that fails to start
-//! or initialize degrades to a terminal warning and its tools are skipped
-//! (a dead MCP server never kills the agent).
+//! Each configured server is discovered independently. The CLI reports
+//! startup failures and skips tools from servers that failed to initialize.
 
 pub mod bridge;
 pub mod client;
@@ -22,7 +21,10 @@ use tokio::io::AsyncRead;
 use tokio::process::{Child, Command};
 
 use async_trait::async_trait;
+use futures::stream::{FuturesUnordered, StreamExt};
 use serde_json::Value;
+
+use crate::tools::Tool;
 
 pub use bridge::McpTool;
 pub use client::{McpClient, McpError, ToolCallOut};
@@ -152,22 +154,48 @@ impl McpSession for McpClient {
     }
 }
 
-/// Spawn every configured server and collect their bridged tools, plus the
-/// resource/prompt tools when at least one server came up.
+/// Discover configured MCP servers and report failures to stderr.
 pub async fn load_mcp_tools(
     cfg: &crate::config::McpCfg,
     call_timeout: Duration,
-) -> Vec<Arc<dyn crate::tools::Tool>> {
-    let mut out: Vec<Arc<dyn crate::tools::Tool>> = Vec::new();
-    let mut servers: Vec<(String, Arc<dyn McpSession>)> = Vec::new();
-    for (nick, entry) in &cfg.servers {
-        match load_one(nick, entry, call_timeout).await {
-            Ok((tools, session)) => {
-                out.extend(tools);
-                servers.push((nick.clone(), session));
-            }
-            Err(e) => eprintln!("[mcp] server {nick:?} skipped: {e}"),
+) -> Vec<Arc<dyn Tool>> {
+    load_mcp_tools_with_progress(cfg, call_timeout, |nick, result| {
+        if let Err(error) = result {
+            eprintln!("[mcp] server {nick:?} skipped: {error}");
         }
+    })
+    .await
+}
+
+/// Discover servers concurrently and report each server's tools or error
+/// as it finishes. Collect tools and sessions in server nickname order.
+pub(crate) async fn load_mcp_tools_with_progress(
+    cfg: &crate::config::McpCfg,
+    call_timeout: Duration,
+    mut progress: impl FnMut(&str, Result<&[Arc<dyn Tool>], &McpError>),
+) -> Vec<Arc<dyn Tool>> {
+    let mut pending: FuturesUnordered<_> = cfg
+        .servers
+        .iter()
+        .map(|(nick, entry)| async move { (nick, load_one(nick, entry, call_timeout).await) })
+        .collect();
+    let mut loaded = Vec::new();
+    while let Some((nick, result)) = pending.next().await {
+        match result {
+            Ok((tools, session)) => {
+                progress(nick, Ok(&tools));
+                loaded.push((nick, tools, session));
+            }
+            Err(error) => progress(nick, Err(&error)),
+        }
+    }
+    loaded.sort_unstable_by_key(|(nick, _, _)| *nick);
+
+    let mut out = Vec::new();
+    let mut servers = Vec::with_capacity(loaded.len());
+    for (nick, tools, session) in loaded {
+        out.extend(tools);
+        servers.push((nick.clone(), session));
     }
     if !servers.is_empty() {
         let registry = Arc::new(McpRegistry { servers });
@@ -183,7 +211,7 @@ async fn load_one(
     nick: &str,
     entry: &crate::config::McpServerEntry,
     call_timeout: Duration,
-) -> Result<(Vec<Arc<dyn crate::tools::Tool>>, Arc<dyn McpSession>), McpError> {
+) -> Result<(Vec<Arc<dyn Tool>>, Arc<dyn McpSession>), McpError> {
     // Transport selection: `url` → streamable HTTP; otherwise a local
     // subprocess is spawned over stdio. Both produce the same `McpSession`.
     let (session, child): (Arc<dyn McpSession>, Option<Arc<Child>>) = if let Some(url) = &entry.url
@@ -202,7 +230,7 @@ async fn load_one(
     };
 
     session.initialize().await?;
-    let mut out: Vec<Arc<dyn crate::tools::Tool>> = Vec::new();
+    let mut out: Vec<Arc<dyn Tool>> = Vec::new();
     for (raw, description, schema) in session.list_tools().await? {
         out.push(Arc::new(McpTool {
             name: McpTool::exposed_name(nick, &raw),

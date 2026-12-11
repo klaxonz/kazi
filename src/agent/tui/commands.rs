@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use super::clipboard::copy_to_clipboard;
-use super::model_switch::{split_model_choice, start_switch, SwitchKind};
+use super::model_switch::{split_model_choice, switch_agent};
 use super::overlay::{self, Overlay, Picker, Sessions};
 use super::preferences::Preference;
-use super::runtime::BackgroundEvent;
+use super::runtime::{BackgroundEvent, Compaction};
 use super::session::{export_session, resume_session};
 use super::theme::ThemeName;
 use super::transcript::Level;
-use super::{clip, first_lines, Agent, ApprovalAsk, Screen, SessionAllows, SessionState};
+use super::{clip, first_lines, Agent, Screen, SessionAllows, SessionState};
 use crate::tools::PermissionMode;
 
 /// What `/init` sends to the model. It is a task, not a built-in writer: the
@@ -45,7 +45,6 @@ pub(super) async fn run_command(
     screen: &mut Screen,
     slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
     sess: &mut SessionState,
-    ask_tx: &tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
     session_allows: &SessionAllows,
     permission: &crate::tools::Permission,
     bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
@@ -244,8 +243,14 @@ pub(super) async fn run_command(
                 ));
                 return None;
             }
-            // persist first, then rebuild the provider so the wire carries it
-            sess.cfg.agent.preset = Some(name.clone());
+            let old = sess.cfg.agent.preset.replace(name.clone());
+            let provider = sess.provider.clone();
+            let model = sess.model.clone();
+            if let Err(error) = switch_agent(screen, slot, sess, provider, model).await {
+                sess.cfg.agent.preset = old;
+                screen.push_notice(Level::Error, format!("Could not set effort: {error}"));
+                return None;
+            }
             let note = match sess.config_file.as_ref() {
                 Some(path) => match crate::config::set_table_setting(
                     path,
@@ -258,23 +263,7 @@ pub(super) async fn run_command(
                 },
                 None => "",
             };
-            start_switch(
-                screen,
-                slot,
-                sess,
-                ask_tx,
-                session_allows,
-                permission,
-                sess.provider.clone(),
-                sess.model.clone(),
-                SwitchKind::Rebuild,
-                bg_tx,
-            )
-            .await;
-            screen.push_notice(
-                Level::Info,
-                format!("effort -> {name}{note} (request settings applied on the switch)"),
-            );
+            screen.push_notice(Level::Info, format!("Effort → {name}{note}"));
         }
         "theme" => {
             let next = if arg.is_empty() {
@@ -402,31 +391,20 @@ pub(super) async fn run_command(
                     return None;
                 }
             };
-            let Some(agent) = slot.lock().await.take() else {
-                screen.show_text(BUSY_TEXT);
-                return None;
-            };
+            let agent = slot
+                .lock()
+                .await
+                .take()
+                .expect("an idle session owns its agent");
             screen.busy = true;
             screen.started.set(Some(std::time::Instant::now()));
-            screen.push_notice(
-                Level::Info,
-                format!("compacting{} …", if force { " (force)" } else { "" }),
-            );
-            let tx = bg_tx.clone();
-            tokio::spawn(async move {
-                let mut agent = agent;
-                let note = console::compact_text(&mut agent, force).await;
-                let _ = tx.send(BackgroundEvent::Compacted {
-                    agent: Box::new(agent),
-                    note,
-                });
-            });
+            screen.compaction = Some(Compaction::start(agent, force, slot, bg_tx));
         }
         "resume" | "sessions" => {
             if arg.is_empty() {
                 screen.overlay = Some(Overlay::Sessions(Sessions::load()));
-            } else {
-                resume_session(screen, slot, sess, arg).await;
+            } else if let Err(error) = resume_session(screen, slot, sess, arg).await {
+                screen.push_notice(Level::Error, error);
             }
         }
         "provider" => {
@@ -445,20 +423,10 @@ pub(super) async fn run_command(
                         current.as_deref(),
                     )));
                 }
-            } else {
-                start_switch(
-                    screen,
-                    slot,
-                    sess,
-                    ask_tx,
-                    session_allows,
-                    permission,
-                    Some(arg.to_string()),
-                    None,
-                    SwitchKind::Rebuild,
-                    bg_tx,
-                )
-                .await;
+            } else if let Err(error) =
+                switch_agent(screen, slot, sess, Some(arg.to_string()), None).await
+            {
+                screen.push_notice(Level::Error, format!("Could not switch provider: {error}"));
             }
         }
         "model" => {
@@ -489,25 +457,53 @@ pub(super) async fn run_command(
                     .await;
                     let _ = tx.send(BackgroundEvent::Choices { picker_id, rows });
                 });
+            } else if arg == "test" {
+                let probe = slot
+                    .lock()
+                    .await
+                    .as_ref()
+                    .expect("an idle session owns its agent")
+                    .connection_probe();
+                let model = screen
+                    .active_model_id()
+                    .unwrap_or_else(|| screen.provider_model.clone());
+                screen.push_notice(Level::Info, format!("Testing {model}…"));
+                let tx = bg_tx.clone();
+                tokio::spawn(async move {
+                    let result = match tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        probe,
+                    )
+                    .await
+                    {
+                        Ok(result) => result.map_err(|error| error.to_string()),
+                        Err(_) => Err("No response within 5 seconds".into()),
+                    };
+                    let _ = tx.send(BackgroundEvent::ModelTested { model, result });
+                });
             } else {
-                let current = screen
-                    .model_provider
-                    .as_deref()
-                    .or(sess.provider.as_deref());
-                let (provider, model) = split_model_choice(&sess.cfg, current, arg);
-                start_switch(
-                    screen,
-                    slot,
-                    sess,
-                    ask_tx,
-                    session_allows,
-                    permission,
-                    provider,
-                    Some(model),
-                    SwitchKind::Model { picker_id: None },
-                    bg_tx,
-                )
-                .await;
+                let choice = if arg == "back" {
+                    screen
+                        .previous_model
+                        .clone()
+                        .map(|(provider, model)| (Some(provider), model))
+                } else {
+                    let current = screen
+                        .model_provider
+                        .as_deref()
+                        .or(sess.provider.as_deref());
+                    Some(split_model_choice(&sess.cfg, current, arg))
+                };
+                if let Some((provider, model)) = choice {
+                    if let Err(error) =
+                        switch_agent(screen, slot, sess, provider, Some(model)).await
+                    {
+                        screen
+                            .push_notice(Level::Error, format!("Could not switch model: {error}"));
+                    }
+                } else {
+                    screen.push_notice(Level::Info, "No previous model in this session");
+                }
             }
         }
         "yolo" => {
@@ -833,9 +829,14 @@ pub(super) async fn run_command(
                 if screen.queued.is_empty() {
                     screen.push_notice(Level::Info, "the follow-up queue is empty");
                 } else {
+                    let status = if screen.queue_paused {
+                        "paused"
+                    } else {
+                        "queued"
+                    };
                     screen.push_notice(
                         Level::Info,
-                        format!("{} queued follow-up(s):", screen.queued.len()),
+                        format!("{} {status} follow-up(s):", screen.queued.len()),
                     );
                     let pending: Vec<String> = screen
                         .queued
@@ -845,16 +846,27 @@ pub(super) async fn run_command(
                     for (i, first) in pending.iter().enumerate() {
                         screen.push_notice(Level::Info, format!("  {}. {first}", i + 1));
                     }
-                    screen.show_text("usage: /queue clear · /queue drop <n>");
+                    screen.show_text(console::usage_for("/queue"));
+                }
+            } else if lower == "resume" {
+                if screen.queued.is_empty() {
+                    screen.push_notice(Level::Info, "The follow-up queue is empty");
+                } else {
+                    screen.queue_paused = false;
+                    screen.push_notice(Level::Info, "Follow-ups will use the active model");
                 }
             } else if lower == "clear" || lower == "drop all" {
                 let n = screen.queued.len();
+                screen.queue_paused = false;
                 screen.queued.clear();
                 screen.push_notice(Level::Info, format!("cleared {n} queued follow-up(s)"));
             } else if let Some(idx) = lower.strip_prefix("drop ") {
                 match idx.trim().parse::<usize>() {
                     Ok(n) if n >= 1 && n <= screen.queued.len() => {
                         if let Some(task) = screen.queued.remove(n - 1) {
+                            if screen.queued.is_empty() {
+                                screen.queue_paused = false;
+                            }
                             screen.push_notice(
                                 Level::Warn,
                                 format!("dropped queued task {n}: {}", first_lines(&task, 1)),
@@ -989,13 +1001,7 @@ pub(super) async fn run_command(
             screen.show_text(text);
         }
         "mcp" => {
-            let names = match slot.lock().await.as_ref() {
-                Some(a) => a.registry().names(),
-                None => {
-                    screen.show_text(BUSY_TEXT);
-                    return None;
-                }
-            };
+            use super::runtime::McpStatus;
             let mut out = String::new();
             if sess.cfg.mcp.servers.is_empty() {
                 out.push_str("no MCP servers configured — add [mcp.servers.<nick>] to config.toml");
@@ -1014,31 +1020,16 @@ pub(super) async fn run_command(
                         }
                         (None, None) => "misconfigured (no url, no command)".to_string(),
                     };
-                    let bridged: Vec<&String> = names
-                        .iter()
-                        .filter(|n| n.starts_with(&format!("mcp_{nick}_")))
-                        .collect();
-                    out.push_str(&format!(
-                        "  {nick}\n    {transport}\n    {} tool(s){}\n",
-                        bridged.len(),
-                        if bridged.is_empty() {
-                            String::new()
-                        } else {
-                            format!(
-                                ": {}",
-                                bridged
-                                    .iter()
-                                    .filter_map(|n| n.rsplit_once('_').map(|(_, last)| last))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            )
+                    let status = &screen.mcp_status[nick];
+                    let detail = match status {
+                        McpStatus::Connecting => "Connecting…".into(),
+                        McpStatus::Connected(names) if names.is_empty() => {
+                            "Connected · no tools".into()
                         }
-                    ));
-                }
-                if names.iter().any(|n| n == "mcp_resources") {
-                    out.push_str(
-                        "  resources/prompts: the model can call mcp_resources / mcp_prompts\n",
-                    );
+                        McpStatus::Connected(names) => format!("Connected · {}", names.join(", ")),
+                        McpStatus::Failed(error) => format!("Connection failed: {error}"),
+                    };
+                    out.push_str(&format!("  {nick}\n    {transport}\n    {detail}\n"));
                 }
             }
             screen.show_text(out.trim_end());

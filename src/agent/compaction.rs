@@ -1,4 +1,4 @@
-use crate::llm::{LlmRequest, Message, Usage};
+use crate::llm::{LlmError, LlmRequest, Message, Usage};
 
 use super::{Agent, AgentError, AgentEvent};
 
@@ -73,37 +73,30 @@ impl Agent {
         self.measured_prompt = Some(measured);
     }
 
-    /// Manual compaction (`/compact`): pull the oldest droppable messages OUT
-    /// of the history — only as many as the budget requires; `force` drops
-    /// everything droppable — ask the provider to compress them into a short
-    /// summary, and splice the summary into the system prompt. When the
-    /// summarizer fails the messages are gone anyway, so the note says so.
+    /// Manual compaction replaces older turns once the provider has returned
+    /// a nonempty summary. `force` allows compaction even within the budget.
     pub async fn compact(&mut self, force: bool) -> Result<String, AgentError> {
         let before_tokens = self.history.estimate_tokens();
-        let before_msgs = self.history.msgs_len();
         let target = if force { 0 } else { self.max_context_tokens };
-        let Some(dropped) = self.history.take_beyond_text(target) else {
-            return Ok(if force {
-                "nothing to compact — no droppable turns yet".into()
+        let Some((cut, transcript)) = self.history.plan_compaction(before_tokens, target) else {
+            return Ok(if !force && before_tokens <= target {
+                "Nothing to compact. The context is already within budget. Use `/compact force` to summarize older messages anyway.".into()
             } else {
-                "nothing to compact — context is already under budget (use `/compact force` to drop anyway)"
-                    .into()
+                "Nothing to compact. There are no eligible older messages.".into()
             });
         };
-        let dropped_msgs = before_msgs - self.history.msgs_len();
-        match self.summarize_dropped(&dropped).await {
-            Ok(summary) if !summary.is_empty() => {
-                self.history.insert_summary(summary);
-                Ok(format!(
-                    "compacted: {dropped_msgs} messages replaced by a summary ({before_tokens} → {} est. tokens)",
-                    self.history.estimate_tokens()
-                ))
-            }
-            _ => Ok(format!(
-                "compacted: {dropped_msgs} messages DROPPED with no summary (summarizer unavailable) — lossy ({before_tokens} → {} est. tokens)",
-                self.history.estimate_tokens()
-            )),
+        let summary = self.summarize_dropped(transcript).await?;
+        if summary.trim().is_empty() {
+            return Err(LlmError::Format("the summarizer returned an empty summary".into()).into());
         }
+
+        self.history.drop_head(cut);
+        self.history.insert_summary(summary);
+        let messages = if cut == 1 { "message" } else { "messages" };
+        Ok(format!(
+            "Compacted {cut} {messages} into a summary ({before_tokens} → {} estimated tokens).",
+            self.history.estimate_tokens()
+        ))
     }
 
     /// Auto-compact trigger point: at this share of the token budget the next
@@ -117,8 +110,7 @@ impl Agent {
     /// Proactive compaction, called between rounds inside `run_task`. Returns
     /// `Some(note)` when it acted. Compacts whatever overshoots the budget so
     /// the summary has headroom before the next provider call. On summarizer
-    /// failure plain `trim_to_tokens` remains the safety net (same as the
-    /// manual path).
+    /// failure plain `trim_to_tokens` remains the safety net.
     pub async fn maybe_auto_compact(
         &mut self,
         on_event: &mut impl FnMut(AgentEvent),
@@ -137,7 +129,7 @@ impl Agent {
         let raw_target = raw_target.saturating_sub(self.tools_est_tokens());
         let dropped = self.history.take_beyond_text(raw_target)?;
         on_event(AgentEvent::AutoCompactStarted);
-        let note: String = match self.summarize_dropped(&dropped).await {
+        let note: String = match self.summarize_dropped(dropped).await {
             Ok(summary) if !summary.is_empty() => {
                 let labelled = if summary.contains("FILES:") {
                     summary
@@ -171,16 +163,16 @@ impl Agent {
     /// actually needs (paths, decisions, open work, next step).
     const SUMMARY_PROMPT: &'static str = "Compress the following agent conversation transcript for a compacted context window. Reply in EXACTLY this shape, terse bullets, no prose:\nGOAL: one line\nFILES: every path touched or discussed, with what happened to it\nDECISIONS: choices made and why (one line each)\nOPEN: unfinished work or unanswered questions\nNEXT: the single next step";
 
-    async fn summarize_dropped(&self, transcript: &str) -> Result<String, AgentError> {
+    async fn summarize_dropped(&self, transcript: String) -> Result<String, AgentError> {
         let req = LlmRequest {
             messages: vec![
                 Message::system(Self::SUMMARY_PROMPT),
-                Message::user(transcript.to_string()),
+                Message::user(transcript),
             ],
             tools: vec![],
         };
         let resp = self.provider.complete(req).await?;
-        Ok(resp.text_or_empty().to_string())
+        Ok(resp.content.unwrap_or_default())
     }
 }
 
@@ -189,64 +181,112 @@ mod tests {
     use std::sync::Arc;
 
     use serde_json::json;
+    use tokio::sync::{mpsc, oneshot};
 
+    use crate::agent::context::History;
     use crate::agent::tests::{agent_with, scratch, test_ctx};
     use crate::llm::mock::MockProvider;
-    use crate::llm::{LlmResponse, Message, Provider, ToolCall, Usage};
+    use crate::llm::{LlmRequest, LlmResponse, Message, Provider, StreamEvent, ToolCall, Usage};
     use crate::tools::ToolRegistry;
 
-    use super::{Agent, AgentEvent};
+    use super::{Agent, AgentEvent, LlmError};
+
+    struct DeferredSummarizer {
+        requests: mpsc::UnboundedSender<(LlmRequest, oneshot::Sender<LlmResponse>)>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for DeferredSummarizer {
+        fn describe(&self) -> String {
+            "deferred test summarizer".into()
+        }
+
+        async fn complete(&self, request: LlmRequest) -> Result<LlmResponse, LlmError> {
+            let (reply, summary) = oneshot::channel();
+            self.requests.send((request, reply)).unwrap();
+            Ok(summary.await.unwrap())
+        }
+
+        async fn complete_stream(
+            &self,
+            request: LlmRequest,
+            _: mpsc::Sender<StreamEvent>,
+        ) -> Result<LlmResponse, LlmError> {
+            self.complete(request).await
+        }
+    }
+
+    fn compactable_history() -> History {
+        let mut history = History::new(Some("system instructions".into()));
+        history.insert_summary("previous summary".into());
+        history.head_dropped = 4;
+        history.push(Message::user("first task"));
+        history.push(Message::assistant_with_calls(
+            None,
+            vec![ToolCall {
+                id: "read".into(),
+                name: "read_file".into(),
+                arguments: json!({"path": "earlier.txt"}),
+            }],
+        ));
+        history.push(Message::tool_result("read", "older tool output", false));
+        history.push(Message::assistant("first answer"));
+        history.push(Message::user("second task"));
+        history.push(Message::assistant("second answer"));
+        history.push(Message::user("latest task"));
+        history.push(Message::assistant("latest answer"));
+        history.pin(7);
+        history
+    }
+
+    fn assert_same_history(actual: &History, expected: &History) {
+        assert_eq!(actual.system, expected.system);
+        assert_eq!(actual.msgs, expected.msgs);
+        assert_eq!(actual.pinned, expected.pinned);
+        assert_eq!(actual.head_dropped, expected.head_dropped);
+    }
 
     #[tokio::test]
     async fn compact_summarizes_dropped_turns() {
-        // two tasks → two turns; the first is dropped and summarized
-        let script = vec![
-            LlmResponse {
-                content: Some("task one finished".into()),
-                ..Default::default()
-            },
-            LlmResponse {
-                content: Some("task two finished".into()),
-                ..Default::default()
-            },
-            LlmResponse {
-                content: Some("BULLET-1 goal; BULLET-2 pending".into()), // summarizer
-                ..Default::default()
-            },
-        ];
-        let provider: Arc<dyn Provider> = Arc::new(MockProvider::new(script));
-        let mut agent = Agent::with_parallel(
-            provider,
-            ToolRegistry::builtin(),
-            test_ctx(),
-            Some("sys".into()),
-            10,
-            120, // small budget: turn 1 must overshoot
-            4,
-        );
-        agent.ctx.cwd = scratch().to_path_buf();
-        let pad = " ".repeat(700); // push token estimate over the budget
-        agent
-            .run_task(&format!("turn one {pad}"), |_| {})
-            .await
-            .unwrap();
-        agent.run_task("turn two", |_| {}).await.unwrap();
-        assert!(agent.history.msgs_len() >= 3, "two turns stored");
+        let (requests, mut pending) = mpsc::unbounded_channel();
+        let mut agent = agent_with(vec![]);
+        agent.provider = Arc::new(DeferredSummarizer { requests });
+        agent.history = compactable_history();
+        let before = agent.history.clone();
+        agent.max_context_tokens = before.estimate_tokens() - 1;
 
-        let note = agent.compact(false).await.unwrap();
-        assert!(note.contains("summary"), "got: {note}");
-        let msgs = agent.history.messages();
-        assert!(
-            msgs.iter()
-                .any(|m| m.role == crate::llm::Role::System && m.text().contains("BULLET-1")),
-            "summary must ride the system prompt"
-        );
-        assert!(
-            !msgs
-                .iter()
-                .any(|m| m.role == crate::llm::Role::User && m.text().contains("turn one")),
-            "dropped turn's user message must be gone"
-        );
+        let note = {
+            let mut compact = std::pin::pin!(agent.compact(false));
+            assert!(futures::poll!(compact.as_mut()).is_pending());
+            let (request, reply) = pending.try_recv().unwrap();
+            let transcript = request.messages[1].text();
+            for text in [
+                "first task",
+                "earlier.txt",
+                "older tool output",
+                "first answer",
+            ] {
+                assert!(transcript.contains(text), "{transcript}");
+            }
+            for text in ["second task", "latest task", "previous summary"] {
+                assert!(!transcript.contains(text), "{transcript}");
+            }
+            reply
+                .send(LlmResponse {
+                    content: Some("GOAL: summarize the first task".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            compact.await.unwrap()
+        };
+
+        assert!(note.contains("4 messages"), "{note}");
+        assert_eq!(agent.history.msgs.as_slice(), &before.msgs[4..]);
+        assert_eq!(agent.history.head_dropped, before.head_dropped + 4);
+        assert_eq!(agent.history.pins_list(), vec![(3, "latest answer".into())]);
+        let system = agent.history.system.as_deref().unwrap();
+        assert!(system.starts_with(before.system.as_deref().unwrap()));
+        assert!(system.ends_with("GOAL: summarize the first task"));
     }
 
     #[tokio::test]
@@ -272,7 +312,7 @@ mod tests {
         let msgs_before = a.history.msgs_len();
 
         let note = a.compact(false).await.unwrap();
-        assert!(note.starts_with("nothing to compact"), "got: {note}");
+        assert!(note.contains("already within budget"), "got: {note}");
         assert_eq!(
             a.history.msgs_len(),
             msgs_before,
@@ -282,13 +322,54 @@ mod tests {
         // ... but `force` drops the droppable part on purpose
         let forced = a.compact(true).await.unwrap();
         assert!(
-            !forced.starts_with("nothing to compact"),
-            "force must act under budget: {forced}"
+            forced.contains("into a summary"),
+            "force must act: {forced}"
         );
         assert!(
             a.history.msgs_len() < msgs_before,
             "force dropped the older turn"
         );
+    }
+
+    #[tokio::test]
+    async fn compact_preserves_history_when_no_summary_arrives() {
+        for (script, reason) in [
+            (vec![], "mock script exhausted"),
+            (vec![LlmResponse::default()], "empty summary"),
+            (
+                vec![LlmResponse {
+                    content: Some(" \n\t".into()),
+                    ..Default::default()
+                }],
+                "empty summary",
+            ),
+        ] {
+            let mut agent = agent_with(script);
+            agent.history = compactable_history();
+            let before = agent.history.clone();
+
+            let error = agent.compact(true).await.unwrap_err().to_string();
+            assert!(error.contains(reason), "{error}");
+            assert_same_history(&agent.history, &before);
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_compact_while_summarizing_preserves_history() {
+        let (requests, mut pending) = mpsc::unbounded_channel();
+        let mut agent = agent_with(vec![]);
+        agent.provider = Arc::new(DeferredSummarizer { requests });
+        agent.history = compactable_history();
+        let before = agent.history.clone();
+
+        let (_, reply) = {
+            let mut compact = std::pin::pin!(agent.compact(true));
+            assert!(futures::poll!(compact.as_mut()).is_pending());
+            pending.try_recv().unwrap()
+        };
+
+        assert!(reply.is_closed());
+        assert_same_history(&agent.history, &before);
     }
 
     #[tokio::test]

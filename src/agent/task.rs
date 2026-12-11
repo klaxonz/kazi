@@ -189,7 +189,15 @@ impl Agent {
                 messages: self.history.messages(),
                 tools: self.registry.specs(),
             };
-            let (resp, timing) = self.stream_round(&req, &mut on_event).await?;
+            let (resp, timing) = match self.stream_round(&req, &mut on_event).await {
+                Ok(round) => round,
+                Err(error) => {
+                    if round == 0 {
+                        self.history.truncate_to(boundary);
+                    }
+                    return Err(error);
+                }
+            };
             self.usage.add(&resp.usage);
             // history still matches what was just sent: calibrate here, not
             // after the answer's own turn is pushed
