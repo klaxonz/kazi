@@ -27,8 +27,8 @@ The failure │   /permission [plan|read-on…  show or set the permission mode 
             │   /hooks                      project hooks (pre_tool / post_tool / post_task) and their pol…│           │
             │   /status                     provider, model, rounds, usage                                 │           │
             │   /usage [reset]              session-wide token totals (reset clears them)                  │           │
-            │   /last [n]                   view the latest tool result (n = how many back)                │───────────╯
-            │   /diff [n|task [epoch]]      view a tool diff (n = older) or a completed task's changes     │            
+            │   /last [n]                   view the latest tool result (n = how many back)                │           │
+            │   /diff [n|task [epoch]]      view a tool diff (n = older) or a completed task's changes     │───────────╯
             │ ↑/↓ move · Enter fill · Esc cancel                                                           │            
             ╰──────────────────────────────────────────────────────────────────────────────────────────────╯            
-  ● edit  · ⠋ working 0s · fix-flaky-test                                               deepseek-chat · ▰▰▰▱▱ · ctx 73% 
+                                                                                                                        

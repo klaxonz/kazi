@@ -36,9 +36,9 @@ The failur╭ ◆ diff · apply_patch src/agent/context.rs ───────
                                                                                                                             │                                  │
                                                                                                                             │                                  │
                                                                                                                             │                                  │
+                                                                                                                            │                                  │
                                                                                                                             │ Ctrl+B hide                      │
                                                                                                                             ╰──────────────────────────────────╯
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-  ● edit  · ⠋ working 0s · fix-flaky-test                                                                                       deepseek-chat · ▰▰▰▱▱ · ctx 73% 

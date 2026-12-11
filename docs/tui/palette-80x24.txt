@@ -21,4 +21,4 @@ T│   /permission [plan|read-on…  show or set the permission mode            
  │   /context                    show the estimated token distribution        │ 
  │ ↑/↓ move · Enter fill · Esc cancel                                         │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
-  ● edit  · ⠋ working 0s                deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 
+                                                                                

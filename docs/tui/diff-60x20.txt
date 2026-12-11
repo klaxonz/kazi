@@ -1,8 +1,8 @@
  ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
- I will look at the test first, then run it to see the     │
- failure.                                                  │
                                                            │
-   • read the failing test                                 ▐
+ I will look at the test first, then run it to see the     │
+ failure.                                                  ▐
+                                                           ▐
  ╭ ◆ diff · apply_patch src/agent/context.rs ──────── 7/7 ╮▐
  │   1 │ @@ -40,7 +40,7 @@                                │▐
  │   2 │ -    let n = compact(&mut msgs);                 │▐
@@ -13,8 +13,8 @@
  │   7 │  continued                                       │▐
  │ ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close │▐
  ╰────────────────────────────────────────────────────────╯▐
+                                                           ▐
 The failure was a stale let n = binding —                  ▐
                                                             
                                                             
                                                             
-  ● edit  · ⠋ working 0s    deepseek-chat · 1 job · ctx 73% 

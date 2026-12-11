@@ -24,7 +24,7 @@ The failure was a stale let n = binding —
                                                                                                     
                                                                                                     
                                                                                                     
-╭ queue follow-up ─────────────────────────────────────────────────────────────────────────────────╮
-│ ❯ Queue a follow-up…                                                                             │
+                                                                                                    
+╭─ D:/tmp · edit · ⠋ Working 0s · 1 job ──────── deepseek/deepseek-chat · high · 73.3%  44k / 60k ─╮
+│ ❯                                                                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · ⠋ working 0s · Esc interrupt · fix-flaky-test   deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 

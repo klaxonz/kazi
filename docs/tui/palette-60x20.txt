@@ -1,7 +1,7 @@
  ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
  ╭ ◆ commands ──────────────────────────────── 43 matches ╮│
  │ ❯ █ type to filter commands…                           ││
- │────────────────────────────────────────────────────────││
+ │────────────────────────────────────────────────────────│▐
  │ ❯ /help                    show this help              │▐
  │   /undo [n]                restore files changed by th…│▐
  │   /rewind [n]              undo the last n tasks on di…│▐
@@ -13,8 +13,8 @@
  │   /compact [force]         summarize old turns away (o…│▐
  │   /resume <prefix>         load a stored session (bare…│▐
  │   /provider <nick|#>       switch provider (bare opens…│▐
-T│   /model [name|back|test]  choose a model, switch back…│▐
- │   /yolo [on|off]           toggle command auto-approval│ 
+ │   /model [name|back|test]  choose a model, switch back…│▐
+T│   /yolo [on|off]           toggle command auto-approval│▐
  │ ↑/↓ move · Enter fill · Esc cancel                     │ 
  ╰────────────────────────────────────────────────────────╯ 
-  ● edit  · ⠋ working 0s    deepseek-chat · 1 job · ctx 73% 
+                                                            

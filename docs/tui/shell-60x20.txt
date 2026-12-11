@@ -1,6 +1,7 @@
+                                                           │
  › Run date /t & time /t                                   │
-   │ 2026/10/22 星 期 四                                      │
-   │ 16:12:03.44                                           │
+   │ 2026/10/22 星 期 四                                      ▐
+   │ 16:12:03.44                                           ▐
  › Run powershell -NoProfile -Command "Get-Date -F…  · 0.2s▐
    │ 2026-10-22 星 期 四  16:12                               ▐
  ✗ Run wmic os get localdatetime  · exit 1                 ▐
@@ -14,7 +15,6 @@
    │ ?? docs/tui/DESIGN.md                                 ▐
                                                            ▐
 今 天 是  2026年 10月 22日 ， 星 期 四 （ 当 前 时 间 约  16:12） 。         ▐
-╭ queue follow-up ─────────────────────────────────────────╮
-│ ❯ Queue a follow-up…                                     │
+╭─ D:/tmp · yolo · ⠋ Working 0s ──────── balanced · 20.6% ─╮
+│ ❯                                                        │
 ╰──────────────────────────────────────────────────────────╯
-  ● yolo  · ⠋ working 0s · Esc interrupt            ctx 20% 

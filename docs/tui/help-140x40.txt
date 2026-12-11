@@ -33,8 +33,8 @@ The failure was a st│  /permission [plan|read-only|review|edit|yolo] show or s
                     │  /queue [resume|clear|drop <n>] show, resume, or edit queued follow-ups                          │                   │
                     │  /auth                      where the current provider's API key comes from                      │                   │
                     │  /settings                  open the settings panel (F2)                                         │                   │
-                    │  /theme [name]             switch the colour theme (dark | light | nord | solarized | mono,      │───────────────────╯
-                    │                            Ctrl+T)                                                               │                    
+                    │  /theme [name]             switch the colour theme (dark | light | nord | solarized | mono,      │                   │
+                    │                            Ctrl+T)                                                               │───────────────────╯
                     ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                    
                                                                                                                                             
-  ● edit  · ⠋ working 0s · fix-flaky-test                                                                   deepseek-chat · ▰▰▰▱▱ · ctx 73% 
+                                                                                                                                            

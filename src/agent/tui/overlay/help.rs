@@ -13,7 +13,7 @@ use crate::agent::console;
 pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Enter", "send the task (queues while the agent is busy)"),
     ("Ctrl+J", "insert a newline"),
-    ("/", "open the command palette"),
+    ("/", "show slash command suggestions"),
     ("Ctrl+K", "open the command palette"),
     ("Tab", "complete a command, argument, or @path"),
     ("Ctrl+Z / Ctrl+Y", "undo / redo the input"),
@@ -28,10 +28,7 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Ctrl+T", "cycle the colour theme"),
     ("Ctrl+E", "open the latest tool result"),
     ("F1", "open this help"),
-    (
-        "F2",
-        "open settings (show model error details in the picker)",
-    ),
+    ("/settings", "open settings"),
     ("F3 / Shift+F3", "next / previous transcript search hit"),
     ("Shift+Tab", "cycle permission mode"),
     ("PgUp/PgDn", "scroll (Ctrl+Home/End jump)"),

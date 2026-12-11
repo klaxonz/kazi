@@ -29,7 +29,7 @@ fn tui_snapshots() {
         (
             "working",
             snap_working,
-            "plan compass, compact tool rows, composer, one status line",
+            "plan compass, compact tool rows and live activity on the composer border",
         ),
         ("long", snap_long, "a scrolled transcript, full width"),
         (
@@ -94,6 +94,7 @@ fn tui_snapshots() {
                 "openai-compatible deepseek-chat (https://api.deepseek.com/v1)".into();
             let (m, e) = split_provider_desc(&s.provider_desc.clone());
             s.provider_model = m;
+            s.model_provider = Some("deepseek".into());
             s.provider_endpoint = e;
             setup(&mut s);
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -195,8 +196,13 @@ fn snap_receipt(s: &mut Screen) {
 
 /// A brand-new session: nothing has been asked yet.
 fn snap_idle(s: &mut Screen) {
-    s.est_tokens = 8_400;
-    s.cwd = "D:/Code/init/kazi".into();
+    s.max_context = 1_000_000;
+    s.est_tokens = 64_000;
+    s.cwd = "/Users/dev/Code/kazi".into();
+    s.display_cwd = Some("~/Code/kazi".into());
+    s.model_provider = Some("magpie".into());
+    s.provider_model = "auto/deepseek-v4.1-flash".into();
+    s.reasoning_effort = Some("high".into());
 }
 
 fn snap_working(s: &mut Screen) {
@@ -250,6 +256,7 @@ fn snap_working(s: &mut Screen) {
     s.tokens_out = 1_200;
     s.est_tokens = 44_000;
     s.preset = "deep".into();
+    s.reasoning_effort = Some("high".into());
     s.task_cost = Some(0.013);
     s.jobs_running = 1;
 }
@@ -259,8 +266,7 @@ fn snap_working(s: &mut Screen) {
 /// so the two preview rows used to be the envelope and the output itself was
 /// always behind "… N more lines".
 fn snap_shell(s: &mut Screen) {
-    // the session the screenshot came from: a generated name and a
-    // provider-qualified model, both of which the status line now shortens
+    s.model_provider = Some("clinepass".into());
     s.session_name = "chat-6ad9c9ce".into();
     s.provider_model = "clinepass/cline-pass/deepseek-v4.1-flash".into();
     s.mode = PermissionMode::Yolo;

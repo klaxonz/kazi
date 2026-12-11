@@ -21,4 +21,4 @@ T│                            force = always)                                 
  │  /model [name|back|test]   choose a model, switch back, or test the active │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 
-  ● edit  · ⠋ working 0s                deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 
+                                                                                

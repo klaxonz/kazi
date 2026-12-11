@@ -191,6 +191,11 @@ pub trait Provider: Send + Sync {
             .to_string()
     }
 
+    /// The reasoning setting included in requests when this transport exposes one.
+    fn reasoning_effort(&self) -> Option<&str> {
+        None
+    }
+
     /// Complete a round without streaming.
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError>;
 

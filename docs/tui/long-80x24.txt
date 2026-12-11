@@ -18,7 +18,7 @@
                                                                                │
  Answer 1.                                                                     │
                                                                                │
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ ❯ Ask kazi…                                                                  │
+ The compact() helper drops the pinned tail when the budget is tight, so the   │
+╭─ D:/tmp · edit ─────── deepseek/deepseek-chat · balanced · 96.6%  58k / 60k ─╮
+│ ❯                                                                            │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · paused · / commands · F2 settings   deepseek-chat · ▰▰▰▰▱ · ctx 96% 

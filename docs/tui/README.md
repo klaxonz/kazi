@@ -15,7 +15,7 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 | scenario | what it shows |
 |---|---|
 | `idle` | a fresh session: the welcome, said once |
-| `working` | plan compass, compact tool rows, composer, one status line |
+| `working` | plan compass, compact tool rows and live activity on the composer border |
 | `long` | a scrolled transcript, full width |
 | `shell` | a run of shell calls: the content, not the envelope |
 | `help` | the help overlay, hanging-indented wrap |

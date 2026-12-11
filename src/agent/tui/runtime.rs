@@ -20,6 +20,7 @@ use ratatui::Terminal;
 use super::approval::{handle_approval, PendingApproval};
 use super::clipboard::{copy_entry, copy_text, copy_to_clipboard};
 use super::commands::{run_command, BUSY_TEXT};
+use super::composer::ComposerAction;
 use super::input::accepted_char;
 use super::model_switch::apply_selection;
 use super::overlay::{self, Overlay, Palette, Search, Sessions};
@@ -344,6 +345,7 @@ pub async fn chat_loop_tui(
     );
     screen.mode = permission.get();
     screen.preset = agent.preset().to_string();
+    screen.reasoning_effort = agent.provider().reasoning_effort().map(str::to_owned);
     screen.provider_model = agent.provider().model_hint();
     screen.model_provider = if agent.nick().is_empty() {
         sess.provider.clone().or_else(|| {
@@ -1081,8 +1083,8 @@ async fn tui_inner(
                         continue;
                     }
 
-                    if key.code == KeyCode::F(2) {
-                        screen.open_settings(sess);
+                    if key.code == KeyCode::Esc && screen.busy {
+                        handle_work_area_escape(screen, current_cancel.as_deref());
                         continue;
                     }
 
@@ -1210,12 +1212,9 @@ async fn tui_inner(
                             }
                         }
                         KeyCode::Enter => {
-                            if let Some(cmdline) = screen.input.text.trim().strip_prefix('/') {
-                                let verb = cmdline.split_whitespace().next().unwrap_or_default();
-                                if !crate::agent::console::works_while_busy(&format!("/{verb}")) {
-                                    screen.push_notice(Level::Warn, format!("`/{verb}` is available when work finishes"));
-                                    continue;
-                                }
+                            if let Some(verb) = screen.blocked_command() {
+                                screen.push_notice(Level::Warn, format!("`{verb}` is available when work finishes"));
+                                continue;
                             }
                             if let Some(text) = screen.input.submit() {
                                 crate::agent::console::remember_input(&text);
@@ -1347,9 +1346,9 @@ async fn tui_inner(
                     if screen.has_approval() {
                         continue;
                     }
+                    let position = Position::new(me.column, me.row);
                     if screen.overlay.is_some() {
                         let body = screen.overlay_body.get();
-                        let position = Position::new(me.column, me.row);
                         match me.kind {
                             MouseEventKind::ScrollUp => screen.overlay_scroll(-1, body, position),
                             MouseEventKind::ScrollDown => screen.overlay_scroll(1, body, position),
@@ -1361,49 +1360,48 @@ async fn tui_inner(
                         continue;
                     }
                     match me.kind {
-                        MouseEventKind::ScrollUp => screen.scroll_up(3),
-                        MouseEventKind::ScrollDown => screen.scroll_down(3),
-                        MouseEventKind::Down(MouseButton::Left) => {
-                            // the floating "N new" pill: one click re-follows
-                            if let Some(pill) = screen.pill_rect.get() {
-                                if me.row == pill.y
-                                    && me.column >= pill.x
-                                    && me.column < pill.right()
-                                {
-                                    screen.scroll_to_bottom();
-                                    continue;
-                                }
+                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                            let up = me.kind == MouseEventKind::ScrollUp;
+                            if screen.command_hit.get().is_some_and(|hit| hit.area.contains(position)) {
+                                screen.move_command_sel(if up { -1 } else { 1 });
+                            } else if up {
+                                screen.scroll_up(3);
+                            } else {
+                                screen.scroll_down(3);
                             }
-                            if let Some(hit) = screen.input_hit.get() {
-                                if me.row >= hit.area.y
-                                    && me.row < hit.area.bottom()
-                                    && me.column >= hit.area.x
-                                    && me.column < hit.area.right()
-                                {
-                                    screen.browse.set(false);
-                                    screen.focus.set(None);
-                                    let row =
-                                        (me.row - hit.area.y) as usize + hit.first;
-                                    let mut col = (me.column - hit.area.x) as usize;
-                                    if row == hit.first {
-                                        col = col.saturating_sub(hit.prompt);
+                        }
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            let action = screen.composer_hits.borrow().at(position);
+                            if let Some(action) = action {
+                                match action {
+                                    ComposerAction::Permission => {
+                                        let panel = Screen::settings_panel(sess).permissions(screen.mode);
+                                        screen.overlay = Some(Overlay::Settings(panel));
                                     }
-                                    if let Some(idx) =
-                                        screen.input.caret_at_visual(row, col, hit.budget)
-                                    {
-                                        screen.input.set_cursor(idx);
+                                    ComposerAction::Effort => {
+                                        let panel = Screen::settings_panel(sess).effort(&screen.preset);
+                                        screen.overlay = Some(Overlay::Settings(panel));
                                     }
-                                    continue;
+                                    ComposerAction::Directory => {
+                                        screen.open_tool_output("Working directory".into(), screen.cwd.clone());
+                                    }
+                                    ComposerAction::Follow => screen.scroll_to_bottom(),
+                                    ComposerAction::Command(command) => {
+                                        run_command(command, screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
+                                    }
                                 }
+                                continue;
+                            }
+                            if screen.click_command_hint(position) || screen.click_input(position) {
+                                continue;
+                            }
+                            if screen.pill_rect.get().is_some_and(|pill| pill.contains(position)) {
+                                screen.scroll_to_bottom();
+                                continue;
                             }
                             let area = screen.body_area.get();
-                            if area.width > 0
-                                && me.column >= area.x
-                                && me.column < area.right()
-                                && me.row >= area.y
-                                && me.row < area.bottom()
-                            {
-                                let row = (me.row - area.y) as usize;
+                            if area.contains(position) {
+                                let row = usize::from(me.row - area.y);
                                 let owner = screen.hit_owner.borrow().get(row).copied();
                                 if let Some(idx) = owner.filter(|idx| *idx != usize::MAX) {
                                     screen.open_transcript_entry(idx);
@@ -1412,7 +1410,7 @@ async fn tui_inner(
                         }
                         MouseEventKind::Down(MouseButton::Right) => {
                             let area = screen.body_area.get();
-                            if area.width > 0 && me.row >= area.y && me.row < area.bottom() {
+                            if area.contains(position) {
                                 let row = (me.row - area.y) as usize;
                                 let owner = screen.hit_owner.borrow().get(row).copied();
                                 if let Some(idx) = owner.filter(|i| *i != usize::MAX) {
@@ -1447,16 +1445,14 @@ async fn tui_inner(
                         match &mut screen.overlay {
                             Some(Overlay::Picker(p)) => p.paste_filter(&text),
                             None => {
-                                screen.browse.set(false);
-                                screen.focus.set(None);
+                                screen.focus_input();
                                 screen.input.insert_str(&text);
                             }
                             _ => {}
                         }
                     }
                 }
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => {}
+                _ => {}
             },
         }
     }
@@ -1503,8 +1499,7 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
     let focus = screen.focus.get();
     match key.code {
         K::Esc | K::Char('q') if !ctrl => {
-            screen.browse.set(false);
-            screen.focus.set(None);
+            screen.focus_input();
         }
         K::Enter if !ctrl => {
             if let Some(index) = focus {
@@ -1512,8 +1507,7 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
             }
         }
         K::Char('i') if !ctrl => {
-            screen.browse.set(false);
-            screen.focus.set(None);
+            screen.focus_input();
         }
         K::Char('j') | K::Down => {
             let next = screen.transcript.step_focus(focus, 1);

@@ -27,8 +27,8 @@ The failur│  /permission [plan|read-only|review|edit|yolo] show or set the per
           │  /hooks                     project hooks (pre_tool / post_tool / post_task) and their policies  │         │
           │  /status                    provider, model, rounds, usage                                       │         │
           │  /usage [reset]             session-wide token totals (reset clears them)                        │         │
-          │  /last [n]                  view the latest tool result (n = how many back)                      │─────────╯
-          │  /diff [n|task [epoch]]     view a tool diff (n = older) or a completed task's changes           │          
+          │  /last [n]                  view the latest tool result (n = how many back)                      │         │
+          │  /diff [n|task [epoch]]     view a tool diff (n = older) or a completed task's changes           │─────────╯
           ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯          
                                                                                                                         
-  ● edit  · ⠋ working 0s · fix-flaky-test                                               deepseek-chat · ▰▰▰▱▱ · ctx 73% 
+                                                                                                                        

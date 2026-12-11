@@ -27,4 +27,4 @@ T│  /permission [plan|read-only|review|edit|yolo] show or set the permission m
  │  /hooks                     project hooks (pre_tool / post_tool / post_task) and their policies│ 
  ╰────────────────────────────────────────────────────────────────────────────────────────────────╯ 
                                                                                                     
-  ● edit  · ⠋ working 0s · fix-flaky-test                   deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 
+                                                                                                    

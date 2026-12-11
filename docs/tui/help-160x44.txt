@@ -36,9 +36,9 @@ The failure was a stale let n │  /permission [plan|read-only|review|edit|yolo]
                               │  /theme [name]             switch the colour theme (dark | light | nord | solarized | mono,      │                             │
                               │                            Ctrl+T)                                                               │                             │
                               │  /details [on|off]          switch between compact and detailed tool previews (Ctrl+O)           │                             │
-                              │  /sidebar [on|off]          show or hide the workspace sidebar on wide terminals (Ctrl+B)        │+B hide                      │
-                              │  /sessions                  browse saved sessions (Enter resumes one)                            │─────────────────────────────╯
-                              │  /export [path]             write the conversation to a markdown file                            │                              
+                              │  /sidebar [on|off]          show or hide the workspace sidebar on wide terminals (Ctrl+B)        │                             │
+                              │  /sessions                  browse saved sessions (Enter resumes one)                            │+B hide                      │
+                              │  /export [path]             write the conversation to a markdown file                            │─────────────────────────────╯
                               ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                              
                                                                                                                                                                 
-  ● edit  · ⠋ working 0s · fix-flaky-test                                                                                       deepseek-chat · ▰▰▰▱▱ · ctx 73% 
+                                                                                                                                                                

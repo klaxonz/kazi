@@ -27,4 +27,4 @@ Th│   /permission [plan|read-on…  show or set the permission mode           
   │   /hooks                      project hooks (pre_tool / post_tool / post_task) and their pol…│  
   │ ↑/↓ move · Enter fill · Esc cancel                                                           │  
   ╰──────────────────────────────────────────────────────────────────────────────────────────────╯  
-  ● edit  · ⠋ working 0s · fix-flaky-test                   deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 
+                                                                                                    

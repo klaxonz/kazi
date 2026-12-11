@@ -1,16 +1,18 @@
-use ratatui::backend::TestBackend;
+use ratatui::backend::{Backend, TestBackend};
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Position;
 use ratatui::Terminal;
+use unicode_width::UnicodeWidthStr;
 
 use super::{frame_rows, screen_text, test_screen};
 use crate::agent::tui::approval::PendingApproval;
+use crate::agent::tui::composer::ComposerAction;
 use crate::agent::tui::overlay::{self, Help, Overlay, Palette, Picker, Search, Sessions};
 use crate::agent::tui::render::short_model;
 use crate::agent::tui::runtime::{handle_browse, handle_work_area_escape};
 use crate::agent::tui::theme::Theme;
 use crate::agent::tui::transcript::{Level, TaskStatus};
-use crate::agent::tui::{next_ask_id, split_provider_desc, AgentEvent, ApprovalAsk, AskOrigin};
+use crate::agent::tui::{next_ask_id, AgentEvent, ApprovalAsk, AskOrigin};
 use crate::tools::PermissionMode;
 
 #[test]
@@ -209,20 +211,24 @@ fn events_build_markdown_and_tool_cards() {
 }
 
 #[test]
-fn status_line_carries_mode_session_model_and_budget() {
-    let mut s = test_screen();
-    s.mode = PermissionMode::ReadOnly;
-    s.est_tokens = 30_000;
+fn empty_composer_has_only_a_prompt_between_its_borders() {
+    let s = test_screen();
     let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
-    let status = frame_rows(&term).last().cloned().unwrap_or_default();
-    assert!(status.contains("read-only"), "{status}");
-    assert!(status.contains("sess"), "{status}");
-    assert!(status.contains("stub-provider"), "{status}");
-    assert!(status.contains("50%"), "budget: {status}");
-    // the top band is the welcome, not a title bar repeating the facts
-    let first = frame_rows(&term)[0].clone();
-    assert!(first.contains("kazi"), "welcome, not a header: {first:?}");
+    let rows = frame_rows(&term);
+    assert!(
+        rows[17].starts_with('╭') && rows[17].ends_with('╮'),
+        "{rows:?}"
+    );
+    assert_eq!(rows[18].trim_matches('│').trim(), "❯");
+    assert!(
+        rows[19].starts_with('╰') && rows[19].ends_with('╯'),
+        "{rows:?}"
+    );
+    assert_eq!(
+        term.backend_mut().get_cursor_position().unwrap(),
+        Position::new(4, 18)
+    );
 }
 
 #[test]
@@ -238,66 +244,44 @@ fn the_model_is_shown_as_a_human_says_it() {
 }
 
 #[test]
-fn the_status_line_hides_a_generated_session_name() {
+fn composer_border_prioritizes_directory_permission_and_usage() {
     let mut s = test_screen();
-    s.session_name = "chat-6ad9c9ce".into();
-    s.provider_model = "clinepass/cline-pass/deepseek-v4.1-flash".into();
-    s.est_tokens = 14_400;
-    s.scroll.set(3);
-    let mut term = Terminal::new(TestBackend::new(120, 20)).unwrap();
-    term.draw(|f| s.draw(f)).unwrap();
-    let status = frame_rows(&term).last().cloned().unwrap_or_default();
-    assert!(
-        !status.contains("chat-"),
-        "generated name is noise: {status}"
-    );
-    assert!(status.contains("deepseek-v4.1-flash"), "{status}");
-    assert!(status.contains("ctx 24%"), "{status}");
-    // the viewport state sits with the mode, left of the facts
-    let paused = status.find("paused").expect("paused shown");
-    let model = status.find("deepseek-v4.1-flash").expect("model shown");
-    assert!(paused < model, "{status}");
-    // a named session still shows
-    s.session_name = "fix-flaky-test".into();
-    term.draw(|f| s.draw(f)).unwrap();
-    let status = frame_rows(&term).last().cloned().unwrap_or_default();
-    assert!(status.contains("fix-flaky-test"), "{status}");
-}
-
-#[test]
-fn status_line_drops_whole_facts_instead_of_cutting_words() {
-    // Every tier is all-or-nothing: a fact is shown whole or not at all,
-    // and the budget never lands on top of a fact.
-    let mut s = test_screen();
-    s.provider_desc = "openai-compatible deepseek-chat (https://api.deepseek.com/v1)".into();
-    let (m, e) = split_provider_desc(&s.provider_desc.clone());
-    s.provider_model = m;
-    s.provider_endpoint = e;
-    s.session_name = "fix-flaky-test".into();
-    s.est_tokens = 30_000;
-    for width in [40u16, 60, 80, 100, 140, 200] {
-        let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+    s.cwd = "/workspaces/infra/客户端/kazi".into();
+    s.model_provider = Some("magpie".into());
+    s.provider_model = "auto/deepseek-v4.1-flash".into();
+    s.reasoning_effort = Some("high".into());
+    s.mode = PermissionMode::ReadOnly;
+    s.max_context = 1_000_000;
+    s.est_tokens = 64_000;
+    for width in [30, 48, 70, 140] {
+        let mut term = Terminal::new(TestBackend::new(width, 20)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
-        let status = frame_rows(&term).last().cloned().unwrap_or_default();
-        assert!(status.contains("edit"), "{width}: {status}");
-        assert!(!status.contains("deeps…"), "{width}: {status}");
-        // the percentage owns the right edge: a session name is either
-        // shown whole, left of it, or dropped
-        if let (Some(pct), Some(name)) = (status.find('%'), status.find("fix-flaky-test")) {
+        let rows = frame_rows(&term);
+        let header = &rows[17];
+        assert!(
+            header.contains("/kazi") && header.contains("read-only") && header.contains("6.4%"),
+            "{width}: {header}"
+        );
+        assert!(
+            !header.contains("Context") && !header.contains('●'),
+            "{width}: {header}"
+        );
+        if width == 140 {
+            assert!(header.replace(' ', "").contains(&s.cwd), "{header}");
             assert!(
-                name < pct,
-                "{width}: the budget must not overprint a fact:\n{status}"
+                header.contains("magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M"),
+                "{header}"
+            );
+        } else {
+            assert!(!header.contains("64k / 1M"), "{width}: {header}");
+        }
+        if width == 48 {
+            assert!(
+                header.contains("high") && !header.contains("magpie/"),
+                "{header}"
             );
         }
     }
-    // the narrowest status line still reports the budget
-    let mut term = Terminal::new(TestBackend::new(40, 24)).unwrap();
-    term.draw(|f| s.draw(f)).unwrap();
-    assert!(
-        frame_rows(&term).last().is_some_and(|r| r.contains('%')),
-        "{}",
-        frame_rows(&term).join("\n")
-    );
 }
 
 #[test]
@@ -330,31 +314,45 @@ fn plan_rail_costs_one_row_and_counts_overflow() {
 }
 
 #[test]
-fn status_hints_are_dropped_whole() {
-    let s = test_screen();
-    for width in [40u16, 60, 80, 120, 200] {
-        let mut term = Terminal::new(TestBackend::new(width, 12)).unwrap();
-        term.draw(|f| s.draw(f)).unwrap();
-        let status = frame_rows(&term).last().cloned().unwrap_or_default();
-        assert!(
-            !status.trim_end().ends_with('C') && !status.contains("Ctrl↓"),
-            "{width}: a hint is never cut mid-word: {status:?}"
-        );
-    }
-    // the widest terminal keeps the whole idle hint set
-    let mut term = Terminal::new(TestBackend::new(200, 12)).unwrap();
-    term.draw(|f| s.draw(f)).unwrap();
-    let status = frame_rows(&term).last().cloned().unwrap();
-    assert!(status.contains("/ commands"), "{status}");
-    // one door to the key list, not two: /help lists F1 as well
-    assert!(!status.contains("F1 help"), "{status}");
-    // typing is not a place for a key strip
+fn composer_border_links_match_their_drawn_fields() {
     let mut s = test_screen();
+    let mut term = Terminal::new(TestBackend::new(140, 12)).unwrap();
+    let mut action_at = |screen: &crate::agent::tui::Screen, label: &str| {
+        term.draw(|f| screen.draw(f)).unwrap();
+        let rows = frame_rows(&term);
+        let header = &rows[9];
+        let start = header
+            .find(label)
+            .unwrap_or_else(|| panic!("{label}: {header}"));
+        let position = Position::new(header[..start].width() as u16, 9);
+        screen.composer_hits.borrow().at(position)
+    };
+    assert_eq!(action_at(&s, "D:/tmp"), Some(ComposerAction::Directory));
+    assert_eq!(action_at(&s, "edit"), Some(ComposerAction::Permission));
+    assert_eq!(action_at(&s, "balanced"), Some(ComposerAction::Effort));
+    assert_eq!(
+        action_at(&s, "stub-provider"),
+        Some(ComposerAction::Command("model"))
+    );
+    assert_eq!(
+        action_at(&s, "0%"),
+        Some(ComposerAction::Command("context"))
+    );
     s.input.insert_str("fix the test");
-    term = Terminal::new(TestBackend::new(200, 12)).unwrap();
+    s.busy = true;
+    assert_eq!(action_at(&s, "Working"), None);
+    assert_eq!(action_at(&s, "stub-provider"), None);
+    assert_eq!(action_at(&s, "balanced"), None);
+    s.busy = false;
+    s.queue_paused = true;
+    s.queued.push_back("follow-up".into());
+    assert_eq!(
+        action_at(&s, "Resume queue (1)"),
+        Some(ComposerAction::Command("queue resume"))
+    );
+    s.overlay = Some(Overlay::Help(Help::default()));
     term.draw(|f| s.draw(f)).unwrap();
-    let status = frame_rows(&term).last().cloned().unwrap();
-    assert!(!status.contains("F1 help"), "hints while typing: {status}");
+    assert!((0..140).all(|x| s.composer_hits.borrow().at(Position::new(x, 9)).is_none()));
 }
 
 #[test]
@@ -364,12 +362,10 @@ fn busy_status_shows_spinner_and_elapsed() {
     s.started.set(Some(std::time::Instant::now()));
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
-    let status = frame_rows(&term).last().cloned().unwrap_or_default();
-    assert!(status.contains("working"), "{status}");
-    assert!(status.contains("0s"), "{status}");
-    assert!(status.contains("Esc interrupt"), "{status}");
-    // round counts and token totals are /status material, not chrome
-    assert!(!status.contains("r0/5"), "{status}");
+    let rows = frame_rows(&term);
+    assert!(rows[21].contains("Working 0s"), "{rows:?}");
+    assert_eq!(rows[22].trim_matches('│').trim(), "❯");
+    assert!(rows[23].starts_with('╰'), "{rows:?}");
 }
 
 #[test]
@@ -403,6 +399,28 @@ fn input_box_renders_every_line() {
 }
 
 #[test]
+fn clicking_a_continuation_row_uses_its_text_column() {
+    let mut s = test_screen();
+    s.input.insert_str("abcdefghijklmnopqrstuvwx\n你末");
+    s.browse.set(true);
+    let mut term = Terminal::new(TestBackend::new(26, 12)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let rows = frame_rows(&term);
+    let wrapped = rows.iter().position(|row| row.contains("uvwx")).unwrap() as u16;
+    let wide = rows.iter().position(|row| row.contains('你')).unwrap() as u16;
+    assert!(s.click_input(Position::new(6, wrapped)));
+    assert!(!s.browse.get());
+    assert_eq!(s.input.cursor, 22);
+    assert!(s.click_input(Position::new(6, wide)));
+    assert_eq!(s.input.cursor, 26);
+    s.input.clear();
+    s.browse.set(true);
+    term.draw(|f| s.draw(f)).unwrap();
+    assert!(s.click_input(Position::new(0, 10)));
+    assert!(!s.browse.get());
+}
+
+#[test]
 fn command_dropdown_renders_above_the_input() {
     let mut s = test_screen();
     s.input.insert_str("/c");
@@ -411,6 +429,23 @@ fn command_dropdown_renders_above_the_input() {
     let rows = frame_rows(&term);
     assert!(rows.iter().any(|r| r.contains("/compact")), "{rows:#?}");
     assert!(rows.iter().any(|r| r.contains("/context")), "{rows:#?}");
+}
+
+#[test]
+fn clicking_a_slash_suggestion_fills_the_draft() {
+    let mut s = test_screen();
+    s.input.insert_str("/c");
+    let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let rows = frame_rows(&term);
+    let y = rows
+        .iter()
+        .position(|row| row.contains("/context"))
+        .unwrap() as u16;
+    assert!(!s.click_command_hint(Position::new(100, y)));
+    assert!(s.click_command_hint(Position::new(6, y)));
+    assert_eq!(s.input.text, "/context");
+    assert!(s.overlay.is_none());
 }
 
 #[test]
@@ -549,7 +584,7 @@ fn pill_reports_new_rows_and_is_clickable() {
     term.draw(|f| s.draw(f)).unwrap();
     let frame = frame_rows(&term).join("\n");
     assert!(frame.contains("new · Ctrl+End"), "pill drawn:\n{frame}");
-    assert!(frame.contains("i type"), "browse hint: {frame}");
+    assert!(frame.contains("Browse"), "{frame}");
     // the pill remembers its own hit box so a click can re-follow the tail
     let pill = s.pill_rect.get().expect("pill hit box");
     assert_eq!(pill.height, 1);
@@ -558,17 +593,16 @@ fn pill_reports_new_rows_and_is_clickable() {
 }
 
 #[test]
-fn browse_status_names_its_own_keys() {
+fn browsing_leaves_the_draft_in_the_composer() {
     let mut s = test_screen();
-    s.transcript
-        .finish_tool("t", "run_command", false, "output", None, 5);
+    s.input.insert_str("unsent draft");
     handle_work_area_escape(&mut s, None);
     let mut term = Terminal::new(TestBackend::new(120, 16)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
-    let status = frame_rows(&term).last().cloned().unwrap_or_default();
-    assert!(status.contains("j/k"), "{status:?}");
-    assert!(status.contains("Enter view output"), "{status:?}");
-    assert!(status.contains("i type"), "{status:?}");
+    let rows = frame_rows(&term);
+    assert!(rows[13].contains("Browse"), "{rows:?}");
+    assert!(rows[14].contains("❯ unsent draft"), "{rows:?}");
+    assert!(rows[15].starts_with('╰'), "{rows:?}");
 }
 
 #[test]

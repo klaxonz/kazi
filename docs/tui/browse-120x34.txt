@@ -4,7 +4,7 @@
                                                                                                                        ▐
  Answer 0.                                                                                                             ▐
                                                                                                                        ▐
- The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the│
+ The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the▐
  start.                                                                                                                │
                                                                                                                        │
    ╭─ rust ─────────────────────────────────────────────────────────────────────────────────────────────────────────── │
@@ -27,8 +27,8 @@
  › Run cargo test --lib test_1  · 0.3s                                                                                 │
    │ test result: ok. 12 passed; 0 failed                                                                              │
                                                                                                                        │
-                                                                                                 ↓ 182 new · Ctrl+End  │
-╭ browse · i to type ──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│                                                                                                                      │
+                                                                                                                       │
+ ▍ ❯ question 2: why does the test fail?                                                         ↓ 182 new · Ctrl+End  │
+╭─ D:/tmp · edit · Browse · Paused ───────────────────────────── deepseek/deepseek-chat · balanced · 96.6%  58k / 60k ─╮
+│ ❯                                                                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · paused · Enter view output · j/k move · i type · fix-flaky-test             deepseek-chat · ▰▰▰▰▱ · ctx 96% 

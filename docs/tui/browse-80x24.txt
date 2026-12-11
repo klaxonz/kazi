@@ -17,8 +17,8 @@
  ▍ ❯ question 1: why does the test fail?                                       │
                                                                                │
  Answer 1.                                                                     │
-                                                         ↓ 182 new · Ctrl+End  │
-╭ browse · i to type ──────────────────────────────────────────────────────────╮
-│                                                                              │
+                                                                               │
+ The compact() helper drops the pinned tail when the bud ↓ 182 new · Ctrl+End  │
+╭─ D:/tmp · edit · Browse · Paused  deepseek/deepseek-chat · balanced · 96.6% ─╮
+│ ❯                                                                            │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · paused · Enter view output · j/k move · i type              ctx 96% 

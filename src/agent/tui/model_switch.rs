@@ -165,6 +165,7 @@ pub(super) async fn switch_agent(
     screen.provider_endpoint = split_provider_desc(&desc).1;
     screen.provider_desc = desc;
     screen.preset = agent.preset().to_string();
+    screen.reasoning_effort = agent.provider().reasoning_effort().map(str::to_owned);
     std::mem::swap(&mut agent.history, &mut active.history);
     screen.max_rounds = agent.max_rounds();
     screen.max_context = agent.max_context_tokens();

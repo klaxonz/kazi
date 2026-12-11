@@ -1,13 +1,8 @@
 //! Full-screen TUI for `kazi chat` (the only chat mode), built on ratatui +
 //! crossterm.
 //!
-//! Layout (top to bottom): an optional one-row plan compass, the scrolling
-//! conversation, a ruled composer, and ONE status line (mode or live activity,
-//! an actionable hint when there is a decision to make, then the facts worth a
-//! glance). No title bar and no permanent key strip: identity, model and
-//! budget appear once, where the eye already is. Modals — command palette,
-//! model picker, help, session browser, transcript search and the approval
-//! prompt — float above the screen and own the keyboard while open.
+//! The workspace contains the plan, conversation and composer. Session controls
+//! share the composer's upper border. Modals own input while open.
 //!
 //! `render` lays out the workspace. `transcript` and `overlay` draw the
 //! conversation and modals. `runtime` owns the terminal and dispatches input
@@ -19,6 +14,7 @@
 mod approval;
 mod clipboard;
 mod commands;
+mod composer;
 mod highlight;
 mod input;
 mod markdown;
@@ -42,6 +38,7 @@ use super::{Agent, AgentEvent};
 use crate::tools::checkpoint::TaskChanges;
 use crate::tools::PermissionMode;
 use approval::PendingApproval;
+use composer::{ComposerHits, InputHit};
 use input::{wrap_ranges, Input};
 use model_switch::{split_provider_desc, SwitchError};
 use overlay::{Help, Overlay};
@@ -56,29 +53,23 @@ pub use approval::{
 pub use runtime::{chat_loop_tui, chat_loop_with, chat_loop_with_config};
 pub use session::SessionState;
 
-/// Where the composer was last drawn, so a mouse click can put the caret at
-/// the clicked character instead of only at the end.
-#[derive(Debug, Clone, Copy)]
-struct InputHit {
+#[derive(Clone, Copy)]
+struct CommandHit {
     area: Rect,
-    /// Wrap width used for the drawn rows.
-    budget: usize,
-    /// First visual row shown in the box.
+    list: Rect,
     first: usize,
-    /// Width of the `❯ ` prompt (only on the first visible row).
-    prompt: usize,
 }
 
 /// Everything needed to render one screenful.
 struct Screen {
     provider_desc: String,
-    /// The bare model id, for the welcome and the status line. Kept separate
-    /// from `provider_desc` so neither has to guess at its shape.
+    /// The bare model id, separate from the provider's human-readable description.
     provider_model: String,
     /// The endpoint, when the provider has one worth showing.
     provider_endpoint: Option<String>,
     session_name: String,
     cwd: String,
+    display_cwd: Option<String>,
     max_rounds: u32,
     max_context: u64,
     transcript: Transcript,
@@ -118,6 +109,8 @@ struct Screen {
     body_area: std::cell::Cell<Rect>,
     /// Composer geometry of the last frame, for click-to-caret.
     input_hit: std::cell::Cell<Option<InputHit>>,
+    composer_hits: std::cell::RefCell<ComposerHits>,
+    command_hit: std::cell::Cell<Option<CommandHit>>,
     body_width: std::cell::Cell<u16>,
     hit_owner: std::cell::RefCell<Vec<usize>>,
     started: std::cell::Cell<Option<std::time::Instant>>,
@@ -151,6 +144,7 @@ struct Screen {
     llm_ms: u64,
     /// Active effort preset (reported by `/status`).
     preset: String,
+    reasoning_effort: Option<String>,
     /// The project's own slash commands (`.kazi/commands`), loaded at startup.
     customs: Vec<super::custom::CustomCommand>,
     /// How many turns are pinned (`/pin`); `/status` warns when a long task
@@ -212,12 +206,22 @@ impl Screen {
         let transcript = Transcript::new();
         transcript.set_details(details);
         let (provider_model, provider_endpoint) = split_provider_desc(provider_desc);
+        let display_cwd = dirs::home_dir().and_then(|home| {
+            let relative = std::path::Path::new(cwd).strip_prefix(home).ok()?;
+            Some(
+                std::path::Path::new("~")
+                    .join(relative)
+                    .display()
+                    .to_string(),
+            )
+        });
         Self {
             provider_desc: provider_desc.to_string(),
             provider_model,
             provider_endpoint,
             session_name: session_name.to_string(),
             cwd: cwd.to_string(),
+            display_cwd,
             max_rounds,
             max_context,
             transcript,
@@ -244,6 +248,8 @@ impl Screen {
             last_total: std::cell::Cell::new(0),
             body_area: std::cell::Cell::new(Rect::new(0, 0, 0, 0)),
             input_hit: std::cell::Cell::new(None),
+            composer_hits: std::cell::RefCell::default(),
+            command_hit: std::cell::Cell::new(None),
             body_width: std::cell::Cell::new(80),
             hit_owner: std::cell::RefCell::new(Vec::new()),
             started: std::cell::Cell::new(None),
@@ -264,6 +270,7 @@ impl Screen {
             prompt_total: 0,
             llm_ms: 0,
             preset: "balanced".to_string(),
+            reasoning_effort: None,
             customs: Vec::new(),
             pin_count: 0,
             jobs_running: 0,
@@ -458,10 +465,11 @@ impl Screen {
     }
 
     fn open_settings(&mut self, sess: &SessionState) {
-        self.overlay = Some(Overlay::Settings(settings::SettingsPanel::new(
-            sess.config_file.is_some(),
-            sess.cfg.preset_names(),
-        )));
+        self.overlay = Some(Overlay::Settings(Self::settings_panel(sess)));
+    }
+
+    fn settings_panel(sess: &SessionState) -> settings::SettingsPanel {
+        settings::SettingsPanel::new(sess.config_file.is_some(), sess.cfg.preset_names())
     }
 
     fn push_overlay(&mut self, overlay: Overlay) {
@@ -653,6 +661,33 @@ impl Screen {
         }
     }
 
+    fn click_command_hint(&mut self, position: Position) -> bool {
+        let Some(hit) = self
+            .command_hit
+            .get()
+            .filter(|hit| hit.area.contains(position))
+        else {
+            return false;
+        };
+        if hit.list.contains(position) {
+            let index = hit.first + usize::from(position.y - hit.list.y);
+            let hints = self.command_hints();
+            self.fill_command(&hints[index].0);
+        }
+        true
+    }
+
+    fn fill_command(&mut self, row: &str) {
+        let (name, argument) = row.split_once(' ').unwrap_or((row, ""));
+        let text = if argument.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} ")
+        };
+        self.input.set_text(text);
+        self.cmd_sel.set(0);
+    }
+
     fn move_command_sel(&self, delta: isize) {
         let len = self.command_hints().len();
         if len == 0 {
@@ -671,13 +706,7 @@ impl Screen {
         }
         let hints = self.command_hints();
         if hints.len() == 1 {
-            // complete to the full name; keep a trailing space only when the
-            // command wants an argument (so Enter never runs a truncated name)
-            let row = &hints[0].0;
-            let name = row.split_whitespace().next().unwrap_or(row).to_string();
-            let wants_arg = row.split_whitespace().nth(1).is_some();
-            self.input
-                .set_text(if wants_arg { format!("{name} ") } else { name });
+            self.fill_command(&hints[0].0);
         } else if let Some(done) =
             super::console::command_completion_with(&self.input.text, &self.customs)
         {

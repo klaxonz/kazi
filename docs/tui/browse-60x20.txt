@@ -13,8 +13,8 @@
    ╰────────────────────────────────────────────────────── │
  › Run cargo test --lib test_0  · 0.3s                     │
    │ test result: ok. 12 passed; 0 failed                  │
+                                                           │
                                      ↓ 192 new · Ctrl+End  │
-╭ browse · i to type ──────────────────────────────────────╮
-│                                                          │
+╭─ D:/tmp · edit · Browse · Paused ───── balanced · 96.6% ─╮
+│ ❯                                                        │
 ╰──────────────────────────────────────────────────────────╯
-  ● edit  · paused · Enter view output              ctx 96% 

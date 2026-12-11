@@ -26,9 +26,9 @@ T│   5 │ @@ -52,3 +52,2 @@                                                  
                                                                                           │                            │
                                                                                           │                            │
                                                                                           │                            │
+                                                                                          │                            │
                                                                                           │ Ctrl+B hide                │
                                                                                           ╰────────────────────────────╯
                                                                                                                         
                                                                                                                         
                                                                                                                         
-  ● edit  · ⠋ working 0s · fix-flaky-test                                               deepseek-chat · ▰▰▰▱▱ · ctx 73% 

@@ -1,5 +1,5 @@
   kazi v0.28.0                                                                                                          
-  D:/Code/init/kazi                                                                                                     
+  /Users/dev/Code/kazi                                                                                                  
                                                                                                                         
   Try: explain the layout of this project                                                                               
        find and fix the failing test                                                                                    
@@ -28,7 +28,7 @@
                                                                                                                         
                                                                                                                         
                                                                                                                         
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ❯ Ask kazi…                                                                                                          │
+                                                                                                                        
+╭─ ~/Code/kazi · edit ──────────────────────────────────────────── magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M ─╮
+│ ❯                                                                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · / commands · F2 settings · fix-flaky-test                                   deepseek-chat · ▰▱▱▱▱ · ctx 14% 

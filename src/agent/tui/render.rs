@@ -1,4 +1,4 @@
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
@@ -9,29 +9,14 @@ use unicode_width::UnicodeWidthStr;
 
 use super::theme::{Theme, ThemeName};
 use super::transcript::{self, clip_spans};
-use super::{clip, InputHit, Screen};
+use super::{clip, CommandHit, Screen};
 use super::{markdown, overlay};
-use crate::tools::PermissionMode;
 
 impl Screen {
-    fn input_rows(&self, width: u16, bordered: bool) -> u16 {
-        // grow with the *wrapped* row count (a long single-line task wraps);
-        // bordered cards spend 2 rows for top/bottom frames, hairline spends 1
-        let prompt_w = UnicodeWidthStr::width(self.theme.glyphs.prompt) + 1;
-        let pad = if bordered { 4usize } else { 0usize };
-        let budget = (width as usize).saturating_sub(pad + prompt_w).max(4);
-        let overhead = if bordered { 2u16 } else { 1u16 };
-        (self.input.visual_rows(budget).0.len().clamp(1, 6) as u16) + overhead
-    }
-
     /// The dim remainder of a unique slash command, drawn after the caret so
     /// the command is discoverable before `Tab` is pressed.
     pub(super) fn ghost_completion(&self) -> Option<String> {
-        if self.busy
-            || self.overlay.is_some()
-            || self.has_approval()
-            || self.input.cursor != self.input.chars_len()
-        {
+        if self.busy || self.browse.get() || self.input.cursor != self.input.chars_len() {
             return None;
         }
         let text = &self.input.text;
@@ -42,6 +27,10 @@ impl Screen {
 
     pub(super) fn draw(&self, f: &mut Frame) {
         let area = f.area();
+        self.input_hit.set(None);
+        self.command_hit.set(None);
+        self.pill_rect.set(None);
+        self.composer_hits.borrow_mut().clear();
         // A tiny terminal (resize in progress, split pane) cannot fit every
         // band: shrink the optional ones before asking ratatui for areas that
         // would fall outside the buffer.
@@ -63,37 +52,30 @@ impl Screen {
         });
         let plan_rows = u16::from(!self.todos.is_empty());
         let mut pill_rows = u16::from(self.pill_visible() && area.width > 40);
-        let mut status_rows = u16::from(approval.is_none());
         let files = if self.sidebar && area.width >= 116 && area.height >= 15 {
             self.transcript.touched_files()
         } else {
             Vec::new()
         };
-        let bordered_input = area.height.saturating_sub(1) >= 8 && area.width >= 20;
-        let min_input = if bordered_input { 3u16 } else { 2u16 };
-        let mut input_rows = match &approval {
-            Some(view) => overlay::approval_height(area, view),
-            None => self.input_rows(area.width, bordered_input),
+        let bordered_input = area.height >= 9 && area.width >= 20;
+        let min_input_rows = 2 + u16::from(bordered_input);
+        let (mut input_rows, draft) = if let Some(view) = &approval {
+            (overlay::approval_height(area, view), None)
+        } else {
+            let draft = self.draft(area.width, bordered_input);
+            (draft.height(), Some(draft))
         };
-        // Priority when the terminal is too short: drop the status line, then
-        // the pill, before taking rows from the composer.
-        while plan_rows + pill_rows + input_rows + status_rows + 1 > area.height {
-            if status_rows > 0 {
-                status_rows = 0;
-            } else if pill_rows > 0 {
+        while plan_rows + pill_rows + input_rows + 1 > area.height {
+            if pill_rows > 0 {
                 pill_rows = 0;
-            } else if input_rows > min_input {
+            } else if input_rows > min_input_rows {
                 input_rows -= 1;
             } else {
                 break;
             }
         }
-        let [main_area, input, status] = Layout::vertical([
-            Constraint::Min(1),
-            Constraint::Length(input_rows),
-            Constraint::Length(status_rows),
-        ])
-        .areas(area);
+        let [main_area, input] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(input_rows)]).areas(area);
         let show_sidebar = self.sidebar
             && area.width >= 116
             && main_area.height >= 10
@@ -114,16 +96,11 @@ impl Screen {
         if pill_rows > 0 {
             self.draw_new_pill(f, body);
         }
-        if approval.is_none() && self.overlay.is_none() {
-            self.draw_input(f, input, bordered_input);
-        } else {
-            self.input_hit.set(None);
+        if let Some(draft) = draft.filter(|_| self.overlay.is_none()) {
+            self.draw_input(f, input, draft, show_sidebar);
         }
         if let Some(sb) = sidebar_area {
             self.draw_sidebar(f, sb, &files);
-        }
-        if status.height > 0 {
-            self.draw_status(f, status, show_sidebar);
         }
 
         if let Some(approval) = approval {
@@ -324,292 +301,6 @@ impl Screen {
                 },
             );
         }
-    }
-
-    /// The one status line under the composer.
-    ///
-    /// Left: what kazi is doing (or may do). Middle: a hint, and only when
-    /// there is a decision to make — keys you already know are not repeated
-    /// here. Right: the facts worth a glance (model, background jobs, paused
-    /// tail, context budget). Everything is all-or-nothing and the facts
-    /// yield to the state, which is the thing the eye needs first.
-    fn draw_status(&self, f: &mut Frame, area: Rect, show_sidebar: bool) {
-        let theme = self.theme;
-        let width = area.width as usize;
-        let bar_bg = if theme.name == ThemeName::Mono {
-            Style::default()
-        } else {
-            Style::default().bg(theme.panel_bg)
-        };
-        f.render_widget(Block::default().style(bar_bg), area);
-        // Build the row in priority order: state, then the hint that answers
-        // "what can I press now", then the facts. A narrow terminal keeps the
-        // interrupt key and the budget percentage; the model is the first fact
-        // to go, because `/status` can always name it in full.
-        let mut spans = self.status_left();
-        let mut used = spans_width(&spans);
-        let context_reserve = if self.est_tokens > 0 { 10 } else { 0 };
-        let hint_room = width.saturating_sub(used + 5 + context_reserve);
-        if let Some(hint) = self.status_hint(hint_room) {
-            spans.push(Span::styled(" · ", Style::default().fg(theme.border)));
-            used += 3 + spans_width(&hint);
-            spans.extend(hint);
-        }
-        let right_cap = width.saturating_sub(used + 2);
-        let right = self.status_right(right_cap as u16, show_sidebar);
-        let right_w = spans_width(&right) as u16;
-        let left_room = width.saturating_sub(right_w as usize + 1);
-        if !self.session_name.is_empty() && !is_auto_session_name(&self.session_name) {
-            let name_width = UnicodeWidthStr::width(self.session_name.as_str());
-            if used + 3 + name_width <= left_room {
-                spans.push(Span::styled(
-                    format!(" · {}", self.session_name),
-                    Style::default().fg(theme.faint),
-                ));
-            }
-        }
-        let [l, r] =
-            Layout::horizontal([Constraint::Min(1), Constraint::Length(right_w)]).areas(area);
-        f.render_widget(
-            Paragraph::new(Line::from(clip_spans(spans, l.width as usize))).style(bar_bg),
-            l,
-        );
-        if right_w > 0 {
-            f.render_widget(
-                Paragraph::new(Line::from(right))
-                    .style(bar_bg)
-                    .alignment(Alignment::Right),
-                r,
-            );
-        }
-    }
-
-    /// Permission and what the session is doing now.
-    fn status_left(&self) -> Vec<Span<'static>> {
-        let theme = self.theme;
-        let mut spans = vec![Span::raw(" ")];
-        let color = mode_color(theme, self.mode);
-        let mut pill = if theme.name == ThemeName::Mono {
-            Style::default()
-        } else {
-            Style::default().fg(color).bg(theme.surface(color, 18))
-        };
-        if self.mode == PermissionMode::Yolo {
-            pill = pill.add_modifier(Modifier::BOLD);
-        }
-        spans.push(Span::styled(
-            format!(" {} {} ", theme.glyphs.dot, self.mode.as_str()),
-            pill,
-        ));
-        if self.has_approval() {
-            spans.push(Span::styled(
-                " · awaiting approval",
-                Style::default().fg(theme.warn),
-            ));
-        } else if self.busy {
-            spans.push(Span::raw(" · "));
-            if self.cancelling {
-                spans.push(Span::styled(
-                    format!("{} cancelling…", theme.spinner(self.spinner.get())),
-                    Style::default().fg(theme.warn),
-                ));
-            } else {
-                let secs = self
-                    .started
-                    .get()
-                    .map(|t| t.elapsed().as_secs())
-                    .unwrap_or(0);
-                let action = if self.compaction.is_some() {
-                    "compacting"
-                } else {
-                    "working"
-                };
-                spans.push(Span::styled(
-                    format!("{} {action}", theme.spinner(self.spinner.get())),
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ));
-                spans.push(Span::styled(
-                    format!(" {secs}s"),
-                    Style::default().fg(theme.faint),
-                ));
-            }
-        }
-        if !self.queued.is_empty() {
-            let (label, color) = if self.queue_paused {
-                ("paused in queue", theme.warn)
-            } else {
-                ("queued", theme.accent)
-            };
-            spans.push(Span::styled(
-                format!(" · {} {label}", self.queued.len()),
-                Style::default().fg(color),
-            ));
-        }
-        let mcp_connecting = self
-            .mcp_status
-            .values()
-            .filter(|status| matches!(status, super::runtime::McpStatus::Connecting))
-            .count();
-        if mcp_connecting > 0 {
-            spans.push(Span::styled(
-                format!(" · MCP connecting ({mcp_connecting})"),
-                Style::default().fg(theme.dim),
-            ));
-        }
-        // The viewport's own state belongs next to the mode, not among the
-        // facts: "paused" is about the reader, not about the model.
-        if self.scroll.get() > 0 {
-            spans.push(Span::styled(" · paused", Style::default().fg(theme.warn)));
-        }
-        if self.transcript.details() {
-            spans.push(Span::styled(" · details", Style::default().fg(theme.faint)));
-        }
-        spans
-    }
-
-    /// The hint slot. Empty most of the time: the composer's own affordances
-    /// (a `/` dropdown, Tab completion, the approval modal's keys) teach at
-    /// the point of use, and a permanent key strip is a wall nobody reads.
-    /// Hints are added in priority order and the first one that does not fit
-    /// ends the line — never a half-spelled key.
-    fn status_hint(&self, room: usize) -> Option<Vec<Span<'static>>> {
-        let theme = self.theme;
-        let pairs: Vec<(&str, &str)> = if self.has_approval() || self.overlay.is_some() {
-            Vec::new()
-        } else if self.browse.get() {
-            if let Some(index) = self.focus.get() {
-                let action = if self.transcript.task_receipt_at(index).is_some() {
-                    "task details"
-                } else if self
-                    .transcript
-                    .tool_at(index)
-                    .is_some_and(|card| card.diff.is_some())
-                {
-                    "view changes"
-                } else {
-                    "view output"
-                };
-                vec![("Enter", action), ("j/k", "move"), ("i", "type")]
-            } else {
-                vec![("j/k", "move"), ("i", "type")]
-            }
-        } else if self.busy {
-            vec![("Esc", "interrupt")]
-        } else if self.queue_paused {
-            vec![("/queue resume", "send follow-ups")]
-        } else if self.input.text.trim().is_empty() {
-            vec![("/", "commands"), ("F2", "settings")]
-        } else {
-            Vec::new()
-        };
-        let mut spans: Vec<Span<'static>> = Vec::new();
-        let mut used = 0usize;
-        for (key, what) in pairs {
-            let piece = UnicodeWidthStr::width(key) + 1 + UnicodeWidthStr::width(what);
-            let sep = if spans.is_empty() { 0 } else { 3 };
-            if used + sep + piece > room {
-                break;
-            }
-            if sep > 0 {
-                spans.push(Span::styled(" · ", Style::default().fg(theme.border)));
-            }
-            spans.push(Span::styled(key.to_string(), theme.key_style()));
-            spans.push(Span::styled(
-                format!(" {what}"),
-                Style::default().fg(theme.dim),
-            ));
-            used += sep + piece;
-        }
-        (!spans.is_empty()).then_some(spans)
-    }
-
-    /// The right cluster: facts, in order of what a glance is worth. Groups
-    /// are dropped from the front — never cut — until the row fits in `cap`.
-    fn status_right(&self, cap: u16, show_sidebar: bool) -> Vec<Span<'static>> {
-        let theme = self.theme;
-        let mut groups: Vec<(bool, Vec<Span<'static>>)> = Vec::new();
-        let model = short_model(&self.provider_model);
-        if !model.is_empty() {
-            groups.push((
-                false,
-                vec![Span::styled(model, Style::default().fg(theme.faint))],
-            ));
-        }
-        if self.jobs_running > 0 && !show_sidebar {
-            groups.push((
-                false,
-                vec![Span::styled(
-                    format!(
-                        "{} job{}",
-                        self.jobs_running,
-                        if self.jobs_running == 1 { "" } else { "s" }
-                    ),
-                    Style::default().fg(theme.accent),
-                )],
-            ));
-        }
-        if self.est_tokens > 0 {
-            let pct = self
-                .est_tokens
-                .saturating_mul(100)
-                .checked_div(self.max_context)
-                .unwrap_or(0);
-            let bar_color = theme.usage_color(self.est_tokens, self.max_context);
-            let mut filled = ((pct as usize * 5) / 100).min(5);
-            if filled == 0 {
-                filled = 1;
-            }
-            groups.push((
-                true,
-                vec![
-                    Span::styled(
-                        theme.glyphs.meter_fill.repeat(filled),
-                        Style::default().fg(bar_color),
-                    ),
-                    Span::styled(
-                        theme.glyphs.meter_empty.repeat(5 - filled),
-                        Style::default().fg(theme.faint),
-                    ),
-                ],
-            ));
-            groups.push((
-                false,
-                vec![
-                    Span::styled("ctx ", Style::default().fg(theme.faint)),
-                    Span::styled(format!("{pct}%"), Style::default().fg(bar_color)),
-                ],
-            ));
-        }
-        while !groups.is_empty() {
-            let total = groups
-                .iter()
-                .map(|(_, group)| spans_width(group))
-                .sum::<usize>()
-                + (groups.len() - 1) * 3
-                + 1;
-            if total <= cap as usize {
-                break;
-            }
-            if let Some(pos) = groups.iter().position(|(drop_first, _)| *drop_first) {
-                groups.remove(pos);
-            } else {
-                groups.remove(0);
-            }
-        }
-        if groups.is_empty() {
-            return Vec::new();
-        }
-        let mut spans = Vec::new();
-        for (i, (_, group)) in groups.into_iter().enumerate() {
-            if i > 0 {
-                spans.push(Span::styled(" · ", Style::default().fg(theme.border)));
-            }
-            spans.extend(group);
-        }
-        spans.push(Span::raw(" "));
-        spans
     }
 
     /// The plan as a compass, not a map: how far along, and the one step that
@@ -826,172 +517,10 @@ impl Screen {
         f.render_widget(Paragraph::new(Line::from(Span::styled(label, style))), rect);
     }
 
-    /// The composer: a rounded elevated card (falling back to a hairline on
-    /// ultra-short terminals) with focus-state border colour and cursor hit-map.
-    fn draw_input(&self, f: &mut Frame, area: Rect, bordered: bool) {
-        let theme = self.theme;
-        let band = area;
-        if area.height == 0 || band.width < 8 {
-            self.input_hit.set(None);
-            return;
-        }
-        let blocked = self.has_approval() || self.overlay.is_some() || self.browse.get();
-        let border_color = if blocked {
-            theme.faint
-        } else if !self.input.text.is_empty() {
-            theme.accent
-        } else {
-            theme.border_active
-        };
-        let panel_bg = if theme.name == ThemeName::Mono {
-            Style::default()
-        } else {
-            Style::default().bg(theme.panel_bg)
-        };
-        let inner = if bordered {
-            let mut block = Block::default()
-                .borders(Borders::ALL)
-                .border_set(theme.border_set())
-                .border_style(Style::default().fg(border_color))
-                .style(panel_bg);
-            let title = if self.browse.get() {
-                Some(" browse · i to type ")
-            } else if self.busy && !blocked {
-                Some(" queue follow-up ")
-            } else {
-                None
-            };
-            if let Some(title) = title {
-                block = block.title(Span::styled(title, Style::default().fg(border_color)));
-            }
-            f.render_widget(block, band);
-            Rect {
-                x: band.x + 2,
-                y: band.y + 1,
-                width: band.width.saturating_sub(4),
-                height: band.height.saturating_sub(2),
-            }
-        } else {
-            let rule_w = band.width as usize;
-            f.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    theme.glyphs.hbar.repeat(rule_w),
-                    Style::default().fg(border_color),
-                ))),
-                Rect { height: 1, ..band },
-            );
-            Rect {
-                y: band.y + 1,
-                height: band.height.saturating_sub(1),
-                ..band
-            }
-        };
-        if inner.height == 0 || inner.width < 4 {
-            self.input_hit.set(None);
-            return;
-        }
-        let prompt = format!("{} ", theme.glyphs.prompt);
-        let prompt_w = UnicodeWidthStr::width(prompt.as_str());
-        let budget = (inner.width as usize).saturating_sub(prompt_w).max(1);
-        let (rows, caret_row, caret_col) = self.input.visual_rows(budget);
-        let visible_rows = inner.height as usize;
-        let first = caret_row.saturating_sub(visible_rows.saturating_sub(1));
-        self.input_hit.set(Some(InputHit {
-            area: Rect {
-                height: visible_rows as u16,
-                ..inner
-            },
-            budget,
-            first,
-            prompt: prompt_w,
-        }));
-
-        let text_area = Rect {
-            height: visible_rows as u16,
-            ..inner
-        };
-        let text_style = if theme.name == ThemeName::Mono {
-            Style::default().fg(theme.text)
-        } else {
-            Style::default().fg(theme.text).bg(theme.panel_bg)
-        };
-        if blocked && self.input.text.trim().is_empty() {
-            self.input_hit.set(None);
-            return;
-        }
-        if self.input.text.trim().is_empty() {
-            f.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::styled(
-                        prompt,
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        clip(
-                            if self.busy {
-                                "Queue a follow-up…"
-                            } else {
-                                "Ask kazi…"
-                            },
-                            (inner.width as usize).saturating_sub(prompt_w),
-                        ),
-                        Style::default().fg(theme.faint),
-                    ),
-                ]))
-                .style(panel_bg),
-                text_area,
-            );
-            if !self.has_approval() && self.overlay.is_none() && !self.browse.get() {
-                f.set_cursor_position(ratatui::layout::Position {
-                    x: inner.x + prompt_w as u16,
-                    y: inner.y,
-                });
-            }
-        } else {
-            let mut lines: Vec<Line> = Vec::new();
-            for (i, text) in rows.iter().enumerate().skip(first).take(visible_rows) {
-                let lead = if i == first {
-                    Span::styled(
-                        prompt.clone(),
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    Span::raw(" ".repeat(prompt_w))
-                };
-                lines.push(Line::from(vec![lead, Span::raw(text.clone())]));
-            }
-            if let Some(ghost) = self.ghost_completion() {
-                if caret_row >= first && caret_row < first.saturating_add(visible_rows) {
-                    if let Some(line) = lines.get_mut(caret_row - first) {
-                        let used: usize = line
-                            .spans
-                            .iter()
-                            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-                            .sum();
-                        if used + UnicodeWidthStr::width(ghost.as_str()) <= inner.width as usize {
-                            line.spans
-                                .push(Span::styled(ghost, Style::default().fg(theme.faint)));
-                        }
-                    }
-                }
-            }
-            f.render_widget(Paragraph::new(lines).style(text_style), text_area);
-            if !self.has_approval() && self.overlay.is_none() && !self.browse.get() {
-                let x = (inner.x as usize + prompt_w + caret_col) as u16;
-                let y = inner.y + (caret_row - first) as u16;
-                f.set_cursor_position(ratatui::layout::Position {
-                    x: x.min(inner.right().saturating_sub(1)),
-                    y: y.min(inner.bottom().saturating_sub(1)),
-                });
-            }
-        }
-    }
-
     fn draw_command_hints(&self, f: &mut Frame, input: Rect) {
+        if self.browse.get() {
+            return;
+        }
         let hints = self.command_hints();
         if hints.is_empty() {
             return;
@@ -1018,7 +547,7 @@ impl Screen {
         let area = Rect {
             x: band.x,
             y: input.y - height,
-            width: band.width,
+            width: band.width.min(72),
             height,
         };
         let list_area = if framed {
@@ -1037,6 +566,11 @@ impl Screen {
         } else {
             0
         };
+        self.command_hit.set(Some(CommandHit {
+            area,
+            list: list_area,
+            first,
+        }));
         let window = &hints[first..first + shown];
         let cmd_w = window
             .iter()
@@ -1044,7 +578,7 @@ impl Screen {
             .max()
             .unwrap_or(8);
         let lead_w = 3 + cmd_w + 1;
-        let help_w = (list_area.width as usize).saturating_sub(lead_w).max(8);
+        let help_w = (list_area.width as usize).saturating_sub(lead_w);
 
         let mut lines: Vec<Line> = Vec::with_capacity(shown);
         for (offset, (cmd, help)) in window.iter().enumerate() {
@@ -1105,33 +639,16 @@ impl Screen {
                 .border_style(Style::default().fg(theme.border_active))
                 .style(bg)
                 .title(Span::styled(
-                    format!(" {} commands ", theme.glyphs.diamond),
+                    " Commands ",
                     Style::default()
                         .fg(theme.accent)
                         .add_modifier(Modifier::BOLD),
-                ))
-                .title(
-                    Line::from(Span::styled(
-                        format!(" {shown}/{} ", hints.len()),
-                        Style::default().fg(theme.dim),
-                    ))
-                    .alignment(Alignment::Right),
-                );
+                ));
             f.render_widget(block, area);
         } else {
             f.render_widget(Block::default().style(bg), area);
         }
         f.render_widget(Paragraph::new(lines).style(bg), list_area);
-    }
-}
-
-fn mode_color(theme: Theme, mode: PermissionMode) -> Color {
-    match mode {
-        PermissionMode::ReadOnly => theme.warn,
-        PermissionMode::Review => theme.accent,
-        PermissionMode::Plan => theme.accent_alt,
-        PermissionMode::Edit => theme.text,
-        PermissionMode::Yolo => theme.err,
     }
 }
 
@@ -1173,12 +690,4 @@ pub(super) fn short_model(model: &str) -> String {
         n if parts[n - 1].len() >= 6 => parts[n - 1].to_string(),
         n => format!("{}/{}", parts[n - 2], parts[n - 1]),
     }
-}
-
-/// `chat-<hex>` is the autosave default (see `session::default_name`), not a name
-/// a human chose: showing it in the status line spends thirteen columns saying
-/// nothing. A named session (`/rename`, `/new topic`, `--resume`) still shows.
-fn is_auto_session_name(name: &str) -> bool {
-    name.strip_prefix("chat-")
-        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_hexdigit()))
 }

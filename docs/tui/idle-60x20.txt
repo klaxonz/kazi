@@ -1,5 +1,5 @@
   kazi v0.28.0                                              
-  D:/Code/init/kazi                                         
+  /Users/dev/Code/kazi                                      
                                                             
   Try: explain the layout of this project                   
        find and fix the failing test                        
@@ -14,7 +14,7 @@
                                                             
                                                             
                                                             
-╭──────────────────────────────────────────────────────────╮
-│ ❯ Ask kazi…                                              │
+                                                            
+╭─ ~/Code/kazi · edit ─────────────────────── high · 6.4% ─╮
+│ ❯                                                        │
 ╰──────────────────────────────────────────────────────────╯
-  ● edit  · / commands · F2 settings                ctx 14% 

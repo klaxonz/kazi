@@ -14,7 +14,7 @@
  › Run cargo test --lib test_0  · 0.3s                     │
    │ test result: ok. 12 passed; 0 failed                  │
                                                            │
-╭──────────────────────────────────────────────────────────╮
-│ ❯ Ask kazi…                                              │
+                                                           │
+╭─ D:/tmp · edit · Paused ────────────── balanced · 96.6% ─╮
+│ ❯                                                        │
 ╰──────────────────────────────────────────────────────────╯
-  ● edit  · paused · / commands · F2 settings       ctx 96% 

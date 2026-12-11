@@ -217,6 +217,10 @@ impl Provider for OpenAiProvider {
         self.model.clone()
     }
 
+    fn reasoning_effort(&self) -> Option<&str> {
+        self.tuning.reasoning_effort.as_deref()
+    }
+
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
         let mut rb = self
             .http

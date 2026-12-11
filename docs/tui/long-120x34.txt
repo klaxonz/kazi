@@ -4,7 +4,7 @@
                                                                                                                        ▐
  Answer 0.                                                                                                             ▐
                                                                                                                        ▐
- The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the│
+ The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the▐
  start.                                                                                                                │
                                                                                                                        │
    ╭─ rust ─────────────────────────────────────────────────────────────────────────────────────────────────────────── │
@@ -28,7 +28,7 @@
    │ test result: ok. 12 passed; 0 failed                                                                              │
                                                                                                                        │
                                                                                                                        │
-╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ ❯ Ask kazi…                                                                                                          │
+ ▍ ❯ question 2: why does the test fail?                                                                               │
+╭─ D:/tmp · edit · Paused ────────────────────────────────────── deepseek/deepseek-chat · balanced · 96.6%  58k / 60k ─╮
+│ ❯                                                                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · paused · / commands · F2 settings · fix-flaky-test                          deepseek-chat · ▰▰▰▰▱ · ctx 96% 

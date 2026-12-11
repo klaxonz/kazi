@@ -1,7 +1,7 @@
  ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
- I will look at the test first, then run it to see the     │
+                                                           │
  ╭ ◆ help ────────────────── PgUp/PgDn scroll · Esc close ╮│
- │ ◆ commands                                             ││
+ │ ◆ commands                                             │▐
  │  /help                      show this help             │▐
  │  /undo [n]                 restore files changed by the│▐
  │                            last n tasks (default 1)    │▐
@@ -13,8 +13,8 @@
  │                            (Ctrl+C also quits)         │▐
  │  /quit                      alias for /exit            │▐
  │  /new [name]               fresh session (optional     │▐
-T│                            name); the old one keeps on │▐
- │                            exit                        │ 
+ │                            name); the old one keeps on │▐
+T│                            exit                        │▐
  ╰────────────────────────────────────────────────────────╯ 
                                                             
-  ● edit  · ⠋ working 0s    deepseek-chat · 1 job · ctx 73% 
+                                                            

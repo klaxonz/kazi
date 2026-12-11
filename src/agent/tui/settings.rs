@@ -166,6 +166,29 @@ impl SettingsPanel {
         }
     }
 
+    pub(super) fn permissions(self, mode: PermissionMode) -> Self {
+        self.choice_menu(Row::Edit(Setting::Approvals), mode.as_str())
+    }
+
+    pub(super) fn effort(self, preset: &str) -> Self {
+        self.choice_menu(Row::Effort, preset)
+    }
+
+    fn choice_menu(mut self, row: Row, value: &str) -> Self {
+        self.cursor = ROWS
+            .iter()
+            .position(|entry| *entry == row)
+            .expect("settings row");
+        self.menu = Some(ChoiceMenu {
+            cursor: row
+                .choices(&self.presets)
+                .position(|choice| choice == value)
+                .unwrap_or_default(),
+            len: row.choices(&self.presets).count(),
+        });
+        self
+    }
+
     pub(super) fn set_feedback(&mut self, feedback: String) {
         self.feedback = Some(feedback);
     }

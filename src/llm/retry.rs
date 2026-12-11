@@ -65,6 +65,10 @@ impl Provider for RetryProvider {
         self.inner.model_hint()
     }
 
+    fn reasoning_effort(&self) -> Option<&str> {
+        self.inner.reasoning_effort()
+    }
+
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
         let mut attempt = 0u32;
         loop {

@@ -55,6 +55,10 @@ impl Provider for OllamaProvider {
         self.inner.model_hint()
     }
 
+    fn reasoning_effort(&self) -> Option<&str> {
+        self.inner.reasoning_effort()
+    }
+
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
         self.inner.complete(req).await
     }

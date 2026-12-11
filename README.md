@@ -153,7 +153,7 @@ a log:
   previews. Both fit a fixed number of rows per tool. `/last [n]` opens retained
   tool output, and `/diff [n]` opens a patch. In either reader `c` copies and
   `Esc` returns to the conversation.
-- **Session status stays by the input.** The bottom line prioritizes the current action in narrow terminals. An approval replaces the composer and status line. If a draft is in progress, typing continues in the draft until you press `Tab` to focus the approval.
+- **Session controls sit in the composer's upper border.** The left shows the working directory and permission mode. The right shows the provider and model, reasoning effort or preset, and context usage. Click the directory for its full path, the percentage for a breakdown, or the mode to choose permissions. Click the model or effort while idle to change it. An approval replaces the composer. If a draft is in progress, `Tab` moves focus from the draft to the approval.
 - **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. `Ctrl+B` or `/sidebar [on|off]` controls it. The plan stays above the conversation.
 - **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. File changes, failed checks, cancellations, and failures leave a compact entry that also opens the panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
 - **Turns have shape.** A user turn is a quiet tinted card with a `▍ ❯` accent
@@ -162,23 +162,21 @@ a log:
   blank.
 - **A fresh session shows the project directory and a few example tasks.** `/` opens commands and `F1` opens the key reference.
 - **Browse mode.** At idle, `Esc` moves the keyboard from the composer to the transcript and preserves the draft. `j`/`k` move between tools and finished tasks, `g`/`G` jump to the first or newest item, and `Enter` opens the focused item. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
-- **The input stays yours.** Click anywhere in the composer to put the caret
-  there; `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
+- **The input stays yours.** Click in the composer to focus it and place the caret.
+  `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
   word, `Ctrl+Delete`/`Ctrl+Backspace` delete one. `Enter` while the agent is
-  busy *queues* the follow-up (the status line shows `N queued`) and runs it
+  busy *queues* the follow-up (the upper border shows `N queued` when it fits) and runs it
   when work finishes. A failed first request after a model change pauses the
-  queue. Use `/queue resume` to send the follow-ups with the active model.
-  `Ctrl+J` starts a new line, the box grows to six rows, `↑/↓` walks input
+  queue. Click Resume queue or use `/queue resume` to send the follow-ups with the active model.
+  `Ctrl+J` starts a new line, the editor grows to six text rows, `↑/↓` walks input
   history (or lines inside a multi-line task), and pasting a block keeps it as
   one task.
-- **The transcript stays usable.** Scrolling up pauses follow-the-tail, the
-  status line says `paused`, and the floating pill counts new rows;
-  `Ctrl+End` or a click on the pill returns.
+- **The transcript stays usable.** Scrolling up pauses follow-the-tail. Press `Ctrl+End`, click `Paused` in the upper border, or click the floating new-output pill to return.
 
 Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` completes
 commands, their arguments and `@path` (a unique command also shows a dim ghost
 remainder as you type) · `Ctrl+K` fuzzy command palette · `F1`
-help overlay · `F2` settings · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
+help overlay · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
 `Ctrl+R` session browser (`Enter` resumes, `Delete` opens a named confirmation,
 and wide terminals show a preview) · `Ctrl+O` switch tool preview density · `Ctrl+B` toggle
 workspace sidebar · `Ctrl+E` open the latest tool result · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
@@ -186,7 +184,7 @@ word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
 `Shift+Tab` cycles permission mode · `Esc` closes an overlay or interrupts a
 running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` quits from anywhere. Approval prompts take `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
-wheel scrolls lists and the transcript. Clicking a result opens it and clicking a list row selects it.
+wheel scrolls lists and the transcript. Clicking a slash suggestion fills the composer. Press `Enter` to run it.
 Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
@@ -221,7 +219,7 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
   an ambiguous prefix such as `/co` lists its candidates).
 - The full model catalog combines configured models, live gateway results, and built-in suggestions. A model listed by a gateway may require an upstream subscription. First run walks you through choosing a provider and model before asking for a key when required.
 
-`F2` or `/settings` shows the effective provider, model, effort, permissions,
+Enter `/settings` to see the provider, model, effort, permissions,
 theme, tool output, sidebar and bell. Select a setting with the arrow keys and
 press `Enter` to edit it. The panel shows whether the choice applies to the
 session or saves to your config. `KAZI_ASCII=1` uses ASCII glyphs for limited
@@ -270,11 +268,8 @@ names the running task's cost, and `agent.max_usd_per_task` stops a task between
 rounds instead of blowing a budget. Prompt caching is on for the Anthropic wire
 (stable system block + tool catalog); `/cost` reports what it saved.
 
-**Speed and cache are observable, not folklore**: the footer appends
-`· 34 tok/s · 缓存 72%` when a task ends (live numbers while it runs), and
-`/usage` shows the session's cache share and the last task's speed. The
-character-based context estimate is calibrated against the prompt tokens the
-provider actually billed each round, so the budget bar tracks reality.
+`/usage` shows session cache share and last-task speed. The character-based
+context estimate is calibrated against the prompt tokens the provider reports.
 
 `/effort` swaps the request preset in one keystroke (`fast`, `balanced`, `deep`
 or a `[agent.presets.*]` entry): temperature, output budget and reasoning
@@ -285,7 +280,7 @@ and the model calls `run_command` with `background: true`, getting a job id back
 immediately instead of blocking the round (and timing out). `job_output` polls its
 tail, `job_kill` stops it — including the process tree, so a server spawned through
 `cmd /C` really dies. `/jobs` lists them from the TUI (`/jobs <id>` shows output,
-`/jobs kill <id>` stops one) and the status line shows how many are running. Jobs live as
+`/jobs kill <id>` stops one). The sidebar or composer border shows how many are running when space permits. Jobs live as
 long as the session: a provider switch keeps them, and leaving kazi stops what is
 still running. In headless `kazi run` they are stopped when the run ends, and it
 says so.
@@ -471,8 +466,7 @@ Both are read-only and unapproved, like every other inspection tool. A server
 that does not implement `resources/*` or `prompts/*` says so instead of
 looking empty — MCP marks both capabilities optional. `/mcp` prints each
 configured server with its transport and the tools it bridged.
-Interactive chat opens while the servers connect, shows pending connections in
-the status line, and adds the discovered tools before the next task.
+Interactive chat opens while the servers connect and adds the discovered tools before the next task. The composer border shows pending connections when space permits.
 
 ## Reliability & bookkeeping
 
