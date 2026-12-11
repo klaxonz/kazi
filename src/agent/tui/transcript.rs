@@ -95,10 +95,17 @@ impl Entry {
         }
     }
 
+    fn is_visible(&self) -> bool {
+        match self {
+            Self::TaskReceipt(receipt) => receipt.show_inline(),
+            _ => true,
+        }
+    }
+
     fn is_interactable(&self) -> bool {
         match self {
             Self::Tool(card) => card.has_result(),
-            Self::TaskReceipt(_) => true,
+            Self::TaskReceipt(receipt) => receipt.show_inline(),
             _ => false,
         }
     }
@@ -171,7 +178,7 @@ impl Transcript {
     /// Nothing has happened yet: only then does the body show the welcome
     /// panel instead of an empty column of blank rows.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.streaming.trim().is_empty()
+        !self.entries.iter().any(Entry::is_visible) && self.streaming.trim().is_empty()
     }
 
     pub fn details(&self) -> bool {
@@ -479,7 +486,10 @@ impl Transcript {
     /// that follows a run of tools gets one blank row, exactly like a frozen
     /// assistant entry does.
     pub fn ends_with_tool(&self) -> bool {
-        matches!(self.entries.last(), Some(Entry::Tool(_)))
+        matches!(
+            self.entries.iter().rev().find(|entry| entry.is_visible()),
+            Some(Entry::Tool(_))
+        )
     }
 
     /// Aggregate modified files and their net `+added`/`-removed` counts from
@@ -556,6 +566,7 @@ impl Transcript {
         let mut out = self
             .entries
             .iter()
+            .filter(|entry| entry.is_visible())
             .map(Entry::plain)
             .collect::<Vec<_>>()
             .join("\n");
@@ -618,6 +629,9 @@ impl Transcript {
         let lower = needle.to_lowercase();
         let mut hits = Vec::new();
         for (i, entry) in self.entries.iter().enumerate() {
+            if !entry.is_visible() {
+                continue;
+            }
             let plain = entry.plain();
             if !plain.to_lowercase().contains(&lower) {
                 continue;

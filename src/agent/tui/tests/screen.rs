@@ -469,7 +469,7 @@ fn escape_returns_from_receipt_to_draft_without_changing_it() {
     s.input.set_text("review the fixture next".into());
     s.input.left();
     let cursor = s.input.cursor;
-    s.show_task_result(TaskStatus::Completed, None);
+    s.show_task_result(TaskStatus::Cancelled, None);
     s.busy = false;
 
     handle_work_area_escape(&mut s, None);

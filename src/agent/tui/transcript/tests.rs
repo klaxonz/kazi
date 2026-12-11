@@ -267,7 +267,7 @@ fn owner_map_points_rows_at_entries() {
 }
 
 #[test]
-fn receipt_review_rows_include_a_failed_check_without_changes() {
+fn a_failed_check_leaves_one_actionable_row_without_changes() {
     let mut t = Transcript::new();
     t.start_tool("read", "read_file", "src/lib.rs");
     t.finish_tool("read", "read_file", false, "contents", None, 1);
@@ -297,13 +297,80 @@ fn receipt_review_rows_include_a_failed_check_without_changes() {
     let r = t.rendered(Theme::default(), width);
     let span = r.starts[1]..r.starts[2];
     let rows = &r.lines[span.clone()];
-    assert_eq!(rows.len(), 3);
-    assert_eq!(&r.owner[span], &[1, 1, 1]);
-    assert!(rows.iter().all(|line| line.width() <= usize::from(width)));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(&r.owner[span], &[1]);
+    assert!(rows[0].width() <= usize::from(width));
     let text = text_of(rows);
-    assert!(text.contains("Task complete · 2.4s · Inspect files"));
-    assert!(text.contains("Check failed · No recorded file changes"));
-    assert!(text.contains("› Task details"));
+    assert_eq!(text.trim(), "› Check failed");
+}
+
+#[test]
+fn routine_replies_end_at_the_answer_even_after_a_passing_check() {
+    for check in [
+        None,
+        Some(TaskCheck {
+            command: "cargo check".into(),
+            passed: true,
+        }),
+    ] {
+        let mut t = Transcript::new();
+        t.push_user("Why is this flaky?");
+        t.push_assistant("The two tests share a directory.");
+        t.push_task_receipt(TaskReceipt {
+            id: 42,
+            goal: "Why is this flaky?".into(),
+            elapsed: Duration::from_secs(9),
+            status: TaskStatus::Completed,
+            check,
+            changes: None,
+            undone: false,
+        });
+
+        let r = t.rendered(Theme::default(), 48);
+        assert_eq!(
+            text_of(&r.lines).lines().last().unwrap().trim(),
+            "The two tests share a directory."
+        );
+        assert!(!r.owner.contains(&2), "the receipt owns no visible rows");
+        assert_eq!(t.last_interactable(), None);
+        assert!(t.search("Task complete").is_empty());
+        assert!(!t.plain_text().contains("Task complete"));
+        assert_eq!(t.last_task_receipt().map(|receipt| receipt.id), Some(42));
+    }
+}
+
+#[test]
+fn recorded_file_changes_leave_a_single_row_with_the_count() {
+    let root = std::env::temp_dir().join(format!("kazi-tui-result-{}", std::process::id()));
+    let checkpoints = crate::tools::checkpoint::Checkpointing::new(root.join("store"));
+    let epoch = checkpoints.open_task_epoch("Write a file", 0, 0);
+    let file = root.join("edited.txt");
+    checkpoints.snapshot(&file);
+    std::fs::write(&file, "new contents").unwrap();
+    let changes = checkpoints.task_changes(epoch);
+    std::fs::remove_dir_all(root).unwrap();
+    let changes = changes.unwrap().unwrap();
+
+    let mut t = Transcript::new();
+    t.push_task_receipt(TaskReceipt {
+        id: 1,
+        goal: "Write a file".into(),
+        elapsed: Duration::from_secs(1),
+        status: TaskStatus::Completed,
+        check: None,
+        changes: Some(changes),
+        undone: false,
+    });
+    assert_eq!(
+        text_of(&t.rendered(Theme::default(), 40).lines).trim(),
+        "› 1 file changed"
+    );
+    assert_eq!(t.last_interactable(), Some(0));
+    t.mark_task_undone(epoch);
+    assert_eq!(
+        text_of(&t.rendered(Theme::default(), 40).lines).trim(),
+        "› 1 file reverted"
+    );
 }
 
 #[test]

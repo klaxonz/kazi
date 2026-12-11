@@ -30,7 +30,7 @@ pub(crate) struct Rendered {
     pub lines: Vec<Line<'static>>,
     /// Entry index for each row (`usize::MAX` = none).
     pub owner: Vec<usize>,
-    /// First rendered row of each entry.
+    /// Row offset of each entry, including receipts with no visible rows.
     pub starts: Vec<usize>,
 }
 
@@ -64,16 +64,18 @@ impl Transcript {
         let mut owner: Vec<usize> = Vec::new();
         let mut starts: Vec<usize> = Vec::with_capacity(self.entries.len());
         let details = self.details.get();
+        let mut after_tool = false;
         for (idx, entry) in self.entries.iter().enumerate() {
-            // A run of tool rows stacks like a list; the prose that follows it
-            // gets the one blank row that separates the two.
-            let after_tools = idx > 0
-                && matches!(self.entries.get(idx - 1), Some(Entry::Tool(_)))
-                && !matches!(entry, Entry::Tool(_));
-            if after_tools {
+            if !entry.is_visible() {
+                starts.push(out.len());
+                continue;
+            }
+            let is_tool = matches!(entry, Entry::Tool(_));
+            if after_tool && !is_tool {
                 out.push(Line::default());
                 owner.push(usize::MAX);
             }
+            after_tool = is_tool;
             starts.push(out.len());
             let before = out.len();
             render_entry(entry, theme, width, details, &mut out);

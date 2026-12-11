@@ -2,9 +2,9 @@
  ▍ ❯ Explain why the test sometimes fails                                                           
                                                                                                     
  The fixture shares a mutable directory between tests.                                              
- ✓ Task complete · 2.4s · Explain why the test sometimes fails                                      
-   Check failed · No recorded file changes                                                          
-   › Task details                                                                                   
+ › Check failed                                                                                     
+                                                                                                    
+                                                                                                    
                                                                                                     
                                                                                                     
                                                                                                     

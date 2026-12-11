@@ -155,7 +155,7 @@ a log:
   `Esc` returns to the conversation.
 - **Session status stays by the input.** The bottom line prioritizes the current action in narrow terminals. An approval replaces the composer and status line. If a draft is in progress, typing continues in the draft until you press `Tab` to focus the approval.
 - **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. `Ctrl+B` or `/sidebar [on|off]` controls it. The plan stays above the conversation.
-- **Every finished task has details.** Click `Task details` or `Changes & task actions`, press `Enter` on the task in browse mode, or run `/task [id]`. The panel shows the outcome, elapsed time, recorded changes, and the last configured check when one ran. It can open the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
+- **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. File changes, failed checks, cancellations, and failures leave a compact entry that also opens the panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
 - **Turns have shape.** A user turn is a quiet tinted card with a `▍ ❯` accent
   bar; fenced code blocks sit in `code_bg` panels; answers are plain markdown
   prose; modals dim the conversation behind them rather than wiping the screen

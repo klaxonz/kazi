@@ -50,11 +50,7 @@ fn tui_snapshots() {
             snap_settings,
             "aligned settings and their scope",
         ),
-        (
-            "receipt",
-            snap_receipt,
-            "a completed task and its next actions",
-        ),
+        ("receipt", snap_receipt, "task details after a failed check"),
         (
             "browse",
             snap_browse,

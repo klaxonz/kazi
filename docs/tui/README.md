@@ -23,7 +23,7 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 | `palette` | the Ctrl+K command palette |
 | `diff` | the diff reader hugging its content |
 | `settings` | aligned settings and their scope |
-| `receipt` | a completed task and its next actions |
+| `receipt` | task details after a failed check |
 | `browse` | browse mode: a focused tool row, the new-output pill |
 
 

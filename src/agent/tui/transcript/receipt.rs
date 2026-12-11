@@ -1,12 +1,12 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::tools::checkpoint::TaskChanges;
 
-use super::super::theme::{sanitize_terminal, Theme};
+use super::super::theme::Theme;
 use super::clip_spans;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,12 +56,12 @@ pub(in crate::agent::tui) struct TaskReceipt {
 }
 
 impl TaskReceipt {
-    pub(in crate::agent::tui) fn action_label(&self) -> &'static str {
-        if self.changes.is_some() {
-            "Changes & task actions"
-        } else {
-            "Task details"
-        }
+    pub(super) fn show_inline(&self) -> bool {
+        self.status != TaskStatus::Completed || self.changes.is_some() || self.check_failed()
+    }
+
+    fn check_failed(&self) -> bool {
+        self.check.as_ref().is_some_and(|check| !check.passed)
     }
 
     fn elapsed_label(&self) -> String {
@@ -75,7 +75,7 @@ impl TaskReceipt {
         let count = changes.files.len();
         let files = if count == 1 { "file" } else { "files" };
         let action = if self.undone { "reverted" } else { "changed" };
-        format!("{count} tracked {files} {action}")
+        format!("{count} {files} {action}")
     }
 
     pub(super) fn plain(&self) -> String {
@@ -102,54 +102,38 @@ impl TaskReceipt {
         indent: usize,
         out: &mut Vec<Line<'static>>,
     ) {
-        let (mark, color) = match self.status {
-            TaskStatus::Completed => (theme.glyphs.ok, theme.ok),
-            TaskStatus::Cancelled => (theme.glyphs.warn_tri, theme.warn),
-            TaskStatus::Failed => (theme.glyphs.err, theme.err),
+        let status = match self.status {
+            TaskStatus::Completed => None,
+            TaskStatus::Cancelled => Some(Span::styled(
+                self.status.label(),
+                Style::default().fg(theme.warn),
+            )),
+            TaskStatus::Failed => Some(Span::styled(
+                self.status.label(),
+                Style::default().fg(theme.err),
+            )),
         };
+        let check = self
+            .check_failed()
+            .then(|| Span::styled("Check failed", Style::default().fg(theme.err)));
         let dim = Style::default().fg(theme.dim);
-        let mut heading = vec![
+        let changes = self
+            .changes
+            .as_ref()
+            .map(|_| Span::styled(self.changes_label(), dim));
+        let mut spans = vec![
             Span::raw(" ".repeat(indent)),
             Span::styled(
-                format!("{mark} {}", self.status.label()),
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!(" · {}", self.elapsed_label()), dim),
-        ];
-        if let Some(goal) = self
-            .goal
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-        {
-            heading.push(Span::styled(" · ", dim));
-            heading.push(Span::styled(
-                sanitize_terminal(goal),
-                Style::default().fg(theme.text),
-            ));
-        }
-
-        let padding = " ".repeat(indent + 2);
-        let mut facts = vec![Span::raw(padding.clone())];
-        if let Some(check) = &self.check {
-            let color = if check.passed { theme.ok } else { theme.warn };
-            facts.push(Span::styled(check.label(), Style::default().fg(color)));
-            facts.push(Span::styled(" · ", dim));
-        }
-        facts.push(Span::styled(self.changes_label(), dim));
-        let action = vec![
-            Span::raw(padding),
-            Span::styled(
-                format!("{} {}", theme.glyphs.open, self.action_label()),
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::UNDERLINED),
+                format!("{} ", theme.glyphs.open),
+                Style::default().fg(theme.accent),
             ),
         ];
-        out.extend(
-            [heading, facts, action]
-                .into_iter()
-                .map(|spans| Line::from(clip_spans(spans, width))),
-        );
+        for (index, fact) in [status, check, changes].into_iter().flatten().enumerate() {
+            if index > 0 {
+                spans.push(Span::styled(" · ", dim));
+            }
+            spans.push(fact);
+        }
+        out.push(Line::from(clip_spans(spans, width)));
     }
 }
