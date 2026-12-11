@@ -1,0 +1,303 @@
+use ratatui::backend::TestBackend;
+use ratatui::Terminal;
+
+use super::{frame_rows, test_screen};
+use crate::agent::tui::approval::PendingApproval;
+use crate::agent::tui::overlay::{self, Help, Overlay, Palette};
+use crate::agent::tui::{next_ask_id, split_provider_desc, ApprovalAsk, AskOrigin, Screen};
+use crate::tools::PermissionMode;
+
+/// One scenario paints a transcript into a fresh screen.
+type Snapshot = fn(&mut Screen);
+
+/// Render the real workspace at a batch of terminal sizes and dump it, so
+/// a layout review can look at the UI instead of guessing from the code.
+/// Writes `docs/tui/<scenario>-<w>x<h>.txt`. Opt-in:
+///   KAZI_TUI_SNAPSHOT=1 cargo test tui_snapshots -- --nocapture
+#[test]
+fn tui_snapshots() {
+    if std::env::var("KAZI_TUI_SNAPSHOT").ok().as_deref() != Some("1") {
+        return;
+    }
+    let dir = std::path::Path::new("docs/tui");
+    std::fs::create_dir_all(dir).unwrap();
+    // (name, paint function, one-line description for the index)
+    let scenarios: Vec<(&str, Snapshot, &str)> = vec![
+        ("idle", snap_idle, "a fresh session: the welcome, said once"),
+        (
+            "working",
+            snap_working,
+            "plan compass, compact tool rows, composer, one status line",
+        ),
+        ("long", snap_long, "a scrolled transcript, full width"),
+        (
+            "shell",
+            snap_shell,
+            "a run of shell calls: the content, not the envelope",
+        ),
+        ("help", snap_help, "the help overlay, hanging-indented wrap"),
+        (
+            "approval",
+            snap_approval,
+            "the approval prompt with its risk note",
+        ),
+        ("palette", snap_palette, "the Ctrl+K command palette"),
+        ("diff", snap_diff, "the diff reader hugging its content"),
+        (
+            "browse",
+            snap_browse,
+            "browse mode: a focused tool row, the new-output pill",
+        ),
+    ];
+    let sizes = [
+        (60u16, 20u16),
+        (80, 24),
+        (100, 30),
+        (120, 34),
+        (140, 40),
+        (160, 44),
+    ];
+    let mut index = String::from(
+        "# kazi TUI snapshots\n\n\
+         Real frames from `Screen::draw`, captured at six terminal sizes \
+         (60x20 up to 160x44) because every layout bug in this UI is a \
+         narrow-terminal bug.\n\n\
+         The visual language and the rules behind it: \
+         [DESIGN.md](DESIGN.md).\n\n\
+         Regenerate with:\n\n\
+         ```sh\n\
+         KAZI_TUI_SNAPSHOT=1 cargo test tui_snapshots\n\
+         ```\n\n\
+         The test is opt-in so a normal `cargo test` never writes files. \
+         Compare a change by regenerating before and after and diffing the \
+         frames: a layout regression shows up as a changed line.\n\n\
+         | scenario | what it shows |\n|---|---|\n",
+    );
+    // table first, links after: interleaving them breaks the markdown table
+    for (name, _, what) in &scenarios {
+        index.push_str(&format!("| `{name}` | {what} |\n"));
+    }
+    index.push('\n');
+    for (name, setup, _) in scenarios {
+        for (w, h) in sizes {
+            let mut s = test_screen();
+            s.session_name = "fix-flaky-test".into();
+            s.provider_desc =
+                "openai-compatible deepseek-chat (https://api.deepseek.com/v1)".into();
+            let (m, e) = split_provider_desc(&s.provider_desc.clone());
+            s.provider_model = m;
+            s.provider_endpoint = e;
+            setup(&mut s);
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| s.draw(f)).unwrap();
+            let text = frame_rows(&term).join("\n");
+            std::fs::write(dir.join(format!("{name}-{w}x{h}.txt")), format!("{text}\n")).unwrap();
+        }
+        index.push_str(&format!(
+            "\n`{name}`: {}",
+            sizes
+                .iter()
+                .map(|(w, h)| format!("[{w}x{h}]({name}-{w}x{h}.txt)"))
+                .collect::<Vec<_>>()
+                .join(" · ")
+        ));
+        index.push('\n');
+    }
+    std::fs::write(dir.join("README.md"), index).unwrap();
+}
+
+/// Browse mode: the keyboard is in the transcript, a card is focused, and
+/// rows have arrived below the fold.
+fn snap_browse(s: &mut Screen) {
+    snap_long(s);
+    s.browse.set(true);
+    s.focus.set(s.transcript.last_tool());
+    s.new_lines.set(42);
+}
+
+/// The command palette (Ctrl+K) open over a live transcript.
+fn snap_palette(s: &mut Screen) {
+    snap_working(s);
+    s.overlay = Some(Overlay::Palette(Palette::default()));
+}
+
+/// The full-screen diff reader (/diff).
+fn snap_diff(s: &mut Screen) {
+    snap_working(s);
+    s.overlay = Some(Overlay::Diff(overlay::DiffView::new(
+        "apply_patch src/agent/context.rs",
+        "@@ -40,7 +40,7 @@\n-    let n = compact(&mut msgs);\n+    compact(&mut msgs);\n+    let n = msgs.len();\n@@ -52,3 +52,2 @@\n-    // stale\n continued",
+    )));
+}
+
+/// The help overlay ("/" and F1): the densest text screen in the app.
+fn snap_help(s: &mut Screen) {
+    snap_working(s);
+    s.overlay = Some(Overlay::Help(Help::default()));
+}
+
+/// The approval prompt: the one modal that blocks the agent.
+fn snap_approval(s: &mut Screen) {
+    snap_working(s);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::mem::forget(rx);
+    s.push_approval(PendingApproval {
+        ask: ApprovalAsk {
+            id: next_ask_id(),
+            task: 3,
+            origin: AskOrigin::Main,
+            tool: "run_command".into(),
+            summary: "$ git push --force origin main\n  cwd: D:/Code/init/kazi".into(),
+            reply: tx,
+        },
+        reason_mode: false,
+        reason: String::new(),
+        scroll: 0,
+    });
+}
+
+/// A brand-new session: nothing has been asked yet.
+fn snap_idle(s: &mut Screen) {
+    s.est_tokens = 8_400;
+    s.cwd = "D:/Code/init/kazi".into();
+}
+
+fn snap_working(s: &mut Screen) {
+    s.transcript
+        .push_user("fix the flaky test in src/agent/context.rs and show me the diff");
+    s.transcript.push_assistant(
+        "I will look at the test first, then run it to see the failure.\n\n- read the failing test\n- reproduce it\n- patch the assertion",
+    );
+    s.transcript
+        .start_tool("t1", "read_file", "src/agent/context.rs");
+    s.transcript.finish_tool(
+        "t1",
+        "read_file",
+        false,
+        "fn compact(msgs: &mut Vec<Message>) {\n    // keep the pinned tail\n}",
+        None,
+        120,
+    );
+    s.transcript
+        .start_tool("t2", "run_command", "cargo test --lib");
+    s.transcript.finish_tool(
+        "t2",
+        "run_command",
+        true,
+        "error[E0308]: mismatched types\n  --> src/agent/context.rs:42:9\n   |\n42 |     let n = compact(&mut msgs);\n   |             ^^^^^^^ expected `usize`, found `()`",
+        None,
+        830,
+    );
+    s.transcript
+        .start_tool("t3", "apply_patch", "src/agent/context.rs");
+    s.transcript.finish_tool(
+        "t3",
+        "apply_patch",
+        false,
+        "patched",
+        Some("@@ -40,7 +40,7 @@\n-    let n = compact(&mut msgs);\n+    compact(&mut msgs);\n+    let n = msgs.len();".to_string()),
+        40,
+    );
+    s.transcript
+        .append_delta("The failure was a stale `let n =` binding — ");
+    s.todos = vec![
+        ("read the failing test".into(), "completed".into()),
+        ("reproduce it".into(), "completed".into()),
+        ("patch the assertion".into(), "in_progress".into()),
+        ("run the suite again".into(), "pending".into()),
+    ];
+    s.busy = true;
+    s.started.set(Some(std::time::Instant::now()));
+    s.rounds = 3;
+    s.tokens_in = 18_400;
+    s.tokens_out = 1_200;
+    s.est_tokens = 44_000;
+    s.preset = "deep".into();
+    s.task_cost = Some(0.013);
+    s.jobs_running = 1;
+}
+
+/// A run of shell calls — the shape that made folded rows useless: every
+/// result arrives wrapped in `exit code` / `--- stdout ---` / `--- end ---`,
+/// so the two preview rows used to be the envelope and the output itself was
+/// always behind "… N more lines".
+fn snap_shell(s: &mut Screen) {
+    // the session the screenshot came from: a generated name and a
+    // provider-qualified model, both of which the status line now shortens
+    s.session_name = "chat-6ad9c9ce".into();
+    s.provider_model = "clinepass/cline-pass/deepseek-v4.1-flash".into();
+    s.mode = PermissionMode::Yolo;
+    s.transcript
+        .push_rule("kazi · sess · clinepass/deepseek-v4.1-flash");
+    s.transcript.push_user("今天是什么日志");
+    let calls: [(&str, bool, &str, u64); 5] = [
+        (
+            "date /t & time /t",
+            false,
+            "exit code: 0\n--- stdout ---\n2026/10/22 星期四\n16:12:03.44\n--- stderr ---\n\n--- end (46 ms) ---",
+            60,
+        ),
+        (
+            "powershell -NoProfile -Command \"Get-Date -Format 'yyyy-MM-dd dddd HH:mm'\"",
+            false,
+            "exit code: 0\n--- stdout ---\n2026-10-22 星期四 16:12\n--- stderr ---\n\n--- end (210 ms) ---",
+            210,
+        ),
+        (
+            "wmic os get localdatetime",
+            true,
+            "exit code: 1\n--- stdout ---\n\n--- stderr ---\n'wmic' is not recognized as an internal or external command\n--- end (12 ms) ---",
+            12,
+        ),
+        (
+            "chcp 65001 >nul & powershell -NoProfile -Command \"$d=Get-Date; $d.ToString('yyyy-MM-dd')\"",
+            false,
+            "exit code: 0\n--- stdout ---\nActive code page: 65001\n2026-10-22\n--- stderr ---\n\n--- end (246 ms) ---",
+            246,
+        ),
+        (
+            "git status --short",
+            false,
+            "exit code: 0\n--- stdout ---\n M src/agent/tui.rs\n M src/agent/tui/transcript.rs\n?? docs/tui/DESIGN.md\n--- stderr ---\n\n--- end (88 ms) ---",
+            88,
+        ),
+    ];
+    for (i, (cmd, err, out, ms)) in calls.iter().enumerate() {
+        s.transcript
+            .start_tool(format!("t{i}"), "run_command", *cmd);
+        s.transcript
+            .finish_tool(&format!("t{i}"), "run_command", *err, *out, None, *ms);
+    }
+    s.transcript
+        .append_delta("今天是 **2026年10月22日，星期四**（当前时间约 16:12）。");
+    s.busy = true;
+    s.started.set(Some(std::time::Instant::now()));
+    s.est_tokens = 12_400;
+}
+
+fn snap_long(s: &mut Screen) {
+    s.transcript
+        .push_rule("kazi · sess · deepseek/deepseek-chat");
+    for i in 0..10 {
+        s.transcript
+            .push_user(format!("question {i}: why does the test fail?"));
+        s.transcript.push_assistant(format!(
+            "Answer {i}.\n\nThe compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.\n\n```rust\nlet n = compact(&mut msgs);\n```"
+        ));
+        s.transcript.start_tool(
+            format!("t{i}"),
+            "run_command",
+            format!("cargo test --lib test_{i}"),
+        );
+        s.transcript.finish_tool(
+            &format!("t{i}"),
+            "run_command",
+            false,
+            "test result: ok. 12 passed; 0 failed",
+            None,
+            300,
+        );
+    }
+    s.est_tokens = 58_000;
+    s.scroll.set(20);
+}

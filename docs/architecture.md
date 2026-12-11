@@ -21,7 +21,7 @@ Agent 的全部魔法来自一个朴素的循环:
 └────────────────────────────────────────────┘
 ```
 
-代码位置:`src/agent/mod.rs` 的 `Agent::run_task`。就是这个循环,其余都是工程质量问题:
+核心循环实现在 `src/agent/task.rs` 的 `Agent::run_task` 中。
 
 - **termination**: 轮数上限 (`agent.max_rounds`,默认 30),防止模型无限循环调工具
 - **失败自纠**: 工具报错不中断循环,把错误文本以 `is_error` 标记回传,模型下一轮自己改参数重试
@@ -164,7 +164,7 @@ Token 计数用**字符估算** (4 chars ≈ 1 token + 每条消息 32 overhead)
 决策精度足够,零依赖 (`src/agent/context.rs`)。每轮拿 wire 返回的真实
 prompt tokens 与估算核对,维护一个比例系数 (`token_calib`,夹在 0.25–4.0,
 小于 2048 token 的轮不参与);预算条、auto-compact 阈值与 `/context` 的
-「估算/实测」都用校准后的数字 (`src/agent/mod.rs` 的 `observe_prompt_tokens`)。
+「估算/实测」都用校准后的数字 (`src/agent/compaction.rs` 的 `observe_prompt_tokens`)。
 
 预算优先级:`[models."<model>"] context_tokens` > `agent.max_context_tokens`
 > 内置 60k 默认(`context_budget`)——200k 窗口的模型不再被默认值砍掉记忆。

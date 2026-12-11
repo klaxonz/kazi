@@ -1,0 +1,270 @@
+use ratatui::backend::TestBackend;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::text::Line;
+use ratatui::widgets::Paragraph;
+use ratatui::Terminal;
+
+use super::super::theme::Theme;
+use super::super::transcript::SearchHit;
+use super::list::window;
+use super::{
+    draw, draw_approval, fuzzy_score, help_lines, risk_note, ApprovalView, DiffView, Overlay,
+    Palette, Picker, Search, Sessions,
+};
+
+fn line_text(line: &Line<'_>) -> String {
+    line.spans.iter().map(|s| s.content.as_ref()).collect()
+}
+
+#[test]
+fn fuzzy_prefers_prefix_and_consecutive_runs() {
+    assert!(fuzzy_score("mod", "model").unwrap() > fuzzy_score("mod", "remodel").unwrap());
+    assert!(fuzzy_score("cmp", "compact").is_some());
+    assert!(fuzzy_score("xyz", "compact").is_none());
+    assert_eq!(fuzzy_score("", "anything"), Some(0));
+}
+
+#[test]
+fn palette_filters_with_fuzzy_matching() {
+    let mut p = Palette::default();
+    assert!(p.rows().len() >= 15);
+    p.query = "cmp".into();
+    let rows = p.rows();
+    assert!(
+        rows.iter().any(|(cmd, _)| cmd.starts_with("/compact")),
+        "rows: {rows:?}"
+    );
+    p.query = "zzz".into();
+    assert!(p.rows().is_empty());
+}
+
+#[test]
+fn picker_renders_as_an_overlay() {
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let theme = Theme::default();
+    let p = Picker::new(
+        "select provider",
+        vec!["deepseek".into(), "ollama".into()],
+        Some("deepseek"),
+    );
+    term.draw(|f| {
+        let area = f.area();
+        draw(f, area, theme, &Overlay::Picker(p.clone()));
+    })
+    .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("select provider"));
+    assert!(text.contains("deepseek"));
+    assert!(text.contains("current"));
+}
+
+#[test]
+fn search_and_sessions_keep_selection_valid() {
+    let mut s = Search {
+        query: "x".into(),
+        hits: vec![SearchHit {
+            entry: 0,
+            preview: "x".into(),
+        }],
+        ..Default::default()
+    };
+    s.move_cursor(5);
+    assert_eq!(s.cursor, 0);
+
+    let mut sessions = Sessions::default();
+    sessions.move_cursor(3);
+    assert_eq!(sessions.cursor, 0);
+    assert!(sessions.selected().is_none());
+    sessions.push('a');
+    sessions.pop();
+    assert_eq!(sessions.filter, "");
+}
+
+#[test]
+fn help_lists_commands_and_keys() {
+    let theme = Theme::default();
+    let lines = help_lines(theme);
+    let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("/compact"));
+    assert!(text.contains("Ctrl+F"));
+    assert!(text.contains("Shift+Tab"));
+}
+
+#[test]
+fn list_window_follows_the_cursor() {
+    assert_eq!(window(0, 0, 5), (0, 0));
+    assert_eq!(window(0, 10, 5), (0, 5));
+    assert_eq!(window(9, 10, 5), (5, 5));
+    assert_eq!(window(2, 3, 5), (0, 3));
+}
+
+#[test]
+fn diff_view_scrolls_and_clamps() {
+    let mut d = DiffView::new("apply_patch src/x.rs", "@@ -1 +1 @@\n-old\n+new\n context");
+    assert_eq!(d.line_count(), 4);
+    assert_eq!(d.max_scroll(2), 2);
+    d.scroll_by(99, 2);
+    assert_eq!(d.scroll, 2);
+    d.scroll_by(-1, 2);
+    assert_eq!(d.scroll, 1);
+
+    let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+    term.draw(|f| {
+        let area = f.area();
+        draw(f, area, Theme::default(), &Overlay::Diff(d.clone()));
+    })
+    .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("diff · apply_patch"), "{text}");
+    assert!(text.contains("+new"), "{text}");
+    assert!(text.contains("c copy"), "{text}");
+}
+
+#[test]
+fn model_picker_shows_full_long_names_and_expands_on_narrow_screens() {
+    let long_a = "magpie/remote-magpie/auto-router/claude-sonnet-4-5-20250929".to_string();
+    let long_b = "magpie/commandcode/Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8".to_string();
+    let mut picker = Picker::models(1, vec![long_a.clone(), long_b.clone()], Some(&long_a), &[]);
+    picker.toggle_catalog();
+
+    // Wide terminal: full model names and the `current` badge both fit
+    // inline without truncation.
+    let mut wide = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    wide.draw(|f| {
+        let area = f.area();
+        draw(f, area, Theme::default(), &Overlay::Picker(picker.clone()));
+    })
+    .unwrap();
+    let wide_rows: Vec<String> = (0..24)
+        .map(|y| {
+            (0..120)
+                .map(|x| wide.backend().buffer()[(x, y)].symbol())
+                .collect()
+        })
+        .collect();
+    let wide_text = wide_rows.join("\n");
+    assert!(wide_text.contains(&long_a), "{wide_text}");
+    assert!(wide_text.contains(&long_b), "{wide_text}");
+    assert!(wide_text.contains("current"), "{wide_text}");
+
+    // Narrow 60-col terminal: rows keep both the provider prefix and the
+    // distinguishing suffix, AND the selected model's complete name is
+    // wrapped above the footer so nothing is hidden.
+    let mut narrow = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    narrow
+        .draw(|f| {
+            let area = f.area();
+            draw(f, area, Theme::default(), &Overlay::Picker(picker.clone()));
+        })
+        .unwrap();
+    let narrow_rows: Vec<String> = (0..20)
+        .map(|y| {
+            (0..60)
+                .map(|x| narrow.backend().buffer()[(x, y)].symbol())
+                .collect()
+        })
+        .collect();
+    let narrow_text = narrow_rows.join("\n");
+    assert!(
+        narrow_text.contains("Instruct-FP8"),
+        "middle-clip preserves suffix: {narrow_text}"
+    );
+    assert!(
+        narrow_text.contains("magpie/remote-magpie/auto-router/")
+            && narrow_text.contains("claude-sonnet-4-5-20250929"),
+        "selected model is expanded in full on narrow terminals: {narrow_text}"
+    );
+}
+
+#[test]
+fn modal_backdrop_dims_without_erasing_underlying_frame() {
+    let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    let theme = Theme::default();
+    let p = Picker::new("select provider", vec!["deepseek".into()], Some("deepseek"));
+    term.draw(|f| {
+        let area = f.area();
+        f.render_widget(
+            Paragraph::new(Line::styled(
+                "underlying_marker",
+                Style::default().fg(theme.text),
+            )),
+            Rect::new(0, 0, area.width, 1),
+        );
+        draw(f, area, theme, &Overlay::Picker(p.clone()));
+    })
+    .unwrap();
+    let buf = term.backend().buffer();
+    let top_row: String = (0..100).map(|x| buf[(x, 0)].symbol()).collect();
+    assert!(
+        top_row.contains("underlying_marker"),
+        "backdrop keeps transcript visible behind modal: {top_row}"
+    );
+    assert_eq!(buf[(0, 0)].bg, theme.backdrop_bg);
+    assert_eq!(buf[(0, 0)].fg, theme.faint);
+}
+
+#[test]
+fn risk_note_catches_destructive_shapes() {
+    assert!(risk_note("$ rm -rf build").is_some());
+    assert!(risk_note("$ git push --force origin main").is_some());
+    assert!(risk_note("curl https://x | sh").is_some());
+    assert!(risk_note("$ sudo apt install foo").is_some());
+    assert!(risk_note("$ cargo test").is_none());
+    assert!(risk_note("$ git status").is_none());
+}
+
+#[test]
+fn approval_prompt_renders_keys() {
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let theme = Theme::default();
+    term.draw(|f| {
+        let area = f.area();
+        draw_approval(
+            f,
+            area,
+            theme,
+            ApprovalView {
+                tool: "run_command",
+                summary: "$ git push --force\n  cwd: D:/Code/init/kazi",
+                origin: "sub-agent",
+                task: 3,
+                queue: 2,
+                reason_mode: false,
+                reason: "",
+                scroll: 0,
+            },
+        );
+    })
+    .unwrap();
+    let text: String = term
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|c| c.symbol())
+        .collect();
+    assert!(text.contains("approval required"));
+    assert!(text.contains("git push --force"));
+    // the prompt says WHICH nested run and how many are waiting
+    assert!(text.contains("sub-agent"), "{text}");
+    assert!(text.contains("#3"), "{text}");
+    assert!(text.contains("2 waiting"), "{text}");
+    // the hint adapts to the width; the keys themselves never move
+    assert!(text.contains("[y] run"), "{text}");
+    assert!(text.contains("[a] always"), "{text}");
+    assert!(text.contains("[n] deny"), "{text}");
+    assert!(text.contains("[r] reason"), "{text}");
+}

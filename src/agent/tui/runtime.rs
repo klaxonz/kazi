@@ -1,0 +1,1462 @@
+use std::io::{Stdout, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use anyhow::Context as _;
+use futures::StreamExt;
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event as CtEvent, EventStream, KeyCode, KeyEventKind, KeyModifiers, MouseButton,
+    MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::layout::Position;
+use ratatui::Terminal;
+
+use super::approval::{handle_approval, PendingApproval};
+use super::clipboard::{copy_entry, copy_text, copy_to_clipboard};
+use super::commands::{mode_note, run_command, BUSY_TEXT};
+use super::input::accepted_char;
+use super::model_switch::{apply_selection, finish_switch, SwitchError, SwitchedAgent};
+use super::overlay::{self, Overlay, Palette, Search, Sessions};
+use super::session::{persist_note, replay_history, resume_session};
+use super::theme;
+use super::transcript::{Level, SearchHit};
+use super::{
+    clip, first_lines, next_task_id, theme_named, Agent, AgentEvent, ApprovalAsk, ChangesetAsk,
+    Screen, SessionAllows, SessionState, TuiApprover, TuiReviewer,
+};
+use crate::tools::checkpoint::TaskChanges;
+use crate::tools::{Approver, PermissionMode};
+
+/// Work that finishes in the background and reports back to the event loop, so
+/// the UI keeps drawing (spinner + elapsed) instead of freezing on MCP/HTTP
+/// work.
+pub(super) enum BackgroundEvent {
+    SwitchFinished {
+        id: u64,
+        result: Result<SwitchedAgent, SwitchError>,
+    },
+    Compacted {
+        agent: Box<Agent>,
+        note: String,
+    },
+    /// Live model candidates for the open picker (rows are `nick/model`).
+    Choices {
+        picker_id: u64,
+        rows: Vec<String>,
+    },
+}
+
+enum Pump {
+    Ev(AgentEvent),
+    Done {
+        result: Result<String, crate::agent::AgentError>,
+        changes: std::io::Result<Option<TaskChanges>>,
+    },
+}
+
+/// Take the agent out of the slot and run one task, streaming events to `tx`.
+/// The agent is parked back before `Done` is sent.
+async fn launch_task(
+    screen: &mut Screen,
+    slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
+    tx: &tokio::sync::mpsc::UnboundedSender<Pump>,
+    task: String,
+) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
+    let Some(owned) = slot.lock().await.take() else {
+        screen.push_notice(Level::Warn, BUSY_TEXT);
+        return None;
+    };
+    screen.current_task = next_task_id();
+    screen.begin_task(&task);
+    let refs = crate::agent::file_ref_names(&task);
+    if !refs.is_empty() {
+        // the model reads the contents; the human sees which files went along
+        screen.push_notice(Level::Info, format!("attaching @{}", refs.join(", @")));
+    }
+    let cancel = owned.cancel_token();
+    let expanded = crate::agent::expand_file_refs(&task, &owned.ctx.cwd);
+    // images go as message parts, not as text; anything that could not be
+    // attached is said out loud instead of vanishing
+    let (images, image_notes) = crate::agent::expand_image_refs(&task, &owned.ctx.cwd);
+    for note in &image_notes {
+        screen.push_notice(Level::Warn, note.clone());
+    }
+    if !images.is_empty() {
+        screen.push_notice(
+            Level::Info,
+            format!("sending {} image attachment(s)", images.len()),
+        );
+    }
+    let slot2 = slot.clone();
+    let tx2 = tx.clone();
+    let handle = tokio::spawn(async move {
+        let mut owned = owned;
+        let checkpoint = owned.ctx.checkpointing.clone();
+        let before = checkpoint.as_ref().and_then(|cp| cp.current_epoch());
+        let out = owned
+            .run_task_with_images(&expanded, images, |ev| {
+                let _ = tx2.send(Pump::Ev(ev));
+            })
+            .await;
+        let changes = match checkpoint
+            .and_then(|cp| cp.current_epoch())
+            .filter(|epoch| Some(*epoch) != before)
+        {
+            Some(epoch) => crate::agent::console::task_changes(&owned, epoch),
+            None => Ok(None),
+        };
+        slot2.lock().await.replace(owned);
+        let _ = tx2.send(Pump::Done {
+            result: out,
+            changes,
+        });
+    });
+    Some((handle, cancel))
+}
+
+/// Entry used by the CLI: builds the agent (session naming and `--resume`
+/// semantics like `kazi run`), runs the TUI, and saves at the end.
+/// Terminal failures (no tty, alternate-screen refused) surface as an error —
+/// chat is TUI-only; scripts use `kazi run "<task>"`.
+pub async fn chat_loop_with(
+    cfg: crate::config::Config,
+    provider: Option<String>,
+    model: Option<String>,
+    mode: PermissionMode,
+    topic: Option<String>,
+    resume: Option<String>,
+) -> anyhow::Result<u8> {
+    chat_loop_with_config(cfg, provider, model, mode, topic, resume, None).await
+}
+
+/// Same as [`chat_loop_with`], plus the config file behind `cfg` so `/theme`
+/// and `/details` can persist their `[ui]` choice. A library embedder without a
+/// file passes `None` and the settings stay session-only.
+#[allow(clippy::too_many_arguments)]
+pub async fn chat_loop_with_config(
+    cfg: crate::config::Config,
+    provider: Option<String>,
+    model: Option<String>,
+    mode: PermissionMode,
+    topic: Option<String>,
+    resume: Option<String>,
+    config_file: Option<std::path::PathBuf>,
+) -> anyhow::Result<u8> {
+    let session_name = match resume.as_deref() {
+        Some(name) => crate::agent::session::resolve(name).unwrap_or_else(|| name.to_string()),
+        None => {
+            let base = match topic
+                .as_deref()
+                .map(crate::agent::console::slugify)
+                .filter(|s| !s.is_empty())
+            {
+                Some(n) => n,
+                None => crate::agent::session::default_name(),
+            };
+            let mut name = base.clone();
+            let mut n = 2;
+            while crate::agent::session::load(&name).is_ok() {
+                name = format!("{base}-{n}");
+                n += 1;
+            }
+            name
+        }
+    };
+    let (ask_tx, ask_rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
+    let ask_tx_rebuild = ask_tx.clone();
+    let (review_tx, review_rx) = tokio::sync::mpsc::unbounded_channel::<ChangesetAsk>();
+    let review_tx_rebuild = review_tx.clone();
+    let session_allows = SessionAllows::default();
+    let approver: Arc<dyn Approver> = if mode == PermissionMode::Yolo {
+        Arc::new(crate::tools::AutoApprover)
+    } else {
+        Arc::new(TuiApprover::with_allows(ask_tx, session_allows.clone()))
+    };
+    let mut agent = match Agent::default_cli_with_approver(
+        &cfg,
+        provider.as_deref(),
+        model.as_deref(),
+        approver,
+        mode,
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(e) => anyhow::bail!("{e}"),
+    };
+    // review mode: the changeset modal answers the engine's reviewer, and
+    // stamps each ask with the task's checkpoint epoch
+    let checkpointing = agent.ctx.checkpointing.clone();
+    agent.ctx.reviewer = Some(Arc::new(TuiReviewer::new(review_tx, checkpointing.clone())));
+    // stamp this conversation's epochs with its autosave name, so `/rewind`
+    // only ever replays tasks whose history lives in this window
+    if let Some(cp) = &checkpointing {
+        cp.identify(&session_name);
+    }
+
+    if let Some(name) = &resume {
+        match crate::agent::session::resolve(name) {
+            Some(n) => match crate::agent::session::load(&n) {
+                Ok(f) => {
+                    let sys = f.system.or_else(|| agent.history.system.clone());
+                    agent.history = crate::agent::context::History::new(sys);
+                    agent.history.msgs = f.messages;
+                    eprintln!("resumed `{n}`");
+                }
+                Err(e) => eprintln!("cannot resume `{n}`: {e}"),
+            },
+            None => eprintln!(
+                "no stored session matches `{name}` — starting a NEW session named `{name}`"
+            ),
+        }
+    }
+
+    // Which session actually reached the disk? Quitting on a still-running
+    // first task must not print "session saved".
+    let saved_name = Arc::new(std::sync::Mutex::new(None::<String>));
+    let save = |name: &str, agent: &Agent| {
+        if agent.history.msgs_len() == 0 {
+            return;
+        }
+        if crate::agent::session::save(name, agent.history.system.as_deref(), &agent.history.msgs)
+            .is_ok()
+        {
+            *saved_name.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
+        }
+    };
+    let mut sess = SessionState {
+        cfg: cfg.clone(),
+        provider: provider.clone(),
+        model: model.clone(),
+        session_name: session_name.clone(),
+        config_file,
+        jobs: agent.ctx.jobs.clone(),
+    };
+
+    match chat_loop_tui(
+        agent,
+        session_name,
+        save,
+        ask_rx,
+        &mut sess,
+        ask_tx_rebuild,
+        session_allows,
+        review_rx,
+        review_tx_rebuild,
+    )
+    .await
+    {
+        Ok(code) => {
+            match saved_name.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                Some(name) => println!("\x1b[2msession saved -> {name}\x1b[0m"),
+                None => println!("\x1b[2mnothing to save yet — no task has completed\x1b[0m"),
+            }
+            Ok(code)
+        }
+        Err(e) => Err(e).context(
+            "the full-screen TUI could not start — `kazi chat` needs a real terminal; non-interactive invocations use `kazi run \"<task>\"`",
+        ),
+    }
+}
+
+/// Run the TUI chat loop. `chat_loop_tui` owns its terminal; stdout is
+/// restored on every return path.
+#[allow(clippy::too_many_arguments)]
+pub async fn chat_loop_tui(
+    agent: Agent,
+    session_name: String,
+    on_session_save: impl Fn(&str, &Agent),
+    mut approvals: tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
+    sess: &mut SessionState,
+    ask_tx: tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
+    session_allows: SessionAllows,
+    mut review_rx: tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
+    review_tx: tokio::sync::mpsc::UnboundedSender<ChangesetAsk>,
+) -> anyhow::Result<u8> {
+    let provider_desc = agent.provider().describe();
+    let max_rounds = agent.max_rounds();
+    let max_context = agent.max_context_tokens();
+    let permission = agent.ctx.permission.clone();
+    let cwd = agent.ctx.cwd.display().to_string();
+    let theme = theme::theme_from_config(sess.cfg.ui.theme.as_deref());
+    let details = sess.cfg.ui.details.unwrap_or(false);
+    let (bg_tx, mut background) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
+
+    enable_raw_mode()?;
+    let mut stdout: Stdout = std::io::stdout();
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    )?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    let mut screen = Screen::new(
+        &provider_desc,
+        &session_name,
+        max_rounds,
+        max_context,
+        theme,
+        details,
+        &cwd,
+    );
+    screen.mode = permission.get();
+    screen.preset = agent.preset().to_string();
+    screen.provider_model = agent.provider().model_hint();
+    screen.model_provider = if agent.nick().is_empty() {
+        sess.provider.clone().or_else(|| {
+            sess.cfg
+                .resolve(None, sess.model.as_deref())
+                .ok()
+                .map(|r| r.nick)
+        })
+    } else {
+        Some(agent.nick().to_string())
+    };
+    // project commands are discovered once at startup: editing one mid-session
+    // is a restart, which keeps the dropdown and the help text consistent
+    screen.customs = crate::agent::custom::discover(std::path::Path::new(&screen.cwd));
+    if !screen.customs.is_empty() {
+        let names: Vec<String> = screen
+            .customs
+            .iter()
+            .map(|c| c.name.clone())
+            .filter(|n| !crate::agent::console::is_builtin_command(n))
+            .collect();
+        if !names.is_empty() {
+            screen.push_notice(
+                Level::Info,
+                format!("project commands: {}", names.join(" ")),
+            );
+        }
+    }
+    screen.bell = sess.cfg.ui.bell.unwrap_or(false);
+    screen.sidebar = sess.cfg.ui.sidebar.unwrap_or(true);
+    // A brand-new session gets the welcome panel (drawn by the TUI whenever
+    // the transcript is empty). Seeding notices here would hide it behind
+    // three lines that say the same thing, so they are only written when
+    // there IS a conversation or something to warn about.
+    let had_history = !agent.history.msgs.is_empty();
+    if had_history {
+        screen.transcript.push_rule(format!(
+            "kazi · {} · {}",
+            screen.session_name,
+            clip(&provider_desc, 60)
+        ));
+    }
+    if let Some(hint) = agent.auth_hint() {
+        screen.push_notice(Level::Warn, hint.to_string());
+    }
+    replay_history(&mut screen, &agent);
+
+    let res = tui_inner(
+        &mut terminal,
+        &mut screen,
+        agent,
+        &on_session_save,
+        &mut approvals,
+        &permission,
+        sess,
+        &ask_tx,
+        &session_allows,
+        &mut background,
+        &bg_tx,
+        &mut review_rx,
+        &review_tx,
+    )
+    .await;
+
+    disable_raw_mode()?;
+    execute!(
+        std::io::stdout(),
+        LeaveAlternateScreen,
+        DisableMouseCapture,
+        DisableBracketedPaste
+    )?;
+    std::io::stdout().flush().ok();
+
+    let quit_clean = screen.quit;
+    res.map(|_| if quit_clean { 0 } else { 1 })
+}
+
+/// Opt-in key-event tracing to diagnose terminal quirks: set
+/// `KAZI_TUI_DEBUG=1` and every key event lands in
+/// `<temp>/kazi-tui-keys.log`. Zero cost when the env var is absent.
+fn log_key_event(key: &ratatui::crossterm::event::KeyEvent) {
+    if std::env::var_os("KAZI_TUI_DEBUG").is_none() {
+        return;
+    }
+    let path = std::env::temp_dir().join("kazi-tui-keys.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{:?} {:?}", key.code, key.modifiers);
+    }
+}
+
+/// Inner loop: agent tasks run in a spawned tokio task and stream their events
+/// through an mpsc channel; the UI loop `select!`s between terminal input and
+/// incoming events, so the screen keeps redrawing (streaming deltas land live)
+/// and Esc stays responsive even while a task runs.
+#[allow(clippy::too_many_arguments)]
+async fn tui_inner(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    screen: &mut Screen,
+    agent: Agent,
+    on_session_save: &(impl Fn(&str, &Agent) + ?Sized),
+    approvals: &mut tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
+    permission: &crate::tools::Permission,
+    sess: &mut SessionState,
+    ask_tx: &tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
+    session_allows: &SessionAllows,
+    background: &mut tokio::sync::mpsc::UnboundedReceiver<BackgroundEvent>,
+    bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
+    reviews: &mut tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
+    _review_tx: &tokio::sync::mpsc::UnboundedSender<ChangesetAsk>,
+) -> anyhow::Result<Option<Agent>> {
+    let shared_agent: Arc<tokio::sync::Mutex<Option<Agent>>> =
+        Arc::new(tokio::sync::Mutex::new(Some(agent)));
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Pump>();
+    let mut runner: Option<tokio::task::JoinHandle<()>> = None;
+    let mut current_cancel: Option<Arc<AtomicBool>> = None;
+
+    let mut events = EventStream::new();
+    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(200));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    while !screen.quit {
+        // cheap enough per frame (a handful of jobs) and always current
+        screen.jobs_running = sess.jobs.as_ref().map(|t| t.running()).unwrap_or(0);
+        let _ = terminal.draw(|f| screen.draw(f));
+
+        tokio::select! {
+            _ = ticker.tick(), if screen.busy => {
+                screen.spinner.set(screen.spinner.get().wrapping_add(1));
+            }
+
+            Some(done) = background.recv() => {
+                match done {
+                    BackgroundEvent::SwitchFinished { id, result } => {
+                        if finish_switch(screen, &shared_agent, sess, id, result).await {
+                            if let Some(next) = screen.queued.pop_front() {
+                                if let Some((handle, cancel)) =
+                                    launch_task(screen, &shared_agent, &tx, next).await
+                                {
+                                    runner = Some(handle);
+                                    current_cancel = Some(cancel);
+                                }
+                            }
+                        }
+                    }
+                    BackgroundEvent::Compacted { agent, note } => {
+                        screen.busy = false;
+                        screen.started.set(None);
+                        screen.est_tokens = agent.history.estimate_tokens();
+                        *shared_agent.lock().await = Some(*agent);
+                        screen.push_notice(Level::Info, note);
+                    }
+                    BackgroundEvent::Choices { picker_id, rows } => {
+                        if let Some(Overlay::Picker(picker)) = screen.overlay.as_mut() {
+                            picker.merge_models(picker_id, rows);
+                        }
+                    }
+                }
+            }
+
+            review = reviews.recv() => {
+                if let Some(ask) = review {
+                    // one changeset at a time: the engine is blocked on it
+                    screen.changeset_reply = Some((ask.paths, ask.reply));
+                    screen.overlay =
+                        Some(Overlay::Changeset(overlay::Changeset::new(ask.files, ask.epoch)));
+                }
+            }
+
+            ask = approvals.recv() => {
+                if let Some(ask) = ask {
+                    screen.push_approval(PendingApproval {
+                        ask,
+                        reason_mode: false,
+                        reason: String::new(),
+                        scroll: 0,
+                    });
+                }
+            }
+
+            maybe = rx.recv(), if runner.is_some() => match maybe {
+                Some(Pump::Ev(ev)) => {
+                    if matches!(&ev, AgentEvent::RoundDone { round: 1, .. }) {
+                        screen.remember_model_success();
+                    }
+                    screen.consume(ev);
+                }
+                Some(Pump::Done { result: res, changes }) => {
+                    screen.flush_streaming();
+                    if res.is_err() {
+                        screen
+                            .transcript
+                            .abandon_running("(interrupted before the tool finished)");
+                    }
+                    let (status, level) = match &res {
+                        Ok(_) => ("Task complete", Level::Success),
+                        Err(crate::agent::AgentError::Cancelled) => ("Task cancelled", Level::Warn),
+                        Err(_) => ("Task failed", Level::Error),
+                    };
+                    match res {
+                        Err(crate::agent::AgentError::Cancelled) => {
+                            screen.push_notice(Level::Info, "(cancelled)");
+                        }
+                        Err(e) => {
+                            let text = shared_agent
+                                .lock()
+                                .await
+                                .as_ref()
+                                .map(|a| a.error_text(&e))
+                                .unwrap_or_else(|| e.to_string());
+                            screen.push_notice(Level::Error, format!("error: {text}"));
+                        }
+                        Ok(_) => {}
+                    }
+                    match changes {
+                        Ok(Some(changes)) => screen.show_task_result(changes, status, level),
+                        Ok(None) => {},
+                        Err(error) => screen.push_notice(Level::Warn, format!("Could not read task changes: {error}")),
+                    }
+                    if let Some(t) = screen.started.get() {
+                        screen.last_elapsed.set(Some(t.elapsed()));
+                    }
+                    screen.finish_task_usage();
+                    screen.busy = false;
+                    screen.started.set(None);
+                    screen.cancelling = false;
+                    runner = None;
+                    current_cancel = None;
+                    // A prompt left behind by this task can never be acted on
+                    // any more: answer it explicitly instead of leaving an
+                    // agent waiting on a oneshot and a modal on screen.
+                    screen.deny_pending_approvals("task already finished");
+                    if let Some(agent) = shared_agent.lock().await.as_ref() {
+                        on_session_save(&sess.session_name, agent);
+                    }
+                    if screen.bell {
+                        let mut out = std::io::stdout();
+                        let _ = out.write_all(b"\x07");
+                        let _ = out.flush();
+                    }
+                    // queued follow-ups: run the next one immediately
+                    if let Some(next) = screen.queued.pop_front() {
+                        match launch_task(screen, &shared_agent, &tx, next).await {
+                            Some((handle, cancel)) => {
+                                runner = Some(handle);
+                                current_cancel = Some(cancel);
+                            }
+                            None => screen.busy = false,
+                        }
+                    }
+                }
+                None => { screen.busy = false; runner = None; current_cancel = None; }
+            },
+
+            maybe_ev = events.next() => match maybe_ev {
+                Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
+                    log_key_event(&key);
+                    // a search highlight is a "look here" marker: it lasts
+                    // until the next keystroke
+                    screen.highlight.set(None);
+
+                    // Ctrl+C always means "get me out" — even mid-approval or
+                    // with a modal open (the agent is cancelled on the way out).
+                    if key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                    {
+                        screen.quit = true;
+                        continue;
+                    }
+
+                    // 1) the approval prompt is modal
+                    if screen.has_approval() {
+                        handle_approval(screen, &key);
+                        continue;
+                    }
+
+                    // 2) an open overlay owns the keyboard
+                    if screen.overlay.is_some() {
+                        let mut close = false;
+                        let mut accept = None;
+                        let mut cancel_switch = false;
+                        let mut jump: Option<usize> = None;
+                        let mut resume: Option<String> = None;
+                        let mut copy_text: Option<String> = None;
+                        let mut undo_epoch = None;
+                        let mut search_snapshot: Option<(Vec<SearchHit>, usize)> = None;
+                        let mut changeset_done: Option<(Vec<overlay::ChangesetFile>, bool)> = None;
+                        let mut notices: Vec<(Level, String)> = Vec::new();
+                        let body_h = screen.overlay_body.get() as usize;
+                        let page = (body_h as isize).max(1);
+                        {
+                            let ov = screen.overlay.as_mut().expect("checked");
+                            match ov {
+                                Overlay::Palette(p) => match key.code {
+                                    KeyCode::Up => p.move_cursor(-1),
+                                    KeyCode::Down => p.move_cursor(1),
+                                    KeyCode::PageUp => p.move_cursor(-page),
+                                    KeyCode::PageDown => p.move_cursor(page),
+                                    KeyCode::Home => p.cursor = 0,
+                                    KeyCode::End => p.move_cursor(10_000),
+                                    KeyCode::Esc => close = true,
+                                    KeyCode::Enter => {
+                                        if let Some(cmd) = p.selected_command() {
+                                            screen.input.set_text(format!("{cmd} "));
+                                            close = true;
+                                        }
+                                    }
+                                    KeyCode::Backspace => p.pop(),
+                                    code => {
+                                        if let Some(ch) = accepted_char(&code, key.modifiers) {
+                                            p.push(ch);
+                                        }
+                                    }
+                                },
+                                Overlay::Picker(p) if p.checking() => {
+                                    if key.code == KeyCode::Esc {
+                                        close = true;
+                                        cancel_switch = true;
+                                    }
+                                }
+                                Overlay::Picker(p) => match key.code {
+                                    KeyCode::Up => p.move_cursor(-1),
+                                    KeyCode::Down => p.move_cursor(1),
+                                    KeyCode::PageUp if p.scroll_details(-1) => {}
+                                    KeyCode::PageDown if p.scroll_details(1) => {}
+                                    KeyCode::PageUp => p.move_cursor(-page),
+                                    KeyCode::PageDown => p.move_cursor(page),
+                                    KeyCode::Home => p.move_cursor(isize::MIN),
+                                    KeyCode::End => p.move_cursor(isize::MAX),
+                                    KeyCode::Tab => p.toggle_catalog(),
+                                    KeyCode::F(2) => {
+                                        p.toggle_details();
+                                    }
+                                    KeyCode::Esc => close = true,
+                                    KeyCode::Backspace => p.pop_filter(),
+                                    KeyCode::Enter => {
+                                        accept = p.activate().map(|chosen| (p.model_id(), chosen));
+                                    }
+                                    code => {
+                                        if let Some(ch) = accepted_char(&code, key.modifiers) {
+                                            p.push_filter(ch);
+                                        }
+                                    }
+                                },
+                                Overlay::Help(h) => match key.code {
+                                    KeyCode::Esc | KeyCode::Char('q') => close = true,
+                                    KeyCode::Up => h.scroll = h.scroll.saturating_sub(1),
+                                    KeyCode::Down => h.scroll += 1,
+                                    KeyCode::PageUp => h.scroll = h.scroll.saturating_sub(12),
+                                    KeyCode::PageDown => h.scroll += 12,
+                                    KeyCode::Home => h.scroll = 0,
+                                    KeyCode::End => h.scroll = usize::MAX / 2,
+                                    _ => {}
+                                },
+                                Overlay::Diff(d) => match key.code {
+                                    KeyCode::Char('u' | 'U') if d.undo_epoch.is_some() && !screen.busy => {
+                                        d.confirm_undo = true;
+                                        d.undo_notice = None;
+                                    }
+                                    KeyCode::Char('y' | 'Y') if d.confirm_undo && !screen.busy => {
+                                        undo_epoch = d.undo_epoch;
+                                        d.confirm_undo = false;
+                                    }
+                                    KeyCode::Esc | KeyCode::Char('n' | 'N') if d.confirm_undo => {
+                                        d.confirm_undo = false;
+                                    }
+                                    KeyCode::Esc | KeyCode::Char('q') => close = true,
+                                    KeyCode::Up => d.scroll_by(-1, body_h),
+                                    KeyCode::Down => d.scroll_by(1, body_h),
+                                    KeyCode::PageUp => d.scroll_by(-12, body_h),
+                                    KeyCode::PageDown => d.scroll_by(12, body_h),
+                                    KeyCode::Home => d.scroll = 0,
+                                    KeyCode::End => d.scroll = d.max_scroll(body_h),
+                                    KeyCode::Char('c') | KeyCode::Char('C') => {
+                                        copy_text = Some(d.diff.clone());
+                                        close = true;
+                                    }
+                                    _ => {}
+                                },
+                                Overlay::Sessions(s) => {
+                                    let mut delete: Option<String> = None;
+                                    match key.code {
+                                        KeyCode::Up => s.move_cursor(-1),
+                                        KeyCode::Down => s.move_cursor(1),
+                                        KeyCode::Esc => close = true,
+                                        KeyCode::Backspace => s.pop(),
+                                        KeyCode::Enter => {
+                                            resume = s.selected().map(|x| x.name.clone());
+                                            close = true;
+                                        }
+                                        KeyCode::Char('d') | KeyCode::Char('D') => {
+                                            if s.confirm_delete == Some(s.cursor) {
+                                                delete = s.selected().map(|x| x.name.clone());
+                                            } else {
+                                                s.confirm_delete = Some(s.cursor);
+                                            }
+                                        }
+                                        code => {
+                                            if let Some(ch) = accepted_char(&code, key.modifiers) {
+                                                s.push(ch);
+                                            }
+                                        }
+                                    }
+                                    if let Some(name) = delete {
+                                        let note = match crate::agent::session::delete(&name) {
+                                            Ok(Some(n)) => format!("deleted session `{n}`"),
+                                            Ok(None) => format!("no session matched `{name}`"),
+                                            Err(e) => format!("delete failed: {e}"),
+                                        };
+                                        s.rows = crate::agent::session::list_summaries();
+                                        s.confirm_delete = None;
+                                        // the deleted row may have been selected
+                                        s.cursor = s.cursor.min(s.rows.len().saturating_sub(1));
+                                        s.refresh_preview();
+                                        notices.push((Level::Warn, note));
+                                    }
+                                }
+                                Overlay::Changeset(c) => match key.code {
+                                    KeyCode::Up => c.move_cursor(-1),
+                                    KeyCode::Down => c.move_cursor(1),
+                                    KeyCode::PageUp => c.scroll = c.scroll.saturating_sub(12),
+                                    KeyCode::PageDown => c.scroll += 12,
+                                    KeyCode::Char(' ') => c.toggle(),
+                                    KeyCode::Char('a') | KeyCode::Char('A') => c.accept_all(),
+                                    KeyCode::Char('n') | KeyCode::Char('N') => c.reject_all(),
+                                    KeyCode::Esc => {
+                                        c.reject_all();
+                                        changeset_done = Some((c.files.clone(), true));
+                                        close = true;
+                                    }
+                                    KeyCode::Enter => {
+                                        changeset_done = Some((c.files.clone(), false));
+                                        close = true;
+                                    }
+                                    _ => {}
+                                },
+                                Overlay::Search(s) => {
+                                    match key.code {
+                                        KeyCode::Up => s.move_cursor(-1),
+                                        KeyCode::Down => s.move_cursor(1),
+                                        KeyCode::Esc => close = true,
+                                        KeyCode::Backspace => s.pop(),
+                                        KeyCode::Enter => {
+                                            jump = s.hits.get(s.cursor).map(|h| h.entry);
+                                            search_snapshot = Some((s.hits.clone(), s.cursor));
+                                            close = true;
+                                        }
+                                        code => {
+                                            if let Some(ch) = accepted_char(&code, key.modifiers) {
+                                                s.push(ch);
+                                            }
+                                        }
+                                    }
+                                    if !close {
+                                        s.hits = screen.transcript.search(&s.query);
+                                        if s.cursor >= s.hits.len() {
+                                            s.cursor = s.hits.len().saturating_sub(1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for (level, text) in notices {
+                            screen.push_notice(level, text);
+                        }
+                        if let Some(epoch) = undo_epoch {
+                            let guard = shared_agent.lock().await;
+                            let result = match (guard.as_ref(), screen.transcript.task_result(Some(epoch))) {
+                                (Some(agent), Some(changes)) => crate::agent::console::undo_task_changes(agent, changes),
+                                _ => Err("This task is unavailable for undo".to_string()),
+                            };
+                            drop(guard);
+                            match result {
+                                Ok(outcome) if outcome.failed.is_empty() => {
+                                    screen.transcript.mark_task_undone(epoch);
+                                    screen.push_notice(Level::Success, format!("Task {epoch} undone · {} restored · {} removed", outcome.restored.len(), outcome.removed.len()));
+                                    close = true;
+                                }
+                                Ok(outcome) => {
+                                    if let Some(Overlay::Diff(d)) = &mut screen.overlay {
+                                        d.undo_notice = Some(format!("{} restored · {} removed · {} files could not be undone", outcome.restored.len(), outcome.removed.len(), outcome.failed.len()));
+                                    }
+                                }
+                                Err(error) => {
+                                    if let Some(Overlay::Diff(d)) = &mut screen.overlay {
+                                        d.undo_notice = Some(error);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(text) = copy_text {
+                            match copy_to_clipboard(&text) {
+                                Ok(how) => screen.push_notice(
+                                    Level::Success,
+                                    format!("copied the diff ({} chars, {how})", text.chars().count()),
+                                ),
+                                Err(e) => {
+                                    screen.push_notice(Level::Error, format!("copy failed: {e}"))
+                                }
+                            }
+                        }
+                        if cancel_switch {
+                            screen.abort_switch();
+                        }
+                        if close {
+                            screen.overlay = None;
+                        }
+                        if let Some((picker_id, chosen)) = accept {
+                            apply_selection(
+                                screen,
+                                &shared_agent,
+                                sess,
+                                ask_tx,
+                                session_allows,
+                                permission,
+                                bg_tx,
+                                picker_id,
+                                chosen,
+                            )
+                            .await;
+                        }
+                        if let Some((hits, pos)) = search_snapshot {
+                            screen.remember_search(hits, pos);
+                        }
+                        if let Some((files, cancelled)) = changeset_done {
+                            // hand the per-file verdict back to the agent task
+                            if let Some((paths, reply)) = screen.changeset_reply.take() {
+                                let outcome = if cancelled {
+                                    crate::tools::ReviewOutcome {
+                                        files: paths
+                                            .iter()
+                                            .map(|p| crate::tools::ReviewedFile {
+                                                path: p.clone(),
+                                                accepted: false,
+                                            })
+                                            .collect(),
+                                        note: Some(
+                                            "the user cancelled the changeset review; no files were written"
+                                                .to_string(),
+                                        ),
+                                    }
+                                } else {
+                                    crate::tools::ReviewOutcome {
+                                        files: paths
+                                            .iter()
+                                            .enumerate()
+                                            .map(|(i, p)| crate::tools::ReviewedFile {
+                                                path: p.clone(),
+                                                accepted: files
+                                                    .get(i)
+                                                    .map(|f| f.accepted)
+                                                    .unwrap_or(false),
+                                            })
+                                            .collect(),
+                                        note: None,
+                                    }
+                                };
+                                let (accepted, total) = outcome
+                                    .files
+                                    .iter()
+                                    .fold((0, 0), |(a, t), f| (a + usize::from(f.accepted), t + 1));
+                                let _ = reply.send(outcome);
+                                screen.push_notice(
+                                    Level::Info,
+                                    format!(
+                                        "changeset: {accepted}/{total} file(s) accepted{}",
+                                        if cancelled {
+                                            " — the task was told nothing was written"
+                                        } else {
+                                            ""
+                                        }
+                                    ),
+                                );
+                            }
+                        }
+                        if let Some(entry) = jump {
+                            screen.scroll_to_entry(entry);
+                            screen.highlight.set(Some(entry));
+                        }
+                        if let Some(prefix) = resume {
+                            if screen.busy {
+                                screen.push_notice(Level::Warn, BUSY_TEXT);
+                            } else {
+                                resume_session(screen, &shared_agent, sess, &prefix).await;
+                                screen.scroll_to_bottom();
+                            }
+                        }
+                        continue;
+                    }
+
+                    // 3) Ctrl+B toggles the workspace sidebar in both browse and editor modes
+                    if key.code == KeyCode::Char('b')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                    {
+                        screen.sidebar = !screen.sidebar;
+                        let note = persist_note(
+                            sess,
+                            "sidebar",
+                            if screen.sidebar { "true" } else { "false" },
+                        );
+                        screen.push_notice(
+                            Level::Info,
+                            format!(
+                                "sidebar -> {}{note}",
+                                if screen.sidebar { "shown" } else { "hidden" }
+                            ),
+                        );
+                        continue;
+                    }
+
+                    // 4) browse mode owns the keyboard: the transcript is
+                    // being read, the composer is not being typed into
+                    if screen.browse.get() {
+                        handle_browse(screen, &key);
+                        continue;
+                    }
+
+                    // 4) the editor
+                    match key.code {
+                        KeyCode::F(1) => {
+                            screen.overlay = Some(screen.help_overlay());
+                        }
+                        KeyCode::F(3) => {
+                            let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                                -1
+                            } else {
+                                1
+                            };
+                            match screen.step_search(delta) {
+                                Some(entry) => {
+                                    screen.scroll_to_entry(entry);
+                                    screen.highlight.set(Some(entry));
+                                }
+                                None => screen.push_notice(
+                                    Level::Info,
+                                    "no transcript search yet — press Ctrl+F to search",
+                                ),
+                            }
+                        }
+                        KeyCode::Esc => {
+                            if screen.busy {
+                                if let Some(flag) = &current_cancel {
+                                    flag.store(true, Ordering::Relaxed);
+                                    screen.cancelling = true;
+                                    screen.push_notice(Level::Info, "cancelling…");
+                                }
+                            } else if !screen.input.text.trim().is_empty() {
+                                screen.input.clear();
+                            } else {
+                                // Not "quit": Esc now means "stop composing,
+                                // let me read". `q`/Ctrl+C leave the session.
+                                screen.browse.set(true);
+                                screen.focus.set(screen.transcript.last_tool());
+                                screen.scroll_to_bottom();
+                            }
+                        }
+                        KeyCode::Char('c')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            screen.quit = true;
+                        }
+                        KeyCode::Char('k')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            screen.overlay = Some(Overlay::Palette(Palette::default()));
+                        }
+                        KeyCode::Char('f')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            screen.overlay = Some(Overlay::Search(Search::default()));
+                        }
+                        KeyCode::Char('r')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            screen.overlay = Some(Overlay::Sessions(Sessions::load()));
+                        }
+                        KeyCode::Char('t')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            let next = screen.theme.name.cycle();
+                            screen.theme = theme_named(next);
+                            let note =
+                                persist_note(sess, "theme", &format!("\"{}\"", next.as_str()));
+                            screen.push_notice(
+                                Level::Info,
+                                format!("theme -> {}{note}", next.as_str()),
+                            );
+                        }
+                        KeyCode::Char('o')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            let on = screen.transcript.toggle_details();
+                            let note =
+                                persist_note(sess, "details", if on { "true" } else { "false" });
+                            screen.push_notice(
+                                Level::Info,
+                                format!(
+                                    "tool detail -> {}{note}",
+                                    if on { "full" } else { "collapsed" }
+                                ),
+                            );
+                        }
+                        KeyCode::Char('e')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            if let Some(idx) = screen.transcript.last_tool() {
+                                screen.transcript.toggle_entry(idx);
+                            }
+                        }
+                        KeyCode::Char('j')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            screen.input.newline();
+                        }
+                        KeyCode::Char('l')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            screen.transcript.clear();
+                            screen.scroll_to_bottom();
+                        }
+                        KeyCode::BackTab => {
+                            let next = permission.get().cycle();
+                            permission.set(next);
+                            screen.mode = next;
+                            screen.push_notice(
+                                Level::Warn,
+                                format!(
+                                    "permission mode -> {} ({})",
+                                    next.as_str(),
+                                    mode_note(next)
+                                ),
+                            );
+                        }
+                        KeyCode::Enter if !screen.busy => {
+                            if let Some(complete) = screen.resolve_command_input() {
+                                screen.input.set_text(complete);
+                            }
+                            if let Some(text) = screen.input.submit() {
+                                crate::agent::console::remember_input(&text);
+                                if let Some(cmdline) = text.strip_prefix('/') {
+                                    let follow = run_command(
+                                        cmdline.trim(),
+                                        screen,
+                                        &shared_agent,
+                                        sess,
+                                        ask_tx,
+                                        session_allows,
+                                        permission,
+                                        bg_tx,
+                                    )
+                                    .await;
+                                    if let Some(task) = follow {
+                                        match launch_task(screen, &shared_agent, &tx, task).await {
+                                            Some((handle, cancel)) => {
+                                                runner = Some(handle);
+                                                current_cancel = Some(cancel);
+                                            }
+                                            None => screen.busy = false,
+                                        }
+                                    }
+                                } else {
+                                    match launch_task(screen, &shared_agent, &tx, text).await {
+                                        Some((handle, cancel)) => {
+                                            runner = Some(handle);
+                                            current_cancel = Some(cancel);
+                                        }
+                                        None => screen.busy = false,
+                                    }
+                                }
+                            }
+                        }
+                        KeyCode::Enter => {
+                            if let Some(text) = screen.input.submit() {
+                                crate::agent::console::remember_input(&text);
+                                if let Some(cmdline) = text.strip_prefix('/') {
+                                    let verb = cmdline
+                                        .split_whitespace()
+                                        .next()
+                                        .map(|v| format!("/{v}"))
+                                        .unwrap_or_default();
+                                    if crate::agent::console::works_while_busy(&verb) {
+                                        run_command(
+                                            cmdline.trim(),
+                                            screen,
+                                            &shared_agent,
+                                            sess,
+                                            ask_tx,
+                                            session_allows,
+                                            permission,
+                                            bg_tx,
+                                        )
+                                        .await;
+                                    } else {
+                                        screen.push_notice(
+                                            Level::Warn,
+                                            format!(
+                                                "`{verb}` needs the agent — wait for this task, or Esc to interrupt"
+                                            ),
+                                        );
+                                    }
+                                } else {
+                                    screen.queued.push_back(text.clone());
+                                    screen.transcript.push_notice(
+                                        Level::Info,
+                                        format!("queued: {}", first_lines(&text, 2)),
+                                    );
+                                }
+                            }
+                        }
+                        KeyCode::Tab => {
+                            let token = crate::agent::console::pending_command(&screen.input.text);
+                            if token.is_some() {
+                                screen.complete_command_input();
+                            } else if screen.input.text.trim_start().starts_with('/') {
+                                if let Some(note) = screen.complete_argument(
+                                    &sess.cfg,
+                                    sess.provider.as_deref(),
+                                    sess.model.as_deref(),
+                                ) {
+                                    screen.push_notice(Level::Info, note);
+                                }
+                            } else {
+                                let pos = screen.input.byte_of(screen.input.cursor);
+                                if let Some(done) =
+                                    crate::agent::console::complete_at_path(&screen.input.text, pos)
+                                {
+                                    screen.input.set_text(done);
+                                }
+                            }
+                        }
+                        KeyCode::Char('z') | KeyCode::Char('Z')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            if key.modifiers.contains(KeyModifiers::SHIFT) {
+                                screen.input.redo();
+                            } else {
+                                screen.input.undo();
+                            }
+                        }
+                        KeyCode::Char('y')
+                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        {
+                            screen.input.redo();
+                        }
+                        KeyCode::Left
+                            if key
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                        {
+                            screen.input.word_left();
+                        }
+                        KeyCode::Right
+                            if key
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                        {
+                            screen.input.word_right();
+                        }
+                        KeyCode::Delete if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            screen.input.delete_word_forward()
+                        }
+                        KeyCode::Backspace if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            screen.input.delete_word()
+                        }
+                        KeyCode::Backspace => screen.input.backspace(),
+                        KeyCode::Delete => screen.input.delete(),
+                        KeyCode::Left => screen.input.left(),
+                        KeyCode::Right => screen.input.right(),
+                        KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            screen.scroll_to_top()
+                        }
+                        KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            screen.scroll_to_bottom()
+                        }
+                        KeyCode::Home => {
+                            if screen.input.line_count() > 1 {
+                                screen.input.home_line()
+                            } else {
+                                screen.input.home()
+                            }
+                        }
+                        KeyCode::End => {
+                            if screen.input.line_count() > 1 {
+                                screen.input.end_line()
+                            } else {
+                                screen.input.end()
+                            }
+                        }
+                        KeyCode::Up => {
+                            if screen.command_hints().len() > 1 {
+                                screen.move_command_sel(-1);
+                            } else if screen.input.line_count() > 1 {
+                                screen.input.up();
+                            } else {
+                                screen.input.history_prev();
+                            }
+                        }
+                        KeyCode::Down => {
+                            if screen.command_hints().len() > 1 {
+                                screen.move_command_sel(1);
+                            } else if screen.input.line_count() > 1 {
+                                screen.input.down();
+                            } else {
+                                screen.input.history_next();
+                            }
+                        }
+                        KeyCode::PageUp => screen.scroll_up(10),
+                        KeyCode::PageDown => screen.scroll_down(10),
+                        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            match c {
+                                'a' => screen.input.home(),
+                                'e' => screen.input.end(),
+                                'u' => screen.input.kill_to_start(),
+                                'k' => screen.input.kill_to_end(),
+                                'w' => screen.input.delete_word(),
+                                _ => {}
+                            }
+                        }
+                        code => {
+                            if let Some(ch) = accepted_char(&code, key.modifiers) {
+                                screen.input.insert(ch);
+                            }
+                        }
+                    }
+                }
+                Some(Ok(CtEvent::Mouse(me))) => {
+                    if screen.has_approval() {
+                        continue;
+                    }
+                    if screen.overlay.is_some() {
+                        let body = screen.overlay_body.get();
+                        let position = Position::new(me.column, me.row);
+                        match me.kind {
+                            MouseEventKind::ScrollUp => screen.overlay_scroll(-1, body, position),
+                            MouseEventKind::ScrollDown => screen.overlay_scroll(1, body, position),
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                screen.overlay_click(position);
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    match me.kind {
+                        MouseEventKind::ScrollUp => screen.scroll_up(3),
+                        MouseEventKind::ScrollDown => screen.scroll_down(3),
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            // the floating "N new" pill: one click re-follows
+                            if let Some(pill) = screen.pill_rect.get() {
+                                if me.row == pill.y
+                                    && me.column >= pill.x
+                                    && me.column < pill.right()
+                                {
+                                    screen.scroll_to_bottom();
+                                    continue;
+                                }
+                            }
+                            if let Some(hit) = screen.input_hit.get() {
+                                if me.row >= hit.area.y
+                                    && me.row < hit.area.bottom()
+                                    && me.column >= hit.area.x
+                                    && me.column < hit.area.right()
+                                {
+                                    let row =
+                                        (me.row - hit.area.y) as usize + hit.first;
+                                    let mut col = (me.column - hit.area.x) as usize;
+                                    if row == hit.first {
+                                        col = col.saturating_sub(hit.prompt);
+                                    }
+                                    if let Some(idx) =
+                                        screen.input.caret_at_visual(row, col, hit.budget)
+                                    {
+                                        screen.input.set_cursor(idx);
+                                    }
+                                    continue;
+                                }
+                            }
+                            let area = screen.body_area.get();
+                            if area.width > 0
+                                && me.column >= area.x
+                                && me.column < area.right()
+                                && me.row >= area.y
+                                && me.row < area.bottom()
+                            {
+                                let row = (me.row - area.y) as usize;
+                                let owner = screen.hit_owner.borrow().get(row).copied();
+                                if let Some(idx) = owner.filter(|idx| *idx != usize::MAX) {
+                                    if let Some(epoch) = screen.transcript.task_result_epoch_at(idx) {
+                                        screen.open_task_diff(Some(epoch));
+                                    } else {
+                                        screen.transcript.toggle_entry(idx);
+                                    }
+                                }
+                            }
+                        }
+                        MouseEventKind::Down(MouseButton::Right) => {
+                            let area = screen.body_area.get();
+                            if area.width > 0 && me.row >= area.y && me.row < area.bottom() {
+                                let row = (me.row - area.y) as usize;
+                                let owner = screen.hit_owner.borrow().get(row).copied();
+                                if let Some(idx) = owner.filter(|i| *i != usize::MAX) {
+                                    let text = screen.transcript.entry_text(idx).unwrap_or_default();
+                                    if text.trim().is_empty() {
+                                        screen.push_notice(Level::Info, "nothing to copy here");
+                                    } else {
+                                        match copy_to_clipboard(&text) {
+                                            Ok(how) => screen.push_notice(
+                                                Level::Success,
+                                                format!(
+                                                    "copied entry ({} chars, {how})",
+                                                    text.chars().count()
+                                                ),
+                                            ),
+                                            Err(e) => screen.push_notice(
+                                                Level::Error,
+                                                format!("copy failed: {e}"),
+                                            ),
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Some(Ok(CtEvent::Paste(text))) => {
+                    if !screen.has_approval() {
+                        match &mut screen.overlay {
+                            Some(Overlay::Picker(p)) => p.paste_filter(&text),
+                            None => screen.input.insert_str(&text),
+                            _ => {}
+                        }
+                    }
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => {}
+            },
+        }
+    }
+
+    screen.abort_switch();
+    if let Some(flag) = &current_cancel {
+        flag.store(true, Ordering::Relaxed);
+    }
+    if let Some(handle) = runner.take() {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    }
+    let returned = shared_agent.lock().await.take();
+    if let Some(agent) = &returned {
+        on_session_save(&sess.session_name, agent);
+    }
+    Ok(returned)
+}
+
+/// Browse mode: the transcript owns the keyboard.
+///
+/// `Esc` used to mean "quit" from an empty composer, which is the one key
+/// people press when they want to *stop looking at something*. Now `Esc`
+/// leaves the composer and enters browse mode; `i` or `Enter` goes back to
+/// typing, `q` (or `Ctrl+C`) is the explicit quit. While browsing, `j`/`k`
+/// step through tool cards, `g`/`G` jump to the ends, `o`/`space` folds the
+/// focused card, `y` copies it, and `n` copies the focused assistant answer.
+pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event::KeyEvent) {
+    use ratatui::crossterm::event::KeyCode as K;
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let focus = screen.focus.get();
+    match key.code {
+        K::Esc | K::Char('q') if !ctrl => {
+            screen.browse.set(false);
+            screen.focus.set(None);
+        }
+        K::Enter | K::Char('i') if !ctrl => {
+            screen.browse.set(false);
+        }
+        K::Char('j') | K::Down => {
+            let next = screen.transcript.step_focus(focus, 1);
+            if let Some(i) = next {
+                screen.focus.set(Some(i));
+                screen.scroll_to_entry(i);
+            }
+        }
+        K::Char('k') | K::Up => {
+            let next = screen.transcript.step_focus(focus, -1);
+            if let Some(i) = next {
+                screen.focus.set(Some(i));
+                screen.scroll_to_entry(i);
+            }
+        }
+        K::Char('g') => {
+            if let Some(i) = screen.transcript.step_focus(None, 1) {
+                screen.focus.set(Some(i));
+                screen.scroll_to_entry(i);
+            }
+        }
+        K::Char('G') => {
+            if let Some(i) = screen.transcript.last_tool() {
+                screen.focus.set(Some(i));
+                screen.scroll_to_entry(i);
+            }
+        }
+        K::Char('o') | K::Char(' ') => {
+            if let Some(i) = focus {
+                screen.transcript.toggle_entry(i);
+            }
+        }
+        K::Char('y') => {
+            if let Some(i) = focus {
+                copy_entry(screen, i);
+            }
+        }
+        K::Char('n') => {
+            // newest assistant answer, as text
+            match screen.transcript.last_assistant().map(str::to_string) {
+                Some(text) if !text.trim().is_empty() => copy_text(screen, &text),
+                _ => screen.push_notice(Level::Info, "no answer to copy yet"),
+            }
+        }
+        K::PageUp => screen.scroll_up(10),
+        K::PageDown => screen.scroll_down(10),
+        K::Home => screen.scroll_to_top(),
+        K::End => screen.scroll_to_bottom(),
+        K::F(1) => screen.overlay = Some(screen.help_overlay()),
+        K::F(3) => {
+            let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                -1
+            } else {
+                1
+            };
+            if let Some(entry) = screen.step_search(delta) {
+                screen.scroll_to_entry(entry);
+                screen.highlight.set(Some(entry));
+            }
+        }
+        K::Char('b') if ctrl => {
+            screen.sidebar = !screen.sidebar;
+            screen.push_notice(
+                Level::Info,
+                format!(
+                    "sidebar -> {}",
+                    if screen.sidebar { "shown" } else { "hidden" }
+                ),
+            );
+        }
+        K::Char('c') if ctrl => screen.quit = true,
+        _ => {}
+    }
+}
