@@ -218,7 +218,8 @@ fn render_entry_at(
             }));
         }
         Entry::Tool(card) => render_tool(card, theme, width, details, indent, out),
-        Entry::Notice { level, text } | Entry::TaskResult { level, text, .. } => {
+        Entry::TaskReceipt(receipt) => receipt.render(theme, width, indent, out),
+        Entry::Notice { level, text } => {
             let (mark, style) = match level {
                 Level::Info => ("·", Style::default().fg(theme.dim)),
                 Level::Success => (theme.glyphs.ok, Style::default().fg(theme.ok)),
@@ -237,25 +238,6 @@ fn render_entry_at(
                 prefix,
                 cont,
             ));
-            if let Entry::TaskResult {
-                changes, undone, ..
-            } = entry
-            {
-                let action = if *undone {
-                    "View reverted changes"
-                } else {
-                    "Review changes"
-                };
-                out.extend(wrap_plain(
-                    &format!("{action} · /diff task {}", changes.epoch),
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::UNDERLINED),
-                    wrap_budget(indent + 2, width),
-                    vec![Span::raw(" ".repeat(indent + 2))],
-                    vec![Span::raw(" ".repeat(indent + 2))],
-                ));
-            }
         }
         Entry::Rule { label } => {
             // measure the label in columns, not bytes: a rule whose label has

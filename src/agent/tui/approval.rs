@@ -260,6 +260,10 @@ impl Screen {
     /// denied without a word.
     pub(super) fn push_approval(&mut self, approval: PendingApproval) {
         let queued_behind = self.approvals.len();
+        if queued_behind == 0 {
+            self.approval_draft_focus =
+                self.overlay.is_none() && !self.browse.get() && !self.input.text.is_empty();
+        }
         let label = approval.ask.origin.label().to_string();
         let task = approval.ask.task;
         self.approvals.push_back(approval);
@@ -277,11 +281,37 @@ impl Screen {
         while let Some(p) = self.approvals.pop_front() {
             let _ = p.ask.reply.send(Decision::Deny(Some(reason.to_string())));
         }
+        self.approval_draft_focus = false;
     }
 }
 
 /// Answer the modal approval prompt (y/a/n/r/Esc).
 pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::event::KeyEvent) {
+    // A request arriving while the composer owns a draft cannot reinterpret
+    // the rest of that input as permission shortcuts.
+    if screen.approval_draft_focus {
+        match key.code {
+            KeyCode::Esc | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Up | KeyCode::Down => {}
+            KeyCode::Tab => {
+                screen.approval_draft_focus = false;
+                return;
+            }
+            _ => {
+                match key.code {
+                    KeyCode::Backspace => screen.input.backspace(),
+                    KeyCode::Delete => screen.input.delete(),
+                    KeyCode::Left => screen.input.left(),
+                    KeyCode::Right => screen.input.right(),
+                    code => {
+                        if let Some(ch) = accepted_char(&code, key.modifiers) {
+                            screen.input.insert(ch);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+    }
     let mut decision: Option<Decision> = None;
     {
         // Always answer the OLDEST pending prompt: the queue order is the
@@ -356,6 +386,9 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
         };
         let _ = p.ask.reply.send(decision);
         let more = screen.approvals.len();
+        if more == 0 {
+            screen.approval_draft_focus = false;
+        }
         screen.push_notice(
             if verdict.starts_with("denied") {
                 Level::Warn

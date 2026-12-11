@@ -25,6 +25,10 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Ctrl+T", "cycle the colour theme"),
     ("Ctrl+E", "expand the newest tool card"),
     ("F1", "open this help"),
+    (
+        "F2",
+        "open settings (show model error details in the picker)",
+    ),
     ("F3 / Shift+F3", "next / previous transcript search hit"),
     ("Shift+Tab", "cycle permission mode"),
     ("PgUp/PgDn", "scroll (Ctrl+Home/End jump)"),
@@ -38,18 +42,21 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ),
     (
         "Esc",
-        "stop composing and browse the transcript (q quits from there)",
+        "interrupt work, close a panel, or switch between input and browsing",
     ),
     (
         "j / k · g / G",
-        "browse: next / previous card · first / newest",
+        "browse: next / previous item · first / newest",
     ),
     (
         "o / y / n",
         "browse: fold the focused card · copy it · copy the answer",
     ),
-    ("i / Enter", "browse: back to typing"),
-    ("q", "quit (Ctrl+C also quits)"),
+    (
+        "i / Enter",
+        "browse: type / open a task receipt or return to typing",
+    ),
+    ("Ctrl+C", "quit and save the session"),
     ("y / a / n", "approval: once / always this command / deny"),
     ("r", "approval: deny and type a reason for the model"),
 ];

@@ -14,6 +14,7 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use super::theme::{Theme, ThemeName};
+use super::{receipt, settings, Screen};
 
 mod approval;
 mod choices;
@@ -24,7 +25,7 @@ mod sessions;
 #[cfg(test)]
 mod tests;
 
-pub use approval::{draw_approval, risk_note, ApprovalView};
+pub use approval::{approval_height, draw_approval, ApprovalView};
 pub use choices::{fuzzy_score, Palette, Picker, Search};
 pub use diff::{Changeset, ChangesetFile, DiffView};
 pub use help::{help_lines, Help, KEY_BINDINGS};
@@ -40,6 +41,8 @@ pub enum Overlay {
     Sessions(Sessions),
     Search(Search),
     Changeset(Changeset),
+    Settings(settings::SettingsPanel),
+    Receipt(receipt::ReceiptPanel),
 }
 
 /// Dim the underlying frame instead of wiping it solid, so modals read as
@@ -64,7 +67,8 @@ fn dim_backdrop(f: &mut Frame, screen: Rect, theme: Theme) {
 /// Draw the open overlay centred over `screen`. Returns the clickable list
 /// area (if the overlay is a list), so the event loop can map a mouse click to
 /// a row without duplicating layout arithmetic.
-pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Option<Hit> {
+pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) -> Option<Hit> {
+    let theme = ui.theme;
     dim_backdrop(f, screen, theme);
     match overlay {
         Overlay::Palette(p) => choices::draw_palette(f, screen, theme, p),
@@ -83,10 +87,12 @@ pub fn draw(f: &mut Frame, screen: Rect, theme: Theme, overlay: &Overlay) -> Opt
             None
         }
         Overlay::Search(s) => choices::draw_search(f, screen, theme, s),
+        Overlay::Settings(panel) => settings::draw(f, screen, ui, panel),
+        Overlay::Receipt(panel) => receipt::draw(f, screen, ui, *panel),
     }
 }
 
-fn modal_width(screen: Rect, max_width: u16) -> u16 {
+pub(super) fn modal_width(screen: Rect, max_width: u16) -> u16 {
     max_width
         .min(screen.width.saturating_sub(2).max(4))
         .min(screen.width.max(1))
@@ -95,7 +101,7 @@ fn modal_width(screen: Rect, max_width: u16) -> u16 {
 
 /// A centred rect with a width budget and exact height, never wider than the
 /// screen (tiny terminals must not paint outside the buffer).
-fn centred(screen: Rect, max_width: u16, height: u16) -> Rect {
+pub(super) fn centred(screen: Rect, max_width: u16, height: u16) -> Rect {
     let width = modal_width(screen, max_width);
     let height = height.min(screen.height).max(3).min(screen.height.max(1));
     Rect {
@@ -106,7 +112,13 @@ fn centred(screen: Rect, max_width: u16, height: u16) -> Rect {
     }
 }
 
-fn clear_block(f: &mut Frame, rect: Rect, theme: Theme, title: &str, badge: Option<&str>) {
+pub(super) fn clear_block(
+    f: &mut Frame,
+    rect: Rect,
+    theme: Theme,
+    title: &str,
+    badge: Option<&str>,
+) {
     // `Clear` resets the cells inside the modal without wiping the dimmed
     // transcript around it.
     f.render_widget(Clear, rect);
@@ -158,7 +170,7 @@ fn clip(s: &str, n: usize) -> String {
 
 /// Soft-wrap a long identifier across at most `max_lines` rows of `budget`
 /// columns, preferring `/` and `-`/`_`/`:` boundaries over mid-word splits.
-fn wrap_identifier(s: &str, budget: usize, max_lines: usize) -> Vec<String> {
+pub(super) fn wrap_identifier(s: &str, budget: usize, max_lines: usize) -> Vec<String> {
     let budget = budget.max(4);
     let max_lines = max_lines.max(1);
     let chars: Vec<char> = s.chars().collect();

@@ -12,8 +12,8 @@
    │     // keep the│  /clear                     forget history; autosave moves to a fresh session file               │                   │
    │ }              │  /compact [force]           summarize old turns away (only over budget; force = always)          │                   │
  ▸ ✗ run_command car│  /resume <prefix>           load a stored session (bare opens the browser)                       │                   │
-   └ error[E0308]: m│  /provider <nick|#>         switch provider (bare /provider lists them)                          │                   │
-   │   --> src/agent│  /model <name|#>            switch model (bare /model lists them)                                │                   │
+   └ error[E0308]: m│  /provider <nick|#>         switch provider (bare opens the picker)                              │                   │
+   │   --> src/agent│  /model <name|#>            switch model (bare opens the picker)                                 │                   │
    │    |           │  /yolo [on|off]             toggle command auto-approval                                         │                   │
    │ 42 |     let n │  /permission [plan|read-only|review|edit|yolo] show or set the permission mode                   │                   │
    │    |           │  /plan                      show the model's full todo checklist                                 │                   │
@@ -29,12 +29,12 @@ The failure was a st│  /instructions              project files (KAZI.md / AGE
                     │  /usage [reset]             session-wide token totals (reset clears them)                        │                   │
                     │  /last [n]                  show the newest tool output in full (n = how many back)              │                   │
                     │  /diff [n|task [epoch]]     view a tool diff (n = older) or a completed task's changes           │                   │
+                    │  /task [id]                 open a completed task receipt (latest by default)                    │                   │
                     │  /queue [clear|drop <n>]    show or edit follow-ups waiting for the running task                 │                   │
                     │  /auth                      where the current provider's API key comes from                      │                   │
-                    │  /theme [name]              switch the colour theme (dark | light | mono)                        │                   │
-                    │  /details [on|off]          expand or collapse full tool output                                  │                   │
-                    │  /sidebar [on|off]          show or hide the workspace sidebar on wide terminals (Ctrl+B)        │───────────────────╯
-╭───────────────────│  /sessions                  browse saved sessions (Enter resumes one)                            │───────────────────╮
-│                   ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                   │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+                    │  /settings                  open the settings panel (F2)                                         │                   │
+                    │  /theme [name]             switch the colour theme (dark | light | nord | solarized | mono,      │───────────────────╯
+                    │                            Ctrl+T)                                                               │                    
+                    ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                    
+                                                                                                                                            
   ● edit  · ⠋ working 0s · fix-flaky-test                                                                   deepseek-chat · ▰▰▰▱▱ · ctx 73% 

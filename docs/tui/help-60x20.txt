@@ -14,7 +14,7 @@
  │  /quit                      alias for /exit            │▐
  │  /new [name]               fresh session (optional     │▐
 T│                            name); the old one keeps on │▐
-╭│                            exit                        │╮
-│╰────────────────────────────────────────────────────────╯│
-╰──────────────────────────────────────────────────────────╯
-  ● edit  · ⠋ working 0s · fix-flaky-test   1 job · ctx 73% 
+ │                            exit                        │ 
+ ╰────────────────────────────────────────────────────────╯ 
+                                                            
+  ● edit  · ⠋ working 0s    deepseek-chat · 1 job · ctx 73% 

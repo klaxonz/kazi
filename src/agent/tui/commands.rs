@@ -3,13 +3,12 @@ use std::sync::Arc;
 use super::clipboard::copy_to_clipboard;
 use super::model_switch::{split_model_choice, start_switch, SwitchKind};
 use super::overlay::{self, Overlay, Picker, Sessions};
+use super::preferences::Preference;
 use super::runtime::BackgroundEvent;
-use super::session::{export_session, persist_note, resume_session};
+use super::session::{export_session, resume_session};
 use super::theme::ThemeName;
 use super::transcript::Level;
-use super::{
-    clip, first_lines, theme_named, Agent, ApprovalAsk, Screen, SessionAllows, SessionState,
-};
+use super::{clip, first_lines, Agent, ApprovalAsk, Screen, SessionAllows, SessionState};
 use crate::tools::PermissionMode;
 
 /// What `/init` sends to the model. It is a task, not a built-in writer: the
@@ -63,6 +62,14 @@ pub(super) async fn run_command(
 
     match verb_key.as_str() {
         "" => {}
+        "settings" => {
+            if let Some(usage) = console::no_arg_violation("/settings", arg) {
+                screen.show_text(usage);
+            } else {
+                screen.open_settings(sess);
+            }
+            return None;
+        }
         "help" => {
             if arg.is_empty() {
                 screen.overlay = Some(screen.help_overlay());
@@ -217,6 +224,10 @@ pub(super) async fn run_command(
             screen.show_text(text);
         }
         "effort" => {
+            if screen.busy {
+                screen.show_text(BUSY_TEXT);
+                return None;
+            }
             let (current, _) = sess.cfg.active_preset();
             let name = if arg.is_empty() {
                 // bare /effort cycles, so one keystroke is enough during a task
@@ -274,12 +285,8 @@ pub(super) async fn run_command(
             };
             match next {
                 Some(name) => {
-                    screen.theme = theme_named(name);
-                    let note = persist_note(sess, "theme", &format!("\"{}\"", name.as_str()));
-                    screen.push_notice(
-                        Level::Info,
-                        format!("theme -> {}{note}", screen.theme.name.as_str()),
-                    );
+                    let note = screen.set_preference(sess, Preference::Theme(name));
+                    screen.push_notice(Level::Info, note);
                 }
                 None => {
                     screen.show_text(format!("usage: /theme [{}]", ThemeName::names().join("|")))
@@ -296,15 +303,8 @@ pub(super) async fn run_command(
                     return None;
                 }
             };
-            screen.transcript.set_details(next);
-            let note = persist_note(sess, "details", if next { "true" } else { "false" });
-            screen.push_notice(
-                Level::Info,
-                format!(
-                    "tool detail -> {}{note}",
-                    if next { "full" } else { "collapsed" }
-                ),
-            );
+            let note = screen.set_preference(sess, Preference::ToolOutput(next));
+            screen.push_notice(Level::Info, note);
         }
         "sidebar" => {
             let next = match arg.to_ascii_lowercase().as_str() {
@@ -316,12 +316,8 @@ pub(super) async fn run_command(
                     return None;
                 }
             };
-            screen.sidebar = next;
-            let note = persist_note(sess, "sidebar", if next { "true" } else { "false" });
-            screen.push_notice(
-                Level::Info,
-                format!("sidebar -> {}{note}", if next { "shown" } else { "hidden" }),
-            );
+            let note = screen.set_preference(sess, Preference::Sidebar(next));
+            screen.push_notice(Level::Info, note);
         }
         "exit" | "quit" => screen.quit = true,
         "new" | "clear" => {
@@ -529,12 +525,8 @@ pub(super) async fn run_command(
             } else {
                 PermissionMode::Edit
             };
-            permission.set(next);
-            screen.mode = next;
-            screen.push_notice(
-                Level::Warn,
-                format!("permission mode -> {} ({})", next.as_str(), mode_note(next)),
-            );
+            let note = screen.set_permission(permission, next);
+            screen.push_notice(Level::Warn, note);
         }
         "permission" => {
             if arg.is_empty() {
@@ -547,12 +539,8 @@ pub(super) async fn run_command(
                     ),
                 );
             } else if let Some(mode) = PermissionMode::parse(arg) {
-                permission.set(mode);
-                screen.mode = mode;
-                screen.push_notice(
-                    Level::Warn,
-                    format!("permission mode -> {} ({})", mode.as_str(), mode_note(mode)),
-                );
+                let note = screen.set_permission(permission, mode);
+                screen.push_notice(Level::Warn, note);
             } else {
                 screen.show_text(
                     "usage: /permission [plan|read-only|review|edit|yolo] — or Shift+Tab to cycle",
@@ -785,6 +773,16 @@ pub(super) async fn run_command(
                 None => BUSY_TEXT.to_string(),
             };
             screen.show_text(text);
+        }
+        "task" => {
+            if arg.is_empty() {
+                screen.open_task_receipt(None);
+            } else if let Ok(id) = arg.parse::<u64>() {
+                screen.open_task_receipt(Some(id));
+            } else {
+                screen.show_text(console::usage_for("/task"));
+            }
+            return None;
         }
         "diff" => {
             let mut words = arg.split_whitespace();

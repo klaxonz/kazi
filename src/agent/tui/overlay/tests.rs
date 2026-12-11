@@ -7,11 +7,18 @@ use ratatui::Terminal;
 
 use super::super::theme::Theme;
 use super::super::transcript::SearchHit;
+use super::approval::risk_note;
 use super::list::window;
 use super::{
-    draw, draw_approval, fuzzy_score, help_lines, risk_note, ApprovalView, DiffView, Overlay,
-    Palette, Picker, Search, Sessions,
+    draw_approval, fuzzy_score, help_lines, ApprovalView, DiffView, Overlay, Palette, Picker,
+    Search, Sessions,
 };
+
+fn draw(f: &mut ratatui::Frame, area: Rect, theme: Theme, overlay: &Overlay) {
+    let mut screen = super::super::tests::test_screen();
+    screen.theme = theme;
+    super::draw(f, area, &screen, overlay);
+}
 
 fn line_text(line: &Line<'_>) -> String {
     line.spans.iter().map(|s| s.content.as_ref()).collect()
@@ -245,6 +252,7 @@ fn approval_prompt_renders_keys() {
                 reason_mode: false,
                 reason: "",
                 scroll: 0,
+                draft: None,
             },
         );
     })
@@ -263,8 +271,11 @@ fn approval_prompt_renders_keys() {
     assert!(text.contains("#3"), "{text}");
     assert!(text.contains("2 waiting"), "{text}");
     // the hint adapts to the width; the keys themselves never move
-    assert!(text.contains("[y] run"), "{text}");
-    assert!(text.contains("[a] always"), "{text}");
+    assert!(text.contains("[y] allow once"), "{text}");
+    assert!(
+        text.contains("[a] allow this command for session"),
+        "{text}"
+    );
     assert!(text.contains("[n] deny"), "{text}");
     assert!(text.contains("[r] reason"), "{text}");
 }

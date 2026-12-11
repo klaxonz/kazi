@@ -21,4 +21,4 @@
 ╭ browse · i to type ──────────────────────────────────────────────────────────╮
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · fix-flaky-test · paused · j/k card · o fold · i type · q ex ctx 96% 
+  ● edit  · paused · j/k card · o fold · i type         deepseek-chat · ctx 96% 

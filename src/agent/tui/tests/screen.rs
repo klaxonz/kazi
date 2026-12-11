@@ -7,9 +7,9 @@ use super::{frame_rows, screen_text, test_screen};
 use crate::agent::tui::approval::PendingApproval;
 use crate::agent::tui::overlay::{self, Help, Overlay, Palette, Picker, Search, Sessions};
 use crate::agent::tui::render::short_model;
-use crate::agent::tui::runtime::handle_browse;
+use crate::agent::tui::runtime::{handle_browse, handle_work_area_escape};
 use crate::agent::tui::theme::Theme;
-use crate::agent::tui::transcript::Level;
+use crate::agent::tui::transcript::{Level, TaskStatus};
 use crate::agent::tui::{next_ask_id, split_provider_desc, AgentEvent, ApprovalAsk, AskOrigin};
 use crate::tools::PermissionMode;
 
@@ -458,6 +458,28 @@ fn scrolled_view_stays_put_while_output_grows() {
 }
 
 #[test]
+fn escape_returns_from_receipt_to_draft_without_changing_it() {
+    let key = |code| ratatui::crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
+    let mut s = test_screen();
+    s.current_task = 7;
+    s.begin_task("explain the flaky tests");
+    s.input.set_text("review the fixture next".into());
+    s.input.left();
+    let cursor = s.input.cursor;
+    s.show_task_result(TaskStatus::Completed, None);
+    s.busy = false;
+
+    handle_work_area_escape(&mut s, None);
+    handle_browse(&mut s, &key(KeyCode::Enter));
+    assert!(matches!(s.overlay, Some(Overlay::Receipt(panel)) if panel.id == 7));
+    s.close_overlay();
+    handle_browse(&mut s, &key(KeyCode::Esc));
+    assert_eq!(s.input.text, "review the fixture next");
+    assert_eq!(s.input.cursor, cursor);
+    assert!(!s.browse.get());
+}
+
+#[test]
 fn browse_mode_walks_cards_and_returns_to_typing() {
     let mut s = test_screen();
     for i in 0..3 {
@@ -543,7 +565,7 @@ fn browse_status_names_its_own_keys() {
     let status = frame_rows(&term).last().cloned().unwrap_or_default();
     assert!(status.contains("j/k"), "{status:?}");
     assert!(status.contains("fold"), "{status:?}");
-    assert!(status.contains("exit"), "{status:?}");
+    assert!(status.contains("i type"), "{status:?}");
 }
 
 #[test]

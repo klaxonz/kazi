@@ -8,6 +8,40 @@ use crate::agent::tui::{next_ask_id, ApprovalAsk, AskOrigin, SessionAllows, TuiA
 use crate::tools::{Approver, Decision};
 
 #[test]
+fn approval_cannot_consume_the_rest_of_an_in_progress_draft() {
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let mut screen = test_screen();
+    screen.input.set_text("keep m".into());
+    screen.push_approval(PendingApproval {
+        ask: ApprovalAsk {
+            id: next_ask_id(),
+            task: 1,
+            origin: AskOrigin::Main,
+            tool: "run_command".into(),
+            summary: "$ cargo test".into(),
+            reply: tx,
+        },
+        reason_mode: false,
+        reason: String::new(),
+        scroll: 0,
+    });
+    let key = |code| ratatui::crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
+    for ch in "y draft".chars() {
+        handle_approval(&mut screen, &key(KeyCode::Char(ch)));
+    }
+    assert_eq!(screen.input.text, "keep my draft");
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+
+    handle_approval(&mut screen, &key(KeyCode::Tab));
+    handle_approval(&mut screen, &key(KeyCode::Char('y')));
+    assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
+    assert_eq!(screen.input.text, "keep my draft");
+}
+
+#[test]
 fn approval_keys_answer_the_agent() {
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let mut s = test_screen();

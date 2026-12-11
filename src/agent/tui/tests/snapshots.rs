@@ -4,6 +4,8 @@ use ratatui::Terminal;
 use super::{frame_rows, test_screen};
 use crate::agent::tui::approval::PendingApproval;
 use crate::agent::tui::overlay::{self, Help, Overlay, Palette};
+use crate::agent::tui::settings::SettingsPanel;
+use crate::agent::tui::transcript::{TaskCheck, TaskReceipt, TaskStatus};
 use crate::agent::tui::{next_ask_id, split_provider_desc, ApprovalAsk, AskOrigin, Screen};
 use crate::tools::PermissionMode;
 
@@ -43,6 +45,16 @@ fn tui_snapshots() {
         ),
         ("palette", snap_palette, "the Ctrl+K command palette"),
         ("diff", snap_diff, "the diff reader hugging its content"),
+        (
+            "settings",
+            snap_settings,
+            "aligned settings and their scope",
+        ),
+        (
+            "receipt",
+            snap_receipt,
+            "a completed task and its next actions",
+        ),
         (
             "browse",
             snap_browse,
@@ -154,6 +166,35 @@ fn snap_approval(s: &mut Screen) {
         reason: String::new(),
         scroll: 0,
     });
+}
+
+fn snap_settings(s: &mut Screen) {
+    s.provider_model = "auto/deepseek-v4.1-flash".into();
+    s.model_provider = Some("magpie".into());
+    s.overlay = Some(Overlay::Settings(SettingsPanel::new(
+        true,
+        vec!["balanced".into()],
+    )));
+}
+
+fn snap_receipt(s: &mut Screen) {
+    s.transcript
+        .push_user("Explain why the test sometimes fails");
+    s.transcript
+        .push_assistant("The fixture shares a mutable directory between tests.");
+    s.transcript.push_task_receipt(TaskReceipt {
+        id: 3,
+        goal: "Explain why the test sometimes fails".into(),
+        elapsed: std::time::Duration::from_millis(2400),
+        status: TaskStatus::Completed,
+        check: Some(TaskCheck {
+            command: "cargo test --lib".into(),
+            passed: false,
+        }),
+        changes: None,
+        undone: false,
+    });
+    s.open_task_receipt(Some(3));
 }
 
 /// A brand-new session: nothing has been asked yet.

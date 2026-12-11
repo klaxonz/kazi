@@ -37,4 +37,4 @@ The failure was a stale let n = binding —                                     
 ╭ queue follow-up ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Queue a follow-up…                                                                                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · ⠋ working 0s · fix-flaky-test · Esc interrupt                                                   deepseek-chat · ▰▰▰▱▱ · ctx 73% 
+  ● edit  · ⠋ working 0s · Esc interrupt · fix-flaky-test                                                   deepseek-chat · ▰▰▰▱▱ · ctx 73% 

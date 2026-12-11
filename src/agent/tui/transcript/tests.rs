@@ -1,8 +1,10 @@
+use std::time::Duration;
+
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr;
 
 use super::super::theme::Theme;
-use super::{Level, ToolState, Transcript, MAX_ENTRIES};
+use super::{Level, TaskCheck, TaskReceipt, TaskStatus, ToolState, Transcript, MAX_ENTRIES};
 
 fn text_of(lines: &[Line<'static>]) -> String {
     lines
@@ -268,6 +270,82 @@ fn owner_map_points_rows_at_entries() {
     assert_eq!(r.owner[1], 0, "blank row belongs to the user entry");
     assert!(r.owner.contains(&1));
     assert_eq!(r.starts.len(), 2);
+}
+
+#[test]
+fn receipt_review_rows_include_a_failed_check_without_changes() {
+    let mut t = Transcript::new();
+    t.start_tool("read", "read_file", "src/lib.rs");
+    t.push_task_receipt(TaskReceipt {
+        id: 42,
+        goal: "Inspect \x1b[31mfiles in the source directory and report back".into(),
+        elapsed: Duration::from_millis(2400),
+        status: TaskStatus::Completed,
+        check: Some(TaskCheck {
+            command: "cargo fmt --check".into(),
+            passed: false,
+        }),
+        changes: None,
+        undone: false,
+    });
+    t.push_notice(Level::Info, "A later notice");
+
+    assert!(t.task_result(None).is_none());
+    assert_eq!(t.task_result_epoch_at(1), None);
+    assert_eq!(t.search("cargo fmt")[0].entry, 1);
+    assert_eq!(t.last_interactable(), Some(1));
+    assert_eq!(t.last_tool(), Some(0));
+    assert_eq!(t.step_focus(Some(0), 1), Some(1));
+    assert_eq!(t.step_focus(Some(1), -1), Some(0));
+
+    let width = 48;
+    let r = t.rendered(Theme::default(), width);
+    let span = r.starts[1]..r.starts[2];
+    let rows = &r.lines[span.clone()];
+    assert_eq!(rows.len(), 3);
+    assert_eq!(&r.owner[span], &[1, 1, 1]);
+    assert!(rows.iter().all(|line| line.width() <= usize::from(width)));
+    let text = text_of(rows);
+    assert!(text.contains("Task complete · 2.4s · Inspect files"));
+    assert!(text.contains("Check failed · No recorded file changes"));
+    assert!(text.contains("Enter review"));
+}
+
+#[test]
+fn receipt_id_tracks_the_task_when_older_entries_are_trimmed() {
+    let mut t = Transcript::new();
+    t.push_user("Earlier task");
+    let goal = "First line\nSecond line\n";
+    t.push_task_receipt(TaskReceipt {
+        id: 42,
+        goal: goal.into(),
+        elapsed: Duration::ZERO,
+        status: TaskStatus::Cancelled,
+        check: None,
+        changes: None,
+        undone: false,
+    });
+    for _ in 0..MAX_ENTRIES - 1 {
+        t.push_notice(Level::Info, "Later notice");
+    }
+
+    assert_eq!(t.last_interactable(), Some(0));
+    assert_eq!(t.task_receipt_at(0).map(|receipt| receipt.id), Some(42));
+    let receipt = t.task_receipt(42).unwrap();
+    assert_eq!(receipt.goal, goal);
+    assert_eq!(receipt.status, TaskStatus::Cancelled);
+
+    t.push_task_receipt(TaskReceipt {
+        id: 43,
+        goal: "Another task".into(),
+        elapsed: Duration::ZERO,
+        status: TaskStatus::Failed,
+        check: None,
+        changes: None,
+        undone: false,
+    });
+    assert!(t.task_receipt(42).is_none());
+    assert_eq!(t.last_task_receipt().map(|receipt| receipt.id), Some(43));
 }
 
 #[test]

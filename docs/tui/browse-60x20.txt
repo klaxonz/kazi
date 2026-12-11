@@ -17,4 +17,4 @@
 ╭ browse · i to type ──────────────────────────────────────╮
 │                                                          │
 ╰──────────────────────────────────────────────────────────╯
-  ● edit  · fix-flaky-test · paused · j/k card · o  ctx 96% 
+  ● edit  · paused · j/k card · o fold · i type     ctx 96% 

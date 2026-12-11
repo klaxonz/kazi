@@ -12,8 +12,8 @@
    │     /│  /clear                     forget history; autosave moves to a fresh session file               │         │
    │ }    │  /compact [force]           summarize old turns away (only over budget; force = always)          │         │
  ▸ ✗ run_c│  /resume <prefix>           load a stored session (bare opens the browser)                       │         │
-   └ error│  /provider <nick|#>         switch provider (bare /provider lists them)                          │         │
-   │   -->│  /model <name|#>            switch model (bare /model lists them)                                │         │
+   └ error│  /provider <nick|#>         switch provider (bare opens the picker)                              │         │
+   │   -->│  /model <name|#>            switch model (bare opens the picker)                                 │         │
    │    | │  /yolo [on|off]             toggle command auto-approval                                         │         │
    │ 42 | │  /permission [plan|read-only|review|edit|yolo] show or set the permission mode                   │         │
    │    | │  /plan                      show the model's full todo checklist                                 │         │
@@ -28,7 +28,7 @@ The failur│  /instructions              project files (KAZI.md / AGENTS.md) lo
           │  /status                    provider, model, rounds, usage                                       │         │
           │  /usage [reset]             session-wide token totals (reset clears them)                        │         │
           │  /last [n]                  show the newest tool output in full (n = how many back)              │─────────╯
-╭─────────│  /diff [n|task [epoch]]     view a tool diff (n = older) or a completed task's changes           │─────────╮
-│         ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+          │  /diff [n|task [epoch]]     view a tool diff (n = older) or a completed task's changes           │          
+          ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯          
+                                                                                                                        
   ● edit  · ⠋ working 0s · fix-flaky-test                                               deepseek-chat · ▰▰▰▱▱ · ctx 73% 

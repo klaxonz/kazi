@@ -1,0 +1,44 @@
+                                                                                                                                                                
+ ▍ ❯ Explain why the test sometimes fails                                                                                                                       
+                                                                                                                                                                
+ The fixture shares a mutable directory between tests.                                                                                                          
+ ✓ Task complete · 2.4s · Explain why the test sometimes fails                                                                                                  
+   Check failed · No recorded file changes                                                                                                                      
+   Enter review                                                                                                                                                 
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                         ╭ ◆ Task 3 ──────────────────────────────────────────────────────────── 2.4s ╮                                         
+                                         │ Task complete                                                              │                                         
+                                         │ Goal    Explain why the test sometimes fails                               │                                         
+                                         │ Changes No recorded file changes                                           │                                         
+                                         │ Check   Failed · cargo test --lib                                          │                                         
+                                         │                                                                            │                                         
+                                         │ ❯ Run this task again                                                      │                                         
+                                         │   Back to conversation                                                     │                                         
+                                         │ ↑↓ move · Enter select · Esc back                                          │                                         
+                                         ╰────────────────────────────────────────────────────────────────────────────╯                                         
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+  ● edit  · fix-flaky-test                                                                                                                        deepseek-chat 

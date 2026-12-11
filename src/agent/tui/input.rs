@@ -525,7 +525,11 @@ pub(super) fn wrap_ranges(chars: &[char], budget: usize) -> Vec<(usize, usize)> 
         if end == i {
             end = i + 1; // one glyph wider than the box still gets a row
         }
-        let break_at = (i + 1..end).rev().find(|&k| chars[k] == ' ').unwrap_or(end);
+        let break_at = if end < chars.len() && chars[end] != ' ' {
+            (i + 1..end).rev().find(|&k| chars[k] == ' ').unwrap_or(end)
+        } else {
+            end
+        };
         out.push((i, break_at));
         i = if break_at < chars.len() && chars[break_at] == ' ' {
             break_at + 1

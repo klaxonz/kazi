@@ -24,9 +24,12 @@ mod input;
 mod markdown;
 mod model_switch;
 mod overlay;
+mod preferences;
+mod receipt;
 mod render;
 mod runtime;
 mod session;
+mod settings;
 mod theme;
 mod transcript;
 
@@ -42,8 +45,9 @@ use approval::PendingApproval;
 use input::{wrap_ranges, Input};
 use model_switch::{split_provider_desc, PendingSwitch, SwitchError};
 use overlay::{Help, Overlay};
+use receipt::ReceiptPanel;
 use theme::{Theme, ThemeName};
-use transcript::{Level, SearchHit, Transcript};
+use transcript::{Level, SearchHit, TaskCheck, TaskReceipt, TaskStatus, Transcript};
 
 pub use approval::{
     next_ask_id, next_task_id, ApprovalAsk, AskOrigin, ChangesetAsk, SessionAllows, TuiApprover,
@@ -102,11 +106,8 @@ struct Screen {
     pill_rect: std::cell::Cell<Option<Rect>>,
     /// Entry the transcript search jumped to; highlighted until the next key.
     highlight: std::cell::Cell<Option<usize>>,
-    /// Browse mode: the keyboard drives the transcript instead of the
-    /// composer. `Some(idx)` is the focused tool card. `Esc` enters it from
-    /// the editor, `i`/`Enter` returns to typing, and `q`/`Ctrl+C` quits —
-    /// which is what makes `Esc` safe to press when you just wanted to stop
-    /// looking at a card instead of leaving the session.
+    /// When browsing, the keyboard moves through tool cards and task receipts.
+    /// The composer keeps the draft and caret until focus returns.
     browse: std::cell::Cell<bool>,
     focus: std::cell::Cell<Option<usize>>,
     /// Hits of the last transcript search, so `F3` repeats it.
@@ -136,6 +137,7 @@ struct Screen {
     /// provider rebuild or a `delegate` sub-task made that false, and the
     /// overwritten request was denied silently with nothing on screen.
     approvals: VecDeque<PendingApproval>,
+    approval_draft_focus: bool,
     /// Task the newest `launch_task` started (labels prompts `task #N`).
     current_task: u64,
     /// Cached prompt tokens of the current task's last round.
@@ -171,6 +173,8 @@ struct Screen {
     /// Cache hit rate of the last finished task (percent; cached rounds only).
     last_cache_pct: Option<u64>,
     overlay: Option<Overlay>,
+    /// Overlays covered by a picker, diff, or staged review.
+    overlay_parents: Vec<Overlay>,
     model_provider: Option<String>,
     /// Verified provider/model IDs, most recently used first.
     recent_models: Vec<String>,
@@ -247,6 +251,7 @@ impl Screen {
             last_task: None,
             task_check: None,
             approvals: VecDeque::new(),
+            approval_draft_focus: false,
             current_task: 0,
             cache_read: 0,
             prompt_total: 0,
@@ -262,6 +267,7 @@ impl Screen {
             last_toks: None,
             last_cache_pct: None,
             overlay: None,
+            overlay_parents: Vec::new(),
             model_provider: None,
             recent_models: Vec::new(),
             model_event_id: 0,
@@ -422,39 +428,53 @@ impl Screen {
         self.scroll_to_bottom();
     }
 
-    fn show_task_result(&mut self, changes: TaskChanges, status: &str, level: Level) {
-        let count = changes.files.len();
-        let files = if count == 1 { "file" } else { "files" };
-        let (check, level) = match self.task_check.take() {
-            Some((cmd, true)) => (
-                format!("last check passed ({})", first_lines(&cmd, 1)),
-                level,
-            ),
-            Some((cmd, false)) => {
-                let level = if level == Level::Error {
-                    level
-                } else {
-                    Level::Warn
-                };
-                (
-                    format!("last check failed ({})", first_lines(&cmd, 1)),
-                    level,
-                )
-            }
-            None => ("no configured check ran".to_string(), level),
-        };
-        self.transcript.push_task_result(
-            level,
-            format!("{status} · {count} tracked {files} changed · {check}"),
+    fn show_task_result(&mut self, status: TaskStatus, changes: Option<TaskChanges>) {
+        let elapsed = self
+            .started
+            .get()
+            .map(|start| start.elapsed())
+            .unwrap_or_default();
+        self.last_elapsed.set(Some(elapsed));
+        self.transcript.push_task_receipt(TaskReceipt {
+            id: self.current_task,
+            goal: self.last_task.clone().unwrap_or_default(),
+            elapsed,
+            status,
+            check: self
+                .task_check
+                .take()
+                .map(|(command, passed)| TaskCheck { command, passed }),
             changes,
-        );
+            undone: false,
+        });
+    }
+
+    fn open_settings(&mut self, sess: &SessionState) {
+        self.overlay = Some(Overlay::Settings(settings::SettingsPanel::new(
+            sess.config_file.is_some(),
+            sess.cfg.preset_names(),
+        )));
+    }
+
+    fn push_overlay(&mut self, overlay: Overlay) {
+        if let Some(parent) = self.overlay.replace(overlay) {
+            self.overlay_parents.push(parent);
+        }
+    }
+
+    fn close_overlay(&mut self) {
+        self.overlay = self.overlay_parents.pop();
     }
 
     fn open_task_diff(&mut self, epoch: Option<u64>) {
-        let Some(changes) = self.transcript.task_result(epoch) else {
+        let Some(receipt) = self.transcript.task_receipt_for_epoch(epoch) else {
             self.push_notice(Level::Info, "No recorded task changes to review here");
             return;
         };
+        let changes = receipt
+            .changes
+            .as_ref()
+            .expect("receipt has recorded changes");
         let mut diff = String::new();
         for file in &changes.files {
             let shown = file.path.strip_prefix(&self.cwd).unwrap_or(&file.path);
@@ -469,6 +489,7 @@ impl Screen {
         }
         let allow_undo = !self.busy && self.transcript.can_undo_task_result(changes.epoch);
         self.overlay = Some(Overlay::Diff(overlay::DiffView::for_task(
+            receipt.id,
             changes.epoch,
             diff,
             allow_undo,
@@ -713,11 +734,8 @@ impl Screen {
             if hit.feedback.is_some_and(|area| area.contains(position)) {
                 return p.toggle_details();
             }
-            if p.model_id().is_some() && !hit.area.contains(position) {
-                return false;
-            }
         }
-        if position.y < hit.area.y || position.y >= hit.area.bottom() {
+        if !hit.area.contains(position) {
             return false;
         }
         let offset = (position.y - hit.area.y) as usize;
@@ -738,6 +756,8 @@ impl Screen {
                 c.cursor = idx;
                 c.scroll = 0;
             }
+            Overlay::Settings(panel) => panel.select(idx),
+            Overlay::Receipt(panel) => panel.cursor = idx,
             Overlay::Help(_) | Overlay::Diff(_) => return false,
         }
         true
@@ -776,6 +796,12 @@ impl Screen {
                 h.scroll = (h.scroll.min(max) as isize + delta * 3).clamp(0, max as isize) as usize;
             }
             Overlay::Diff(d) => d.scroll_by(delta * 3, body_height as usize),
+            Overlay::Settings(panel) => panel.move_cursor(delta),
+            Overlay::Receipt(panel) => {
+                if let Some(receipt) = self.transcript.task_receipt(panel.id) {
+                    panel.move_cursor(delta, ReceiptPanel::actions(receipt).len());
+                }
+            }
         }
     }
 

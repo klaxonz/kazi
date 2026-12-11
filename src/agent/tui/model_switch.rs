@@ -184,7 +184,7 @@ pub(super) async fn apply_selection(
         let (provider, model) = split_model_choice(&sess.cfg, current, &chosen);
         (provider, Some(model), SwitchKind::Model { picker_id })
     } else {
-        screen.overlay = None;
+        screen.close_overlay();
         (Some(chosen), None, SwitchKind::Rebuild)
     };
     start_switch(
@@ -334,7 +334,7 @@ pub(super) async fn finish_switch(
                 .picker_id()
                 .is_some_and(|id| screen.model_picker_mut(id).is_some())
             {
-                screen.overlay = None;
+                screen.close_overlay();
             }
             screen.push_notice(Level::Success, format!("switched -> {desc}"));
         }

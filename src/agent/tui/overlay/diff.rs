@@ -98,10 +98,10 @@ impl DiffView {
         }
     }
 
-    pub(in super::super) fn for_task(epoch: u64, diff: String, can_undo: bool) -> Self {
+    pub(in super::super) fn for_task(id: u64, epoch: u64, diff: String, can_undo: bool) -> Self {
         Self {
             undo_epoch: can_undo.then_some(epoch),
-            ..Self::new(format!("Task {epoch} changes"), diff)
+            ..Self::new(format!("Task {id} changes"), diff)
         }
     }
 

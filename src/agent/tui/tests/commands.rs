@@ -324,6 +324,37 @@ async fn tui_commands_cover_the_shared_command_set() {
     assert!(matches!(screen.overlay, Some(Overlay::Help(_))));
     screen.overlay = None;
 
+    run_command(
+        "settings",
+        &mut screen,
+        &slot,
+        &mut sess,
+        &tx,
+        &allows,
+        &perm,
+        &bg_tx,
+    )
+    .await;
+    assert!(matches!(screen.overlay, Some(Overlay::Settings(_))));
+    screen.close_overlay();
+
+    screen.current_task = 32;
+    screen.last_task = Some("inspect a config".into());
+    screen.show_task_result(crate::agent::tui::transcript::TaskStatus::Completed, None);
+    run_command(
+        "task 32",
+        &mut screen,
+        &slot,
+        &mut sess,
+        &tx,
+        &allows,
+        &perm,
+        &bg_tx,
+    )
+    .await;
+    assert!(matches!(screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 32));
+    screen.close_overlay();
+
     // `/new` clears the transcript and repoints autosave
     run_command(
         "new demo",

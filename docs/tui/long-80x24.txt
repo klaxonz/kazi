@@ -21,4 +21,4 @@
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ❯ Ask kazi…                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · fix-flaky-test · paused · / commands        deepseek-chat · ctx 96% 
+  ● edit  · paused · / commands · F2 settings   deepseek-chat · ▰▰▰▰▱ · ctx 96% 

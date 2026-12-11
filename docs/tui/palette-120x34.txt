@@ -1,5 +1,5 @@
  ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ ╭ ◆ workspace ───────────────╮
-            ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 41 matches ╮           │
+            ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 43 matches ╮           │
  ▍ ❯ fix the│ ❯ █ type to filter commands…                                                                 │t.r… +2 −1 │
             │──────────────────────────────────────────────────────────────────────────────────────────────│           │
  I will look│ ❯ /help                       show this help                                                 │           │
@@ -12,8 +12,8 @@
    │     // │   /clear                      forget history; autosave moves to a fresh session file         │           │
    │ }      │   /compact [force]            summarize old turns away (only over budget; force = always)    │           │
  ▸ ✗ run_com│   /resume <prefix>            load a stored session (bare opens the browser)                 │           │
-   └ error[E│   /provider <nick|#>          switch provider (bare /provider lists them)                    │           │
-   │   --> s│   /model <name|#>             switch model (bare /model lists them)                          │           │
+   └ error[E│   /provider <nick|#>          switch provider (bare opens the picker)                        │           │
+   │   --> s│   /model <name|#>             switch model (bare opens the picker)                           │           │
    │    |   │   /yolo [on|off]              toggle command auto-approval                                   │           │
    │ 42 |   │   /permission [plan|read-on…  show or set the permission mode                                │           │
    │    |   │   /plan                       show the model's full todo checklist                           │           │
@@ -28,7 +28,7 @@ The failure │   /instructions               project files (KAZI.md / AGENTS.md
             │   /status                     provider, model, rounds, usage                                 │           │
             │   /usage [reset]              session-wide token totals (reset clears them)                  │           │
             │   /last [n]                   show the newest tool output in full (n = how many back)        │───────────╯
-╭───────────│   /diff [n|task [epoch]]      view a tool diff (n = older) or a completed task's changes     │───────────╮
-│           │ ↑/↓ move · Enter fill · Esc cancel                                                           │           │
-╰───────────╰──────────────────────────────────────────────────────────────────────────────────────────────╯───────────╯
+            │   /diff [n|task [epoch]]      view a tool diff (n = older) or a completed task's changes     │            
+            │ ↑/↓ move · Enter fill · Esc cancel                                                           │            
+            ╰──────────────────────────────────────────────────────────────────────────────────────────────╯            
   ● edit  · ⠋ working 0s · fix-flaky-test                                               deepseek-chat · ▰▰▰▱▱ · ctx 73% 

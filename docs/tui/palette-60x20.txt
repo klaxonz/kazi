@@ -1,5 +1,5 @@
  ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
- ╭ ◆ commands ──────────────────────────────── 41 matches ╮│
+ ╭ ◆ commands ──────────────────────────────── 43 matches ╮│
  │ ❯ █ type to filter commands…                           ││
  │────────────────────────────────────────────────────────││
  │ ❯ /help                    show this help              ││
@@ -12,9 +12,9 @@
  │   /clear                   forget history; autosave mo…│▐
  │   /compact [force]         summarize old turns away (o…│▐
  │   /resume <prefix>         load a stored session (bare…│▐
- │   /provider <nick|#>       switch provider (bare /prov…│▐
-T│   /model <name|#>          switch model (bare /model l…│▐
-╭│   /yolo [on|off]           toggle command auto-approval│╮
-││ ↑/↓ move · Enter fill · Esc cancel                     ││
-╰╰────────────────────────────────────────────────────────╯╯
-  ● edit  · ⠋ working 0s · fix-flaky-test   1 job · ctx 73% 
+ │   /provider <nick|#>       switch provider (bare opens…│▐
+T│   /model <name|#>          switch model (bare opens th…│▐
+ │   /yolo [on|off]           toggle command auto-approval│ 
+ │ ↑/↓ move · Enter fill · Esc cancel                     │ 
+ ╰────────────────────────────────────────────────────────╯ 
+  ● edit  · ⠋ working 0s    deepseek-chat · 1 job · ctx 73% 

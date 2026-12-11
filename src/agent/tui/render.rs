@@ -48,9 +48,22 @@ impl Screen {
         if area.width < 12 || area.height < 4 {
             return;
         }
+        let approval = self.front_approval().map(|pending| overlay::ApprovalView {
+            tool: &pending.ask.tool,
+            summary: &pending.ask.summary,
+            origin: pending.ask.origin.label(),
+            task: pending.ask.task,
+            queue: self.approvals.len(),
+            reason_mode: pending.reason_mode,
+            reason: &pending.reason,
+            scroll: pending.scroll,
+            draft: self
+                .approval_draft_focus
+                .then_some(self.input.text.as_str()),
+        });
         let plan_rows = u16::from(!self.todos.is_empty());
         let mut pill_rows = u16::from(self.pill_visible() && area.width > 40);
-        let mut status_rows = 1u16;
+        let mut status_rows = u16::from(approval.is_none());
         let files = if self.sidebar && area.width >= 116 && area.height >= 15 {
             self.transcript.touched_files()
         } else {
@@ -58,7 +71,10 @@ impl Screen {
         };
         let bordered_input = area.height.saturating_sub(1) >= 8 && area.width >= 20;
         let min_input = if bordered_input { 3u16 } else { 2u16 };
-        let mut input_rows = self.input_rows(area.width, bordered_input);
+        let mut input_rows = match &approval {
+            Some(view) => overlay::approval_height(area, view),
+            None => self.input_rows(area.width, bordered_input),
+        };
         // Priority when the terminal is too short: drop the status line, then
         // the pill, before taking rows from the composer.
         while plan_rows + pill_rows + input_rows + status_rows + 1 > area.height {
@@ -98,7 +114,11 @@ impl Screen {
         if pill_rows > 0 {
             self.draw_new_pill(f, body);
         }
-        self.draw_input(f, input, bordered_input);
+        if approval.is_none() && self.overlay.is_none() {
+            self.draw_input(f, input, bordered_input);
+        } else {
+            self.input_hit.set(None);
+        }
         if let Some(sb) = sidebar_area {
             self.draw_sidebar(f, sb, &files);
         }
@@ -106,28 +126,14 @@ impl Screen {
             self.draw_status(f, status, show_sidebar);
         }
 
-        if let Some(pending) = self.front_approval() {
-            overlay::draw_approval(
-                f,
-                area,
-                self.theme,
-                overlay::ApprovalView {
-                    tool: &pending.ask.tool,
-                    summary: &pending.ask.summary,
-                    origin: pending.ask.origin.label(),
-                    task: pending.ask.task,
-                    queue: self.approvals.len(),
-                    reason_mode: pending.reason_mode,
-                    reason: &pending.reason,
-                    scroll: pending.scroll,
-                },
-            );
+        if let Some(approval) = approval {
+            overlay::draw_approval(f, input, self.theme, approval);
             self.overlay_hit.set(None);
         } else if let Some(ov) = &self.overlay {
             // the modal's inner body is roughly the screen minus its chrome;
             // scroll handlers only need a bound, not an exact rect
             self.overlay_body.set(area.height.saturating_sub(6));
-            let hit = overlay::draw(f, area, self.theme, ov);
+            let hit = overlay::draw(f, area, self, ov);
             self.overlay_hit.set(hit);
         } else {
             self.overlay_hit.set(None);
@@ -342,20 +348,26 @@ impl Screen {
         // to go, because `/status` can always name it in full.
         let mut spans = self.status_left();
         let mut used = spans_width(&spans);
-        const PCT_RESERVE: usize = 5;
-        let hint_room = width.saturating_sub(used + 3 + PCT_RESERVE);
+        let context_reserve = if self.est_tokens > 0 { 10 } else { 0 };
+        let hint_room = width.saturating_sub(used + 5 + context_reserve);
         if let Some(hint) = self.status_hint(hint_room) {
             spans.push(Span::styled(" · ", Style::default().fg(theme.border)));
             used += 3 + spans_width(&hint);
             spans.extend(hint);
         }
-        let right_cap = width.saturating_sub(used + 3).max(5);
+        let right_cap = width.saturating_sub(used + 2);
         let right = self.status_right(right_cap as u16, show_sidebar);
-        let right_w = if right.is_empty() {
-            0
-        } else {
-            (spans_width(&right) + 1).min(width) as u16
-        };
+        let right_w = spans_width(&right) as u16;
+        let left_room = width.saturating_sub(right_w as usize + 1);
+        if !self.session_name.is_empty() && !is_auto_session_name(&self.session_name) {
+            let name_width = UnicodeWidthStr::width(self.session_name.as_str());
+            if used + 3 + name_width <= left_room {
+                spans.push(Span::styled(
+                    format!(" · {}", self.session_name),
+                    Style::default().fg(theme.faint),
+                ));
+            }
+        }
         let [l, r] =
             Layout::horizontal([Constraint::Min(1), Constraint::Length(right_w)]).areas(area);
         f.render_widget(
@@ -425,12 +437,6 @@ impl Screen {
                 ));
             }
         }
-        if !self.session_name.is_empty() && !is_auto_session_name(&self.session_name) {
-            spans.push(Span::styled(
-                format!(" · {}", self.session_name),
-                Style::default().fg(theme.faint),
-            ));
-        }
         // The viewport's own state belongs next to the mode, not among the
         // facts: "paused" is about the reader, not about the model.
         if self.scroll.get() > 0 {
@@ -452,13 +458,20 @@ impl Screen {
         let pairs: Vec<(&str, &str)> = if self.has_approval() || self.overlay.is_some() {
             Vec::new()
         } else if self.browse.get() {
-            vec![("j/k", "card"), ("o", "fold"), ("i", "type"), ("q", "exit")]
+            if self
+                .focus
+                .get()
+                .and_then(|idx| self.transcript.task_receipt_at(idx))
+                .is_some()
+            {
+                vec![("Enter", "review"), ("j/k", "move"), ("i", "type")]
+            } else {
+                vec![("j/k", "card"), ("o", "fold"), ("i", "type")]
+            }
         } else if self.busy {
             vec![("Esc", "interrupt")]
         } else if self.input.text.trim().is_empty() {
-            // One hint. `/help` lists every key, so "F1 help" was a second
-            // door to the same room.
-            vec![("/", "commands")]
+            vec![("/", "commands"), ("F2", "settings")]
         } else {
             Vec::new()
         };
@@ -540,11 +553,14 @@ impl Screen {
                 ],
             ));
         }
-        let cap = (cap as usize).max(6);
-        while groups.len() > 1 {
-            let total: usize =
-                groups.iter().map(|(_, g)| spans_width(g)).sum::<usize>() + (groups.len() - 1) * 3;
-            if total <= cap {
+        while !groups.is_empty() {
+            let total = groups
+                .iter()
+                .map(|(_, group)| spans_width(group))
+                .sum::<usize>()
+                + (groups.len() - 1) * 3
+                + 1;
+            if total <= cap as usize {
                 break;
             }
             if let Some(pos) = groups.iter().position(|(drop_first, _)| *drop_first) {
@@ -552,6 +568,9 @@ impl Screen {
             } else {
                 groups.remove(0);
             }
+        }
+        if groups.is_empty() {
+            return Vec::new();
         }
         let mut spans = Vec::new();
         for (i, (_, group)) in groups.into_iter().enumerate() {

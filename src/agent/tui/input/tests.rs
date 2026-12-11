@@ -4,6 +4,20 @@ use unicode_width::UnicodeWidthStr;
 use super::{accepted_char, Input};
 
 #[test]
+fn draft_wraps_only_when_it_exceeds_available_columns() {
+    let mut input = Input::default();
+    input.insert_str("检查 the tests");
+    let (rows, caret_row, caret_column) = input.visual_rows(14);
+    assert_eq!(rows, ["检查 the tests"]);
+    assert_eq!((caret_row, caret_column), (0, 14));
+
+    input.insert_str(" now");
+    let (rows, caret_row, caret_column) = input.visual_rows(14);
+    assert_eq!(rows, ["检查 the tests", "now"]);
+    assert_eq!((caret_row, caret_column), (1, 3));
+}
+
+#[test]
 fn input_editing_moves_the_caret() {
     let mut i = Input::default();
     i.insert_str("hello world");

@@ -19,16 +19,19 @@ use ratatui::Terminal;
 
 use super::approval::{handle_approval, PendingApproval};
 use super::clipboard::{copy_entry, copy_text, copy_to_clipboard};
-use super::commands::{mode_note, run_command, BUSY_TEXT};
+use super::commands::{run_command, BUSY_TEXT};
 use super::input::accepted_char;
 use super::model_switch::{apply_selection, finish_switch, SwitchError, SwitchedAgent};
 use super::overlay::{self, Overlay, Palette, Search, Sessions};
-use super::session::{persist_note, replay_history, resume_session};
+use super::preferences::Preference;
+use super::receipt::{ReceiptAction, ReceiptPanel};
+use super::session::{replay_history, resume_session};
+use super::settings::{Setting, SettingsAction};
 use super::theme;
-use super::transcript::{Level, SearchHit};
+use super::transcript::{Level, SearchHit, TaskStatus};
 use super::{
-    clip, first_lines, next_task_id, theme_named, Agent, AgentEvent, ApprovalAsk, ChangesetAsk,
-    Screen, SessionAllows, SessionState, TuiApprover, TuiReviewer,
+    clip, first_lines, Agent, AgentEvent, ApprovalAsk, ChangesetAsk, Screen, SessionAllows,
+    SessionState, TuiApprover, TuiReviewer,
 };
 use crate::tools::checkpoint::TaskChanges;
 use crate::tools::{Approver, PermissionMode};
@@ -72,7 +75,7 @@ async fn launch_task(
         screen.push_notice(Level::Warn, BUSY_TEXT);
         return None;
     };
-    screen.current_task = next_task_id();
+    screen.current_task += 1;
     screen.begin_task(&task);
     let refs = crate::agent::file_ref_names(&task);
     if !refs.is_empty() {
@@ -478,13 +481,15 @@ async fn tui_inner(
                 if let Some(ask) = review {
                     // one changeset at a time: the engine is blocked on it
                     screen.changeset_reply = Some((ask.paths, ask.reply));
-                    screen.overlay =
-                        Some(Overlay::Changeset(overlay::Changeset::new(ask.files, ask.epoch)));
+                    screen.push_overlay(Overlay::Changeset(overlay::Changeset::new(ask.files, ask.epoch)));
                 }
             }
 
             ask = approvals.recv() => {
-                if let Some(ask) = ask {
+                if let Some(mut ask) = ask {
+                    if runner.is_some() {
+                        ask.task = screen.current_task;
+                    }
                     screen.push_approval(PendingApproval {
                         ask,
                         reason_mode: false,
@@ -508,15 +513,13 @@ async fn tui_inner(
                             .transcript
                             .abandon_running("(interrupted before the tool finished)");
                     }
-                    let (status, level) = match &res {
-                        Ok(_) => ("Task complete", Level::Success),
-                        Err(crate::agent::AgentError::Cancelled) => ("Task cancelled", Level::Warn),
-                        Err(_) => ("Task failed", Level::Error),
+                    let status = match &res {
+                        Ok(_) => TaskStatus::Completed,
+                        Err(crate::agent::AgentError::Cancelled) => TaskStatus::Cancelled,
+                        Err(_) => TaskStatus::Failed,
                     };
                     match res {
-                        Err(crate::agent::AgentError::Cancelled) => {
-                            screen.push_notice(Level::Info, "(cancelled)");
-                        }
+                        Err(crate::agent::AgentError::Cancelled) => {}
                         Err(e) => {
                             let text = shared_agent
                                 .lock()
@@ -528,14 +531,14 @@ async fn tui_inner(
                         }
                         Ok(_) => {}
                     }
-                    match changes {
-                        Ok(Some(changes)) => screen.show_task_result(changes, status, level),
-                        Ok(None) => {},
-                        Err(error) => screen.push_notice(Level::Warn, format!("Could not read task changes: {error}")),
-                    }
-                    if let Some(t) = screen.started.get() {
-                        screen.last_elapsed.set(Some(t.elapsed()));
-                    }
+                    let changes = match changes {
+                        Ok(changes) => changes,
+                        Err(error) => {
+                            screen.push_notice(Level::Warn, format!("Could not read task changes: {error}"));
+                            None
+                        }
+                    };
+                    screen.show_task_result(status, changes);
                     screen.finish_task_usage();
                     screen.busy = false;
                     screen.started.set(None);
@@ -571,6 +574,9 @@ async fn tui_inner(
             maybe_ev = events.next() => match maybe_ev {
                 Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
                     log_key_event(&key);
+                    if key.kind == KeyEventKind::Repeat && matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                        continue;
+                    }
                     // a search highlight is a "look here" marker: it lasts
                     // until the next keystroke
                     screen.highlight.set(None);
@@ -586,6 +592,13 @@ async fn tui_inner(
 
                     // 1) the approval prompt is modal
                     if screen.has_approval() {
+                        if key.kind == KeyEventKind::Repeat
+                            && !screen.approval_draft_focus
+                            && screen.front_approval().is_some_and(|approval| !approval.reason_mode)
+                            && matches!(key.code, KeyCode::Char(_))
+                        {
+                            continue;
+                        }
                         handle_approval(screen, &key);
                         continue;
                     }
@@ -599,6 +612,8 @@ async fn tui_inner(
                         let mut resume: Option<String> = None;
                         let mut copy_text: Option<String> = None;
                         let mut undo_epoch = None;
+                        let mut setting = SettingsAction::None;
+                        let mut receipt_action = None;
                         let mut search_snapshot: Option<(Vec<SearchHit>, usize)> = None;
                         let mut changeset_done: Option<(Vec<overlay::ChangesetFile>, bool)> = None;
                         let mut notices: Vec<(Level, String)> = Vec::new();
@@ -607,6 +622,29 @@ async fn tui_inner(
                         {
                             let ov = screen.overlay.as_mut().expect("checked");
                             match ov {
+                                Overlay::Settings(panel) => setting = panel.key(key),
+                                Overlay::Receipt(panel) => {
+                                    if key.code == KeyCode::Esc {
+                                        close = true;
+                                    } else if let Some(receipt) = screen.transcript.task_receipt(panel.id) {
+                                        let actions = ReceiptPanel::actions(receipt);
+                                        match key.code {
+                                            KeyCode::Up => panel.move_cursor(-1, actions.len()),
+                                            KeyCode::Down => panel.move_cursor(1, actions.len()),
+                                            KeyCode::Home => panel.cursor = 0,
+                                            KeyCode::End => panel.cursor = actions.len() - 1,
+                                            KeyCode::Enter => {
+                                                let action = actions[panel.cursor.min(actions.len() - 1)];
+                                                if action.unavailable(receipt, screen.busy).is_none() {
+                                                    receipt_action = Some((panel.id, action));
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    } else {
+                                        close = true;
+                                    }
+                                }
                                 Overlay::Palette(p) => match key.code {
                                     KeyCode::Up => p.move_cursor(-1),
                                     KeyCode::Down => p.move_cursor(1),
@@ -776,6 +814,70 @@ async fn tui_inner(
                                 }
                             }
                         }
+                        match setting {
+                            SettingsAction::None => {}
+                            SettingsAction::Close => close = true,
+                            SettingsAction::Set(setting, value) => {
+                                let on = value == "on";
+                                let feedback = match setting {
+                                    Setting::Approvals => PermissionMode::parse(&value)
+                                        .map(|mode| screen.set_permission(permission, mode)),
+                                    Setting::Theme => theme::ThemeName::parse(&value)
+                                        .map(|name| screen.set_preference(sess, Preference::Theme(name))),
+                                    Setting::ToolOutput => Some(screen.set_preference(sess, Preference::ToolOutput(on))),
+                                    Setting::Sidebar => Some(screen.set_preference(sess, Preference::Sidebar(on))),
+                                    Setting::Bell => Some(screen.set_preference(sess, Preference::Bell(on))),
+                                };
+                                if let (Some(Overlay::Settings(panel)), Some(feedback)) = (&mut screen.overlay, feedback) {
+                                    panel.set_feedback(feedback);
+                                }
+                            }
+                            SettingsAction::Command(command) => {
+                                if screen.busy {
+                                    if let Some(Overlay::Settings(panel)) = &mut screen.overlay {
+                                        panel.set_feedback("Available when the task finishes".to_string());
+                                    }
+                                } else {
+                                    let parent = screen.overlay.take();
+                                    run_command(command.trim_start_matches('/'), screen, &shared_agent, sess, ask_tx, session_allows, permission, bg_tx).await;
+                                    if matches!(screen.overlay, Some(Overlay::Picker(_))) {
+                                        screen.overlay_parents.extend(parent);
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((id, action)) = receipt_action {
+                            match action {
+                                ReceiptAction::Changes | ReceiptAction::Undo => {
+                                    if let Some(epoch) = screen.transcript.task_receipt(id)
+                                        .and_then(|r| r.changes.as_ref()).map(|changes| changes.epoch)
+                                    {
+                                        let parent = screen.overlay.take();
+                                        screen.open_task_diff(Some(epoch));
+                                        if let Some(Overlay::Diff(diff)) = &mut screen.overlay {
+                                            diff.confirm_undo = action == ReceiptAction::Undo && diff.undo_epoch.is_some();
+                                            screen.overlay_parents.extend(parent);
+                                        }
+                                    }
+                                }
+                                ReceiptAction::Retry => {
+                                    if let Some(task) = screen.transcript.task_receipt(id).map(|r| r.goal.clone()) {
+                                        screen.close_overlay();
+                                        screen.browse.set(false);
+                                        screen.focus.set(None);
+                                        if let Some((handle, cancel)) = launch_task(screen, &shared_agent, &tx, task).await {
+                                            runner = Some(handle);
+                                            current_cancel = Some(cancel);
+                                        }
+                                    }
+                                }
+                                ReceiptAction::Continue => {
+                                    close = true;
+                                    screen.browse.set(false);
+                                    screen.focus.set(None);
+                                }
+                            }
+                        }
                         for (level, text) in notices {
                             screen.push_notice(level, text);
                         }
@@ -789,7 +891,9 @@ async fn tui_inner(
                             match result {
                                 Ok(outcome) if outcome.failed.is_empty() => {
                                     screen.transcript.mark_task_undone(epoch);
-                                    screen.push_notice(Level::Success, format!("Task {epoch} undone · {} restored · {} removed", outcome.restored.len(), outcome.removed.len()));
+                                    let task = screen.transcript.task_receipt_for_epoch(Some(epoch))
+                                        .map_or_else(|| format!("Checkpoint {epoch}"), |receipt| format!("Task {}", receipt.id));
+                                    screen.push_notice(Level::Success, format!("{task} undone · {} restored · {} removed", outcome.restored.len(), outcome.removed.len()));
                                     close = true;
                                 }
                                 Ok(outcome) => {
@@ -819,7 +923,7 @@ async fn tui_inner(
                             screen.abort_switch();
                         }
                         if close {
-                            screen.overlay = None;
+                            screen.close_overlay();
                         }
                         if let Some((picker_id, chosen)) = accept {
                             apply_selection(
@@ -908,19 +1012,13 @@ async fn tui_inner(
                     if key.code == KeyCode::Char('b')
                         && key.modifiers.contains(KeyModifiers::CONTROL)
                     {
-                        screen.sidebar = !screen.sidebar;
-                        let note = persist_note(
-                            sess,
-                            "sidebar",
-                            if screen.sidebar { "true" } else { "false" },
-                        );
-                        screen.push_notice(
-                            Level::Info,
-                            format!(
-                                "sidebar -> {}{note}",
-                                if screen.sidebar { "shown" } else { "hidden" }
-                            ),
-                        );
+                        let note = screen.set_preference(sess, Preference::Sidebar(!screen.sidebar));
+                        screen.push_notice(Level::Info, note);
+                        continue;
+                    }
+
+                    if key.code == KeyCode::F(2) {
+                        screen.open_settings(sess);
                         continue;
                     }
 
@@ -954,21 +1052,7 @@ async fn tui_inner(
                             }
                         }
                         KeyCode::Esc => {
-                            if screen.busy {
-                                if let Some(flag) = &current_cancel {
-                                    flag.store(true, Ordering::Relaxed);
-                                    screen.cancelling = true;
-                                    screen.push_notice(Level::Info, "cancelling…");
-                                }
-                            } else if !screen.input.text.trim().is_empty() {
-                                screen.input.clear();
-                            } else {
-                                // Not "quit": Esc now means "stop composing,
-                                // let me read". `q`/Ctrl+C leave the session.
-                                screen.browse.set(true);
-                                screen.focus.set(screen.transcript.last_tool());
-                                screen.scroll_to_bottom();
-                            }
+                            handle_work_area_escape(screen, current_cancel.as_deref());
                         }
                         KeyCode::Char('c')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
@@ -993,28 +1077,14 @@ async fn tui_inner(
                         KeyCode::Char('t')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
-                            let next = screen.theme.name.cycle();
-                            screen.theme = theme_named(next);
-                            let note =
-                                persist_note(sess, "theme", &format!("\"{}\"", next.as_str()));
-                            screen.push_notice(
-                                Level::Info,
-                                format!("theme -> {}{note}", next.as_str()),
-                            );
+                            let note = screen.set_preference(sess, Preference::Theme(screen.theme.name.cycle()));
+                            screen.push_notice(Level::Info, note);
                         }
                         KeyCode::Char('o')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
-                            let on = screen.transcript.toggle_details();
-                            let note =
-                                persist_note(sess, "details", if on { "true" } else { "false" });
-                            screen.push_notice(
-                                Level::Info,
-                                format!(
-                                    "tool detail -> {}{note}",
-                                    if on { "full" } else { "collapsed" }
-                                ),
-                            );
+                            let note = screen.set_preference(sess, Preference::ToolOutput(!screen.transcript.details()));
+                            screen.push_notice(Level::Info, note);
                         }
                         KeyCode::Char('e')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
@@ -1035,17 +1105,8 @@ async fn tui_inner(
                             screen.scroll_to_bottom();
                         }
                         KeyCode::BackTab => {
-                            let next = permission.get().cycle();
-                            permission.set(next);
-                            screen.mode = next;
-                            screen.push_notice(
-                                Level::Warn,
-                                format!(
-                                    "permission mode -> {} ({})",
-                                    next.as_str(),
-                                    mode_note(next)
-                                ),
-                            );
+                            let note = screen.set_permission(permission, permission.get().cycle());
+                            screen.push_notice(Level::Warn, note);
                         }
                         KeyCode::Enter if !screen.busy => {
                             if let Some(complete) = screen.resolve_command_input() {
@@ -1276,6 +1337,8 @@ async fn tui_inner(
                                     && me.column >= hit.area.x
                                     && me.column < hit.area.right()
                                 {
+                                    screen.browse.set(false);
+                                    screen.focus.set(None);
                                     let row =
                                         (me.row - hit.area.y) as usize + hit.first;
                                     let mut col = (me.column - hit.area.x) as usize;
@@ -1300,8 +1363,8 @@ async fn tui_inner(
                                 let row = (me.row - area.y) as usize;
                                 let owner = screen.hit_owner.borrow().get(row).copied();
                                 if let Some(idx) = owner.filter(|idx| *idx != usize::MAX) {
-                                    if let Some(epoch) = screen.transcript.task_result_epoch_at(idx) {
-                                        screen.open_task_diff(Some(epoch));
+                                    if let Some(id) = screen.transcript.task_receipt_at(idx).map(|receipt| receipt.id) {
+                                        screen.open_task_receipt(Some(id));
                                     } else {
                                         screen.transcript.toggle_entry(idx);
                                     }
@@ -1339,10 +1402,16 @@ async fn tui_inner(
                     }
                 }
                 Some(Ok(CtEvent::Paste(text))) => {
-                    if !screen.has_approval() {
+                    if screen.approval_draft_focus {
+                        screen.input.insert_str(&text);
+                    } else if !screen.has_approval() {
                         match &mut screen.overlay {
                             Some(Overlay::Picker(p)) => p.paste_filter(&text),
-                            None => screen.input.insert_str(&text),
+                            None => {
+                                screen.browse.set(false);
+                                screen.focus.set(None);
+                                screen.input.insert_str(&text);
+                            }
                             _ => {}
                         }
                     }
@@ -1367,14 +1436,23 @@ async fn tui_inner(
     Ok(returned)
 }
 
+pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&AtomicBool>) {
+    if screen.busy {
+        if let Some(flag) = cancel.filter(|_| !screen.cancelling) {
+            flag.store(true, Ordering::Relaxed);
+            screen.cancelling = true;
+            screen.push_notice(Level::Info, "cancelling…");
+        } else if screen.switching.is_some() {
+            screen.abort_switch();
+        }
+    } else {
+        screen.browse.set(true);
+        screen.focus.set(screen.transcript.last_interactable());
+        screen.scroll_to_bottom();
+    }
+}
+
 /// Browse mode: the transcript owns the keyboard.
-///
-/// `Esc` used to mean "quit" from an empty composer, which is the one key
-/// people press when they want to *stop looking at something*. Now `Esc`
-/// leaves the composer and enters browse mode; `i` or `Enter` goes back to
-/// typing, `q` (or `Ctrl+C`) is the explicit quit. While browsing, `j`/`k`
-/// step through tool cards, `g`/`G` jump to the ends, `o`/`space` folds the
-/// focused card, `y` copies it, and `n` copies the focused assistant answer.
 pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event::KeyEvent) {
     use ratatui::crossterm::event::KeyCode as K;
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -1384,8 +1462,20 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
             screen.browse.set(false);
             screen.focus.set(None);
         }
-        K::Enter | K::Char('i') if !ctrl => {
+        K::Enter if !ctrl => {
+            if let Some(id) = focus
+                .and_then(|idx| screen.transcript.task_receipt_at(idx))
+                .map(|receipt| receipt.id)
+            {
+                screen.open_task_receipt(Some(id));
+            } else {
+                screen.browse.set(false);
+                screen.focus.set(None);
+            }
+        }
+        K::Char('i') if !ctrl => {
             screen.browse.set(false);
+            screen.focus.set(None);
         }
         K::Char('j') | K::Down => {
             let next = screen.transcript.step_focus(focus, 1);
@@ -1408,7 +1498,7 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
             }
         }
         K::Char('G') => {
-            if let Some(i) = screen.transcript.last_tool() {
+            if let Some(i) = screen.transcript.last_interactable() {
                 screen.focus.set(Some(i));
                 screen.scroll_to_entry(i);
             }
@@ -1445,16 +1535,6 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
                 screen.scroll_to_entry(entry);
                 screen.highlight.set(Some(entry));
             }
-        }
-        K::Char('b') if ctrl => {
-            screen.sidebar = !screen.sidebar;
-            screen.push_notice(
-                Level::Info,
-                format!(
-                    "sidebar -> {}",
-                    if screen.sidebar { "shown" } else { "hidden" }
-                ),
-            );
         }
         K::Char('c') if ctrl => screen.quit = true,
         _ => {}

@@ -15,6 +15,7 @@ use std::cell::{Cell, RefCell};
 
 use crate::tools::checkpoint::TaskChanges;
 
+mod receipt;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ mod text;
 use render::CacheKey;
 use text::clip;
 
+pub(super) use receipt::{TaskCheck, TaskReceipt, TaskStatus};
 pub(crate) use render::Rendered;
 pub(super) use text::clip_spans;
 pub use text::wrap_plain;
@@ -71,29 +73,26 @@ pub struct ToolCard {
 
 #[derive(Debug)]
 enum Entry {
-    User {
-        text: String,
-    },
-    Assistant {
-        text: String,
-    },
+    User { text: String },
+    Assistant { text: String },
     Tool(ToolCard),
-    Notice {
-        level: Level,
-        text: String,
-    },
-    TaskResult {
-        level: Level,
-        text: String,
-        changes: TaskChanges,
-        undone: bool,
-    },
-    Rule {
-        label: String,
-    },
+    Notice { level: Level, text: String },
+    TaskReceipt(TaskReceipt),
+    Rule { label: String },
 }
 
 impl Entry {
+    fn task_receipt(&self) -> Option<&TaskReceipt> {
+        match self {
+            Self::TaskReceipt(receipt) => Some(receipt),
+            _ => None,
+        }
+    }
+
+    fn is_interactable(&self) -> bool {
+        matches!(self, Self::Tool(_) | Self::TaskReceipt(_))
+    }
+
     /// Plain text used by transcript search.
     fn plain(&self) -> String {
         match self {
@@ -111,9 +110,7 @@ impl Entry {
                 s
             }
             Entry::Notice { text, .. } => text.clone(),
-            Entry::TaskResult { text, changes, .. } => {
-                format!("{text}\nReview changes: /diff task {}", changes.epoch)
-            }
+            Entry::TaskReceipt(receipt) => receipt.plain(),
             Entry::Rule { label } => label.clone(),
         }
     }
@@ -178,12 +175,6 @@ impl Transcript {
         }
     }
 
-    pub fn toggle_details(&self) -> bool {
-        let next = !self.details.get();
-        self.set_details(next);
-        next
-    }
-
     fn push_entry(&mut self, entry: Entry) {
         self.entries.push(entry);
         if self.entries.len() > MAX_ENTRIES {
@@ -201,51 +192,61 @@ impl Transcript {
         self.push_entry(Entry::Assistant { text: text.into() });
     }
 
-    pub(super) fn push_task_result(&mut self, level: Level, text: String, changes: TaskChanges) {
-        self.push_entry(Entry::TaskResult {
-            level,
-            text,
-            changes,
-            undone: false,
-        });
+    pub(super) fn push_task_receipt(&mut self, receipt: TaskReceipt) {
+        self.push_entry(Entry::TaskReceipt(receipt));
+    }
+
+    pub(super) fn task_receipt_at(&self, index: usize) -> Option<&TaskReceipt> {
+        self.entries.get(index)?.task_receipt()
+    }
+
+    pub(super) fn task_receipt(&self, id: u64) -> Option<&TaskReceipt> {
+        self.task_receipts().find(|receipt| receipt.id == id)
+    }
+
+    pub(super) fn last_task_receipt(&self) -> Option<&TaskReceipt> {
+        self.task_receipts().next()
+    }
+
+    fn task_receipts(&self) -> impl Iterator<Item = &TaskReceipt> {
+        self.entries.iter().rev().filter_map(Entry::task_receipt)
     }
 
     pub(super) fn task_result(&self, epoch: Option<u64>) -> Option<&TaskChanges> {
-        self.entries.iter().rev().find_map(|entry| match entry {
-            Entry::TaskResult { changes, .. }
-                if epoch.is_none() || epoch == Some(changes.epoch) =>
-            {
-                Some(changes)
-            }
-            _ => None,
+        self.task_receipt_for_epoch(epoch)?.changes.as_ref()
+    }
+
+    pub(super) fn task_receipt_for_epoch(&self, epoch: Option<u64>) -> Option<&TaskReceipt> {
+        self.task_receipts().find(|receipt| {
+            receipt
+                .changes
+                .as_ref()
+                .is_some_and(|changes| epoch.is_none_or(|epoch| changes.epoch == epoch))
         })
     }
 
     pub(super) fn task_result_epoch_at(&self, index: usize) -> Option<u64> {
-        match self.entries.get(index)? {
-            Entry::TaskResult { changes, .. } => Some(changes.epoch),
-            _ => None,
-        }
+        Some(self.task_receipt_at(index)?.changes.as_ref()?.epoch)
     }
 
     pub(super) fn can_undo_task_result(&self, epoch: u64) -> bool {
-        self.entries.iter().rev().any(|entry| {
-            matches!(entry, Entry::TaskResult { changes, undone: false, .. } if changes.epoch == epoch)
+        self.task_receipts().any(|receipt| {
+            !receipt.undone
+                && receipt
+                    .changes
+                    .as_ref()
+                    .is_some_and(|changes| changes.epoch == epoch)
         })
     }
 
     pub(super) fn mark_task_undone(&mut self, epoch: u64) {
-        for entry in self.entries.iter_mut().rev() {
-            if let Entry::TaskResult {
-                changes, undone, ..
-            } = entry
-            {
-                if changes.epoch == epoch {
-                    *undone = true;
-                    self.bump();
-                    break;
-                }
-            }
+        let index = (0..self.entries.len())
+            .rev()
+            .find(|&index| self.task_result_epoch_at(index) == Some(epoch));
+        let entry = index.and_then(|index| self.entries.get_mut(index));
+        if let Some(Entry::TaskReceipt(receipt)) = entry {
+            receipt.undone = true;
+            self.bump();
         }
     }
 
@@ -425,39 +426,28 @@ impl Transcript {
             .rposition(|e| matches!(e, Entry::Tool(_)))
     }
 
-    /// Step a focus index to the next (`delta > 0`) or previous tool card.
-    /// `None` when there is nothing to focus, or when the step would leave
-    /// the transcript.
+    /// Index of the newest tool card or task receipt for transcript browsing.
+    pub(super) fn last_interactable(&self) -> Option<usize> {
+        self.entries.iter().rposition(Entry::is_interactable)
+    }
+
+    /// Step to the next (`delta > 0`) or previous tool card or task receipt.
     pub fn step_focus(&self, from: Option<usize>, delta: isize) -> Option<usize> {
-        // Indices stay `usize` throughout: the walk is expressed as
-        // "advance" / "checked_sub(1)" rather than signed arithmetic that can
-        // go negative, which keeps the loop honest on every backend.
-        let n = self.entries.len();
-        if n == 0 || delta == 0 {
-            return None;
+        if delta > 0 {
+            let start = from.map_or(0, |index| index.saturating_add(1));
+            self.entries
+                .get(start..)?
+                .iter()
+                .position(Entry::is_interactable)
+                .map(|offset| start + offset)
+        } else if delta < 0 {
+            self.entries
+                .get(..from.unwrap_or(self.entries.len()))?
+                .iter()
+                .rposition(Entry::is_interactable)
+        } else {
+            None
         }
-        let actionable = |i: usize| matches!(self.entries.get(i), Some(Entry::Tool(_)));
-        let forward = delta > 0;
-        let mut idx: Option<usize> = match from {
-            Some(i) if forward => Some(i + 1),
-            Some(i) => i.checked_sub(1),
-            None if forward => Some(0),
-            None => Some(n.saturating_sub(1)),
-        };
-        while let Some(i) = idx {
-            if i >= n {
-                break;
-            }
-            if actionable(i) {
-                return Some(i);
-            }
-            idx = if forward {
-                Some(i + 1)
-            } else {
-                i.checked_sub(1)
-            };
-        }
-        None
     }
 
     /// The `back`-th newest tool card that carries a unified diff:

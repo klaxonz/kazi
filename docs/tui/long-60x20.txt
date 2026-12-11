@@ -17,4 +17,4 @@
 ╭──────────────────────────────────────────────────────────╮
 │ ❯ Ask kazi…                                              │
 ╰──────────────────────────────────────────────────────────╯
-  ● edit  · fix-flaky-test · paused · / commands    ctx 96% 
+  ● edit  · paused · / commands · F2 settings       ctx 96% 

@@ -104,13 +104,13 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/provider",
         args: "<nick|#>",
-        help: "switch provider (bare /provider lists them)",
+        help: "switch provider (bare opens the picker)",
         arg: ArgKind::Provider,
     },
     CmdSpec {
         name: "/model",
         args: "<name|#>",
-        help: "switch model (bare /model lists them)",
+        help: "switch model (bare opens the picker)",
         arg: ArgKind::Model,
     },
     CmdSpec {
@@ -204,6 +204,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Flag,
     },
     CmdSpec {
+        name: "/task",
+        args: "[id]",
+        help: "open a completed task receipt (latest by default)",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
         name: "/queue",
         args: "[clear|drop <n>]",
         help: "show or edit follow-ups waiting for the running task",
@@ -216,15 +222,21 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::No,
     },
     CmdSpec {
+        name: "/settings",
+        args: "",
+        help: "open the settings panel (F2)",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
         name: "/theme",
         args: "[name]",
-        help: "switch the colour theme (dark | light | mono)",
+        help: "switch the colour theme (dark | light | nord | solarized | mono, Ctrl+T)",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/details",
         args: "[on|off]",
-        help: "expand or collapse full tool output",
+        help: "expand or collapse full tool output (Ctrl+O)",
         arg: ArgKind::Toggle,
     },
     CmdSpec {
@@ -547,6 +559,8 @@ pub fn works_while_busy(verb: &str) -> bool {
     matches!(
         verb,
         "/help"
+            | "/settings"
+            | "/task"
             | "/theme"
             | "/details"
             | "/sidebar"

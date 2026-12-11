@@ -1,5 +1,5 @@
  ◆ plan 2/4  ▶ patch the assertion                                       ▰▰▰▱▱▱ 
- ╭ ◆ commands ──────────────────────────────────────────────────── 41 matches ╮│
+ ╭ ◆ commands ──────────────────────────────────────────────────── 43 matches ╮│
  │ ❯ █ type to filter commands…                                               ││
  │────────────────────────────────────────────────────────────────────────────││
  │ ❯ /help                       show this help                               │▐
@@ -12,13 +12,13 @@
  │   /clear                      forget history; autosave moves to a fresh se…│▐
  │   /compact [force]            summarize old turns away (only over budget; …│▐
  │   /resume <prefix>            load a stored session (bare opens the browse…│▐
- │   /provider <nick|#>          switch provider (bare /provider lists them)  │▐
- │   /model <name|#>             switch model (bare /model lists them)        │▐
+ │   /provider <nick|#>          switch provider (bare opens the picker)      │▐
+ │   /model <name|#>             switch model (bare opens the picker)         │▐
  │   /yolo [on|off]              toggle command auto-approval                 │▐
  │   /permission [plan|read-on…  show or set the permission mode              │▐
  │   /plan                       show the model's full todo checklist         │▐
 T│   /allow [clear]              show or clear commands approved for this ses…│▐
-╭│   /context                    show the estimated token distribution        │╮
-││ ↑/↓ move · Enter fill · Esc cancel                                         ││
-╰╰────────────────────────────────────────────────────────────────────────────╯╯
-  ● edit  · ⠋ working 0s · fix-flaky-test       deepseek-chat · 1 job · ctx 73% 
+ │   /context                    show the estimated token distribution        │ 
+ │ ↑/↓ move · Enter fill · Esc cancel                                         │ 
+ ╰────────────────────────────────────────────────────────────────────────────╯ 
+  ● edit  · ⠋ working 0s                deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 

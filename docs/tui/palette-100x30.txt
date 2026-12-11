@@ -1,5 +1,5 @@
  ◆ plan 2/4  ▶ patch the assertion                                                           ▰▰▰▱▱▱ 
-  ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 41 matches ╮  
+  ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 43 matches ╮  
  ▍│ ❯ █ type to filter commands…                                                                 │  
   │──────────────────────────────────────────────────────────────────────────────────────────────│  
  I│ ❯ /help                       show this help                                                 │  
@@ -12,8 +12,8 @@
   │   /clear                      forget history; autosave moves to a fresh session file         │  
   │   /compact [force]            summarize old turns away (only over budget; force = always)    │  
  ▸│   /resume <prefix>            load a stored session (bare opens the browser)                 │  
-  │   /provider <nick|#>          switch provider (bare /provider lists them)                    │  
-  │   /model <name|#>             switch model (bare /model lists them)                          │  
+  │   /provider <nick|#>          switch provider (bare opens the picker)                        │  
+  │   /model <name|#>             switch model (bare opens the picker)                           │  
   │   /yolo [on|off]              toggle command auto-approval                                   │  
   │   /permission [plan|read-on…  show or set the permission mode                                │  
   │   /plan                       show the model's full todo checklist                           │  
@@ -24,7 +24,7 @@
   │   /mcp                        MCP servers: transport, bridged tools, resources/prompts tooli…│  
 Th│   /instructions               project files (KAZI.md / AGENTS.md) loaded into the system pro…│  
   │   /skills [name]              list project skills, or print one's procedure                  │  
-╭─│   /hooks                      project hooks (pre_tool / post_tool / post_task) and their pol…│─╮
-│ │ ↑/↓ move · Enter fill · Esc cancel                                                           │ │
-╰─╰──────────────────────────────────────────────────────────────────────────────────────────────╯─╯
+  │   /hooks                      project hooks (pre_tool / post_tool / post_task) and their pol…│  
+  │ ↑/↓ move · Enter fill · Esc cancel                                                           │  
+  ╰──────────────────────────────────────────────────────────────────────────────────────────────╯  
   ● edit  · ⠋ working 0s · fix-flaky-test                   deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 

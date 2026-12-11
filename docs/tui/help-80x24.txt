@@ -17,8 +17,8 @@
  │  /compact [force]          summarize old turns away (only over budget;     │▐
  │                            force = always)                                 │▐
  │  /resume <prefix>           load a stored session (bare opens the browser) │▐
-T│  /provider <nick|#>         switch provider (bare /provider lists them)    │▐
-╭│  /model <name|#>            switch model (bare /model lists them)          │╮
-│╰────────────────────────────────────────────────────────────────────────────╯│
-╰──────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · ⠋ working 0s · fix-flaky-test       deepseek-chat · 1 job · ctx 73% 
+T│  /provider <nick|#>         switch provider (bare opens the picker)        │▐
+ │  /model <name|#>            switch model (bare opens the picker)           │ 
+ ╰────────────────────────────────────────────────────────────────────────────╯ 
+                                                                                
+  ● edit  · ⠋ working 0s                deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 

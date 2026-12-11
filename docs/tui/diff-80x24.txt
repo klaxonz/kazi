@@ -18,7 +18,7 @@
    ╰ … 2 more lines                                                            ▐
                                                                                ▐
 The failure was a stale let n = binding —                                      ▐
-╭──────────────────────────────────────────────────────────────────────────────╮
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-  ● edit  · ⠋ working 0s · fix-flaky-test       deepseek-chat · 1 job · ctx 73% 
+                                                                                
+                                                                                
+                                                                                
+  ● edit  · ⠋ working 0s                deepseek-chat · 1 job · ▰▰▰▱▱ · ctx 73% 

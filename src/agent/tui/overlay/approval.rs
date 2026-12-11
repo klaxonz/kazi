@@ -1,9 +1,9 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::super::theme::Theme;
 use super::clip;
@@ -69,173 +69,192 @@ pub struct ApprovalView<'a> {
     pub reason_mode: bool,
     pub reason: &'a str,
     pub scroll: usize,
+    pub draft: Option<&'a str>,
 }
 
-/// Approval prompt. Returns nothing; the caller answers by keystroke.
-pub fn draw_approval(f: &mut Frame, screen: Rect, theme: Theme, view: ApprovalView<'_>) {
-    let ApprovalView {
-        tool,
-        summary,
-        origin,
-        task,
-        queue,
-        reason_mode,
-        reason,
-        scroll,
-    } = view;
-    // The prompt is a panel, not a takeover: the conversation stays visible
-    // around it, because "approve this command" only makes sense next to the
-    // task it belongs to.
-    let cap = screen.width.max(1);
-    let width = screen
-        .width
-        .saturating_sub(4)
-        .clamp(1, 110)
-        .clamp(16.min(cap), cap);
-    let risk = super::risk_note(summary);
-    // estimate wrapped body height (the box must fit the key hints)
-    let inner_w = width.saturating_sub(4) as usize;
-    let body_lines: usize = summary
-        .lines()
-        .map(|l| UnicodeWidthStr::width(l).max(1).div_ceil(inner_w.max(1)))
-        .sum::<usize>()
-        .max(1);
-    // borders (2) + the command body + the risk note + the key hint: any
-    // more is dead space inside a modal that is asking a yes/no question
-    let height = (body_lines as u16 + 3 + u16::from(risk.is_some()))
-        .min(screen.height.saturating_sub(1).max(3))
-        .min(screen.height.max(1));
-    let rect = Rect {
-        x: (screen.width.saturating_sub(width)) / 2,
-        y: (screen.height.saturating_sub(height)) / 2,
-        width,
-        height,
-    };
+fn command_rows(summary: &str, width: u16) -> impl Iterator<Item = &str> {
+    let width = width.max(1) as usize;
+    summary.split('\n').flat_map(move |line| {
+        let mut remaining = Some(line);
+        std::iter::from_fn(move || {
+            let line = remaining.take()?;
+            let mut used = 0;
+            for (i, ch) in line.char_indices() {
+                used += UnicodeWidthChar::width(ch).unwrap_or(0);
+                if i > 0 && used > width {
+                    remaining = Some(&line[i..]);
+                    return Some(&line[..i]);
+                }
+            }
+            Some(line)
+        })
+    })
+}
+
+pub fn approval_height(screen: Rect, view: &ApprovalView<'_>) -> u16 {
+    let chrome = 3
+        + usize::from(risk_note(view.summary).is_some())
+        + usize::from(view.reason_mode || view.draft.is_some());
+    (command_rows(view.summary, screen.width.saturating_sub(2)).count() + chrome)
+        .min((screen.height / 2).max(6) as usize)
+        .min(screen.height.saturating_sub(1) as usize) as u16
+}
+
+/// Render the decision in the composer area with the conversation visible above it.
+pub fn draw_approval(f: &mut Frame, rect: Rect, theme: Theme, view: ApprovalView<'_>) {
+    let risk = risk_note(view.summary);
     let accent = if risk.is_some() {
         theme.err
     } else {
         theme.warn
     };
-    f.render_widget(Clear, rect);
-    f.render_widget(
-        Block::default().style(Style::default().bg(theme.panel_bg)),
-        rect,
+    let mut title = format!(
+        " {} approval required · {} #{}",
+        theme.glyphs.dot, view.origin, view.task
     );
+    if view.queue > 1 {
+        title.push_str(&format!(" · {} waiting", view.queue));
+    }
+    if UnicodeWidthStr::width(title.as_str()) + UnicodeWidthStr::width(view.tool) + 6
+        <= rect.width as usize
+    {
+        title.push_str(&format!(" · {}", view.tool));
+    }
+    title.push(' ');
+    f.render_widget(Clear, rect);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set())
         .border_style(Style::default().fg(accent))
+        .style(Style::default().bg(theme.panel_bg))
         .title(Span::styled(
-            format!(
-                " {} approval required · {tool} · {origin} #{task}{} ",
-                theme.glyphs.dot,
-                if queue > 1 {
-                    format!("  ({queue} waiting)")
-                } else {
-                    String::new()
-                }
-            ),
+            title,
             Style::default().fg(accent).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(rect);
     f.render_widget(block, rect);
-
-    let body_area = Rect {
-        height: inner.height.saturating_sub(1 + u16::from(risk.is_some())),
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let reason_rows = u16::from((view.reason_mode || view.draft.is_some()) && inner.height >= 3);
+    let risk_rows = u16::from(risk.is_some() && inner.height > 2 + reason_rows);
+    let body = Rect {
+        height: inner.height.saturating_sub(1 + risk_rows + reason_rows),
         ..inner
     };
-    let body = Paragraph::new(summary)
-        .style(Style::default().fg(theme.text).bg(theme.code_bg))
-        .wrap(Wrap { trim: false })
-        .scroll((
-            scroll
-                .min(body_lines.saturating_sub(body_area.height as usize))
-                .min(u16::MAX as usize) as u16,
-            0,
-        ));
-    f.render_widget(body, body_area);
+    let rows: Vec<_> = command_rows(view.summary, body.width).collect();
+    let start = view
+        .scroll
+        .min(rows.len().saturating_sub(body.height as usize));
+    let command = Paragraph::new(
+        rows[start..]
+            .iter()
+            .take(body.height as usize)
+            .map(|row| Line::raw(*row))
+            .collect::<Vec<_>>(),
+    )
+    .style(Style::default().fg(theme.text).bg(theme.code_bg));
+    f.render_widget(command, body);
 
-    if let Some(note) = risk {
-        let risk_text = clip(
-            &format!(" {} {note}", theme.glyphs.warn_tri),
+    if let Some(note) = risk.filter(|_| risk_rows > 0) {
+        let short = if note.contains("destructive") {
+            "Potentially destructive. Review the full command."
+        } else {
+            note
+        };
+        let warning = clip(
+            &format!(" {} {short}", theme.glyphs.warn_tri),
             inner.width as usize,
         );
-        let pad = (inner.width as usize).saturating_sub(UnicodeWidthStr::width(risk_text.as_str()));
-        let risk_style = Style::default()
+        let style = Style::default()
             .fg(theme.err)
             .bg(theme.surface(theme.err, 16))
             .add_modifier(Modifier::BOLD);
-        // A warning wants a shape, not just a colour: the triangle survives
-        // a monochrome terminal and a red-only colour scheme.
         f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(risk_text, risk_style),
-                Span::styled(" ".repeat(pad), risk_style),
-            ])),
+            Paragraph::new(warning).style(style),
             Rect {
-                y: inner.bottom().saturating_sub(2),
+                y: body.bottom(),
                 height: 1,
                 ..inner
             },
         );
     }
 
-    // keys that fit: the full sentence is cut mid-word on a 60-column
-    // terminal, which hides the one key the user is looking for
-    // The keys are the whole point of this row, so they carry the weight
-    // and the words next to them step back. One bold run for the entire
-    // line made the action words shout louder than the keys.
-    let mut hint: Vec<Span<'static>> = Vec::new();
-    if reason_mode {
-        hint.push(Span::styled(
-            format!(" reason for the model: {reason}"),
-            Style::default().fg(theme.text),
-        ));
-        hint.push(Span::styled(
-            "█",
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        ));
-        hint.push(Span::styled(
-            "   · Enter send · Esc cancel",
-            Style::default().fg(theme.dim),
-        ));
-    } else {
-        for (i, (key, what)) in [
-            ("y", "run"),
-            ("a", "always"),
+    if reason_rows > 0 {
+        let (label, value) = match view.draft {
+            Some(draft) => (" Draft: ", draft.lines().next_back().unwrap_or_default()),
+            None => (" Reason: ", view.reason),
+        };
+        let available = inner.width.saturating_sub(label.len() as u16 + 1) as usize;
+        let mut used = 0;
+        let suffix = value
+            .char_indices()
+            .rev()
+            .take_while(|(_, ch)| {
+                used += UnicodeWidthChar::width(*ch).unwrap_or(0);
+                used <= available
+            })
+            .last()
+            .map_or("", |(start, _)| &value[start..]);
+        let reason = Line::from(vec![
+            Span::styled(label, Style::default().fg(theme.dim)),
+            Span::styled(suffix, Style::default().fg(theme.text)),
+            Span::styled(
+                if view.reason_mode { "█" } else { "" },
+                Style::default().fg(theme.accent),
+            ),
+        ]);
+        f.render_widget(
+            Paragraph::new(reason),
+            Rect {
+                y: inner.bottom() - 2,
+                height: 1,
+                ..inner
+            },
+        );
+    }
+
+    let actions: &[(&str, &str)] = if view.draft.is_some() {
+        &[("Tab", "review"), ("Esc", "deny")]
+    } else if view.reason_mode {
+        &[("Enter", "deny with reason"), ("Esc", "back")]
+    } else if inner.width < 38 {
+        &[("y", "once"), ("a", "session"), ("n", "deny"), ("r", "why")]
+    } else if inner.width < 57 {
+        &[
+            ("y", "once"),
+            ("a", "session"),
             ("n", "deny"),
             ("r", "reason"),
         ]
-        .iter()
-        .enumerate()
-        {
-            if i > 0 {
-                hint.push(Span::styled("   ", Style::default()));
-            }
-            hint.push(Span::styled(
-                format!("[{key}]"),
-                Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
-            ));
-            hint.push(Span::styled(
-                format!(" {what}"),
-                Style::default().fg(theme.dim),
-            ));
-        }
-        if inner.width >= 78 {
-            hint.push(Span::styled(
-                "   · PgUp/PgDn scroll",
-                Style::default().fg(theme.faint),
-            ));
-        }
+    } else if inner.width < 73 {
+        &[
+            ("y", "once"),
+            ("a", "same command/session"),
+            ("n", "deny"),
+            ("r", "reason"),
+        ]
+    } else {
+        &[
+            ("y", "allow once"),
+            ("a", "allow this command for session"),
+            ("n", "deny"),
+            ("r", "reason"),
+        ]
+    };
+    let mut footer = Vec::new();
+    for (i, (key, label)) in actions.iter().enumerate() {
+        let gap = if i == 0 { " " } else { "  " };
+        footer.push(Span::styled(format!("{gap}[{key}]"), theme.key_style()));
+        footer.push(Span::styled(
+            format!(" {label}"),
+            Style::default().fg(theme.dim),
+        ));
     }
-    f.render_widget(
-        Paragraph::new(Line::from(hint)),
-        Rect {
-            y: inner.bottom().saturating_sub(1),
-            height: 1,
-            ..inner
-        },
-    );
+    let keys = Rect {
+        y: inner.bottom() - 1,
+        height: 1,
+        ..inner
+    };
+    f.render_widget(Paragraph::new(Line::from(footer)), keys);
 }

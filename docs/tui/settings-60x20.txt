@@ -1,0 +1,20 @@
+  kazi v0.28.0                                              
+  D:/tmp                                                    
+                                                            
+ ╭ ◆ settings ────────────────────────────────────────────╮ 
+ │ Agent                                    Chat shortcut │ 
+ │ ❯ Provider     magpie                    /provider     │ 
+ │   Model        auto/deepseek-v4.1-flash  /model        │ 
+ │   Effort       balanced                  /effort       │ 
+ │   Permissions  edit                      Shift+Tab     │ 
+ │ Interface                                              │ 
+ │   Theme        dark                      Ctrl+T        │ 
+ │   Tool output  Collapsed                 Ctrl+O        │ 
+ │   Sidebar      On                        Ctrl+B        │ 
+ │   Bell         Off                                     │ 
+ │ Session only                                           │ 
+ │ ↑/↓ move · Enter edit · Esc close                      │ 
+ ╰────────────────────────────────────────────────────────╯ 
+                                                            
+                                                            
+  ● edit  · fix-flaky-test              deepseek-v4.1-flash 

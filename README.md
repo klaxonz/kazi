@@ -157,21 +157,15 @@ a log:
   `write_file`/`apply_patch` show `+added`/`−removed` and a tinted unified diff;
   `/diff` opens the newest patch in a full-screen, scrollable reader (`c` copies
   it).
-- **Session status stays by the input.** The bottom line shows permission, current activity, model, and context usage. A narrow terminal drops whole secondary fields to keep the current action visible. An approval takes focus while your draft stays in place.
+- **Session status stays by the input.** The bottom line prioritizes the current action in narrow terminals. An approval replaces the composer and status line. If a draft is in progress, typing continues in the draft until you press `Tab` to focus the approval.
 - **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. `Ctrl+B` or `/sidebar [on|off]` controls it. The plan stays above the conversation.
-- **Review a finished task.** A task with checkpointed file changes ends with a file count, the result of the configured check when one ran, and a link to review the patch. Click the result or use `/diff task [epoch]`. In the task diff, press `u` and confirm to restore the selected task's files. Undo applies only while those files still match the task result. Checkpoints cover Kazi's file-writing tools.
+- **Every finished task gets a receipt.** Click it, press `Enter` while it has browse focus, or run `/task [id]`. It shows the outcome, elapsed time, recorded changes, and the last configured check when one ran. From the receipt you can inspect the patch, confirm undo for checkpointed files, or run the original task again. Receipts stay available in the current transcript view. `/diff task [epoch]` opens a patch by checkpoint number.
 - **Turns have shape.** A user turn is a quiet tinted card with a `▍ ❯` accent
   bar; fenced code blocks sit in `code_bg` panels; answers are plain markdown
   prose; modals dim the conversation behind them rather than wiping the screen
   blank.
 - **A fresh session shows the project directory and a few example tasks.** `/` opens commands and `F1` opens the key reference.
-- **Browse mode.** `Esc` no longer quits from an empty prompt; it moves the
-  keyboard into the transcript so you can read without leaving. `j`/`k` step
-  through tool rows, `g`/`G` jump to the first/newest, `o` or `space` folds
-  the focused row, `y` copies it, `n` copies the newest answer, `i` or `Enter`
-  returns to typing, and `q` (or `Ctrl+C`) leaves the session. While you are
-  scrolled up, a floating `↓ N new · Ctrl+End` pill sits on the last row —
-  click it to re-follow the tail.
+- **Browse mode.** At idle, `Esc` moves the keyboard from the composer to the transcript and preserves the draft. `j`/`k` move between tool rows and receipts, `g`/`G` jump to the first or newest item, and `o` or `space` fold a tool row. `Enter` opens a focused receipt. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
 - **The input stays yours.** Click anywhere in the composer to put the caret
   there; `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
   word, `Ctrl+Delete`/`Ctrl+Backspace` delete one. `Enter` while the agent is
@@ -187,17 +181,14 @@ a log:
 Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` completes
 commands, their arguments and `@path` (a unique command also shows a dim ghost
 remainder as you type) · `Ctrl+K` fuzzy command palette · `F1`
-help overlay · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
+help overlay · `F2` settings · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
 `Ctrl+R` session browser (with a
 preview pane on wide terminals) · `Ctrl+O` full tool output · `Ctrl+B` toggle
 workspace sidebar · `Ctrl+E` expand
 newest row · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
 word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
 `Shift+Tab` cycles permission mode · `Esc` closes an overlay or interrupts a
-running task; from an empty prompt it enters **browse mode** (see above), where
-`i` returns to typing and `q` quits · `Ctrl+C` quits from anywhere. Approval prompts take `y` (once), `a` (always this exact
-command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the
-model can act on; `PgUp/PgDn` scroll a long command, destructive shapes get a
+running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` quits from anywhere. Approval prompts take `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
 wheel scrolls lists and the transcript, clicking a tool row/list row selects it,
 and hold `Shift` while dragging to select text natively.
@@ -209,7 +200,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/usage [reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/diff [n|task [epoch]]`, `/queue [clear|drop <n>]`, `/auth`, `/theme`, `/details`, `/sidebar`,
+`/task [id]`, `/diff [n|task [epoch]]`, `/queue [clear|drop <n>]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
 `/export [path]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
 `/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find <text>`,
 `/jobs [id|kill <id>]`, `/mcp`, `/skills [name]`, `/instructions`, `/hooks`,
@@ -234,12 +225,11 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
   an ambiguous prefix such as `/co` lists its candidates).
 - The full model catalog combines configured models, live gateway results, and built-in suggestions. A model listed by a gateway may require an upstream subscription. First run walks you through choosing a provider and model before asking for a key when required.
 
-Appearance: `[ui] theme` picks `dark` (default), `light`, `nord`, `solarized`
-or `mono`, and `details = true` starts with full tool output; `bell = true`
-rings the terminal when a task finishes. `Ctrl+T` and `/theme` switch live and
-write the choice back to `[ui] theme` (same for `/details`), so the next launch
-opens the way you left it; `KAZI_ASCII=1` falls back to plain ASCII glyphs for
-limited terminals.
+`F2` or `/settings` shows the effective provider, model, effort, permissions,
+theme, tool output, sidebar and bell. Select a setting with the arrow keys and
+press `Enter` to edit it. The panel shows whether the choice applies to the
+session or saves to your config. `KAZI_ASCII=1` uses ASCII glyphs for limited
+terminals.
 
 Every task run checkpoints the files it is about to modify (newest 20 kept),
 so `/undo` is a one-keystroke safety net after an aggressive edit. The report
