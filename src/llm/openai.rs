@@ -162,6 +162,20 @@ impl OpenAiProvider {
             .unwrap_or_default()
     }
 
+    /// Usage can be absent or partial, including in the last SSE frame.
+    /// Reported values are cumulative for this response, so replace each
+    /// count only when the endpoint sends a valid number for it.
+    fn update_usage(usage: &mut Usage, wire: &Value) {
+        usage.input_tokens = wire["prompt_tokens"].as_u64().or(usage.input_tokens);
+        usage.output_tokens = wire["completion_tokens"].as_u64().or(usage.output_tokens);
+        usage.cache_read_tokens = wire["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .or_else(|| wire["prompt_cache_hit_tokens"].as_u64())
+            .or(usage.cache_read_tokens);
+        // OpenAI-compatible prompt_tokens already includes cache hits.
+        usage.prompt_total_tokens = usage.input_tokens;
+    }
+
     /// Parse a non-streaming `chat.completions` response.
     fn parse_response(v: &Value) -> Result<LlmResponse, LlmError> {
         let choice = v["choices"]
@@ -182,19 +196,8 @@ impl OpenAiProvider {
             .as_array()
             .map(|a| a.iter().map(Self::parse_call).collect())
             .unwrap_or_default();
-        let usage = Usage {
-            input_tokens: v["usage"]["prompt_tokens"].as_u64(),
-            output_tokens: v["usage"]["completion_tokens"].as_u64(),
-            // OpenAI-compatible endpoints put the cached share in
-            // prompt_tokens_details.cached_tokens (DeepSeek: prompt_cache_hit_tokens).
-            cache_read_tokens: v["usage"]["prompt_tokens_details"]["cached_tokens"]
-                .as_u64()
-                .or_else(|| v["usage"]["prompt_cache_hit_tokens"].as_u64()),
-            cache_write_tokens: None,
-            // `prompt_tokens` already counts cached tokens in, so the wire
-            // total IS the full prompt size.
-            prompt_total_tokens: v["usage"]["prompt_tokens"].as_u64(),
-        };
+        let mut usage = Usage::default();
+        Self::update_usage(&mut usage, &v["usage"]);
         Ok(LlmResponse {
             content,
             tool_calls,
@@ -297,17 +300,8 @@ impl Provider for OpenAiProvider {
                             if let Some(f) = v["choices"][0]["finish_reason"].as_str() {
                                 finish_reason = Some(f.to_string());
                             }
-                            if let Some(u) = v["usage"].as_object() {
-                                usage.input_tokens = u["prompt_tokens"].as_u64();
-                                usage.output_tokens = u["completion_tokens"].as_u64();
-                                // cached share + the true prompt total, same
-                                // as the non-streaming parse — a streamed
-                                // round must not look cacheless
-                                usage.cache_read_tokens = u["prompt_tokens_details"]
-                                    ["cached_tokens"]
-                                    .as_u64()
-                                    .or_else(|| u["prompt_cache_hit_tokens"].as_u64());
-                                usage.prompt_total_tokens = u["prompt_tokens"].as_u64();
+                            if let Some(wire_usage) = v.get("usage") {
+                                Self::update_usage(&mut usage, wire_usage);
                             }
                         }
                     }
@@ -433,6 +427,126 @@ mod tests {
             r.tool_calls[0].arguments,
             serde_json::Value::String("{oops".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn complete_and_stream_accept_optional_usage() {
+        use std::fmt::Write as _;
+
+        let cases = [
+            ("no usage", vec![], (None, None, None)),
+            ("null usage", vec![Value::Null], (None, None, None)),
+            ("empty usage", vec![json!({})], (None, None, None)),
+            (
+                "counts without cache data",
+                vec![json!({"prompt_tokens": 12, "completion_tokens": 34})],
+                (Some(12), Some(34), None),
+            ),
+            (
+                "DeepSeek cache hits without nested details",
+                vec![
+                    json!({"prompt_tokens": 20, "prompt_cache_hit_tokens": 8, "completion_tokens": 3}),
+                ],
+                (Some(20), Some(3), Some(8)),
+            ),
+            (
+                "OpenAI's explicit zero takes precedence",
+                vec![
+                    json!({"prompt_tokens": 20, "prompt_tokens_details": {"cached_tokens": 0}, "prompt_cache_hit_tokens": 8}),
+                ],
+                (Some(20), None, Some(0)),
+            ),
+            (
+                "partial frames update counts without losing earlier ones",
+                vec![
+                    json!({"prompt_tokens": 20, "prompt_tokens_details": {"cached_tokens": 8}, "completion_tokens": 1}),
+                    json!({"completion_tokens": 3, "prompt_tokens_details": null}),
+                    json!({}),
+                    Value::Null,
+                ],
+                (Some(20), Some(3), Some(8)),
+            ),
+        ];
+        for (case, frames, (input_tokens, output_tokens, cache_read_tokens)) in cases {
+            let expected = Usage {
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                prompt_total_tokens: input_tokens,
+                ..Usage::default()
+            };
+            let mut body = String::from("data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n");
+            for usage in &frames {
+                writeln!(body, "data: {}\n", json!({"choices": [], "usage": usage})).unwrap();
+            }
+            body.push_str("data: [DONE]\n\n");
+            let streamed = complete_sse_fixture(body).await;
+            assert_eq!(streamed.content.as_deref(), Some("ok"), "{case}");
+            assert_eq!(streamed.usage, expected, "{case}");
+
+            // A JSON response has only one usage object.
+            if frames.len() <= 1 {
+                let mut response = json!({"choices": [{"message": {"content": "ok"}}]});
+                if let Some(usage) = frames.into_iter().next() {
+                    response["usage"] = usage;
+                }
+                assert_eq!(
+                    OpenAiProvider::parse_response(&response).unwrap().usage,
+                    expected,
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    async fn complete_sse_fixture(body: String) -> LlmResponse {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut line = String::new();
+            let mut length = 0;
+            while socket.read_line(&mut line).await.unwrap() > 0 {
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                line.clear();
+            }
+            socket.read_exact(&mut vec![0; length]).await.unwrap();
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let provider = OpenAiProvider::new(
+            client,
+            &ProviderSettings {
+                kind: crate::llm::ProviderKind::OpenAiCompat,
+                model: "fixture".into(),
+                base_url: Some(base),
+                api_key: None,
+                tuning: Default::default(),
+            },
+        );
+        let request = LlmRequest {
+            messages: vec![Message::user("test")],
+            tools: Vec::new(),
+        };
+        let (tx, _rx) = mpsc::channel(2);
+        let response = provider.complete_stream(request, tx).await.unwrap();
+        server.await.unwrap();
+        response
     }
 
     #[test]
