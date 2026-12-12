@@ -46,6 +46,16 @@ fn tui_snapshots() {
             "model availability and a selected backup after a failure",
         ),
         (
+            "sessions",
+            snap_sessions,
+            "full-text results, favorites and a conversation preview",
+        ),
+        (
+            "performance",
+            snap_performance,
+            "model timings, success rate and cost after a fallback",
+        ),
+        (
             "interrupted",
             snap_interrupted,
             "review before repeating a task that made progress",
@@ -287,6 +297,36 @@ pub(super) fn snap_models(screen: &mut Screen) {
     let mut picker = screen.model_picker(1, &cfg, vec!["magpie/auto/other".into()]);
     picker.merge_models(1, vec![]);
     screen.overlay = Some(Overlay::Picker(picker));
+}
+
+fn snap_sessions(screen: &mut Screen) {
+    snap_idle(screen);
+    screen.overlay = Some(Overlay::Sessions(overlay::Sessions::sample()));
+}
+
+fn snap_performance(screen: &mut Screen) {
+    snap_idle(screen);
+    screen
+        .model_stats
+        .entry("magpie/primary".into())
+        .or_default()
+        .fail();
+    screen
+        .model_stats
+        .entry("magpie/auto/deepseek-v4.1-flash".into())
+        .or_default()
+        .record(
+            true,
+            &crate::llm::Usage {
+                input_tokens: Some(980),
+                output_tokens: Some(105),
+                ..Default::default()
+            },
+            Some(0.0012),
+            1500,
+            Some(320),
+        );
+    screen.show_text(screen.model_report());
 }
 
 pub(super) fn snap_interrupted(screen: &mut Screen) {

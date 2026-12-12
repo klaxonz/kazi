@@ -123,14 +123,14 @@ pub fn search(query: &str, per_session: usize, max_hits: usize) -> Vec<SessionHi
 }
 
 /// A window around the first match, marked with `…` when clipped.
-fn snippet_around(line: &str, needle: &str, width: usize) -> String {
+pub(crate) fn snippet_around(line: &str, needle: &str, width: usize) -> String {
     let lower = line.to_lowercase();
     let Some(pos) = lower.find(needle) else {
         return line.chars().take(width).collect();
     };
     let chars: Vec<char> = line.chars().collect();
     // byte position → char position (the needle may follow multi-byte text)
-    let char_pos = line[..pos].chars().count();
+    let char_pos = lower[..pos].chars().count().min(chars.len());
     let start = char_pos.saturating_sub(width / 3);
     let end = (char_pos + needle.chars().count() + width / 2).min(chars.len());
     let mut out = String::new();
@@ -177,6 +177,10 @@ pub fn session_cwd(f: &SessionFile) -> Option<String> {
 
 /// Stored sessions newest-first, with message counts and save times.
 pub fn list_summaries() -> Vec<SessionSummary> {
+    summaries_with(|_, _| {})
+}
+
+pub(crate) fn summaries_with(mut visit: impl FnMut(&str, &SessionFile)) -> Vec<SessionSummary> {
     let mut out: Vec<SessionSummary> = Vec::new();
     if let Ok(dir) = sessions_dir() {
         if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -195,6 +199,9 @@ pub fn list_summaries() -> Vec<SessionSummary> {
                             .ok()
                             .and_then(|f| serde_json::from_reader::<_, SessionFile>(f).ok());
                         let messages = parsed.as_ref().map(|f| f.messages.len()).unwrap_or(0);
+                        if let Some(file) = &parsed {
+                            visit(stem, file);
+                        }
                         let topic = parsed.as_ref().and_then(|f| {
                             f.messages
                                 .iter()
@@ -237,15 +244,55 @@ pub fn resolve(name: &str) -> Option<String> {
 /// Delete a stored session file. Resolves prefixes like [`resolve`].
 /// `Ok(Some(dirty))` = deleted, `Ok(None)`: ambiguous, `Err`: not found.
 pub fn delete(name: &str) -> Result<Option<String>, SessionError> {
-    let dir = sessions_dir()?;
     let resolved = resolve(name).ok_or_else(|| {
         SessionError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!("no session matches `{name}` (or the prefix is ambiguous)"),
         ))
     })?;
-    std::fs::remove_file(dir.join(format!("{resolved}.json")))?;
+    delete_exact(&resolved)?;
     Ok(Some(resolved))
+}
+
+pub(crate) fn delete_exact(name: &str) -> Result<(), SessionError> {
+    let dir = sessions_dir()?;
+    std::fs::remove_file(dir.join(format!("{name}.json")))?;
+    let _ = std::fs::remove_file(dir.join(format!("{name}.favorite")));
+    Ok(())
+}
+
+pub(crate) fn favorites() -> std::collections::BTreeSet<String> {
+    sessions_dir()
+        .ok()
+        .and_then(|dir| std::fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            entry
+                .file_name()
+                .to_str()?
+                .strip_suffix(".favorite")
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+pub(crate) fn set_favorite(name: &str, enabled: bool) -> Result<(), SessionError> {
+    let dir = sessions_dir()?;
+    let marker = dir.join(format!("{name}.favorite"));
+    if enabled {
+        std::fs::metadata(dir.join(format!("{name}.json")))?;
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(marker)?;
+    } else if let Err(error) = std::fs::remove_file(marker) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error.into());
+        }
+    }
+    Ok(())
 }
 
 /// Render a saved session as readable markdown:

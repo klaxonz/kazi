@@ -1,7 +1,6 @@
                                                             
  ❯ 你好                                                     
                                                             
- ✗ Model unavailable · HTTP 404                             
  ╭ ◆ Select model ───────────────────────── Retry task #1 ╮ 
  │ filter: █ search provider or model…                    │ 
  │────────────────────────────────────────────────────────│ 
@@ -13,6 +12,7 @@
  │────────────────────────────────────────────────────────│ 
  │ magpie/auto/deepseek-v4.1-flash                        │ 
  │ Ctrl+R switch & retry · Enter select · F5 test · Esc   │ 
+ │ F6 set default · F7 set backup                         │ 
  ╰────────────────────────────────────────────────────────╯ 
                                                             
                                                             

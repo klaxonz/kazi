@@ -143,11 +143,12 @@ pub(super) fn draw_list(
     theme: Theme,
     modal: ListModal<'_>,
 ) -> Option<Hit> {
+    let extra_footer = u16::from(modal.footer.contains('\n') && screen.height >= 12);
     let chrome = if modal.filter_label.is_some() {
         6u16
     } else {
         4u16
-    };
+    } + extra_footer;
     let inner_w = modal_width(screen, modal.max_width).saturating_sub(2) as usize;
     let name_w = name_column(modal.rows, inner_w);
     let detail_lines: Vec<String> = if modal.expand_clipped && inner_w >= 10 {
@@ -200,7 +201,7 @@ pub(super) fn draw_list(
         );
     }
     let top_used = if show_filter { 2u16 } else { 0u16 };
-    let avail_above_footer = inner.height.saturating_sub(top_used + 1);
+    let avail_above_footer = inner.height.saturating_sub(top_used + 1 + extra_footer);
     let summary_h = summary
         .len()
         .min(avail_above_footer.saturating_sub(1) as usize) as u16;
@@ -240,6 +241,8 @@ pub(super) fn draw_list(
     }
     if modal.rows.is_empty() {
         let message = match (modal.title, modal.filter_query.is_empty()) {
+            ("loading sessions", _) => "  Reading saved conversations…",
+            ("favorites", true) => "  Press Tab for all sessions. F2 adds a favorite.",
             ("search", true) => "  Type a word or phrase to find messages.",
             ("sessions", true) => "  No saved sessions yet.",
             (_, true) => "  No options available.",
@@ -338,12 +341,13 @@ pub(super) fn draw_list(
     };
     let footer = Rect::new(
         inner.x,
-        inner.bottom().saturating_sub(1),
+        inner.bottom().saturating_sub(1 + extra_footer),
         inner.width,
-        inner.height.min(1),
+        inner.height.min(1 + extra_footer),
     );
-    if inner.height > 0 {
-        super::draw_shortcuts(f, footer, theme, &footer_text);
+    for (row, line) in footer_text.lines().take(footer.height as usize).enumerate() {
+        let area = Rect::new(footer.x, footer.y + row as u16, footer.width, 1);
+        super::draw_shortcuts(f, area, theme, line);
     }
     Some(Hit {
         area: Rect {

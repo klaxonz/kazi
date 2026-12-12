@@ -44,6 +44,7 @@ pub use reports::{
     context_report, cost_report, last_tool_text, money, parse_back, status_text,
     status_text_with_cost, CostContext,
 };
+pub(super) use sessions::resume_exact;
 pub use sessions::{
     resume_text, rewind_text, sessions_text, slugify, start_new_session, task_changes,
     undo_task_changes, undo_tasks, undo_text,
@@ -111,6 +112,18 @@ impl Approver for StdinApprover {
 /// (headless progress; the TUI renders its own events).
 pub fn render_event(ev: &AgentEvent) {
     match ev {
+        AgentEvent::SubAgentStarted { model, preset } => {
+            eprintln!("{DIM}[sub] {model} · {preset} · started{RESET}");
+        }
+        AgentEvent::SubAgentDone { model, success, .. } => {
+            let result = if *success { "finished" } else { "failed" };
+            eprintln!("{DIM}[sub] {model} · {result}{RESET}");
+        }
+        AgentEvent::ModelFallback {
+            from, to, reason, ..
+        } => {
+            eprintln!("{YELLOW}{from} · {reason} · retrying on {to}{RESET}");
+        }
         AgentEvent::TextDelta { text } => {
             print!("{text}");
             let _ = std::io::stdout().flush();

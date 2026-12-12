@@ -1,5 +1,7 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
-use ratatui::layout::{Constraint, Layout, Rect};
+use std::collections::{BTreeMap, BTreeSet};
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph};
@@ -20,20 +22,226 @@ pub struct Sessions {
     pub cursor: usize,
     confirm_delete: Option<String>,
     feedback: Option<String>,
-    /// Rendered details for the selected session (wide terminals show it as a
-    /// preview pane; narrow ones simply don't).
     pub preview: String,
+    loading: Option<u64>,
     preview_for: Option<String>,
+    text: BTreeMap<String, String>,
+    previews: BTreeMap<String, String>,
+    snippets: BTreeMap<String, String>,
+    favorites: BTreeSet<String>,
+    favorites_only: bool,
+    expanded: bool,
+    offset: usize,
+    scroll_limit: std::cell::Cell<usize>,
 }
 
 impl Sessions {
-    pub fn load() -> Self {
-        let mut s = Self {
-            rows: session::list_summaries(),
+    #[cfg(test)]
+    pub fn sample() -> Self {
+        let mut browser = Self::default();
+        for (name, topic, reply) in [
+            (
+                "gateway-retry",
+                "Check the gateway timeout",
+                "The backup model answered after 320 ms.",
+            ),
+            (
+                "review-tests",
+                "Review model tests",
+                "The timeout test passes with the local server.",
+            ),
+            (
+                "provider-setup",
+                "Add a local model",
+                "Choose a default in the model picker.",
+            ),
+        ] {
+            let file = session::SessionFile {
+                version: 1,
+                name: name.into(),
+                system: Some("Working directory: D:/Code/kazi.".into()),
+                messages: vec![
+                    crate::llm::Message::user(topic),
+                    crate::llm::Message::assistant(reply),
+                ],
+                saved_at: 0,
+            };
+            browser.rows.push(session::SessionSummary {
+                name: name.into(),
+                messages: 2,
+                topic: Some(topic.into()),
+                cwd: session::session_cwd(&file),
+                saved_at: 0,
+            });
+            browser
+                .text
+                .insert(name.into(), format!("{topic}\n{reply}"));
+            browser
+                .previews
+                .insert(name.into(), preview_text(name, &file));
+        }
+        browser.favorites.insert("gateway-retry".into());
+        browser.paste("timeout");
+        browser
+    }
+
+    pub fn pending(id: u64, filter: &str) -> Self {
+        Self {
+            loading: Some(id),
+            filter: filter.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    pub fn finish(&mut self, id: u64, mut ready: Self) {
+        if self.loading == Some(id) {
+            ready.favorites_only = self.favorites_only;
+            if ready.filter != self.filter {
+                ready.filter = std::mem::take(&mut self.filter);
+                ready.filter_changed();
+            } else {
+                ready.select(0);
+            }
+            *self = ready;
+        }
+    }
+
+    fn footer(&self) -> &'static str {
+        if self.confirm_delete.is_some() {
+            "Enter delete · Esc cancel"
+        } else if self.expanded {
+            "↑/↓ scroll · Enter resume · Esc back"
+        } else if self.loading.is_some() {
+            "Esc close"
+        } else if self.favorites_only {
+            "Enter resume · F2 unstar · F3 preview · Tab all · Delete remove · Esc"
+        } else {
+            "Enter resume · F2 star · F3 preview · Tab stars · Delete remove · Esc"
+        }
+    }
+
+    pub fn shortcut(&self, hit: Hit, position: Position, theme: Theme) -> Option<KeyEvent> {
+        if !hit.footer.contains(position) {
+            return None;
+        }
+        let key = super::shortcut_at(hit.footer, theme, self.footer(), position.x)?;
+        let code = match key.as_str() {
+            "F2" => KeyCode::F(2),
+            "F3" => KeyCode::F(3),
+            "Tab" => KeyCode::Tab,
+            "Enter" => KeyCode::Enter,
+            "Esc" => KeyCode::Esc,
+            "Delete" => KeyCode::Delete,
+            _ => return None,
+        };
+        Some(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    pub fn search(filter: &str) -> Self {
+        let mut text = BTreeMap::new();
+        let mut previews = BTreeMap::new();
+        let rows = session::summaries_with(|name, file| {
+            previews.insert(name.to_owned(), preview_text(name, file));
+            let mut body = String::new();
+            for message in &file.messages {
+                if matches!(
+                    message.role,
+                    crate::llm::Role::User | crate::llm::Role::Assistant
+                ) {
+                    body.push_str(message.text());
+                    body.push('\n');
+                }
+            }
+            text.insert(name.to_owned(), body);
+        });
+        let mut browser = Self {
+            rows,
+            text,
+            previews,
+            favorites: session::favorites(),
+            filter: filter.to_owned(),
             ..Self::default()
         };
-        s.refresh_preview();
-        s
+        browser.filter_changed();
+        browser
+    }
+
+    fn filter_changed(&mut self) {
+        self.snippets.clear();
+        let query = self.filter.trim().to_lowercase();
+        if !query.is_empty() {
+            for (name, body) in &self.text {
+                if let Some(line) = body
+                    .lines()
+                    .find(|line| line.to_lowercase().contains(&query))
+                {
+                    let snippet = session::snippet_around(line, &query, 64);
+                    self.snippets
+                        .insert(name.clone(), sanitize_terminal(&snippet));
+                }
+            }
+        }
+        self.preview_for = None;
+        self.select(0);
+    }
+
+    fn toggle_favorite(&mut self) {
+        let Some(name) = self.selected().map(|row| row.name.clone()) else {
+            return;
+        };
+        let enabled = !self.favorites.contains(&name);
+        if let Err(error) = session::set_favorite(&name, enabled) {
+            self.show_error(format!("Could not save favorite · {error}"));
+            return;
+        }
+        if enabled {
+            self.favorites.insert(name);
+        } else {
+            self.favorites.remove(&name);
+        }
+        let last = self.matching_rows().count().saturating_sub(1);
+        self.select(self.cursor.min(last));
+    }
+
+    pub fn handle_browser_key(&mut self, key: KeyEvent) -> bool {
+        if self.confirm_delete.is_some() {
+            return self.handle_delete_key(key);
+        }
+        match key.code {
+            KeyCode::F(2) if key.kind == KeyEventKind::Press => self.toggle_favorite(),
+            KeyCode::F(3) if key.kind == KeyEventKind::Press && !self.preview.is_empty() => {
+                self.expanded = !self.expanded;
+                self.offset = 0;
+            }
+            KeyCode::Tab if !self.expanded && key.kind == KeyEventKind::Press => {
+                self.favorites_only = !self.favorites_only;
+                self.select(0);
+            }
+            KeyCode::Esc if self.expanded => self.expanded = false,
+            KeyCode::Enter => return false,
+            code if self.expanded => {
+                let last = self.scroll_limit.get();
+                self.offset = match code {
+                    KeyCode::Up => self.offset.saturating_sub(1),
+                    KeyCode::Down => (self.offset + 1).min(last),
+                    KeyCode::PageUp => self.offset.saturating_sub(6),
+                    KeyCode::PageDown => (self.offset + 6).min(last),
+                    KeyCode::Home => 0,
+                    KeyCode::End => last,
+                    _ => self.offset,
+                };
+            }
+            _ => return self.handle_delete_key(key),
+        }
+        true
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if self.confirm_delete.is_none() && !self.expanded {
+            self.filter
+                .push_str(&sanitize_terminal(text).replace(['\n', '\r'], " "));
+            self.filter_changed();
+        }
     }
 
     /// Load (and cache) the selected session's preview. Called whenever the
@@ -44,27 +252,53 @@ impl Sessions {
         if name == self.preview_for.as_deref() {
             return;
         }
-        let preview = name.map(session_preview).unwrap_or_default();
+        let mut preview = name
+            .map(|name| {
+                self.previews
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{name}\n(stored session could not be read)"))
+            })
+            .unwrap_or_default();
+        if let Some(found) = name.and_then(|name| self.snippets.get(name)) {
+            preview.insert_str(0, &format!("Match · {found}\n"));
+        }
         self.preview_for = name.map(str::to_owned);
-        self.preview = preview;
+        self.preview = sanitize_terminal(&preview);
+        self.offset = 0;
+        if self.preview.is_empty() {
+            self.expanded = false;
+        }
     }
 
     fn matching_rows(&self) -> impl Iterator<Item = &session::SessionSummary> {
         let needle = if self.filter.trim().is_empty() {
             String::new()
         } else {
-            self.filter.to_lowercase()
+            self.filter.trim().to_lowercase()
         };
         self.rows.iter().filter(move |s| {
-            needle.is_empty()
-                || s.name.to_lowercase().contains(&needle)
-                || s.topic
-                    .as_deref()
-                    .is_some_and(|topic| topic.to_lowercase().contains(&needle))
+            (!self.favorites_only || self.favorites.contains(&s.name))
+                && (needle.is_empty()
+                    || s.name.to_lowercase().contains(&needle)
+                    || self.snippets.contains_key(&s.name)
+                    || s.cwd
+                        .as_ref()
+                        .is_some_and(|cwd| cwd.to_lowercase().contains(&needle))
+                    || s.topic
+                        .as_deref()
+                        .is_some_and(|topic| topic.to_lowercase().contains(&needle)))
         })
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
+        if self.expanded {
+            self.offset = self
+                .offset
+                .saturating_add_signed(delta)
+                .min(self.scroll_limit.get());
+            return;
+        }
         let last = self.matching_rows().count().saturating_sub(1);
         let cursor = (self.cursor.min(last) as isize + delta).clamp(0, last as isize) as usize;
         self.select(cursor);
@@ -84,15 +318,16 @@ impl Sessions {
 
     pub fn push(&mut self, c: char) {
         self.filter.push(c);
-        self.select(0);
+        self.filter_changed();
     }
 
     pub fn pop(&mut self) {
         self.filter.pop();
-        self.select(0);
+        self.filter_changed();
     }
 
     pub fn show_error(&mut self, error: String) {
+        self.expanded = false;
         self.feedback = Some(sanitize_terminal(&error));
     }
 
@@ -122,12 +357,14 @@ impl Sessions {
     fn delete(&mut self, name: &str) {
         // A session may disappear after the list was opened. Use the exact
         // file name so a unique prefix match cannot delete another session.
-        let result = session::sessions_dir().and_then(|dir| {
-            std::fs::remove_file(dir.join(format!("{name}.json"))).map_err(Into::into)
-        });
+        let result = session::delete_exact(name);
         match result {
             Ok(()) => {
                 self.rows.retain(|row| row.name != name);
+                self.text.remove(name);
+                self.previews.remove(name);
+                self.favorites.remove(name);
+                self.snippets.remove(name);
                 let last = self.matching_rows().count().saturating_sub(1);
                 self.select(self.cursor.min(last));
             }
@@ -139,12 +376,9 @@ impl Sessions {
 /// A short, readable digest of a stored session: where it ran, when, and the
 /// tail of the conversation. This is what makes the browser useful when five
 /// sessions share the same generic `chat-*` name.
-fn session_preview(name: &str) -> String {
-    let Ok(file) = session::load(name) else {
-        return format!("{name}\n(stored session could not be read)");
-    };
+fn preview_text(name: &str, file: &session::SessionFile) -> String {
     let cwd = sanitize_terminal(
-        &session::session_cwd(&file).unwrap_or_else(|| "(working directory unknown)".into()),
+        &session::session_cwd(file).unwrap_or_else(|| "(working directory unknown)".into()),
     );
     let mut out = format!(
         "{name}\n{}\n{} messages\n",
@@ -208,17 +442,67 @@ pub(super) fn draw_sessions(
     theme: Theme,
     s: &Sessions,
 ) -> Option<Hit> {
+    if s.expanded {
+        let rect = centred(screen, 92, screen.height.saturating_sub(2));
+        clear_block(f, rect, theme, "session preview", None);
+        let body = Rect::new(
+            rect.x + 2,
+            rect.y + 1,
+            rect.width.saturating_sub(4),
+            rect.height.saturating_sub(3),
+        );
+        let lines: Vec<_> = s
+            .preview
+            .lines()
+            .flat_map(|line| {
+                if line.is_empty() {
+                    vec![String::new()]
+                } else {
+                    wrap_identifier(line, usize::from(body.width).max(1), 6)
+                }
+            })
+            .collect();
+        s.scroll_limit
+            .set(lines.len().saturating_sub(body.height as usize));
+        let start = s.offset.min(s.scroll_limit.get());
+        let text = lines
+            .iter()
+            .skip(start)
+            .take(body.height as usize)
+            .map(|line| Line::raw(line.as_str()))
+            .collect::<Vec<_>>();
+        f.render_widget(Paragraph::new(text).style(theme.body()), body);
+        let footer = Rect::new(body.x, body.bottom(), body.width, 1);
+        super::draw_shortcuts(f, footer, theme, s.footer());
+        return Some(Hit {
+            area: Rect::default(),
+            start: 0,
+            shown: 0,
+            feedback: None,
+            footer,
+        });
+    }
     let rows: Vec<(String, String)> = s
         .matching_rows()
         .map(|entry| {
-            let meta = format!(
-                "{} msg{} · {} · {}",
-                entry.messages,
-                if entry.messages == 1 { "" } else { "s" },
-                age(entry.saved_at),
-                entry.topic.as_deref().unwrap_or("(no messages)")
-            );
-            (entry.name.clone(), meta)
+            let meta = s.snippets.get(&entry.name).cloned().unwrap_or_else(|| {
+                format!(
+                    "{} msg{} · {} · {}",
+                    entry.messages,
+                    if entry.messages == 1 { "" } else { "s" },
+                    age(entry.saved_at),
+                    entry.topic.as_deref().unwrap_or("(no messages)")
+                )
+            });
+            let name = if s.favorites.contains(&entry.name) {
+                format!("★ {}", entry.name)
+            } else {
+                entry.name.clone()
+            };
+            (
+                sanitize_terminal(&name),
+                sanitize_terminal(&meta).replace(['\n', '\r'], " "),
+            )
         })
         .collect();
     let badge = format!(
@@ -230,20 +514,21 @@ pub(super) fn draw_sessions(
         .confirm_delete
         .as_ref()
         .map(|name| format!("Delete session `{}`?", sanitize_terminal(name)));
-    let footer = if confirmation.is_some() {
-        "Enter delete · Esc cancel"
-    } else {
-        "↑/↓ move · Enter resume · Delete remove · Esc close"
-    };
     let modal = ListModal {
-        title: "sessions",
+        title: if s.loading.is_some() {
+            "loading sessions"
+        } else if s.favorites_only {
+            "favorites"
+        } else {
+            "sessions"
+        },
         rows: &rows,
         cursor: s.cursor,
         filter_label: Some("filter:"),
         filter_query: &s.filter,
-        filter_placeholder: "type session name or topic…",
+        filter_placeholder: "search messages, name or folder…",
         badge,
-        footer: footer.into(),
+        footer: s.footer().into(),
         max_width: 124,
         expand_clipped: false,
         failure: confirmation
@@ -282,7 +567,7 @@ fn draw_sessions_with_preview(
             .collect::<Vec<_>>()
     });
     let height = (modal.rows.len() + 6 + feedback_lines.len())
-        .clamp(10, screen.height.saturating_sub(2).max(10) as usize) as u16;
+        .clamp(16, screen.height.saturating_sub(2).max(16) as usize) as u16;
     let rect = centred(screen, modal.max_width, height);
     clear_block(f, rect, theme, modal.title, Some(&modal.badge));
     let inner = Rect {
@@ -392,7 +677,12 @@ fn draw_sessions_with_preview(
         start,
         shown,
         feedback,
-        footer: Rect::default(),
+        footer: Rect::new(
+            inner.x,
+            inner.bottom().saturating_sub(1),
+            inner.width,
+            inner.height.min(1),
+        ),
     })
 }
 
@@ -427,6 +717,47 @@ mod tests {
         })
         .unwrap();
         frame_rows(&term).join("\n")
+    }
+
+    #[test]
+    fn find_previews_and_stars_a_message_outside_the_recent_tail() {
+        let name = format!("kazi-star-{}", std::process::id());
+        let needle = format!("历史记录-{}", std::process::id());
+        let mut messages = vec![
+            crate::llm::Message::user("initial topic"),
+            crate::llm::Message::assistant(format!("İ earlier {needle}")),
+        ];
+        messages.extend((0..8).map(|index| crate::llm::Message::user(format!("newer {index}"))));
+        let path = session::save(&name, None, &messages).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut browser = Sessions::search(&needle);
+        assert_eq!(browser.selected().unwrap().name, name);
+        assert!(browser.preview.contains(&needle));
+        assert!(browser.handle_browser_key(key(KeyCode::F(2))));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let mut reopened = Sessions::pending(2, "");
+        reopened.paste(&needle);
+        reopened.finish(1, Sessions::default());
+        assert_eq!(reopened.loading, Some(2));
+        reopened.finish(2, Sessions::search(""));
+        reopened.handle_browser_key(key(KeyCode::Tab));
+        assert_eq!(reopened.selected().unwrap().name, name);
+        for width in [60, 120] {
+            let view = draw_text(&reopened, width);
+            assert!(view.contains("★"), "{view}");
+            reopened.handle_browser_key(key(KeyCode::F(3)));
+            let preview = draw_text(&reopened, width);
+            assert!(preview.contains(&needle), "{preview}");
+            assert!(!reopened.handle_browser_key(key(KeyCode::Enter)));
+            reopened.handle_browser_key(key(KeyCode::Esc));
+        }
+        reopened.handle_browser_key(key(KeyCode::F(2)));
+        assert!(reopened.selected().is_none());
+        reopened.handle_browser_key(key(KeyCode::Tab));
+        assert_eq!(reopened.selected().unwrap().name, name);
+        reopened.handle_browser_key(key(KeyCode::F(2)));
+        session::delete_exact(&name).unwrap();
+        assert!(!session::favorites().contains(&name));
     }
 
     #[test]
@@ -534,7 +865,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let preview = session_preview(&name);
+        let preview = preview_text(&name, &session::load(&name).unwrap());
         assert!(preview.contains(&name), "{preview}");
         assert!(preview.contains("D:/work/demo"), "{preview}");
         assert!(preview.contains("fix the flaky test"), "{preview}");

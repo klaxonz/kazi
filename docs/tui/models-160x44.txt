@@ -14,7 +14,6 @@
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-                                                                                                                                                                
                                 ╭ ◆ Select model ─────────────────────────────────────────────────────────────── Retry task #1 ╮                                
                                 │ filter: █ search provider or model…                                                          │                                
                                 │──────────────────────────────────────────────────────────────────────────────────────────────│                                
@@ -23,7 +22,8 @@
                                 │   local/qwen3                                      Ready                                     │                                
                                 │   Browse all models                                                                          │                                
                                 │                                                                                              │                                
-                                │ Ctrl+R switch & retry · Enter select · F5 test · Tab all · Esc close                         │                                
+                                │ Ctrl+R switch & retry · Enter select · F5 test · Tab all · Esc                               │                                
+                                │ F6 set default · F7 set backup                                                               │                                
                                 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                                
                                                                                                                                                                 
                                                                                                                                                                 

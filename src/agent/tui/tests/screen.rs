@@ -418,6 +418,47 @@ fn click_label(terminal: &Terminal<TestBackend>, label: &str) -> Event {
 }
 
 #[test]
+fn session_actions_work_with_mouse_at_both_widths() {
+    for width in [60, 120] {
+        let mut screen = test_screen();
+        screen.overlay = Some(Overlay::Sessions(Sessions::sample()));
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        for (label, code) in [
+            ("F2 star", KeyCode::F(2)),
+            ("F3 preview", KeyCode::F(3)),
+            ("Tab stars", KeyCode::Tab),
+        ] {
+            let event = screen.shortcut_event(click_label(&terminal, label));
+            assert_eq!(event, Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        }
+    }
+}
+
+#[test]
+fn model_settings_actions_are_clickable_and_visible_at_sixty_columns() {
+    for width in [60, 100] {
+        let mut screen = test_screen();
+        let cfg = toml::from_str("[providers.local]\ntype='ollama'\nmodel='primary'").unwrap();
+        screen.model_provider = Some("local".into());
+        screen.provider_model = "primary".into();
+        screen.overlay = Some(Overlay::Picker(screen.model_picker(
+            1,
+            &cfg,
+            vec!["local/other".into()],
+        )));
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        let view = frame_rows(&terminal).join("\n");
+        for (label, code) in [("F6", KeyCode::F(6)), ("F7", KeyCode::F(7))] {
+            assert!(view.contains(label), "{view}");
+            let event = screen.shortcut_event(click_label(&terminal, label));
+            assert_eq!(event, Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        }
+    }
+}
+
+#[test]
 fn recovery_picker_shows_tested_status_and_clickable_actions() {
     for width in [60, 80, 120] {
         let mut screen = test_screen();

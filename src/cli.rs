@@ -283,7 +283,8 @@ async fn chat(
 /// Remember a first-run choice in the config file, so the next launch does not
 /// ask again. Best-effort: a read-only config must never block the session.
 fn persist_choice(cfg_file: &Path, nick: &str, model: Option<&str>) {
-    match config::set_default_provider(cfg_file, nick, model) {
+    let cfg_file = config::model_settings::active_path(cfg_file);
+    match config::set_default_provider(&cfg_file, nick, model) {
         Ok(()) => println!(
             "{DIM}saved `{nick}` as the default in {}{RESET}",
             cfg_file.display()
@@ -444,7 +445,6 @@ async fn run_once(
     let agent =
         Agent::default_cli_mode(&cfg, args.provider.as_deref(), args.model.as_deref(), mode)
             .await?;
-    let describe = agent.provider().describe();
     let mut agent = if let Some(raw) = &args.resume {
         match session::resolve(raw) {
             Some(name) => match session::load(&name) {
@@ -517,6 +517,7 @@ async fn run_once(
     }
     // the event collector holds `events`; release it before assembling output
     drop(on_event);
+    let describe = agent.provider().describe();
     let usage = agent.usage();
     match result {
         Ok(answer) => {
@@ -1033,7 +1034,13 @@ fn sessions_cmd(find: Option<&str>) -> anyhow::Result<u8> {
         println!("no saved sessions yet — chat sessions save automatically after each task");
         return Ok(0);
     }
+    let favorites = session::favorites();
     for s in summaries {
+        let marker = if favorites.contains(&s.name) {
+            "★ "
+        } else {
+            ""
+        };
         let topic: String = s
             .topic
             .unwrap_or_else(|| "-".into())
@@ -1045,7 +1052,7 @@ fn sessions_cmd(find: Option<&str>) -> anyhow::Result<u8> {
             .map(|c| format!("  {DIM}in {c}{RESET}"))
             .unwrap_or_default();
         println!(
-            "{CYAN}{:<24}{RESET} {:>3} msgs  {DIM}{age:>4}{RESET}  {topic}{cwd}",
+            "{marker}{CYAN}{:<24}{RESET} {:>3} msgs  {DIM}{age:>4}{RESET}  {topic}{cwd}",
             s.name, s.messages
         );
     }

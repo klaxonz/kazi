@@ -109,8 +109,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/model",
-        args: "[name|back|test]",
-        help: "switch models or test the connection",
+        args: "[name|action]",
+        help: "switch, test or save models · /help model",
         arg: ArgKind::Model,
     },
     CmdSpec {
@@ -187,8 +187,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/usage",
-        args: "[reset]",
-        help: "show or reset session token counts",
+        args: "[models|reset]",
+        help: "compare model performance or reset usage",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -460,6 +460,22 @@ pub fn help_for_with(arg: &str, customs: &[custom::CustomCommand]) -> Option<Str
     } else {
         format!("/{}", arg.trim())
     };
+    if verb == "/model" {
+        return Some(
+            [
+                "/model · Enter switches for this session · F5 tests",
+                "/model provider/model · switch now",
+                "/model back · restore the previous model",
+                "/model test · ping the active model",
+                "/model default [provider/model] · F6 saves the launch default",
+                "/model backup [provider/model|off] · F7 saves a manual backup",
+                "/model auto [on|off] · allow resending history to the backup before any output",
+                "/model delegate [provider/model [preset]|off] · select the sub-task model",
+                "/usage models · compare speed, success and cost",
+            ]
+            .join("\n"),
+        );
+    }
     if let Some(spec) = spec_of(&verb) {
         let usage = if spec.args.is_empty() {
             spec.name.to_string()
@@ -503,8 +519,7 @@ pub fn arg_completions(
     }
     let (verb, rest) = trimmed.split_once(char::is_whitespace)?;
     let arg = rest.trim_start();
-    // Only the first argument is completed; a second word is free-form.
-    if arg.contains(char::is_whitespace) {
+    if verb != "/model" && arg.contains(char::is_whitespace) {
         return None;
     }
     let prefix = arg.to_ascii_lowercase();
@@ -512,9 +527,38 @@ pub fn arg_completions(
         "/provider" => cfg.nicks(),
         "/model" => {
             let mut models = model_choices_static(cfg, current_provider, current_model);
-            models.extend(["back".into(), "test".into()]);
+            if let Some((action @ ("default" | "backup" | "delegate"), value)) = arg.split_once(' ')
+            {
+                if let ("delegate", Some((target, _))) = (action, value.split_once(' ')) {
+                    models = cfg
+                        .preset_names()
+                        .into_iter()
+                        .map(|name| format!("delegate {target} {name}"))
+                        .collect();
+                } else {
+                    models = models
+                        .into_iter()
+                        .map(|id| format!("{action} {id}"))
+                        .collect();
+                }
+            }
+            models.extend(
+                [
+                    "back",
+                    "test",
+                    "default",
+                    "backup",
+                    "backup off",
+                    "delegate",
+                    "delegate off",
+                    "auto on",
+                    "auto off",
+                ]
+                .map(str::to_owned),
+            );
             models
         }
+        "/usage" => vec!["models".into(), "reset".into()],
         "/resume" => session::list(),
         "/permission" => crate::tools::PermissionMode::ALL
             .iter()

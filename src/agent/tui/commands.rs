@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::clipboard::copy_to_clipboard;
 use super::model_switch::{set_effort, split_model_choice, switch_agent, EffortChoice};
-use super::overlay::{self, Overlay, Picker, Sessions};
+use super::overlay::{self, Overlay, Picker};
 use super::preferences::Preference;
 use super::runtime::{BackgroundEvent, Compaction};
 use super::session::{export_session, resume_session};
@@ -155,22 +155,7 @@ pub(super) async fn run_command(
                 screen.show_text(console::usage_for("/find"));
                 return None;
             }
-            let hits = crate::agent::session::search(arg, 3, 20);
-            if hits.is_empty() {
-                screen.show_text(format!(
-                    "no stored session mentions {arg:?} (user/assistant text only)"
-                ));
-            } else {
-                let mut out = format!("{} hit(s) for {arg:?}:", hits.len());
-                for h in &hits {
-                    out.push_str(&format!(
-                        "\n  {}  ·  {} line {}  ·  {}",
-                        h.session, h.role, h.line, h.snippet
-                    ));
-                }
-                out.push_str("\n  (/resume <session> opens one)");
-                screen.show_text(out);
-            }
+            screen.open_sessions(bg_tx, arg);
         }
         "pin" => {
             let mut guard = slot.lock().await;
@@ -188,11 +173,7 @@ pub(super) async fn run_command(
         }
         "cost" => {
             if arg.eq_ignore_ascii_case("reset") {
-                screen.session_cost = 0.0;
-                screen.cost_known = false;
-                screen.total_in = 0;
-                screen.total_out = 0;
-                screen.tasks_done = 0;
+                screen.reset_usage();
                 screen.push_notice(Level::Info, "cost/usage totals reset for this run");
                 return None;
             }
@@ -372,7 +353,7 @@ pub(super) async fn run_command(
         }
         "resume" | "sessions" => {
             if arg.is_empty() {
-                screen.overlay = Some(Overlay::Sessions(Sessions::load()));
+                screen.open_sessions(bg_tx, "");
             } else if let Err(error) = resume_session(screen, slot, sess, arg).await {
                 screen.push_notice(Level::Error, error);
             }
@@ -400,6 +381,18 @@ pub(super) async fn run_command(
             }
         }
         "model" => {
+            let (action, value) = arg.split_once(' ').unwrap_or((arg, ""));
+            if matches!(action, "default" | "backup" | "auto" | "delegate") {
+                if screen.model_setting(sess, action, value.trim())
+                    && action == "delegate"
+                    && !value.is_empty()
+                {
+                    if let Some(agent) = slot.lock().await.as_mut() {
+                        agent.configure_routing(&sess.cfg);
+                    }
+                }
+                return None;
+            }
             if arg.is_empty() {
                 let picker_id = screen.next_model_event_id();
                 let current_nick = screen.model_provider.clone();
@@ -676,18 +669,13 @@ pub(super) async fn run_command(
         "usage" => {
             if arg.eq_ignore_ascii_case("reset") {
                 let (t, t_in, t_out) = (screen.tasks_done, screen.total_in, screen.total_out);
-                screen.total_in = 0;
-                screen.total_out = 0;
-                screen.total_cache = 0;
-                screen.total_prompt = 0;
-                screen.last_cache_pct = None;
-                screen.last_toks = None;
-                screen.first_token_ms = None;
-                screen.tasks_done = 0;
+                screen.reset_usage();
                 screen.push_notice(
                     Level::Info,
                     format!("session usage reset (cleared {t} task(s), {t_in} in / {t_out} out)"),
                 );
+            } else if arg == "models" {
+                screen.show_text(screen.model_report());
             } else if arg.is_empty() {
                 screen.show_text(screen.usage_report());
             } else {

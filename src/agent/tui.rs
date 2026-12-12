@@ -20,6 +20,7 @@ mod highlight;
 mod input;
 mod markdown;
 mod model_switch;
+mod model_usage;
 mod overlay;
 mod preferences;
 mod receipt;
@@ -174,9 +175,12 @@ struct Screen {
     /// Overlays covered by a picker, diff, or staged review.
     overlay_parents: Vec<Overlay>,
     model_provider: Option<String>,
-    /// Verified provider/model IDs, most recently used first.
     recent_models: Vec<String>,
+    recent_file: Option<std::path::PathBuf>,
     model_states: BTreeMap<String, ModelState>,
+    model_stats: BTreeMap<String, model_usage::ModelStats>,
+    sub_usage: crate::llm::Usage,
+    sub_cost: Option<f64>,
     task_progress: bool,
     retry_wait: Option<tokio::sync::watch::Receiver<Option<crate::llm::retry::RetryWait>>>,
     active_tools: BTreeMap<String, String>,
@@ -290,7 +294,11 @@ impl Screen {
             overlay_parents: Vec::new(),
             model_provider: None,
             recent_models: Vec::new(),
+            recent_file: None,
             model_states: BTreeMap::new(),
+            model_stats: BTreeMap::new(),
+            sub_usage: crate::llm::Usage::default(),
+            sub_cost: None,
             task_progress: false,
             retry_wait: None,
             active_tools: BTreeMap::new(),
@@ -317,13 +325,72 @@ impl Screen {
             tasks_done: self.tasks_done,
             session_in: self.total_in,
             session_out: self.total_out,
-            task_usd: self.task_cost,
+            task_usd: match (self.task_cost, self.sub_cost) {
+                (None, None) => None,
+                (main, sub) => Some(main.unwrap_or_default() + sub.unwrap_or_default()),
+            },
         }
     }
 
     /// Render one agent event into the screen state.
     fn consume(&mut self, ev: AgentEvent) {
         match ev {
+            AgentEvent::ModelFallback {
+                from,
+                to,
+                reason,
+                description,
+                effort,
+                context_tokens,
+            } => {
+                let state = match reason.as_str() {
+                    "Rate limited" | "HTTP 429" => ModelState::Limited,
+                    "HTTP 404" => ModelState::Unavailable,
+                    _ => ModelState::Failed,
+                };
+                self.model_states.insert(from.clone(), state);
+                self.model_stats.entry(from.clone()).or_default().fail();
+                if let Some((nick, model)) = to.split_once('/') {
+                    let previous = std::mem::replace(&mut self.provider_model, model.to_owned());
+                    self.previous_model = self
+                        .model_provider
+                        .replace(nick.to_owned())
+                        .map(|old| (old, previous));
+                }
+                self.provider_endpoint = split_provider_desc(&description).1;
+                self.provider_desc = description;
+                self.reasoning_effort = effort;
+                self.max_context = context_tokens;
+                self.push_notice(Level::Warn, format!("{from} · {reason} · retrying on {to}"));
+            }
+            AgentEvent::SubAgentStarted { model, preset } => {
+                self.push_notice(Level::Info, format!("[sub] {model} · {preset} · started"));
+            }
+            AgentEvent::SubAgentDone {
+                model,
+                success,
+                usage,
+                cost_usd,
+                latency_ms,
+                ttft_ms,
+            } => {
+                self.model_stats
+                    .entry(model.clone())
+                    .or_default()
+                    .record(success, &usage, cost_usd, latency_ms, ttft_ms);
+                self.sub_usage.add(&usage);
+                if let Some(cost) = cost_usd {
+                    *self.sub_cost.get_or_insert(0.0) += cost;
+                }
+                let result = if success { "finished" } else { "failed" };
+                self.push_notice(
+                    if success { Level::Info } else { Level::Warn },
+                    format!(
+                        "[sub] {model} · {result} · {} tokens out",
+                        usage.output_tokens.unwrap_or(0)
+                    ),
+                );
+            }
             AgentEvent::TextDelta { text } => {
                 self.task_progress |= !text.is_empty();
                 self.transcript.append_delta(&text);
@@ -472,6 +539,9 @@ impl Screen {
     }
 
     fn show_task_result(&mut self, mut status: TaskStatus, changes: Option<TaskChanges>) {
+        if !matches!(status, TaskStatus::Cancelled) {
+            self.record_model_run(matches!(status, TaskStatus::Completed));
+        }
         if let TaskStatus::Failed(failure) = &mut status {
             failure.model = self
                 .active_model_id()
@@ -569,6 +639,21 @@ impl Screen {
 
     /// Fold the finished task's per-round counters into the session totals.
     fn finish_task_usage(&mut self) {
+        let sub = std::mem::take(&mut self.sub_usage);
+        self.total_in = self.total_in.saturating_add(sub.input_tokens.unwrap_or(0));
+        self.total_out = self
+            .total_out
+            .saturating_add(sub.output_tokens.unwrap_or(0));
+        self.total_cache = self
+            .total_cache
+            .saturating_add(sub.cache_read_tokens.unwrap_or(0));
+        self.total_prompt = self
+            .total_prompt
+            .saturating_add(sub.prompt_total_tokens.unwrap_or(0));
+        if let Some(cost) = self.sub_cost.take() {
+            self.session_cost += cost;
+            self.cost_known = true;
+        }
         self.total_in = self.total_in.saturating_add(self.tokens_in);
         self.total_out = self.total_out.saturating_add(self.tokens_out);
         self.total_cache = self.total_cache.saturating_add(self.cache_read);
@@ -606,6 +691,9 @@ impl Screen {
         }
         if let Some(ms) = self.first_token_ms {
             out.push_str(&format!("\n  first token: {ms} ms (first round)"));
+        }
+        if !self.model_stats.is_empty() {
+            out.push_str("\n  /usage models · success, latency, speed and cost by model");
         }
         if self.busy {
             out.push_str(&format!(

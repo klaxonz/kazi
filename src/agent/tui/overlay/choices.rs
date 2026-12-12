@@ -26,6 +26,7 @@ struct ModelPicker {
     browsing: bool,
     loading: bool,
     fallback: Option<String>,
+    default_id: Option<String>,
     recovery: Option<u64>,
 }
 
@@ -86,6 +87,7 @@ impl Picker {
             browsing: false,
             loading: true,
             fallback: None,
+            default_id: None,
             recovery: None,
         }));
         picker
@@ -117,6 +119,18 @@ impl Picker {
         match self.rows().get(self.cursor)? {
             PickerRow::Choice(index) => Some(&self.all[*index]),
             _ => None,
+        }
+    }
+
+    pub(in super::super) fn update_markers(
+        &mut self,
+        default_id: Option<String>,
+        fallback: Option<String>,
+    ) {
+        if let Some(model) = self.model.as_mut() {
+            model.default_id = default_id;
+            model.fallback = fallback;
+            self.failure = None;
         }
     }
 
@@ -164,8 +178,17 @@ impl Picker {
         } else {
             hints.extend(["↑/↓ move", "Enter select"]);
         }
-        hints.push(if width < 68 { "Esc" } else { "Esc close" });
-        hints.join(" · ")
+        let settings = self.selected_model().is_some();
+        if settings && (self.recovery().is_some() || self.failure.is_some() || width < 80) {
+            hints.push("Esc");
+            format!("{}\nF6 set default · F7 set backup", hints.join(" · "))
+        } else {
+            if settings {
+                hints.extend(["F6 default", "F7 backup"]);
+            }
+            hints.push(if width < 68 { "Esc" } else { "Esc close" });
+            hints.join(" · ")
+        }
     }
 
     pub(in super::super) fn shortcut(
@@ -178,10 +201,13 @@ impl Picker {
             return None;
         }
         let footer = self.footer(hit.footer.width);
-        let key = super::shortcut_at(hit.footer, theme, &footer, position.x)?;
+        let line = footer.lines().nth((position.y - hit.footer.y) as usize)?;
+        let key = super::shortcut_at(hit.footer, theme, line, position.x)?;
         let code = match key.as_str() {
             "Ctrl+R" => return Some(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)),
             "F5" => KeyCode::F(5),
+            "F6" => KeyCode::F(6),
+            "F7" => KeyCode::F(7),
             "F2" => KeyCode::F(2),
             "Tab" => KeyCode::Tab,
             "Enter" => KeyCode::Enter,
@@ -517,13 +543,18 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
                 let current = Some(id.as_str()) == p.current.as_deref();
                 let status = if let Some(model) = model {
                     let state = ui.model_state(id).label();
+                    let mut labels = Vec::new();
                     if current {
-                        format!("current · {state}")
-                    } else if model.fallback.as_ref() == Some(id) {
-                        format!("backup · {state}")
-                    } else {
-                        state.to_owned()
+                        labels.push("current");
                     }
+                    if model.default_id.as_ref() == Some(id) {
+                        labels.push("default");
+                    }
+                    if model.fallback.as_ref() == Some(id) {
+                        labels.push("backup");
+                    }
+                    labels.push(state);
+                    labels.join(" · ")
                 } else if current {
                     "current".into()
                 } else {

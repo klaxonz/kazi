@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Save the launch default and backup from the model picker with `F6` and `F7`. Recent models persist per configuration and profile.
+- `/model auto on` opts into a single backup attempt before any output or tool execution. Manual recovery remains the default.
+- `/model delegate` selects a model and reasoning preset for delegated work. `/usage models` compares outcomes, timings, tokens and priced costs including delegated work.
+- Search saved conversation text, preview matches, star sessions and resume them directly from `/find` or `Ctrl+R`.
+- **BREAKING** Library consumers matching `AgentEvent` exhaustively must handle `ModelFallback`, `SubAgentStarted` and `SubAgentDone`. `AgentCfg` gains optional routing settings. Use `..Default::default()` for partial struct literals.
+- Updated the locked versions of `pin-project-lite`, `serde`, `serde_core` and `serde_derive` after their previous versions were withdrawn.
 - The model picker shows connection results for this run. `F5` tests the highlighted model without sending conversation history. After a failed request, `Ctrl+R` switches and retries. Set `agent.fallback` to suggest a backup.
 - Failed tasks pause queued messages. A partial reply or tool call sends retries through task review first. Failed checks offer an editable repair prompt.
 - The composer shows live activity and retry countdowns. `/usage` shows first-round time to first token. The last streamed text survives an abrupt provider error.

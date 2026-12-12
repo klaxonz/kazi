@@ -10,6 +10,8 @@ use crate::tools::{AutoApprover, ToolCtx, ToolRegistry};
 
 use super::{Agent, AgentError, AgentEvent, SubAgentRunnerImpl};
 
+mod routing;
+
 impl Agent {
     fn history_msgs_len(&self) -> usize {
         self.history.msgs_len()

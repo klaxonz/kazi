@@ -12,7 +12,7 @@
  │  /compact [force]         summarize older turns to free space                                  │ 
  │  /resume <prefix>         browse or resume a saved session                                     │ 
  │  /provider <nick|#>       choose a provider                                                    │ 
- │  /model [name|back|test]  switch models or test the connection                                 │ 
+ │  /model [name|action]     switch, test or save models · /help model                            │ 
  │  /yolo [on|off]           toggle command auto-approval                                         │ 
  │  /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode               │ 
  │  /plan                    see all steps in the current plan                                    │ 

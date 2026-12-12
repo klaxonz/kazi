@@ -2,39 +2,39 @@
                       ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 43 matches ╮                      
  ❯ fix the flaky test │ ❯ █ type to filter commands…                                                                 │                      
                       │──────────────────────────────────────────────────────────────────────────────────────────────│/context.rs     +2 -1 
- ◆ I will look at the │ ❯ /help                    show commands and shortcuts                                       │                      
-                      │   /undo [n]                restore files from the last n tasks                               │jobs                  
-     • read the failin│   /rewind [n]              undo n tasks in files and chat                                    │   /jobs              
-     • reproduce it   │   /init [force]            write project guidance to KAZI.md                                 │                      
-     • patch the asser│   /exit                    save and quit (Ctrl+C)                                            │                      
- › Read src/agent/cont│   /quit                    alias for /exit                                                   │                      
- ✗ Run cargo test --li│   /new [name]              start a new session                                               │                      
-   │ error[E0308]: mis│   /clear                   clear chat and start a new session                                │                      
-   │   --> src/agent/c│   /compact [force]         summarize older turns to free space                               │                      
-   │    |             │   /resume <prefix>         browse or resume a saved session                                  │                      
-   │ … 2 more lines   │   /provider <nick|#>       choose a provider                                                 │                      
- › Patch src/agent/con│   /model [name|back|test]  switch models or test the connection                              │                      
-                      │   /yolo [on|off]           toggle command auto-approval                                      │                      
- ◆ The failure was a s│   /permission              cycle or set the permission mode                                  │                      
-                      │   /plan                    see all steps in the current plan                                 │                      
-                      │   /allow [clear]           list or clear session approvals                                   │                      
-                      │   /context                 see what uses the context window                                  │                      
-                      │   /jobs [id|kill <id>]     inspect or stop background jobs                                   │                      
-                      │   /tools                   list built-in tools (+ MCP servers)                               │                      
-                      │   /mcp                     inspect MCP connections and tools                                 │                      
-                      │   /instructions            list loaded project instructions                                  │                      
-                      │   /skills [name]           list skills or read a skill                                       │                      
-                      │   /hooks                   inspect project hooks and policies                                │                      
-                      │   /status                  provider, model, rounds, usage                                    │                      
-                      │   /usage [reset]           show or reset session token counts                                │                      
-                      │   /last [n]                open a recent tool result                                         │                      
-                      │   /diff [n|task [epoch]]   review changes by tool or task                                    │                      
-                      │   /task [id]               review or rerun a finished task                                   │                      
-                      │   /queue                   show, resume, or edit queued follow-ups                           │                      
-                      │   /auth                    check the active API key source                                   │                      
-                      │   /settings                open the settings panel (F2)                                      │                      
-                      │   /theme [name]            switch the colour theme (Ctrl+T)                                  │                      
-                      │   /details [on|off]        toggle tool preview detail (Ctrl+O)                               │ sidebar              
+ ◆ I will look at the │ ❯ /help                   show commands and shortcuts                                        │                      
+                      │   /undo [n]               restore files from the last n tasks                                │jobs                  
+     • read the failin│   /rewind [n]             undo n tasks in files and chat                                     │   /jobs              
+     • reproduce it   │   /init [force]           write project guidance to KAZI.md                                  │                      
+     • patch the asser│   /exit                   save and quit (Ctrl+C)                                             │                      
+ › Read src/agent/cont│   /quit                   alias for /exit                                                    │                      
+ ✗ Run cargo test --li│   /new [name]             start a new session                                                │                      
+   │ error[E0308]: mis│   /clear                  clear chat and start a new session                                 │                      
+   │   --> src/agent/c│   /compact [force]        summarize older turns to free space                                │                      
+   │    |             │   /resume <prefix>        browse or resume a saved session                                   │                      
+   │ … 2 more lines   │   /provider <nick|#>      choose a provider                                                  │                      
+ › Patch src/agent/con│   /model [name|action]    switch, test or save models · /help model                          │                      
+                      │   /yolo [on|off]          toggle command auto-approval                                       │                      
+ ◆ The failure was a s│   /permission             cycle or set the permission mode                                   │                      
+                      │   /plan                   see all steps in the current plan                                  │                      
+                      │   /allow [clear]          list or clear session approvals                                    │                      
+                      │   /context                see what uses the context window                                   │                      
+                      │   /jobs [id|kill <id>]    inspect or stop background jobs                                    │                      
+                      │   /tools                  list built-in tools (+ MCP servers)                                │                      
+                      │   /mcp                    inspect MCP connections and tools                                  │                      
+                      │   /instructions           list loaded project instructions                                   │                      
+                      │   /skills [name]          list skills or read a skill                                        │                      
+                      │   /hooks                  inspect project hooks and policies                                 │                      
+                      │   /status                 provider, model, rounds, usage                                     │                      
+                      │   /usage [models|reset]   compare model performance or reset usage                           │                      
+                      │   /last [n]               open a recent tool result                                          │                      
+                      │   /diff [n|task [epoch]]  review changes by tool or task                                     │                      
+                      │   /task [id]              review or rerun a finished task                                    │                      
+                      │   /queue                  show, resume, or edit queued follow-ups                            │                      
+                      │   /auth                   check the active API key source                                    │                      
+                      │   /settings               open the settings panel (F2)                                       │                      
+                      │   /theme [name]           switch the colour theme (Ctrl+T)                                   │                      
+                      │   /details [on|off]       toggle tool preview detail (Ctrl+O)                                │ sidebar              
                       │ ↑/↓ move · Enter fill · Esc cancel                                                           │                      
                       ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                      
                                                                                                                                             

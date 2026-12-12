@@ -1,0 +1,109 @@
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use toml_edit::{DocumentMut, Item, Value};
+
+pub(crate) enum Choice<'a> {
+    Default(&'a str, Option<&'a str>),
+    Backup(&'a str),
+    Automatic(bool),
+    Delegate(&'a str, &'a str),
+}
+
+pub(super) fn profile_path(path: &Path, profile: &str) -> PathBuf {
+    path.with_file_name("profiles")
+        .join(format!("{profile}.toml"))
+}
+
+pub(crate) fn active_path(path: &Path) -> PathBuf {
+    std::env::var("KAZI_PROFILE")
+        .map(|name| profile_path(path, &name))
+        .unwrap_or_else(|_| path.to_owned())
+}
+
+fn replace(item: &mut Item, mut value: Value) {
+    if let Some(old) = item.as_value() {
+        *value.decor_mut() = old.decor().clone();
+    }
+    *item = Item::Value(value);
+}
+
+pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
+    let path = path.canonicalize()?;
+    let permissions = fs::metadata(&path)?.permissions();
+    if permissions.readonly() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let source = fs::read_to_string(&path)?;
+    let mut doc = source.parse::<DocumentMut>().map_err(io::Error::other)?;
+    match choice {
+        Choice::Default(provider, model) => {
+            replace(&mut doc["provider"], provider.into());
+            if let Some(model) = model {
+                replace(&mut doc["providers"][provider]["model"], model.into());
+            }
+        }
+        Choice::Backup(id) => {
+            replace(&mut doc["agent"]["fallback"], id.into());
+            replace(&mut doc["agent"]["auto_fallback"], false.into());
+        }
+        Choice::Automatic(enabled) => {
+            replace(&mut doc["agent"]["auto_fallback"], enabled.into());
+        }
+        Choice::Delegate(id, preset) => {
+            replace(&mut doc["agent"]["delegate_model"], id.into());
+            replace(&mut doc["agent"]["delegate_preset"], preset.into());
+        }
+    }
+    let mut text = doc.to_string();
+    if source.contains("\r\n") && !source.replace("\r\n", "").contains('\n') {
+        text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    toml::from_str::<toml::Value>(&text).map_err(io::Error::other)?;
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = fs::File::create_new(&temp)?;
+    let result = (|| {
+        file.set_permissions(permissions)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        if fs::read_to_string(&path)? != source {
+            return Err(io::Error::other("Configuration changed. Please try again."));
+        }
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_edits_preserve_comments_and_do_not_change_the_base() {
+        let root = std::env::temp_dir().join(format!("kazi-model-{}", std::process::id()));
+        let path = root.join("config.toml");
+        let profile = profile_path(&path, "work");
+        fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        let source = "[providers.\"my.gateway\"]\ntype='openai'\nmodel='old'\n";
+        fs::write(&path, source).unwrap();
+        fs::write(&profile, "[agent]\r\nfallback = 'old' # note\r\n").unwrap();
+        let model = "remote-magpie/auto/deepseek-v4.1-flash";
+        save(&profile, Choice::Default("my.gateway", Some(model))).unwrap();
+        save(&profile, Choice::Backup("my.gateway/other")).unwrap();
+        save(&profile, Choice::Automatic(true)).unwrap();
+        let cfg = crate::config::load_profiled(Some(&path), Some("work"))
+            .unwrap()
+            .0;
+        assert!(cfg.agent.auto_fallback);
+        assert_eq!(cfg.provider.as_deref(), Some("my.gateway"));
+        assert_eq!(cfg.providers["my.gateway"].model.as_deref(), Some(model));
+        assert_eq!(cfg.agent.fallback.as_deref(), Some("my.gateway/other"));
+        assert!(fs::read_to_string(&profile).unwrap().contains("# note\r\n"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

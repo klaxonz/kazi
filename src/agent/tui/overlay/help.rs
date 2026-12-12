@@ -32,6 +32,8 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Ctrl+B", "toggle the workspace sidebar on wide terminals"),
     ("Ctrl+F", "search the transcript"),
     ("Ctrl+R", "browse saved sessions"),
+    ("F2 / F3 / Tab", "sessions · star / preview / favorites"),
+    ("F5 / F6 / F7", "models · test / set default / set backup"),
     ("Ctrl+T", "cycle the colour theme"),
     ("Ctrl+E", "open the latest tool result"),
     ("F1", "open keyboard shortcuts"),

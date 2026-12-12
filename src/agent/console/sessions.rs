@@ -55,19 +55,7 @@ fn matching_sessions(prefix: &str) -> Vec<String> {
 /// text the TUI prints.
 pub async fn resume_text(agent: &mut Agent, prefix: &str) -> (Option<String>, String) {
     match session::resolve(prefix) {
-        Some(name) => match session::load(&name) {
-            Ok(file) => {
-                let sys = file.system.or_else(|| agent.history.system.clone());
-                agent.history = History::new(sys);
-                agent.history.msgs = file.messages;
-                let count = agent.history.msgs_len();
-                (
-                    Some(name.clone()),
-                    format!("loaded {name} ({count} messages) — auto-save now targets `{name}`"),
-                )
-            }
-            Err(e) => (None, format!("resume failed: {e}")),
-        },
+        Some(name) => resume_exact(agent, &name),
         None => {
             let matches = matching_sessions(prefix);
             let text = if matches.len() > 1 {
@@ -81,6 +69,22 @@ pub async fn resume_text(agent: &mut Agent, prefix: &str) -> (Option<String>, St
             };
             (None, text)
         }
+    }
+}
+
+pub(crate) fn resume_exact(agent: &mut Agent, name: &str) -> (Option<String>, String) {
+    match session::load(name) {
+        Ok(file) => {
+            let sys = file.system.or_else(|| agent.history.system.clone());
+            agent.history = History::new(sys);
+            agent.history.msgs = file.messages;
+            let count = agent.history.msgs_len();
+            (
+                Some(name.to_owned()),
+                format!("loaded {name} ({count} messages) — auto-save now targets `{name}`"),
+            )
+        }
+        Err(error) => (None, format!("resume failed: {error}")),
     }
 }
 

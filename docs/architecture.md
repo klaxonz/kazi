@@ -103,6 +103,21 @@ TUI 先通过 `console::model_choices_static()` 打开列表，再由 `console::
 更新的请求结果。`agent.fallback` 指定优先候选，`Enter` 只切换模型，`Ctrl+R`
 核对选择器和失败任务编号后才重发原任务。
 
+`F6` 和 `F7` 分别设置启动默认模型与备用模型。`config/model_settings.rs`
+对当前配置或所选 profile 做局部 TOML 编辑，保留注释，再用同目录临时文件替换。
+最近使用的六个模型按配置路径保存在本机数据目录，健康状态只在本次运行中有效。
+
+只有明确打开 `agent.auto_fallback` 才允许向备用模型发送原请求。主模型的
+常规重试结束后，`run_task_with_images` 只在首轮、没有文字输出且没有取消时
+处理连接错误和 HTTP 404、408、429、5xx。备用模型沿用历史、取消标志和任务检查点。
+切换只发生一次，`ModelFallback` 同步更新终端和统计归属。
+
+`delegate` 可选 `model` 和 `preset`。父模型只能选当前模型、`agent.delegate_model`
+或 `agent.delegate_models` 中明确列出的模型。子任务使用独立历史与权限单元，
+工具执行期间通过 Tokio 任务局部通道上报开始、完成、用量和费用。
+`RoundDone` 保留主模型用量，`Agent::usage()` 与 `Agent::cost_usd()` 合并子任务。
+`/usage models` 按完整模型标识汇总成功率、首字延迟、速度、Token 和已知费用。
+
 ## 3. 流式输出
 
 两个协议都用 SSE,但格式不同 (`src/llm/sse.rs` 是共用的 ~80 行解码器,含义注释齐全):
@@ -177,6 +192,10 @@ prompt tokens 与估算核对,维护一个比例系数 (`token_calib`,夹在 0.2
 `/compact` 手动触发同一逻辑。
 
 ## 7. 会话持久化
+
+`/find` 与 `Ctrl+R` 共用会话浏览器。后台读取每个会话一次，搜索用户和助手的
+消息正文，关闭面板后释放索引。收藏保存在同名 `.favorite` 标记文件里，
+不改变会话时间和内容。列表恢复与删除都按完整名称操作，手动 `/resume` 仍支持唯一前缀。
 
 `session.rs`: `dirs::data_dir()/kazi/sessions/<name>.json`,
 存 `system + messages`。`--resume <name>` 恢复;TUI chat 每轮任务后自动保存

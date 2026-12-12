@@ -42,6 +42,7 @@ use crate::tools::{Approver, PermissionMode};
 /// the UI keeps drawing (spinner + elapsed) instead of freezing on MCP/HTTP
 /// work.
 pub(super) enum BackgroundEvent {
+    SessionsReady(u64, Box<Sessions>),
     ModelTested {
         test: u64,
         picker_id: Option<u64>,
@@ -116,14 +117,16 @@ enum Pump {
 /// The agent is parked back before `Done` is sent.
 async fn launch_task(
     screen: &mut Screen,
+    cfg: &crate::config::Config,
     slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
     tx: &tokio::sync::mpsc::UnboundedSender<Pump>,
     task: String,
 ) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
-    let Some(owned) = slot.lock().await.take() else {
+    let Some(mut owned) = slot.lock().await.take() else {
         screen.push_notice(Level::Warn, BUSY_TEXT);
         return None;
     };
+    owned.fallback_cfg = cfg.agent.auto_fallback.then(|| Arc::new(cfg.clone()));
     screen.current_task += 1;
     screen.begin_task(&task);
     let refs = crate::agent::file_ref_names(&task);
@@ -348,6 +351,7 @@ pub async fn chat_loop_tui(
         &cwd,
     );
     screen.mode = permission.get();
+    screen.load_recent(sess);
     screen.preset = agent.preset().to_string();
     screen.reasoning_effort = agent.provider().reasoning_effort().map(str::to_owned);
     screen.provider_model = agent.provider().model_hint();
@@ -503,7 +507,7 @@ async fn tui_inner(
             if !screen.queue_paused {
                 if let Some(next) = screen.queued.pop_front() {
                     if let Some((handle, cancel)) =
-                        launch_task(screen, &shared_agent, &tx, next).await
+                        launch_task(screen, &sess.cfg, &shared_agent, &tx, next).await
                     {
                         runner = Some(handle);
                         current_cancel = Some(cancel);
@@ -522,6 +526,13 @@ async fn tui_inner(
 
             Some(done) = background.recv() => {
                 match done {
+                    BackgroundEvent::SessionsReady(id, ready) => {
+                        if let Some(Overlay::Sessions(browser)) = &mut screen.overlay {
+                            browser.finish(id, *ready);
+                        } else if let Some(Overlay::Sessions(browser)) = screen.overlay_parents.last_mut() {
+                            browser.finish(id, *ready);
+                        }
+                    }
                     BackgroundEvent::ModelTested { test, picker_id, model, result } => {
                         screen.finish_model_test(test, picker_id, model, result);
                     }
@@ -586,7 +597,15 @@ async fn tui_inner(
             }
 
             maybe = rx.recv(), if runner.is_some() => match maybe {
-                Some(Pump::Ev(ev)) => screen.consume(ev),
+                Some(Pump::Ev(ev)) => {
+                    if let AgentEvent::ModelFallback { to, .. } = &ev {
+                        if let Some((provider, model)) = to.split_once('/') {
+                            sess.provider = Some(provider.to_owned());
+                            sess.model = Some(model.to_owned());
+                        }
+                    }
+                    screen.consume(ev);
+                },
                 Some(Pump::Done { result: res, changes }) => {
                     screen.flush_streaming();
                     if res.is_err() {
@@ -675,6 +694,7 @@ async fn tui_inner(
                         let mut close = false;
                         let mut accept = None;
                         let mut test_model = None;
+                        let mut model_setting = None;
                         let mut jump: Option<usize> = None;
                         let mut resume: Option<String> = None;
                         let mut copy_text: Option<String> = None;
@@ -745,6 +765,9 @@ async fn tui_inner(
                                     }
                                     KeyCode::F(5) if key.kind == KeyEventKind::Press => {
                                         test_model = p.selected_model().map(str::to_owned);
+                                    }
+                                    KeyCode::F(number @ (6 | 7)) if key.kind == KeyEventKind::Press => {
+                                        model_setting = p.selected_model().map(|id| (if number == 6 { "default" } else { "backup" }, id.to_owned()));
                                     }
                                     KeyCode::Char('r') if key.modifiers == KeyModifiers::CONTROL && key.kind == KeyEventKind::Press => {
                                         if let (Some(id), Some(chosen)) = (p.recovery(), p.selected_model()) {
@@ -818,10 +841,12 @@ async fn tui_inner(
                                     _ => {}
                                 },
                                 Overlay::Sessions(s) => {
-                                    if !s.handle_delete_key(key) {
+                                    if !s.handle_browser_key(key) {
                                         match key.code {
                                             KeyCode::Up => s.move_cursor(-1),
                                             KeyCode::Down => s.move_cursor(1),
+                                            KeyCode::PageUp => s.move_cursor(-page),
+                                            KeyCode::PageDown => s.move_cursor(page),
                                             KeyCode::Esc => close = true,
                                             KeyCode::Backspace => s.pop(),
                                             KeyCode::Enter => resume = s.selected().map(|entry| entry.name.clone()),
@@ -939,7 +964,7 @@ async fn tui_inner(
                                         screen.close_overlay();
                                         screen.browse.set(false);
                                         screen.focus.set(None);
-                                        if let Some((handle, cancel)) = launch_task(screen, &shared_agent, &tx, task).await {
+                                        if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
                                             runner = Some(handle);
                                             current_cancel = Some(cancel);
                                         }
@@ -996,9 +1021,12 @@ async fn tui_inner(
                         if let Some(model) = test_model {
                             screen.test_model(model, &shared_agent, &sess.cfg, bg_tx).await;
                         }
+                        if let Some((setting, id)) = model_setting {
+                            screen.model_setting(sess, setting, &id);
+                        }
                         if let Some((picker_id, chosen, retry)) = accept {
                             if let Some(task) = apply_selection(screen, &shared_agent, sess, picker_id, chosen, retry).await {
-                                if let Some((handle, cancel)) = launch_task(screen, &shared_agent, &tx, task).await {
+                                if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
                                     runner = Some(handle);
                                     current_cancel = Some(cancel);
                                 }
@@ -1169,7 +1197,7 @@ async fn tui_inner(
                         KeyCode::Char('r')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
-                            screen.overlay = Some(Overlay::Sessions(Sessions::load()));
+                            screen.open_sessions(bg_tx, "");
                         }
                         KeyCode::Char('t')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
@@ -1220,7 +1248,7 @@ async fn tui_inner(
                                     )
                                     .await;
                                     if let Some(task) = follow {
-                                        match launch_task(screen, &shared_agent, &tx, task).await {
+                                        match launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
                                             Some((handle, cancel)) => {
                                                 runner = Some(handle);
                                                 current_cancel = Some(cancel);
@@ -1229,7 +1257,7 @@ async fn tui_inner(
                                         }
                                     }
                                 } else {
-                                    match launch_task(screen, &shared_agent, &tx, text).await {
+                                    match launch_task(screen, &sess.cfg, &shared_agent, &tx, text).await {
                                         Some((handle, cancel)) => {
                                             runner = Some(handle);
                                             current_cancel = Some(cancel);
@@ -1425,7 +1453,7 @@ async fn tui_inner(
                                     ComposerAction::Command(command) => {
                                         if let Some(task) = run_command(command, screen, &shared_agent, sess, session_allows, permission, bg_tx).await {
                                             screen.focus_input();
-                                            if let Some((handle, cancel)) = launch_task(screen, &shared_agent, &tx, task).await {
+                                            if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
                                                 runner = Some(handle);
                                                 current_cancel = Some(cancel);
                                             }
@@ -1479,6 +1507,7 @@ async fn tui_inner(
                     } else if !screen.has_approval() {
                         match &mut screen.overlay {
                             Some(Overlay::Picker(p)) => p.paste_filter(&text),
+                            Some(Overlay::Sessions(browser)) => browser.paste(&text),
                             None => {
                                 screen.focus_input();
                                 screen.input.insert_str(&text);
@@ -1510,14 +1539,34 @@ async fn tui_inner(
 }
 
 impl Screen {
+    pub(super) fn open_sessions(
+        &mut self,
+        tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
+        query: &str,
+    ) {
+        let id = self.next_model_event_id();
+        self.overlay = Some(Overlay::Sessions(Sessions::pending(id, query)));
+        let tx = tx.clone();
+        let query = query.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let browser = Sessions::search(&query);
+            let _ = tx.send(BackgroundEvent::SessionsReady(id, Box::new(browser)));
+        });
+    }
+
     pub(super) fn shortcut_event(&self, event: CtEvent) -> CtEvent {
         if let CtEvent::Mouse(mouse) = &event {
             let position = Position::new(mouse.column, mouse.row);
             if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !self.has_approval() {
-                if let (Some(Overlay::Picker(picker)), Some(hit)) =
-                    (&self.overlay, self.overlay_hit.get())
-                {
-                    if let Some(key) = picker.shortcut(hit, position, self.theme) {
+                if let Some(hit) = self.overlay_hit.get() {
+                    let key = match &self.overlay {
+                        Some(Overlay::Picker(picker)) => picker.shortcut(hit, position, self.theme),
+                        Some(Overlay::Sessions(browser)) => {
+                            browser.shortcut(hit, position, self.theme)
+                        }
+                        _ => None,
+                    };
+                    if let Some(key) = key {
                         return CtEvent::Key(key);
                     }
                 }

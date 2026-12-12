@@ -83,7 +83,11 @@ pub(super) async fn resume_session(
 ) -> Result<(), String> {
     let mut guard = slot.lock().await;
     let a = guard.as_mut().ok_or_else(|| BUSY_TEXT.to_string())?;
-    let (name, text) = crate::agent::console::resume_text(a, prefix).await;
+    let (name, text) = if matches!(screen.overlay, Some(super::Overlay::Sessions(_))) {
+        crate::agent::console::resume_exact(a, prefix)
+    } else {
+        crate::agent::console::resume_text(a, prefix).await
+    };
     let Some(name) = name else {
         return Err(text);
     };

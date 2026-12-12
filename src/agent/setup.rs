@@ -28,14 +28,13 @@ fn context_budget(cfg: &crate::config::Config, model: &str) -> u64 {
         .unwrap_or(DEFAULT_MAX_CONTEXT_TOKENS)
 }
 
-/// Sub-agent factory backing the `delegate` tool: same provider, a fresh
-/// (short) history, and an isolated tool context.
 pub struct SubAgentRunnerImpl {
     provider: Arc<dyn Provider>,
     base_ctx: crate::tools::ToolCtx,
     system: String,
     max_rounds: u32,
     max_context_tokens: u64,
+    config: Option<(Arc<crate::config::Config>, String)>,
 }
 
 impl SubAgentRunnerImpl {
@@ -52,14 +51,103 @@ impl SubAgentRunnerImpl {
             system,
             max_rounds,
             max_context_tokens,
+            config: None,
         }
     }
+}
+
+tokio::task_local! {
+    pub(super) static SUB_EVENTS: tokio::sync::mpsc::UnboundedSender<super::AgentEvent>;
+}
+
+fn report_sub(event: super::AgentEvent) {
+    let _ = SUB_EVENTS.try_with(|events| {
+        let _ = events.send(event);
+    });
 }
 
 #[async_trait::async_trait]
 impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
     async fn run_sub(&self, prompt: &str, read_only: bool) -> Result<String, String> {
+        self.run_selected(prompt, read_only, None, None).await
+    }
+
+    fn models(&self) -> Vec<String> {
+        let Some((cfg, nick)) = &self.config else {
+            return Vec::new();
+        };
+        let mut models = cfg.agent.delegate_models.clone();
+        models.extend(
+            cfg.agent
+                .delegate_model
+                .iter()
+                .filter(|id| !id.is_empty())
+                .cloned(),
+        );
+        models.push(format!("{nick}/{}", self.provider.model_hint()));
+        models.sort();
+        models.dedup();
+        models
+    }
+
+    async fn run_selected(
+        &self,
+        prompt: &str,
+        read_only: bool,
+        model: Option<&str>,
+        preset: Option<&str>,
+    ) -> Result<String, String> {
         const REPORT_CAP: usize = 4_000;
+        let mut provider = self.provider.clone();
+        let mut window = self.max_context_tokens;
+        let mut id = provider.model_hint();
+        let mut effort = "inherited".to_owned();
+        let mut price = None;
+        let mut budget = None;
+        if let Some((cfg, nick)) = &self.config {
+            let current = format!("{nick}/{id}");
+            let target = model
+                .or(cfg
+                    .agent
+                    .delegate_model
+                    .as_deref()
+                    .filter(|id| !id.is_empty()))
+                .unwrap_or(&current);
+            if !self.models().iter().any(|allowed| allowed == target) {
+                return Err(format!("Unapproved delegate model `{target}`. Use a configured delegate or omit model."));
+            }
+            let (target_nick, target_model) = target
+                .split_once('/')
+                .filter(|(_, name)| !name.trim().is_empty())
+                .ok_or_else(|| "Expected a delegate provider/model".to_string())?;
+            let mut settings = cfg.as_ref().clone();
+            if let Some(preset) = preset.or(cfg
+                .agent
+                .delegate_preset
+                .as_deref()
+                .filter(|name| !name.is_empty()))
+            {
+                if !cfg.preset_names().iter().any(|name| name == preset) {
+                    return Err(format!("Unknown delegate preset `{preset}`"));
+                }
+                settings.agent.preset = Some(preset.to_owned());
+            }
+            effort = settings.active_preset().0;
+            if target != current || effort != cfg.active_preset().0 {
+                let mut selected = settings
+                    .settings_for_nick(target_nick)
+                    .map_err(|error| error.to_string())?;
+                selected.model = target_model.to_owned();
+                provider =
+                    Agent::provider_arc(&settings, selected).map_err(|error| error.to_string())?;
+            }
+            window = context_budget(cfg, target_model);
+            id = target.to_owned();
+            price = cfg.price_for(target_model).cloned();
+            budget = cfg.agent.max_usd_per_task;
+        } else if model.is_some() || preset.is_some() {
+            return Err("No model configuration for this delegate".into());
+        }
         // `derive` gives the sub-agent its OWN permission cell: a read-only
         // sub-task must not rewrite the parent session's mode (it used to).
         let mode = if read_only {
@@ -71,20 +159,50 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
         ctx.subagent = None; // delegation cannot nest
         ctx.checkpointing = None; // sub-agent edits are not a /undo epoch
         ctx.todos = None; // its plan is its own
-        ctx.staged = None; // staging belongs to the main conversation's review
-                           // Its prompts are labelled so the human never confuses a nested
-                           // approval with their own task.
+        ctx.reviewer = None;
         ctx.approver = crate::tools::subagent::scope_approver(&ctx.approver);
         let mut sub = Agent::with_parallel(
-            self.provider.clone(),
+            provider,
             crate::tools::ToolRegistry::builtin(),
             ctx,
             Some(self.system.clone()),
             self.max_rounds.clamp(1, 12),
-            self.max_context_tokens,
+            window,
             4,
         );
-        match sub.run_task(prompt, |_| {}).await {
+        sub.set_price(price);
+        sub.max_usd_per_task = budget;
+        report_sub(super::AgentEvent::SubAgentStarted {
+            model: id.clone(),
+            preset: effort,
+        });
+        let mut latency = 0;
+        let mut first = None;
+        let result = sub
+            .run_task(prompt, |event| {
+                if let super::AgentEvent::RoundDone {
+                    round,
+                    latency_ms,
+                    ttft_ms,
+                    ..
+                } = event
+                {
+                    latency += latency_ms;
+                    if round == 1 {
+                        first = ttft_ms;
+                    }
+                }
+            })
+            .await;
+        report_sub(super::AgentEvent::SubAgentDone {
+            model: id,
+            success: result.is_ok(),
+            usage: sub.usage(),
+            cost_usd: sub.cost_usd(),
+            latency_ms: latency,
+            ttft_ms: first,
+        });
+        match result {
             Ok(text) => {
                 let total = text.chars().count();
                 Ok(if total > REPORT_CAP {
@@ -204,7 +322,7 @@ impl Agent {
     fn assemble(
         wrapped: Arc<dyn Provider>,
         registry: ToolRegistry,
-        mut ctx: ToolCtx,
+        ctx: ToolCtx,
         cfg: &crate::config::Config,
         nick: String,
         auth_hint: Option<String>,
@@ -227,14 +345,6 @@ impl Agent {
             extra.push_str(&cat);
         }
         let system = system_prompt_with(&ctx.cwd, (!extra.is_empty()).then_some(extra.as_str()));
-        let runner = Arc::new(SubAgentRunnerImpl::new(
-            wrapped.clone(),
-            ctx.clone(),
-            system.clone(),
-            max_rounds,
-            max_context_tokens,
-        ));
-        ctx.subagent = Some(runner);
         let mut agent = Self::with_parallel(
             wrapped,
             registry,
@@ -254,7 +364,23 @@ impl Agent {
         agent.hooks = hooks::Hooks::from_cfg(cfg);
         agent.nick = nick;
         agent.auth_hint = auth_hint;
+        agent.configure_routing(cfg);
         agent
+    }
+
+    pub(super) fn configure_routing(&mut self, cfg: &crate::config::Config) {
+        let config = Arc::new(cfg.clone());
+        self.ctx.subagent = None;
+        let mut runner = SubAgentRunnerImpl::new(
+            self.provider.clone(),
+            self.ctx.clone(),
+            self.history.system.clone().unwrap_or_default(),
+            self.max_rounds,
+            self.max_context_tokens,
+        );
+        runner.config = Some((config.clone(), self.nick.clone()));
+        self.ctx.subagent = Some(Arc::new(runner));
+        self.fallback_cfg = cfg.agent.auto_fallback.then_some(config);
     }
 
     /// Rebuild the provider locally, reusing the registered tools and session tool context.

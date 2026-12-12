@@ -18,6 +18,8 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 | `commands` | inline command selection and the action on Enter |
 | `failure` | a provider error with recovery actions |
 | `models` | model availability and a selected backup after a failure |
+| `sessions` | full-text results, favorites and a conversation preview |
+| `performance` | model timings, success rate and cost after a fallback |
 | `interrupted` | review before repeating a task that made progress |
 | `retrying` | a rate limit and countdown before the next attempt |
 | `diagnostic` | the original response in the error reader |
@@ -41,6 +43,10 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 `failure`: [60x20](failure-60x20.txt) · [80x24](failure-80x24.txt) · [100x30](failure-100x30.txt) · [120x34](failure-120x34.txt) · [140x40](failure-140x40.txt) · [160x44](failure-160x44.txt)
 
 `models`: [60x20](models-60x20.txt) · [80x24](models-80x24.txt) · [100x30](models-100x30.txt) · [120x34](models-120x34.txt) · [140x40](models-140x40.txt) · [160x44](models-160x44.txt)
+
+`sessions`: [60x20](sessions-60x20.txt) · [80x24](sessions-80x24.txt) · [100x30](sessions-100x30.txt) · [120x34](sessions-120x34.txt) · [140x40](sessions-140x40.txt) · [160x44](sessions-160x44.txt)
+
+`performance`: [60x20](performance-60x20.txt) · [80x24](performance-80x24.txt) · [100x30](performance-100x30.txt) · [120x34](performance-120x34.txt) · [140x40](performance-140x40.txt) · [160x44](performance-160x44.txt)
 
 `interrupted`: [60x20](interrupted-60x20.txt) · [80x24](interrupted-80x24.txt) · [100x30](interrupted-100x30.txt) · [120x34](interrupted-120x34.txt) · [140x40](interrupted-140x40.txt) · [160x44](interrupted-160x44.txt)
 

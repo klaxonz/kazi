@@ -13,7 +13,7 @@
  │   /compact        summarize older turns to free space  │▐
  │   /resume         browse or resume a saved session     │▐
  │   /provider       choose a provider                    │▐
- │   /model          switch models or test the connection │▐
+ │   /model          switch, test or save models · /help …│▐
  │   /yolo [on|off]  toggle command auto-approval         │▐
  │ ↑/↓ move · Enter fill · Esc cancel                     │ 
  ╰────────────────────────────────────────────────────────╯ 

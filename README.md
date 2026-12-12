@@ -80,6 +80,10 @@ theme = "dark"                   # dark | light | nord | solarized | mono (Ctrl+
 [agent]
 # preset = "deep"                # fast | balanced | deep (the TUI's /effort writes this line)
 # fallback = "ollama/qwen3:14b"  # suggest this backup in /model after a failure
+# auto_fallback = false          # allow sending the conversation to the backup
+# delegate_model = "ollama/qwen3:14b"
+# delegate_preset = "fast"
+# delegate_models = ["deepseek/deepseek-chat"]
 # max_usd_per_task = 1.00        # stop between rounds once the task costs more
 
 # Per-model facts kazi cannot guess. The window overrides the 60k global
@@ -199,7 +203,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`,
 `/resume` (bare opens the session browser), `/sessions`, `/rename <name>`,
 `/provider`, `/model`, `/permission`, `/yolo`, `/allow [clear]`, `/status`,
-`/usage [reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
+`/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
 `/task [id]`, `/diff [n|task [epoch]]`, `/queue [resume|clear|drop <n>]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
@@ -223,7 +227,10 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 
 - **Switch models with `/model`.** `Tab` switches between recent models and the full catalog. Typing searches the entire catalog. Press `Enter` to select a model or use `/model <provider>/<model>` directly. `/model back` restores the previous model. `/provider` opens a provider-only picker.
 - **Test before switching.** `F5` in the picker sends `ping` to the highlighted model with no history or tools. `/model test` checks the active model. Tests have a five-second deadline and may incur provider charges. `F2` expands diagnostics for a failed test. `Ready` means a request or test succeeded during this run. Catalog discovery alone leaves models `Unchecked`.
-- **Choose a backup.** Set `fallback = "provider/model"` under `[agent]` to pin a configured provider's model in the picker. After a failed request, kazi suggests this backup or a recently successful model. Switching providers and resending a task always require an explicit action.
+- **Save a model.** Press `F6` to set the highlighted model as the launch default or `F7` to save a backup. Both leave the current conversation on its active model. `/model default` and `/model backup` save the active model and also accept a full `provider/model` argument. With `--profile`, these settings go into the selected profile. Flags and environment variables still take precedence. The six most recent selections and successful requests or tests are saved locally per config and profile. Health checks start fresh on each launch.
+- **Recover automatically.** `/model auto` shows the policy. `/model auto on` allows chat and `kazi run` to resend the conversation, attachments and tool definitions to the backup. After normal retries, a connection error, HTTP 404, 408, 429 or 5xx can trigger one switch on the first round, before any text or tool execution. The backup stays active in chat. `/model back` switches back. `/model auto off` restores manual recovery. Choosing a new backup also resets automatic recovery. `/model backup off` clears both settings.
+- **Compare models.** `/usage models` reports success counts and rates, mean first-round time to first text, output tokens per second of model time, token counts and configured costs by provider/model for this run. It includes delegated tasks and counts each fallback attempt separately. Tests and cancelled tasks are excluded. Missing timings appear as `—`. `/usage reset` clears the totals.
+- **Browse conversations.** `Ctrl+R`, `/sessions` and `/find <text>` open the same browser. Search names, folders and all saved user and assistant messages. Tool output is excluded. `F2` toggles a favorite, `Tab` filters favorites, `F3` opens a scrollable preview and `Enter` resumes the selection. Favorites survive restarts. The search index stays in memory while the browser is open.
 - Slash commands complete as you type: the dropdown highlights the matching
   rows and `Tab`/`Enter` accept them (also `@path` for file attachments, and
   an ambiguous prefix such as `/co` lists its candidates).
@@ -302,6 +309,17 @@ and kazi runs it after every round that changed files, feeding the output back
 to the model so it fixes its own mistakes before answering. The `delegate`
 tool pushes a self-contained sub-task into a fresh agent context and returns
 only a summary — useful for wide explorations.
+
+Use `/model delegate ollama/qwen3:14b fast` to send delegated tasks to a specific
+model and preset. `/model delegate` shows the setting. `/model delegate off`
+restores inheritance. A delegate receives its own prompt, project instructions
+and tool access within the parent permission mode. It starts read-only unless
+the caller explicitly requests writes. The parent can pass `model` and `preset`
+to `delegate`. Model choices are limited to the active model, `delegate_model`
+and entries you list under `[agent] delegate_models`. Nested delegation is
+disabled. `[sub]` marks the start and outcome. Reported usage and configured
+costs count towards the parent task. Budget checks run between rounds, so
+concurrent calls may finish before the parent can stop.
 
 Headless (exit code 0 + final answer → scriptable):
 

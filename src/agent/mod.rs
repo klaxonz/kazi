@@ -75,8 +75,30 @@ pub enum AgentError {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEvent {
+    SubAgentStarted {
+        model: String,
+        preset: String,
+    },
+    SubAgentDone {
+        model: String,
+        success: bool,
+        usage: Usage,
+        cost_usd: Option<f64>,
+        latency_ms: u64,
+        ttft_ms: Option<u64>,
+    },
+    ModelFallback {
+        from: String,
+        to: String,
+        reason: String,
+        description: String,
+        effort: Option<String>,
+        context_tokens: u64,
+    },
     /// Assistant text fragment, in order.
-    TextDelta { text: String },
+    TextDelta {
+        text: String,
+    },
     /// A tool call is starting. `id` matches the wire call id, so parallel
     /// calls never get their cards crossed; `summary` is a one-line digest of
     /// the arguments (path, command, query...).
@@ -87,7 +109,9 @@ pub enum AgentEvent {
     },
     /// The model's plan checklist changed: `(content, status)` pairs, in
     /// order. Emitted after a tool round when `todo_write` ran.
-    TodosUpdated { items: Vec<(String, String)> },
+    TodosUpdated {
+        items: Vec<(String, String)>,
+    },
     /// Tool call finished: error flag, one-line preview, the full (capped)
     /// output for an expanded UI card, an optional unified diff when the tool
     /// rewrote a file, and how long it took.
@@ -121,7 +145,10 @@ pub enum AgentEvent {
     },
     /// Auto-compact finished: `note` describes what happened, `est_tokens`
     /// is the post-compaction context estimate.
-    AutoCompactDone { note: String, est_tokens: u64 },
+    AutoCompactDone {
+        note: String,
+        est_tokens: u64,
+    },
     /// A provider round completed: `round` is 1-based, `usage` is the
     /// running per-task totals. Lets UIs show progress during long runs.
     RoundDone {
@@ -143,11 +170,14 @@ pub enum AgentEvent {
     /// Review mode: a round staged its writes and the changeset is waiting for
     /// a verdict. `files` are display paths with their `+added/-removed`
     /// counts, so a UI can render the summary without holding the agent.
-    ChangesetPending { files: Vec<(String, usize, usize)> },
+    ChangesetPending {
+        files: Vec<(String, usize, usize)>,
+    },
 }
 
 pub struct Agent {
     provider: Arc<dyn Provider>,
+    fallback_cfg: Option<Arc<crate::config::Config>>,
     registry: ToolRegistry,
     pub history: context::History,
     pub ctx: ToolCtx,
@@ -158,6 +188,8 @@ pub struct Agent {
     max_parallel_tools: usize,
     /// Token usage of the CURRENT task (reset at run_task start).
     usage: Usage,
+    delegated_usage: Usage,
+    delegated_cost: Option<f64>,
     /// estimate→reality ratio: measured prompt tokens ÷ history estimate at
     /// the last round that reported them. Survives tasks (it is a property
     /// of the model/tokenizer, not of one conversation).
@@ -233,6 +265,7 @@ impl Agent {
     ) -> Self {
         Self {
             provider,
+            fallback_cfg: None,
             registry,
             history: context::History::new(system),
             ctx,
@@ -240,6 +273,8 @@ impl Agent {
             max_context_tokens,
             max_parallel_tools: max_parallel_tools.max(1),
             usage: Usage::default(),
+            delegated_usage: Usage::default(),
+            delegated_cost: None,
             token_calib: 1.0,
             measured_prompt: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -335,7 +370,8 @@ impl Agent {
 
     /// USD spent by the current task, when the model has a price entry.
     pub fn cost_usd(&self) -> Option<f64> {
-        self.priced.then_some(self.cost_usd)
+        (self.priced || self.delegated_cost.is_some())
+            .then(|| self.cost_usd + self.delegated_cost.unwrap_or_default())
     }
 
     /// Replace the price entry (a rebuilt agent keeps its own model).
@@ -347,7 +383,9 @@ impl Agent {
 
     /// Token usage of the current ([`Agent::run_task`]) task.
     pub fn usage(&self) -> Usage {
-        self.usage.clone()
+        let mut usage = self.usage.clone();
+        usage.add(&self.delegated_usage);
+        usage
     }
 
     pub fn registry(&self) -> &ToolRegistry {

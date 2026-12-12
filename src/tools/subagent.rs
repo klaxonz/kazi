@@ -1,7 +1,7 @@
 //! `delegate` — hand a self-contained sub-task to a fresh agent context and
 //! get a summary back.
 //!
-//! The sub-agent runs on the same provider and working-directory rules but
+//! The sub-agent runs with the parent's working-directory rules but
 //! with its own (short) history, so a long exploration does not consume the
 //! main conversation's context. `read_only` (the default) pins the sub-agent
 //! to inspection; without it the sub-agent inherits the main approver, so any
@@ -13,7 +13,7 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use super::{optional_str, Tool, ToolCtx, ToolError};
+use super::{Tool, ToolCtx, ToolError};
 
 /// Label put on a sub-agent's approval summary, so a nested prompt can never be
 /// mistaken for the user's own task.
@@ -33,10 +33,26 @@ pub fn scope_approver(
 #[async_trait]
 pub trait SubAgentRunner: Send + Sync {
     async fn run_sub(&self, prompt: &str, read_only: bool) -> Result<String, String>;
+
+    fn models(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    async fn run_selected(
+        &self,
+        prompt: &str,
+        read_only: bool,
+        model: Option<&str>,
+        preset: Option<&str>,
+    ) -> Result<String, String> {
+        if model.is_some() || preset.is_some() {
+            return Err("This runner does not support model or preset selection".into());
+        }
+        self.run_sub(prompt, read_only).await
+    }
 }
 
 pub struct Delegate;
-// probe
 
 #[async_trait]
 impl Tool for Delegate {
@@ -56,6 +72,14 @@ impl Tool for Delegate {
                     "type": "string",
                     "description": "Complete, standalone instructions for the sub-agent"
                 },
+                "model": {
+                    "type": "string",
+                    "description": "Optional configured provider/model for this sub-task. Omit for the user's default delegate."
+                },
+                "preset": {
+                    "type": "string",
+                    "description": "Optional reasoning preset, e.g. fast, balanced, deep."
+                },
                 "read_only": {
                     "type": "boolean",
                     "description": "true (default): the sub-agent may only inspect. false: it may also edit/run commands (still approval-gated)."
@@ -74,14 +98,24 @@ impl Tool for Delegate {
             .get("read_only")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        let _ = optional_str(args, "read_only"); // schema drift tolerance
+        let selection = |key: &str| -> Result<Option<&str>, ToolError> {
+            args.get(key)
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| ToolError::new(format!("`{key}` must be a nonempty string")))
+                })
+                .transpose()
+        };
         let Some(runner) = &ctx.subagent else {
             return Err(ToolError::new(
                 "sub-agents are not available in this configuration",
             ));
         };
         runner
-            .run_sub(prompt, read_only)
+            .run_selected(prompt, read_only, selection("model")?, selection("preset")?)
             .await
             .map_err(ToolError::new)
     }

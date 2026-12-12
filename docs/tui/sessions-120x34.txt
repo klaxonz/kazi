@@ -1,0 +1,34 @@
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+ ╭ ◆ sessions ──────────────────────────────────────────────────────────────────────────────────────────── 2 sessions ╮ 
+ │ filter: timeout█                                                                                                   │ 
+ │────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│ 
+ │ ❯ ★ gateway-retry  Check the gateway timeout                  │Match · Check the gateway timeout                   │ 
+ │   review-tests     The timeout test passes with the local ser…│gateway-retry                                       │ 
+ │                                                               │D:/Code/kazi                                        │ 
+ │                                                               │2 messages                                          │ 
+ │                                                               │                                                    │ 
+ │                                                               │kazi: The backup model answered after 320 ms.       │ 
+ │                                                               │you: Check the gateway timeout                      │ 
+ │                                                               │                                                    │ 
+ │                                                               │                                                    │ 
+ │                                                               │                                                    │ 
+ │                                                               │                                                    │ 
+ │ Enter resume · F2 star · F3 preview · Tab stars · Delete remove · Esc                                              │ 
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯ 
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        

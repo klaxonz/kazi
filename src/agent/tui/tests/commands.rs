@@ -62,6 +62,10 @@ fn command_argument_tab_completion() {
     s.input.set_text("/provider de".into());
     assert!(s.complete_argument(&cfg, None, None).is_none());
     assert_eq!(s.input.text, "/provider deepseek ");
+    s.input
+        .set_text("/model delegate deepseek/deepseek-chat fa".into());
+    assert!(s.complete_argument(&cfg, None, None).is_none());
+    assert_eq!(s.input.text, "/model delegate deepseek/deepseek-chat fast ");
 
     // no shared extension beyond `o`: the next Tab lists the candidates
     s.input.set_text("/yolo ".into());

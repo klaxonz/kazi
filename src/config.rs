@@ -17,6 +17,8 @@ use thiserror::Error;
 
 use crate::llm::{ProviderKind, ProviderSettings, Tuning};
 
+pub(crate) mod model_settings;
+
 pub fn config_path() -> PathBuf {
     if let Some(p) = std::env::var_os("KAZI_CONFIG") {
         return PathBuf::from(p);
@@ -133,6 +135,10 @@ pub struct AgentCfg {
     /// Provider retries for rate limits / 5xx / network errors (default 3).
     pub max_retries: Option<u32>,
     pub fallback: Option<String>,
+    pub auto_fallback: bool,
+    pub delegate_model: Option<String>,
+    pub delegate_preset: Option<String>,
+    pub delegate_models: Vec<String>,
     /// Startup permission mode: "read-only" | "review" | "edit" (default) | "yolo".
     pub permission_mode: Option<String>,
     /// Check to run after a round that changed files (e.g.
@@ -374,11 +380,7 @@ pub fn load_profiled(
         })?;
         return Ok((cfg, path));
     };
-    let file = path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("profiles")
-        .join(format!("{name}.toml"));
+    let file = model_settings::profile_path(&path, name);
     if !file.exists() {
         return Err(ConfigError::Missing { path: file });
     }
@@ -653,67 +655,8 @@ impl Config {
     }
 }
 
-/// Rewrite `<path>` so `provider = "<nick>"` is the default and the nick's own
-/// `model = "..."` line carries `model`. Deliberately line-based: the user's
-/// comments and layout survive (a toml round-trip would drop them).
 pub fn set_default_provider(path: &Path, nick: &str, model: Option<&str>) -> std::io::Result<()> {
-    let text = std::fs::read_to_string(path)?;
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-
-    // 1) top-level `provider = ...` (ignoring every `[...]` section' body)
-    let mut in_table = false;
-    let mut provider_set = false;
-    for line in lines.iter_mut() {
-        let t = line.trim_start();
-        if t.starts_with('#') {
-            continue;
-        }
-        if t.starts_with('[') {
-            in_table = true;
-            continue;
-        }
-        if !in_table && t.split('=').next().unwrap_or("").trim() == "provider" {
-            *line = format!("provider = \"{nick}\"");
-            provider_set = true;
-            break;
-        }
-    }
-    if !provider_set {
-        lines.insert(0, format!("provider = \"{nick}\""));
-    }
-
-    // 2) `model = ...` inside [providers.<nick>] only
-    if let Some(model) = model {
-        let header = format!("[providers.{nick}]");
-        if let Some(start) = lines.iter().position(|l| l.trim() == header) {
-            let end = lines
-                .iter()
-                .enumerate()
-                .skip(start + 1)
-                .find(|(_, l)| l.trim_start().starts_with('['))
-                .map(|(i, _)| i)
-                .unwrap_or(lines.len());
-            let mut done = false;
-            for line in lines.iter_mut().take(end).skip(start + 1) {
-                let t = line.trim_start();
-                if t.starts_with('#') {
-                    continue;
-                }
-                if t.split('=').next().unwrap_or("").trim() == "model" {
-                    *line = format!("model = \"{model}\"");
-                    done = true;
-                    break;
-                }
-            }
-            if !done {
-                lines.insert(start + 1, format!("model = \"{model}\""));
-            }
-        }
-    }
-
-    let mut out = lines.join("\n");
-    out.push('\n');
-    std::fs::write(path, out)
+    model_settings::save(path, model_settings::Choice::Default(nick, model))
 }
 
 /// Rewrite `<path>` so the `[ui]` key carries `value` (a TOML literal, e.g.

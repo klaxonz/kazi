@@ -6,7 +6,29 @@ use super::overlay::{Overlay, Picker};
 use super::runtime::BackgroundEvent;
 use super::transcript::Level;
 use super::{Agent, Screen, SessionState};
+use crate::config::model_settings::{self, Choice};
 use crate::config::Config;
+
+const RECENT_LIMIT: usize = 6;
+
+pub(super) fn valid_id<'a>(cfg: &Config, id: &'a str) -> Option<(&'a str, &'a str)> {
+    id.split_once('/').filter(|(nick, model)| {
+        cfg.providers.contains_key(*nick)
+            && !model.trim().is_empty()
+            && !id.contains(char::is_control)
+    })
+}
+
+fn configured_default(cfg: &Config) -> Option<String> {
+    let nick = cfg
+        .provider
+        .as_ref()
+        .or_else(|| cfg.providers.keys().next())?;
+    Some(format!(
+        "{nick}/{}",
+        cfg.providers.get(nick)?.model.as_ref()?
+    ))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum ModelState {
@@ -86,6 +108,178 @@ pub(super) fn split_provider_desc(desc: &str) -> (String, Option<String>) {
 }
 
 impl Screen {
+    pub(super) fn load_recent(&mut self, sess: &SessionState) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let Some(path) = &sess.config_file else {
+            return;
+        };
+        let mut hash = DefaultHasher::new();
+        let path = model_settings::active_path(path);
+        path.canonicalize().unwrap_or(path).hash(&mut hash);
+        if let Some(dir) = dirs::data_dir() {
+            let file = dir
+                .join("kazi")
+                .join(format!("recent-{:016x}.json", hash.finish()));
+            self.recent_models = std::fs::read(&file)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|id| valid_id(&sess.cfg, id).is_some())
+                .take(RECENT_LIMIT)
+                .collect();
+            self.recent_file = Some(file);
+        }
+    }
+
+    pub(super) fn model_setting(
+        &mut self,
+        sess: &mut SessionState,
+        action: &str,
+        arg: &str,
+    ) -> bool {
+        match self.save_model_setting(sess, action, arg) {
+            Ok(note) => {
+                if let Some(Overlay::Picker(picker)) = &mut self.overlay {
+                    picker.update_markers(
+                        configured_default(&sess.cfg),
+                        sess.cfg.agent.fallback.clone(),
+                    );
+                }
+                self.push_notice(Level::Success, note);
+                true
+            }
+            Err(error) => {
+                if let Some(Overlay::Picker(picker)) = &mut self.overlay {
+                    picker.show_error(SwitchError {
+                        summary: "Could not save model settings".into(),
+                        details: error.to_string(),
+                    });
+                } else {
+                    self.push_notice(Level::Error, error.to_string());
+                }
+                false
+            }
+        }
+    }
+
+    fn save_model_setting(
+        &self,
+        sess: &mut SessionState,
+        action: &str,
+        arg: &str,
+    ) -> anyhow::Result<String> {
+        let path = sess
+            .config_file
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("No configuration file for this session"))?;
+        let path = model_settings::active_path(path);
+        let cfg = &mut sess.cfg;
+        if action == "delegate" {
+            let mut parts = arg.split_whitespace();
+            let Some(id) = parts.next() else {
+                let target = cfg
+                    .agent
+                    .delegate_model
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("active model");
+                let preset = cfg
+                    .agent
+                    .delegate_preset
+                    .as_deref()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or("inherited");
+                return Ok(format!("Delegate · {target} · {preset} · /model delegate provider/model [preset] or off"));
+            };
+            let preset = parts.next().unwrap_or_default();
+            anyhow::ensure!(
+                parts.next().is_none(),
+                "Usage: /model delegate provider/model [preset]"
+            );
+            let target = if id == "off" { "" } else { id };
+            if !target.is_empty() {
+                anyhow::ensure!(
+                    valid_id(cfg, target).is_some(),
+                    "Choose a configured provider/model"
+                );
+                candidate_provider(cfg, target)?;
+            }
+            anyhow::ensure!(
+                preset.is_empty()
+                    || (!target.is_empty() && cfg.preset_names().iter().any(|name| name == preset)),
+                "Choose a valid delegate preset"
+            );
+            model_settings::save(&path, Choice::Delegate(target, preset))?;
+            cfg.agent.delegate_model = (!target.is_empty()).then(|| target.to_owned());
+            cfg.agent.delegate_preset = (!preset.is_empty()).then(|| preset.to_owned());
+            return Ok(if target.is_empty() {
+                "Delegates inherit the active model and preset".into()
+            } else {
+                format!("Delegates use {arg} · sub-task prompts and project instructions go to this model")
+            });
+        }
+        if action == "auto" {
+            let enabled = match arg {
+                "on" => true,
+                "off" => false,
+                "" => {
+                    return Ok(format!(
+                        "Automatic fallback {} · backup {} · /model auto on|off",
+                        if cfg.agent.auto_fallback { "on" } else { "off" },
+                        cfg.agent
+                            .fallback
+                            .as_deref()
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or("unset")
+                    ))
+                }
+                _ => anyhow::bail!("Usage: /model auto on|off"),
+            };
+            if enabled {
+                let backup = cfg.agent.fallback.as_deref().unwrap_or_default();
+                anyhow::ensure!(
+                    valid_id(cfg, backup).is_some(),
+                    "Choose a backup with F7 in /model first"
+                );
+                candidate_provider(cfg, backup)?;
+            }
+            model_settings::save(&path, Choice::Automatic(enabled))?;
+            cfg.agent.auto_fallback = enabled;
+            return Ok(if enabled {
+                format!("Automatic fallback on · {} may receive the conversation after a failed request", cfg.agent.fallback.as_deref().unwrap_or_default())
+            } else {
+                "Automatic fallback off".into()
+            });
+        }
+        if action == "backup" && arg == "off" {
+            model_settings::save(&path, Choice::Backup(""))?;
+            cfg.agent.fallback = None;
+            cfg.agent.auto_fallback = false;
+            return Ok("Backup cleared · automatic fallback off".into());
+        }
+        let id = if arg.is_empty() {
+            self.active_model_id().unwrap_or_default()
+        } else {
+            arg.to_owned()
+        };
+        let (nick, model) = valid_id(cfg, &id)
+            .ok_or_else(|| anyhow::anyhow!("Choose a configured provider/model"))?;
+        if action == "default" {
+            model_settings::save(&path, Choice::Default(nick, Some(model)))?;
+            sess.provider = self.model_provider.clone();
+            sess.model = Some(self.provider_model.clone());
+            cfg.provider = Some(nick.to_owned());
+            cfg.providers.get_mut(nick).unwrap().model = Some(model.to_owned());
+            Ok(format!("Default saved · {id} · applies on next launch"))
+        } else {
+            model_settings::save(&path, Choice::Backup(&id))?;
+            cfg.agent.fallback = Some(id.clone());
+            cfg.agent.auto_fallback = false;
+            Ok(format!("Backup saved · {id} · manual retry · /model auto on to share history automatically"))
+        }
+    }
+
     pub(super) fn next_model_event_id(&mut self) -> u64 {
         self.model_event_id += 1;
         self.model_event_id
@@ -108,12 +302,23 @@ impl Screen {
     }
 
     fn remember_ready(&mut self, id: String) {
-        const RECENT_LIMIT: usize = 6;
         self.model_states.insert(id.clone(), ModelState::Ready);
+        self.remember_recent(id);
+    }
+
+    fn remember_recent(&mut self, id: String) {
         if self.recent_models.first() != Some(&id) {
             self.recent_models.retain(|recent| recent != &id);
             self.recent_models.insert(0, id);
             self.recent_models.truncate(RECENT_LIMIT);
+            if let Some(path) = &self.recent_file {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Ok(data) = serde_json::to_vec(&self.recent_models) {
+                    let _ = std::fs::write(path, data);
+                }
+            }
         }
     }
 
@@ -129,12 +334,18 @@ impl Screen {
 
     pub(super) fn model_picker(&self, id: u64, cfg: &Config, rows: Vec<String>) -> Picker {
         let current = self.active_model_id();
-        let fallback = cfg.agent.fallback.as_deref().map(str::trim).filter(|id| {
-            id.split_once('/').is_some_and(|(nick, model)| {
-                cfg.providers.contains_key(nick) && !model.trim().is_empty()
-            })
-        });
+        let fallback = cfg
+            .agent
+            .fallback
+            .as_deref()
+            .filter(|id| valid_id(cfg, id).is_some());
         let mut recent = self.recent_models.clone();
+        let default_id = configured_default(cfg);
+        if let Some(default) = &default_id {
+            if !recent.contains(default) {
+                recent.push(default.clone());
+            }
+        }
         if let Some(fallback) = fallback {
             recent.retain(|model| model != fallback);
             recent.insert(0, fallback.to_owned());
@@ -142,15 +353,19 @@ impl Screen {
         let mut picker = Picker::models(id, rows, current.as_deref(), &recent);
         let recovery = self.recovery_task();
         let suggestion = recovery.and_then(|_| {
-            recent.iter().find(|model| {
-                Some(model.as_str()) != current.as_deref()
-                    && matches!(
-                        self.model_state(model),
-                        ModelState::Ready | ModelState::Unchecked
-                    )
-            })
+            recent
+                .iter()
+                .filter(|model| Some(model.as_str()) != current.as_deref())
+                .filter_map(|model| match self.model_state(model) {
+                    ModelState::Ready => Some((0, model)),
+                    ModelState::Unchecked if fallback == Some(model.as_str()) => Some((1, model)),
+                    _ => None,
+                })
+                .min_by_key(|(rank, _)| *rank)
+                .map(|(_, model)| model)
         });
         picker.configure_models(fallback, recovery, suggestion.map(String::as_str));
+        picker.update_markers(default_id, fallback.map(str::to_owned));
         picker
     }
 
@@ -387,6 +602,7 @@ pub(super) async fn switch_agent(
     screen.max_context = agent.max_context_tokens();
     screen.est_tokens = agent.calibrated_est_tokens();
     if model_changed {
+        screen.remember_recent(format!("{}/{}", agent.nick(), screen.provider_model));
         screen.push_notice(
             Level::Success,
             format!("Switched to {}/{}", agent.nick(), screen.provider_model),
@@ -472,6 +688,75 @@ mod tests {
     use crate::agent::tui::tests::{stub_agent, test_screen};
     use crate::agent::tui::SessionState;
     use tokio::sync::Mutex;
+
+    #[test]
+    fn saving_a_default_and_a_backup_does_not_switch_the_live_model() {
+        let root = crate::agent::tests::scratch().join("model-settings");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("config.toml");
+        let source = "provider = 'gateway'\n[providers.gateway]\ntype='openai'\nno_auth=true\nmodel='old' # retain this\n";
+        std::fs::write(&file, source).unwrap();
+        let mut sess = SessionState {
+            cfg: toml::from_str(source).unwrap(),
+            provider: None,
+            model: None,
+            session_name: "test".into(),
+            config_file: Some(file.clone()),
+            jobs: None,
+        };
+        let mut screen = test_screen();
+        screen.model_provider = Some("gateway".into());
+        screen.provider_model = "old".into();
+        let id = "gateway/remote-magpie/auto/deepseek-v4.1-flash";
+        assert!(screen.save_model_setting(&mut sess, "auto", "on").is_err());
+        assert!(screen
+            .save_model_setting(&mut sess, "default", "missing/x")
+            .is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
+        screen.save_model_setting(&mut sess, "default", id).unwrap();
+        screen
+            .save_model_setting(&mut sess, "backup", "gateway/spare")
+            .unwrap();
+        screen.save_model_setting(&mut sess, "auto", "on").unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        let parsed: crate::config::Config = toml::from_str(&saved).unwrap();
+        assert!(saved.contains("# retain this"));
+        assert_eq!(super::configured_default(&parsed).as_deref(), Some(id));
+        assert_eq!(parsed.agent.fallback.as_deref(), Some("gateway/spare"));
+        assert!(parsed.agent.auto_fallback);
+        assert_eq!(screen.provider_model, "old");
+        assert_eq!(sess.model.as_deref(), Some("old"));
+        screen
+            .save_model_setting(&mut sess, "delegate", "gateway/auto/worker fast")
+            .unwrap();
+        assert_eq!(
+            sess.cfg.agent.delegate_model.as_deref(),
+            Some("gateway/auto/worker")
+        );
+        assert_eq!(sess.cfg.agent.delegate_preset.as_deref(), Some("fast"));
+        assert!(screen
+            .save_model_setting(&mut sess, "delegate", "gateway/other unknown")
+            .is_err());
+        screen
+            .save_model_setting(&mut sess, "delegate", "off")
+            .unwrap();
+        assert!(sess.cfg.agent.delegate_model.is_none());
+        screen
+            .save_model_setting(&mut sess, "backup", "off")
+            .unwrap();
+        assert!(!sess.cfg.agent.auto_fallback);
+        assert!(sess.cfg.agent.fallback.is_none());
+        screen.load_recent(&sess);
+        screen.remember_ready(id.into());
+        screen.remember_ready("gateway/spare".into());
+        screen.remember_ready(id.into());
+        let mut next = test_screen();
+        next.load_recent(&sess);
+        assert_eq!(next.recent_models, [id, "gateway/spare"]);
+        assert_eq!(next.model_state(id), ModelState::Unchecked);
+        std::fs::remove_file(next.recent_file.unwrap()).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn candidate_test_sends_only_a_ping_and_keeps_the_active_agent() {

@@ -117,6 +117,57 @@ fn event_output(text: &str) -> String {
 }
 
 impl Agent {
+    fn collect_sub_event(&mut self, event: AgentEvent, on_event: &mut impl FnMut(AgentEvent)) {
+        if let AgentEvent::SubAgentDone {
+            usage, cost_usd, ..
+        } = &event
+        {
+            self.delegated_usage.add(usage);
+            if let Some(cost) = cost_usd {
+                *self.delegated_cost.get_or_insert(0.0) += cost;
+            }
+        }
+        on_event(event);
+    }
+
+    fn fallback_after(&mut self, error: &AgentError, has_images: bool) -> Option<AgentEvent> {
+        use crate::llm::LlmError;
+        let AgentError::Provider(error) = error else {
+            return None;
+        };
+        let reason = match error {
+            LlmError::Network(_) => "Connection failed".to_owned(),
+            LlmError::RateLimited { .. } => "Rate limited".to_owned(),
+            LlmError::Api {
+                status: status @ (404 | 408 | 429 | 500..=599),
+                ..
+            } => format!("HTTP {status}"),
+            _ => return None,
+        };
+        let cfg = self.fallback_cfg.as_ref()?;
+        let to = cfg.agent.fallback.clone()?;
+        let from = format!("{}/{}", self.nick, self.provider_model());
+        let (nick, model) = to.split_once('/')?;
+        if !cfg.agent.auto_fallback || self.cancelled() || from == to || model.trim().is_empty() {
+            return None;
+        }
+        let mut backup = self.rebuilt_with(cfg, Some(nick), Some(model)).ok()?;
+        if backup.auth_hint.is_some() || (has_images && backup.vision == Some(false)) {
+            return None;
+        }
+        backup.cancel = self.cancel.clone();
+        std::mem::swap(&mut backup.history, &mut self.history);
+        *self = backup;
+        Some(AgentEvent::ModelFallback {
+            from,
+            to,
+            reason,
+            description: self.provider.describe(),
+            effort: self.provider.reasoning_effort().map(str::to_owned),
+            context_tokens: self.max_context_tokens,
+        })
+    }
+
     /// Install the post-edit feedback command (builder-style).
     pub fn with_feedback(mut self, command: Option<String>) -> Self {
         self.feedback = command.filter(|c| !c.trim().is_empty());
@@ -167,9 +218,13 @@ impl Agent {
         // message lands: `/rewind` cuts the history back to this boundary
         let boundary = self.history.msgs_len();
         let head_dropped = self.history.head_dropped;
+        let has_images =
+            !images.is_empty() || self.history.msgs.iter().any(|msg| !msg.images.is_empty());
         self.history
             .push(Message::user_with_images(task.to_string(), images));
         self.usage = Usage::default();
+        self.delegated_usage = Usage::default();
+        self.delegated_cost = None;
         self.cost_usd = 0.0;
         self.priced = false;
         self.clear_cancel();
@@ -185,11 +240,41 @@ impl Agent {
             if self.cancelled() {
                 return Err(AgentError::Cancelled);
             }
-            let req = LlmRequest {
+            let mut req = LlmRequest {
                 messages: self.history.messages(),
                 tools: self.registry.specs(),
             };
-            let (resp, timing) = match self.stream_round(&req, &mut on_event).await {
+            if let Some(runner) = &self.ctx.subagent {
+                let options = runner.models();
+                if !options.is_empty() {
+                    if let Some(tool) = req.tools.iter_mut().find(|tool| tool.name == "delegate") {
+                        tool.parameters["properties"]["model"]["enum"] = serde_json::json!(options);
+                    }
+                }
+            } else {
+                req.tools.retain(|tool| tool.name != "delegate");
+            }
+            let mut streamed = false;
+            let mut result = self
+                .stream_round(&req, &mut |event| {
+                    streamed |=
+                        matches!(&event, AgentEvent::TextDelta { text } if !text.is_empty());
+                    on_event(event);
+                })
+                .await;
+            if round == 0 && !streamed {
+                if let Err(error) = &result {
+                    if let Some(event) = self.fallback_after(error, has_images) {
+                        on_event(event);
+                        result = if self.cancelled() {
+                            Err(AgentError::Cancelled)
+                        } else {
+                            self.stream_round(&req, &mut on_event).await
+                        };
+                    }
+                }
+            }
+            let (resp, timing) = match result {
                 Ok(round) => round,
                 Err(error) => {
                     if round == 0 {
@@ -212,7 +297,7 @@ impl Agent {
                 round: round + 1,
                 usage: self.usage.clone(),
                 est_tokens: self.calibrated_est_tokens(),
-                cost_usd: self.cost_usd(),
+                cost_usd: self.priced.then_some(self.cost_usd),
                 latency_ms: timing.latency_ms,
                 ttft_ms: timing.ttft_ms,
             });
@@ -345,14 +430,18 @@ impl Agent {
             let ctx = self.ctx.clone();
             let sem = Arc::new(tokio::sync::Semaphore::new(self.max_parallel_tools));
             let mut set = tokio::task::JoinSet::new();
+            let (sub_tx, mut sub_rx) = mpsc::unbounded_channel();
             for (i, call) in pending {
                 let permit = sem.clone();
                 let registry = registry.clone();
                 let ctx = ctx.clone();
+                let sub_events = sub_tx.clone();
                 set.spawn(async move {
                     let _permit = permit.acquire_owned().await.expect("semaphore open");
                     let started = std::time::Instant::now();
-                    let outcome = registry.execute(&call, &ctx).await;
+                    let outcome = super::setup::SUB_EVENTS
+                        .scope(sub_events, registry.execute(&call, &ctx))
+                        .await;
                     (i, outcome, started.elapsed().as_millis() as u64)
                 });
             }
@@ -362,8 +451,13 @@ impl Agent {
             let mut remaining = set.len();
             while remaining > 0 {
                 tokio::select! {
+                    biased;
+                    Some(event) = sub_rx.recv() => self.collect_sub_event(event, &mut on_event),
                     joined = set.join_next() => match joined {
                         Some(Ok((i, outcome, elapsed_ms))) => {
+                            while let Ok(event) = sub_rx.try_recv() {
+                                self.collect_sub_event(event, &mut on_event);
+                            }
                             let diff = if outcome.is_error {
                                 None
                             } else {
@@ -542,6 +636,11 @@ impl Agent {
                 }
             }
             self.history.trim_to_tokens(self.max_context_tokens);
+            if let (Some(budget), Some(spent)) = (self.max_usd_per_task, self.cost_usd()) {
+                if spent >= budget {
+                    return Err(AgentError::BudgetExceeded { spent, budget });
+                }
+            }
 
             // Proactive compaction AFTER the tool round (before the next
             // provider call): once history sits at ≥80% of the budget, older

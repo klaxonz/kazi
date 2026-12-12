@@ -12,7 +12,7 @@
    │ error│  /compact [force]         summarize older turns to free space                                    │          
    │   -->│  /resume <prefix>         browse or resume a saved session                                       │          
    │    | │  /provider <nick|#>       choose a provider                                                      │          
-   │ … 2 m│  /model [name|back|test]  switch models or test the connection                                   │          
+   │ … 2 m│  /model [name|action]     switch, test or save models · /help model                              │          
  › Patch s│  /yolo [on|off]           toggle command auto-approval                                           │          
           │  /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode                 │          
  ◆ The fai│  /plan                    see all steps in the current plan                                      │          
@@ -25,7 +25,7 @@
           │  /skills [name]           list skills or read a skill                                            │          
           │  /hooks                   inspect project hooks and policies                                     │          
           │  /status                  provider, model, rounds, usage                                         │          
-          │  /usage [reset]           show or reset session token counts                                     │          
+          │  /usage [models|reset]    compare model performance or reset usage                               │          
           │  /last [n]                open a recent tool result                                              │          
           │  /diff [n|task [epoch]]   review changes by tool or task                                         │          
           │ Tab shortcuts · PgUp/PgDn scroll · Esc close                                                     │r         
