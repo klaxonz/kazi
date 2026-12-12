@@ -110,24 +110,13 @@ impl AnthropicProvider {
                     images,
                     ..
                 } => {
-                    // text block first, then one image block per attachment;
-                    // Anthropic takes base64 source objects, not data URLs
                     let mut blocks: Vec<Value> = Vec::new();
                     if let Some(text) = content.as_deref() {
                         if !text.is_empty() || images.is_empty() {
                             blocks.push(json!({"type": "text", "text": text}));
                         }
                     }
-                    for img in images {
-                        blocks.push(json!({
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": img.media_type,
-                                "data": img.data_base64,
-                            },
-                        }));
-                    }
+                    blocks.extend(images.iter().map(Self::attachment));
                     out.push(json!({"role": "user", "content": blocks}));
                     i += 1;
                 }
@@ -163,10 +152,12 @@ impl AnthropicProvider {
                     let mut results: Vec<Value> = Vec::new();
                     while i < messages.len() && messages[i].role == Role::Tool {
                         let t = &messages[i];
+                        let mut content = vec![json!({"type": "text", "text": t.text()})];
+                        content.extend(t.images.iter().map(Self::attachment));
                         let mut block = json!({
                             "type": "tool_result",
                             "tool_use_id": t.tool_call_id.clone().unwrap_or_default(),
-                            "content": [{"type": "text", "text": t.text()}],
+                            "content": content,
                         });
                         if t.is_error {
                             block["is_error"] = json!(true);
@@ -181,6 +172,15 @@ impl AnthropicProvider {
             }
         }
         (system_parts.join("\n\n"), out)
+    }
+
+    fn attachment(part: &super::ImagePart) -> Value {
+        let kind = if part.media_type == "application/pdf" {
+            "document"
+        } else {
+            "image"
+        };
+        json!({"type": kind, "source": {"type": "base64", "media_type": part.media_type, "data": part.data_base64}})
     }
 
     /// System prompt → content blocks with one cache breakpoint.
@@ -582,7 +582,7 @@ mod tests {
 
     #[test]
     fn consecutive_tool_results_merge_into_one_user_message() {
-        let msgs = vec![
+        let mut msgs = vec![
             Message::user("run"),
             Message::assistant_with_calls(
                 None,
@@ -602,6 +602,12 @@ mod tests {
             Message::tool_result("t1", "ok", false),
             Message::tool_result("t2", "nope", true),
         ];
+        msgs[2]
+            .images
+            .push(crate::llm::ImagePart::new("application/pdf", b"pdf"));
+        msgs[2]
+            .images
+            .push(crate::llm::ImagePart::new("image/png", b"png"));
         let (system, wire) = AnthropicProvider::wire(&msgs);
         assert!(system.is_empty());
         assert_eq!(wire.len(), 3);
@@ -610,6 +616,10 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(results[0]["type"], "tool_result");
         assert_eq!(results[0]["tool_use_id"], "t1");
+        assert_eq!(results[0]["content"][0]["text"], "ok");
+        assert_eq!(results[0]["content"][1]["type"], "document");
+        assert_eq!(results[0]["content"][1]["source"]["data"], "cGRm");
+        assert_eq!(results[0]["content"][2]["type"], "image");
         assert_eq!(results[1]["is_error"], true);
         assert_eq!(results[1]["tool_use_id"], "t2");
     }

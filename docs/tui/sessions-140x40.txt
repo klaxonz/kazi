@@ -14,7 +14,7 @@
         │ filter: timeout█                                                                                                         │        
         │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│        
         │ ❯ ★ gateway-retry  Check the gateway timeout                      │Match · Check the gateway timeout                     │        
-        │   review-tests     The timeout test passes with the local serv…   │gateway-retry                                         │        
+        │   review-tests     The timeout test passes with the local server. │gateway-retry                                         │        
         │                                                                   │D:/Code/kazi                                          │        
         │                                                                   │2 messages                                            │        
         │                                                                   │                                                      │        

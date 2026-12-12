@@ -20,5 +20,5 @@
  ◆ 今天是 2026年10月22日，星期四（当前时间约 16:12）。                          
                                                                                 
 ╭─ D:/tmp · yolo · ⠋ Generating 0s ───────────────────────── balanced · 20.6% ─╮
-│ ❯  Queue a follow-up while kazi works                                        │
-╰─ Esc stop · / commands · @ file ─────────────────── Ctrl+E result · F1 help ─╯
+│ ❯  Queue a follow-up                                                         │
+╰─ Esc stop ─────────────────────────────────────────────────── Ctrl+E result ─╯

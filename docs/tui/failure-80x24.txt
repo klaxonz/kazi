@@ -20,5 +20,5 @@
                                                                                 
                                                                                 
 ╭─ ~/kazi · edit ───────── magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M ─╮
-│ ❯  Ask a follow-up or start a new task                                       │
+│ ❯  Ask a follow-up                                                           │
 ╰─ / commands · @ file ────────────────────────────────────────────── F1 help ─╯

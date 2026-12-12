@@ -1,0 +1,40 @@
+                                                                                                                                            
+ ❯ Which command checks the library?                                                                                                        
+                                                                                                                                            
+ ◆ Run cargo test --lib from the project directory.                                                                                         
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+╭─ ~/Code/kazi · edit ──────────────────────────────────────────────────────────────── magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M ─╮
+│ ❯ Check the CLI too                                                                                                                      │
+╰─ Enter send · Ctrl+J newline ─────────────────────────────────────────────────────────────────────────────────────────────────── Copied ─╯

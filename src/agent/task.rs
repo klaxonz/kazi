@@ -208,18 +208,24 @@ impl Agent {
         images: Vec<crate::llm::ImagePart>,
         mut on_event: impl FnMut(AgentEvent),
     ) -> Result<String, AgentError> {
-        if !images.is_empty() && self.vision == Some(false) {
+        let attachment_count = images.len()
+            + self
+                .history
+                .msgs
+                .iter()
+                .map(|message| message.images.len())
+                .sum::<usize>();
+        if attachment_count > 0 && self.vision == Some(false) {
             return Err(AgentError::VisionUnsupported {
                 nick: self.nick.clone(),
-                count: images.len(),
+                count: attachment_count,
             });
         }
         // capture where the conversation stands BEFORE the task's own user
         // message lands: `/rewind` cuts the history back to this boundary
         let boundary = self.history.msgs_len();
         let head_dropped = self.history.head_dropped;
-        let has_images =
-            !images.is_empty() || self.history.msgs.iter().any(|msg| !msg.images.is_empty());
+        let has_images = attachment_count > 0;
         self.history
             .push(Message::user_with_images(task.to_string(), images));
         self.usage = Usage::default();
@@ -454,7 +460,10 @@ impl Agent {
                     biased;
                     Some(event) = sub_rx.recv() => self.collect_sub_event(event, &mut on_event),
                     joined = set.join_next() => match joined {
-                        Some(Ok((i, outcome, elapsed_ms))) => {
+                        Some(Ok((i, mut outcome, elapsed_ms))) => {
+                            if self.vision == Some(false) && !outcome.attachments.is_empty() {
+                                outcome = ToolOutcome::err("Attachments disabled for this provider. Use text mode without attach=true.");
+                            }
                             while let Ok(event) = sub_rx.try_recv() {
                                 self.collect_sub_event(event, &mut on_event);
                             }
@@ -578,6 +587,7 @@ impl Agent {
                                 crate::tools::ToolOutcome {
                                     text: text.clone(),
                                     is_error,
+                                    attachments: Vec::new(),
                                 },
                                 0,
                             ));
@@ -599,11 +609,9 @@ impl Agent {
             for (i, call) in calls.iter().enumerate() {
                 let (outcome, _) =
                     std::mem::take(&mut verdicts[i]).expect("every call gets an outcome");
-                self.history.push(Message::tool_result(
-                    &call.id,
-                    outcome.text,
-                    outcome.is_error,
-                ));
+                let mut message = Message::tool_result(&call.id, outcome.text, outcome.is_error);
+                message.images = outcome.attachments;
+                self.history.push(message);
             }
             // surface plan changes to the UI
             if let Some(list) = &self.ctx.todos {

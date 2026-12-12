@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::llm::Message;
+pub(crate) mod catalog;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SessionFile {
@@ -54,8 +55,33 @@ pub fn save(
     let path = dir.join(format!("{name}.json"));
     let json = serde_json::to_vec_pretty(&file)
         .map_err(|e| SessionError::Malformed(path.clone(), e.to_string()))?;
-    std::fs::write(&path, json)?;
+    replace_file(&path, &json)?;
     Ok(path)
+}
+
+fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let temp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.write(true).create_new(true).open(&temp)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    result
+        .and_then(|_| std::fs::rename(&temp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })
 }
 
 pub fn load(name: &str) -> Result<SessionFile, SessionError> {
@@ -80,68 +106,63 @@ pub struct SessionHit {
 /// deliberately excluded: it is noise for "where did we discuss X"). Newest
 /// sessions first; at most `per_session` hits each, `max_hits` overall.
 pub fn search(query: &str, per_session: usize, max_hits: usize) -> Vec<SessionHit> {
-    let needle = query.trim().to_lowercase();
-    if needle.is_empty() {
-        return Vec::new();
+    search_with(query, false, per_session, max_hits).unwrap_or_default()
+}
+
+pub fn search_with(
+    query: &str,
+    regex: bool,
+    per_session: usize,
+    max_hits: usize,
+) -> Result<Vec<SessionHit>, String> {
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
     }
+    let matcher = catalog::Query::new(query.trim(), regex)?;
     let mut hits: Vec<SessionHit> = Vec::new();
-    for summary in list_summaries() {
+    let dir = sessions_dir().map_err(|error| error.to_string())?;
+    if !dir.exists() {
+        return Ok(hits);
+    }
+    for record in catalog::records(&dir, false).map_err(|error| error.to_string())? {
         if hits.len() >= max_hits {
             break;
         }
-        let Ok(file) = load(&summary.name) else {
-            continue;
-        };
+        let summary = record.summary;
         let mut found = 0usize;
-        for m in &file.messages {
+        for (role, text) in record.turns {
             if found >= per_session || hits.len() >= max_hits {
                 break;
             }
-            let role = match m.role {
+            let role = match role {
                 crate::llm::Role::User => "you",
                 crate::llm::Role::Assistant => "kazi",
                 _ => continue,
             };
-            for (i, line) in m.text().lines().enumerate() {
+            for (i, line) in text.lines().enumerate() {
                 if found >= per_session || hits.len() >= max_hits {
                     break;
                 }
-                if line.to_lowercase().contains(&needle) {
+                if let Some(snippet) = matcher.snippet(line, 80) {
                     hits.push(SessionHit {
                         session: summary.name.clone(),
                         saved_at: summary.saved_at,
                         role,
                         line: i + 1,
-                        snippet: snippet_around(line, &needle, 80),
+                        snippet,
                     });
                     found += 1;
                 }
             }
         }
     }
-    hits
+    Ok(hits)
 }
 
-/// A window around the first match, marked with `…` when clipped.
-pub(crate) fn snippet_around(line: &str, needle: &str, width: usize) -> String {
-    let lower = line.to_lowercase();
-    let Some(pos) = lower.find(needle) else {
-        return line.chars().take(width).collect();
-    };
-    let chars: Vec<char> = line.chars().collect();
-    // byte position → char position (the needle may follow multi-byte text)
-    let char_pos = lower[..pos].chars().count().min(chars.len());
-    let start = char_pos.saturating_sub(width / 3);
-    let end = (char_pos + needle.chars().count() + width / 2).min(chars.len());
-    let mut out = String::new();
-    if start > 0 {
-        out.push('…');
-    }
-    out.extend(chars[start..end].iter());
-    if end < chars.len() {
-        out.push('…');
-    }
-    out.trim().to_string()
+pub fn reindex() -> Result<usize, SessionError> {
+    let dir = sessions_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    Ok(catalog::records(&dir, true)?.len())
 }
 
 /// Names of all stored sessions, sorted newest first.
@@ -150,7 +171,7 @@ pub fn list() -> Vec<String> {
 }
 
 /// One row of `kazi sessions`. `topic` = first user message (a quick scan hint).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub name: String,
     pub messages: usize,
@@ -177,51 +198,12 @@ pub fn session_cwd(f: &SessionFile) -> Option<String> {
 
 /// Stored sessions newest-first, with message counts and save times.
 pub fn list_summaries() -> Vec<SessionSummary> {
-    summaries_with(|_, _| {})
-}
-
-pub(crate) fn summaries_with(mut visit: impl FnMut(&str, &SessionFile)) -> Vec<SessionSummary> {
-    let mut out: Vec<SessionSummary> = Vec::new();
-    if let Ok(dir) = sessions_dir() {
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for e in entries.flatten() {
-                let name = e.file_name().into_string().ok();
-                let mtime = e
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                if let Some(n) = name {
-                    if let Some(stem) = n.strip_suffix(".json") {
-                        let parsed = std::fs::File::open(e.path())
-                            .ok()
-                            .and_then(|f| serde_json::from_reader::<_, SessionFile>(f).ok());
-                        let messages = parsed.as_ref().map(|f| f.messages.len()).unwrap_or(0);
-                        if let Some(file) = &parsed {
-                            visit(stem, file);
-                        }
-                        let topic = parsed.as_ref().and_then(|f| {
-                            f.messages
-                                .iter()
-                                .find(|m| m.role == crate::llm::Role::User)
-                                .map(|m| m.text().chars().take(40).collect::<String>())
-                        });
-                        out.push(SessionSummary {
-                            name: stem.to_string(),
-                            messages,
-                            saved_at: mtime,
-                            topic,
-                            cwd: parsed.as_ref().and_then(session_cwd),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    out.sort_by_key(|s| std::cmp::Reverse(s.saved_at));
-    out
+    sessions_dir()
+        .and_then(|dir| catalog::records(&dir, false))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| row.summary)
+        .collect()
 }
 
 /// Resolve a (possibly partial) session name: exact wins, then a unique
@@ -257,6 +239,7 @@ pub fn delete(name: &str) -> Result<Option<String>, SessionError> {
 pub(crate) fn delete_exact(name: &str) -> Result<(), SessionError> {
     let dir = sessions_dir()?;
     std::fs::remove_file(dir.join(format!("{name}.json")))?;
+    let _ = std::fs::remove_file(dir.join(catalog::INDEX));
     let _ = std::fs::remove_file(dir.join(format!("{name}.favorite")));
     Ok(())
 }
@@ -422,6 +405,10 @@ mod tests {
             .iter()
             .any(|h| h.role == "you" && h.snippet.contains("kproxy")));
         assert!(hits.iter().any(|h| h.role == "kazi"));
+        let pattern = format!(r"(?i){needle}\s+(delay|fix)");
+        assert_eq!(search_with(&pattern, true, 3, 10).unwrap(), hits);
+        assert!(search_with("[", true, 3, 10).is_err());
+        assert!(search_with(&"x".repeat(4097), true, 3, 10).is_err());
 
         // newest-first ordering is stable enough to assert the first session
         assert_eq!(hits[0].session, a);

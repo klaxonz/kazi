@@ -712,6 +712,89 @@ async fn cancel_token_stops_the_task_between_rounds() {
 }
 
 #[tokio::test]
+async fn tool_attachments_survive_history_without_entering_event_text() {
+    use crate::tools::{Tool, ToolError, ToolOutcome};
+
+    struct AttachmentTool;
+    #[async_trait::async_trait]
+    impl Tool for AttachmentTool {
+        fn name(&self) -> &'static str {
+            "fetch_url"
+        }
+        fn description(&self) -> &str {
+            "test attachment"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            json!({"type":"object"})
+        }
+        async fn run(&self, _: &serde_json::Value, _: &ToolCtx) -> Result<String, ToolError> {
+            Ok("Attachment · application/pdf · 5 bytes".into())
+        }
+        async fn run_with_attachments(
+            &self,
+            args: &serde_json::Value,
+            ctx: &ToolCtx,
+        ) -> Result<ToolOutcome, ToolError> {
+            let mut outcome = ToolOutcome::ok(self.run(args, ctx).await?);
+            outcome
+                .attachments
+                .push(crate::llm::ImagePart::new("application/pdf", b"%PDF-"));
+            Ok(outcome)
+        }
+    }
+    for vision in [true, false] {
+        let mut agent = agent_with(vec![
+            LlmResponse {
+                tool_calls: vec![ToolCall {
+                    id: "fetch-1".into(),
+                    name: "fetch_url".into(),
+                    arguments: json!({"attach": true}),
+                }],
+                ..Default::default()
+            },
+            LlmResponse {
+                content: Some("complete".into()),
+                ..Default::default()
+            },
+        ]);
+        agent.registry = ToolRegistry::new().register(Arc::new(AttachmentTool));
+        agent.vision = Some(vision);
+        let mut events = Vec::new();
+        agent
+            .run_task("describe", |event| events.push(event))
+            .await
+            .unwrap();
+        let message = &agent.history.msgs[2];
+        assert_eq!(message.tool_call_id.as_deref(), Some("fetch-1"));
+        assert_eq!(message.is_error, !vision);
+        assert_eq!(message.images.len(), usize::from(vision));
+        assert!(!serde_json::to_string(&events).unwrap().contains("JVBERi0="));
+        if vision {
+            let file = super::session::SessionFile {
+                version: 1,
+                name: "attachment".into(),
+                saved_at: 0,
+                system: None,
+                messages: agent.history.msgs.clone(),
+            };
+            let loaded: super::session::SessionFile =
+                serde_json::from_slice(&serde_json::to_vec(&file).unwrap()).unwrap();
+            assert_eq!(loaded.messages, file.messages);
+            assert!(!super::session::export_markdown(&loaded).contains("JVBERi0="));
+            assert!(agent.history.estimate_tokens() >= 4096);
+            agent.vision = Some(false);
+            assert!(matches!(
+                agent.run_task("again", |_| {}).await,
+                Err(AgentError::VisionUnsupported { count: 1, .. })
+            ));
+            assert_eq!(agent.history.msgs, loaded.messages);
+        } else {
+            assert!(message.text().contains("disabled"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn cancel_bites_while_a_tool_runs() {
     struct SlowTool;
     #[async_trait::async_trait]

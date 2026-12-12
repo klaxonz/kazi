@@ -60,7 +60,7 @@ pub enum AgentError {
     Cancelled,
     /// Images were attached but the provider is marked `vision = false`.
     #[error(
-        "the provider `{nick}` is configured with vision = false, so the {count} attached image(s) cannot be sent — remove them, or set `vision = true` / drop the flag in its [providers.*] entry"
+        "the provider `{nick}` is configured with vision = false, so {count} image or PDF attachment(s) cannot be sent. Choose a compatible model or start a session without attachments."
     )]
     VisionUnsupported { nick: String, count: usize },
     /// The per-task USD budget was reached between rounds. History is kept,

@@ -361,8 +361,8 @@ fn composer_border_links_match_their_drawn_fields() {
     s.queue_paused = true;
     s.queued.push_back("follow-up".into());
     assert_eq!(
-        action_at(&s, "Resume queue (1)"),
-        Some(ComposerAction::Command("queue resume"))
+        action_at(&s, "1 paused"),
+        Some(ComposerAction::Command("queue"))
     );
     s.overlay = Some(Overlay::Help(Help::default()));
     term.draw(|f| s.draw(f)).unwrap();
@@ -963,6 +963,111 @@ fn overlays_draw_and_close() {
 }
 
 #[test]
+fn presentation_changes_preserve_the_reading_position_and_only_count_new_content() {
+    let mut screen = test_screen();
+    screen.jobs_running = 1;
+    for index in 0..90 {
+        screen
+            .transcript
+            .push_assistant(format!("Message {index} {}", "wide words ".repeat(18)));
+    }
+    let mut terminal = Terminal::new(TestBackend::new(120, 24)).unwrap();
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    screen.scroll_up(70);
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    let anchor = screen.reading.get().unwrap().entry;
+    for width in [60, 80, 120, 160, 120] {
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        for sidebar in [true, false] {
+            screen.sidebar = sidebar;
+            screen.transcript.set_details(sidebar);
+            screen
+                .input
+                .set_text(if sidebar { "two\nlines" } else { "one" }.into());
+            screen.flash("Copied");
+            terminal.draw(|frame| screen.draw(frame)).unwrap();
+            assert_eq!(screen.reading.get().unwrap().entry, anchor);
+            assert_eq!(screen.new_lines.get(), 0);
+            assert_eq!(screen.transcript.len(), 90);
+            assert!(screen.transcript.search("Copied").is_empty());
+        }
+    }
+    screen.sidebar = true;
+    screen.transcript.push_assistant("A genuinely new answer");
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    assert!(screen.new_lines.get() > 0);
+    assert_eq!(screen.reading.get().unwrap().entry, anchor);
+}
+
+#[test]
+fn feedback_expires_and_successful_checks_stay_out_of_conversation_search() {
+    let mut screen = test_screen();
+    screen.flash("Copied");
+    assert_eq!(screen.feedback_text(), Some("Copied"));
+    screen.feedback.as_mut().unwrap().1 = std::time::Instant::now();
+    assert_eq!(screen.feedback_text(), None);
+    screen.consume(AgentEvent::Hook {
+        event: "post_tool".into(),
+        command: "quiet".into(),
+        ok: true,
+        preview: String::new(),
+    });
+    screen.consume(AgentEvent::Feedback {
+        command: "cargo check".into(),
+        ok: true,
+        preview: "ok".into(),
+    });
+    assert!(screen.transcript.is_empty());
+    assert_eq!(screen.task_check, Some(("cargo check".to_owned(), true)));
+    screen.consume(AgentEvent::Feedback {
+        command: "cargo check".into(),
+        ok: false,
+        preview: "missing input".into(),
+    });
+    assert_eq!(screen.transcript.search("missing input").len(), 1);
+}
+
+#[test]
+fn queued_work_waits_for_review_and_stays_accessible_on_narrow_screens() {
+    let mut screen = test_screen();
+    screen.begin_task("first");
+    screen.input.set_text("preserve me".into());
+    screen.queued.push_back("private follow-up".into());
+    assert!(screen.next_queued_task().is_none());
+    assert!(!screen_text(&screen).contains("private follow-up"));
+    let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    assert!(frame_rows(&terminal).join("\n").contains("1 queued"));
+    screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
+    screen.busy = false;
+    assert!(screen.next_queued_task().is_none());
+    screen.show_task_result(TaskStatus::Cancelled, None);
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    let view = frame_rows(&terminal).join("\n");
+    for label in [
+        "Paused",
+        "stub-provider",
+        "private follow-up",
+        "p resume",
+        "Delete remove",
+    ] {
+        assert!(view.contains(label), "{label}\n{view}");
+    }
+    assert_eq!(
+        screen.shortcut_event(click_label(&terminal, "p resume")),
+        Event::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE))
+    );
+    screen.close_overlay();
+    assert!(screen.next_queued_task().is_none());
+    assert_eq!(screen.input.text, "preserve me");
+    screen.queue_paused = false;
+    assert_eq!(
+        screen.next_queued_task().as_deref(),
+        Some("private follow-up")
+    );
+}
+
+#[test]
 fn scrolled_view_stays_put_while_output_grows() {
     let mut s = test_screen();
     for i in 0..60 {
@@ -1214,6 +1319,11 @@ fn draw_never_panics_at_small_or_odd_sizes() {
                 &[],
             )),
             Overlay::Sessions(Sessions::default()),
+            Overlay::Queue(overlay::Queue::default()),
+            Overlay::Queue(overlay::Queue {
+                cursor: 0,
+                editor: Some(s.input.clone()),
+            }),
             Overlay::Search(Search::default()),
             Overlay::Diff(overlay::DiffView::new(
                 "apply_patch src/x.rs",

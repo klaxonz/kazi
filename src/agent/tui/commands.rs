@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::clipboard::copy_to_clipboard;
+use super::clipboard::copy_text;
 use super::model_switch::{set_effort, split_model_choice, switch_agent, EffortChoice};
 use super::overlay::{self, Overlay, Picker};
 use super::preferences::Preference;
@@ -43,6 +43,7 @@ pub(super) async fn run_command(
     let verb = cmdline.split_once(' ').map(|(a, _)| a).unwrap_or(cmdline);
     let arg = cmdline.split_once(' ').map(|(_, b)| b.trim()).unwrap_or("");
     let verb_key = verb.to_ascii_lowercase();
+    let before = screen.transcript.appended();
 
     if screen.busy
         && matches!(
@@ -151,8 +152,8 @@ pub(super) async fn run_command(
             }
         }
         "find" => {
-            if arg.is_empty() {
-                screen.show_text(console::usage_for("/find"));
+            if arg.is_empty() || arg == "--regex" {
+                screen.open_sessions(bg_tx, if arg.is_empty() { "" } else { "--regex " });
                 return None;
             }
             screen.open_sessions(bg_tx, arg);
@@ -201,7 +202,7 @@ pub(super) async fn run_command(
                     out.trim_end().to_string()
                 }
             };
-            screen.show_text(text);
+            screen.report("Cost", text);
         }
         "effort" => {
             if screen.busy {
@@ -223,13 +224,8 @@ pub(super) async fn run_command(
                 ThemeName::parse(arg)
             };
             match next {
-                Some(name) => {
-                    let note = screen.set_preference(sess, Preference::Theme(name));
-                    screen.push_notice(Level::Info, note);
-                }
-                None => {
-                    screen.show_text(format!("usage: /theme [{}]", ThemeName::names().join("|")))
-                }
+                Some(name) => screen.set_preference(sess, Preference::Theme(name)),
+                None => screen.correct_argument(&sess.cfg, "theme", arg),
             }
         }
         "details" | "verbose" => {
@@ -238,12 +234,11 @@ pub(super) async fn run_command(
                 "on" | "true" | "1" => true,
                 "off" | "false" | "0" => false,
                 _ => {
-                    screen.show_text("usage: /details [on|off]");
+                    screen.correct_argument(&sess.cfg, "details", arg);
                     return None;
                 }
             };
-            let note = screen.set_preference(sess, Preference::ToolOutput(next));
-            screen.push_notice(Level::Info, note);
+            screen.set_preference(sess, Preference::ToolOutput(next));
         }
         "sidebar" => {
             let next = match arg.to_ascii_lowercase().as_str() {
@@ -251,12 +246,11 @@ pub(super) async fn run_command(
                 "on" | "true" | "1" | "show" => true,
                 "off" | "false" | "0" | "hide" => false,
                 _ => {
-                    screen.show_text("usage: /sidebar [on|off]");
+                    screen.correct_argument(&sess.cfg, "sidebar", arg);
                     return None;
                 }
             };
-            let note = screen.set_preference(sess, Preference::Sidebar(next));
-            screen.push_notice(Level::Info, note);
+            screen.set_preference(sess, Preference::Sidebar(next));
         }
         "exit" | "quit" => screen.quit = true,
         "new" | "clear" => {
@@ -271,18 +265,46 @@ pub(super) async fn run_command(
                 screen.show_text(BUSY_TEXT);
                 return None;
             };
-            let (name, note) = console::start_new_session(a, topic);
+            if let Err(error) = screen.ensure_saved(a) {
+                screen.push_notice(Level::Warn, error);
+                return None;
+            }
+            let (base, _) = console::start_new_session(a, topic);
+            let mut name = base.clone();
+            let mut suffix = 2;
+            while name == screen.session_name
+                || screen.parked.contains_key(&name)
+                || crate::agent::session::sessions_dir()
+                    .is_ok_and(|dir| dir.join(format!("{name}.json")).exists())
+            {
+                name = format!("{base}-{suffix}");
+                suffix += 1;
+            }
             if let Some(cp) = &a.ctx.checkpointing {
                 cp.identify(&name);
             }
             screen.est_tokens = a.history.estimate_tokens();
             sess.session_name = name.clone();
-            screen.session_name = name;
+            screen.change_session(name);
             drop(guard);
             screen.transcript.clear();
             screen.last_task = None;
-            screen.transcript.push_rule(format!("session {note}"));
             screen.scroll_to_bottom();
+        }
+        "save" => {
+            let guard = slot.lock().await;
+            if let Some(agent) = guard.as_ref() {
+                if agent.history.msgs_len() == 0 && !screen.save_failed {
+                    screen.flash("Nothing to save yet");
+                    return None;
+                }
+                match screen.save_now(agent) {
+                    Ok(()) => screen.flash("Session saved"),
+                    Err(error) => screen.push_notice(Level::Warn, error),
+                }
+            } else {
+                screen.flash("Available when idle");
+            }
         }
         "rename" => {
             if arg.is_empty() {
@@ -299,7 +321,11 @@ pub(super) async fn run_command(
                 return None;
             }
             if name == sess.session_name {
-                screen.push_notice(Level::Info, format!("already saving as `{name}`"));
+                screen.flash(format!("Already saving as {name}"));
+                return None;
+            }
+            if screen.parked.contains_key(&name) {
+                screen.push_notice(Level::Warn, format!("`{name}` has a draft or queued tasks. Choose another name or /resume {name}."));
                 return None;
             }
             let guard = slot.lock().await;
@@ -315,6 +341,7 @@ pub(super) async fn run_command(
             drop(guard);
             let old = std::mem::replace(&mut sess.session_name, name.clone());
             screen.session_name = name.clone();
+            screen.save_failed = matches!(saved, Some(Err(_)));
             match saved {
                 Some(Ok(path)) => screen.push_notice(
                     Level::Success,
@@ -452,7 +479,7 @@ pub(super) async fn run_command(
                 "on" | "true" | "1" => true,
                 "off" | "false" | "0" => false,
                 _ => {
-                    screen.show_text("usage: /yolo [on|off]");
+                    screen.correct_argument(&sess.cfg, "yolo", arg);
                     return None;
                 }
             };
@@ -472,7 +499,7 @@ pub(super) async fn run_command(
             if let Some(mode) = next {
                 screen.set_permission(permission, mode);
             } else {
-                screen.show_text("usage: /permission [plan|read-only|review|edit|yolo]");
+                screen.correct_argument(&sess.cfg, "permission", arg);
             }
         }
         "allow" | "allows" => {
@@ -551,11 +578,9 @@ pub(super) async fn run_command(
             let text = console::rewind_text(a, tasks);
             // the stored session must agree with the cut history, even if
             // the user quits before another task autosaves
-            let _ = crate::agent::session::save_quiet(
-                &sess.session_name,
-                a.history.system.as_deref(),
-                &a.history.msgs,
-            );
+            if let Err(error) = screen.save_now(a) {
+                screen.push_notice(Level::Warn, error);
+            }
             let est = a.history.estimate_tokens();
             drop(guard);
             screen.show_text(text);
@@ -589,43 +614,22 @@ pub(super) async fn run_command(
             return Some(INIT_PROMPT.to_string());
         }
         "plan" | "todos" => {
-            if screen.todos.is_empty() {
-                screen.push_notice(
-                    Level::Info,
-                    "no plan yet — the model writes one with todo_write when a task needs steps",
-                );
-            } else {
-                let done = screen
-                    .todos
-                    .iter()
-                    .filter(|(_, s)| s == "completed")
-                    .count();
-                screen.push_notice(
-                    Level::Info,
-                    format!("plan — {done}/{} done", screen.todos.len()),
-                );
-                let rows: Vec<String> = screen
-                    .todos
-                    .iter()
-                    .map(|(content, status)| {
-                        let mark = match status.as_str() {
-                            "completed" => "[x]",
-                            "in_progress" => "[>]",
-                            _ => "[ ]",
-                        };
-                        format!("  {mark} {content}")
-                    })
-                    .collect();
-                for row in rows {
-                    screen.push_notice(Level::Info, row);
-                }
+            let mut rows = Vec::new();
+            for (content, status) in &screen.todos {
+                let mark = match status.as_str() {
+                    "completed" => "[x]",
+                    "in_progress" => "[>]",
+                    _ => "[ ]",
+                };
+                rows.push(format!("{mark} {content}"));
+            }
+            if rows.is_empty() {
+                rows.push("No plan yet".into());
             }
             if permission.get() == PermissionMode::Plan {
-                screen.push_notice(
-                    Level::Warn,
-                    "plan mode — review the steps, then press Ctrl+P or run /permission edit to enable edits",
-                );
+                rows.push("Press Ctrl+P or run /permission edit to enable edits".into());
             }
+            screen.report("Plan", rows.join("\n"));
         }
         "context" => {
             let text = match slot.lock().await.as_ref() {
@@ -641,7 +645,7 @@ pub(super) async fn run_command(
                         .unwrap_or(0)
                 ),
             };
-            screen.show_text(text);
+            screen.report("Context", text);
         }
         "status" => {
             let text = match slot.lock().await.as_ref() {
@@ -664,7 +668,7 @@ pub(super) async fn run_command(
                     screen.usage_report()
                 ),
             };
-            screen.show_text(text);
+            screen.report("Status", text);
         }
         "usage" => {
             if arg.eq_ignore_ascii_case("reset") {
@@ -675,11 +679,11 @@ pub(super) async fn run_command(
                     format!("session usage reset (cleared {t} task(s), {t_in} in / {t_out} out)"),
                 );
             } else if arg == "models" {
-                screen.show_text(screen.model_report());
+                screen.report("Model usage", screen.model_report());
             } else if arg.is_empty() {
-                screen.show_text(screen.usage_report());
+                screen.report("Usage", screen.usage_report());
             } else {
-                screen.show_text(console::usage_for("/usage"));
+                screen.correct_argument(&sess.cfg, "usage", arg);
             }
         }
         "auth" => {
@@ -760,57 +764,32 @@ pub(super) async fn run_command(
         "queue" => {
             let lower = arg.to_ascii_lowercase();
             if arg.is_empty() {
+                screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
+            } else if matches!(lower.as_str(), "resume" | "pause") {
                 if screen.queued.is_empty() {
-                    screen.push_notice(Level::Info, "the follow-up queue is empty");
+                    screen.flash("Queue empty");
                 } else {
-                    let status = if screen.queue_paused {
-                        "paused"
-                    } else {
-                        "queued"
-                    };
-                    screen.push_notice(
-                        Level::Info,
-                        format!("{} {status} follow-up(s):", screen.queued.len()),
-                    );
-                    let pending: Vec<String> = screen
-                        .queued
-                        .iter()
-                        .map(|task| first_lines(task, 2).replace('\n', " ⏎ "))
-                        .collect();
-                    for (i, first) in pending.iter().enumerate() {
-                        screen.push_notice(Level::Info, format!("  {}. {first}", i + 1));
-                    }
-                    screen.show_text(console::usage_for("/queue"));
-                }
-            } else if lower == "resume" {
-                if screen.queued.is_empty() {
-                    screen.push_notice(Level::Info, "The follow-up queue is empty");
-                } else {
-                    screen.queue_paused = false;
-                    screen.push_notice(Level::Info, "Follow-ups will use the active model");
+                    screen.queue_paused = lower == "pause";
                 }
             } else if lower == "clear" || lower == "drop all" {
                 let n = screen.queued.len();
                 screen.queue_paused = false;
                 screen.queued.clear();
-                screen.push_notice(Level::Info, format!("cleared {n} queued follow-up(s)"));
+                screen.flash(format!("Removed {n} follow-ups"));
             } else if let Some(idx) = lower.strip_prefix("drop ") {
                 match idx.trim().parse::<usize>() {
                     Ok(n) if n >= 1 && n <= screen.queued.len() => {
-                        if let Some(task) = screen.queued.remove(n - 1) {
+                        if screen.queued.remove(n - 1).is_some() {
                             if screen.queued.is_empty() {
                                 screen.queue_paused = false;
                             }
-                            screen.push_notice(
-                                Level::Warn,
-                                format!("dropped queued task {n}: {}", first_lines(&task, 1)),
-                            );
+                            screen.flash(format!("Removed follow-up {n}"));
                         }
                     }
-                    _ => screen.show_text(console::usage_for("/queue")),
+                    _ => screen.flash("Use /queue drop <task number>"),
                 }
             } else {
-                screen.show_text(console::usage_for("/queue"));
+                screen.correct_argument(&sess.cfg, "queue", arg);
             }
         }
         "tools" => {
@@ -1004,15 +983,9 @@ pub(super) async fn run_command(
                 }
             };
             if text.trim().is_empty() {
-                screen.push_notice(Level::Warn, "nothing to copy yet");
+                screen.flash("Nothing to copy yet");
             } else {
-                match copy_to_clipboard(&text) {
-                    Ok(how) => screen.push_notice(
-                        Level::Success,
-                        format!("copied {} chars ({how})", text.chars().count()),
-                    ),
-                    Err(e) => screen.push_notice(Level::Error, format!("copy failed: {e}")),
-                }
+                copy_text(screen, &text);
             }
         }
         "retry" => {
@@ -1050,8 +1023,9 @@ pub(super) async fn run_command(
             screen.show_text(console::unknown_command_text(other));
         }
     }
-    // a command's output is what the user asked for: show it
-    screen.scroll_to_bottom();
+    if screen.transcript.appended() != before {
+        screen.scroll_to_bottom();
+    }
     None
 }
 

@@ -16,5 +16,5 @@
                                                             
                                                             
 ╭─ ~/kazi · edit ──────────────────────────── high · 6.4% ─╮
-│ ❯  Ask a follow-up or start a new task                   │
+│ ❯  Ask a follow-up                                       │
 ╰─ / commands · @ file ────────────────────────── F1 help ─╯

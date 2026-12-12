@@ -45,7 +45,7 @@ impl Failure {
             AgentError::VisionUnsupported { nick, .. } => Self::new(
                 "Images unsupported",
                 format!("Image input is disabled for {nick}."),
-                "Remove the images or choose a model that accepts them.",
+                "Choose a compatible model or start a session without attachments.",
                 MODEL,
             ),
             AgentError::RoundsExceeded(limit) => Self::new(

@@ -1,0 +1,40 @@
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                        ╭ ◆ Queue ───────────────────────────────────────────────────────────────────── 2 · Paused ╮                        
+                        │ To  magpie/remote-magpie/auto/deepseek-v4.1-flash                                        │                        
+                        │ ❯ 1. Check the parser on Windows.                                                        │                        
+                        │   2. Summarize changes for the release notes.                                            │                        
+                        │                                                                                          │                        
+                        │                                                                                          │                        
+                        │                                                                                          │                        
+                        │  Enter edit · p resume · Esc close                                                       │                        
+                        │  Shift+Up earlier · Shift+Down later · Delete remove                                     │                        
+                        ╰──────────────────────────────────────────────────────────────────────────────────────────╯                        
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            

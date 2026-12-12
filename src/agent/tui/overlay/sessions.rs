@@ -21,6 +21,7 @@ pub struct Sessions {
     pub filter: String,
     pub cursor: usize,
     confirm_delete: Option<String>,
+    pub deleted: Option<String>,
     feedback: Option<String>,
     pub preview: String,
     loading: Option<u64>,
@@ -28,6 +29,8 @@ pub struct Sessions {
     text: BTreeMap<String, String>,
     previews: BTreeMap<String, String>,
     snippets: BTreeMap<String, String>,
+    results: Option<Vec<usize>>,
+    pattern_error: Option<String>,
     favorites: BTreeSet<String>,
     favorites_only: bool,
     expanded: bool,
@@ -138,27 +141,59 @@ impl Sessions {
     }
 
     pub fn search(filter: &str) -> Self {
+        let records = session::sessions_dir().and_then(|dir| {
+            if dir.exists() {
+                session::catalog::records(&dir, false)
+            } else {
+                Ok(Vec::new())
+            }
+        });
+        match records {
+            Ok(records) => Self::from_records(records, filter, session::favorites()),
+            Err(error) => {
+                let mut browser = Self::default();
+                browser.show_error(error.to_string());
+                browser
+            }
+        }
+    }
+
+    fn from_records(
+        records: Vec<session::catalog::Record>,
+        filter: &str,
+        favorites: BTreeSet<String>,
+    ) -> Self {
         let mut text = BTreeMap::new();
         let mut previews = BTreeMap::new();
-        let rows = session::summaries_with(|name, file| {
-            previews.insert(name.to_owned(), preview_text(name, file));
+        let mut rows = Vec::with_capacity(records.len());
+        for record in records {
+            let name = &record.summary.name;
+            previews.insert(
+                name.clone(),
+                preview_turns(
+                    name,
+                    record.summary.cwd.as_deref(),
+                    record.summary.messages,
+                    record
+                        .turns
+                        .iter()
+                        .rev()
+                        .map(|(role, text)| (*role, text.as_str())),
+                ),
+            );
             let mut body = String::new();
-            for message in &file.messages {
-                if matches!(
-                    message.role,
-                    crate::llm::Role::User | crate::llm::Role::Assistant
-                ) {
-                    body.push_str(message.text());
-                    body.push('\n');
-                }
+            for (_, message) in record.turns {
+                body.push_str(&message);
+                body.push('\n');
             }
-            text.insert(name.to_owned(), body);
-        });
+            text.insert(name.clone(), body);
+            rows.push(record.summary);
+        }
         let mut browser = Self {
             rows,
             text,
             previews,
-            favorites: session::favorites(),
+            favorites,
             filter: filter.to_owned(),
             ..Self::default()
         };
@@ -168,18 +203,40 @@ impl Sessions {
 
     fn filter_changed(&mut self) {
         self.snippets.clear();
-        let query = self.filter.trim().to_lowercase();
+        self.pattern_error = None;
+        let raw = self.filter.trim_start();
+        let pattern = raw.strip_prefix("--regex ");
+        let query = pattern.unwrap_or(raw).trim();
+        self.results = None;
         if !query.is_empty() {
-            for (name, body) in &self.text {
-                if let Some(line) = body
-                    .lines()
-                    .find(|line| line.to_lowercase().contains(&query))
-                {
-                    let snippet = session::snippet_around(line, &query, 64);
-                    self.snippets
-                        .insert(name.clone(), sanitize_terminal(&snippet));
+            let mut matches = Vec::new();
+            match session::catalog::Query::new(query, pattern.is_some()) {
+                Ok(matcher) => {
+                    for (index, row) in self.rows.iter().enumerate() {
+                        let snippet = self.text.get(&row.name).and_then(|body| {
+                            body.lines().find_map(|line| matcher.snippet(line, 64))
+                        });
+                        if let Some(snippet) = snippet {
+                            self.snippets
+                                .insert(row.name.clone(), sanitize_terminal(&snippet));
+                        } else if !matcher.matches(&row.name)
+                            && !row
+                                .cwd
+                                .as_deref()
+                                .is_some_and(|value| matcher.matches(value))
+                            && !row
+                                .topic
+                                .as_deref()
+                                .is_some_and(|value| matcher.matches(value))
+                        {
+                            continue;
+                        }
+                        matches.push(index);
+                    }
                 }
+                Err(error) => self.pattern_error = Some(sanitize_terminal(&error)),
             }
+            self.results = Some(matches);
         }
         self.preview_for = None;
         self.select(0);
@@ -272,23 +329,10 @@ impl Sessions {
     }
 
     fn matching_rows(&self) -> impl Iterator<Item = &session::SessionSummary> {
-        let needle = if self.filter.trim().is_empty() {
-            String::new()
-        } else {
-            self.filter.trim().to_lowercase()
-        };
-        self.rows.iter().filter(move |s| {
-            (!self.favorites_only || self.favorites.contains(&s.name))
-                && (needle.is_empty()
-                    || s.name.to_lowercase().contains(&needle)
-                    || self.snippets.contains_key(&s.name)
-                    || s.cwd
-                        .as_ref()
-                        .is_some_and(|cwd| cwd.to_lowercase().contains(&needle))
-                    || s.topic
-                        .as_deref()
-                        .is_some_and(|topic| topic.to_lowercase().contains(&needle)))
-        })
+        let indices = self.results.as_deref();
+        (0..indices.map_or(self.rows.len(), |items| items.len()))
+            .map(move |index| &self.rows[indices.map_or(index, |items| items[index])])
+            .filter(|row| !self.favorites_only || self.favorites.contains(&row.name))
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
@@ -360,13 +404,16 @@ impl Sessions {
         let result = session::delete_exact(name);
         match result {
             Ok(()) => {
+                self.deleted = Some(name.to_owned());
+                let cursor = self.cursor;
                 self.rows.retain(|row| row.name != name);
                 self.text.remove(name);
                 self.previews.remove(name);
                 self.favorites.remove(name);
                 self.snippets.remove(name);
+                self.filter_changed();
                 let last = self.matching_rows().count().saturating_sub(1);
-                self.select(self.cursor.min(last));
+                self.select(cursor.min(last));
             }
             Err(error) => self.show_error(format!("Could not delete `{name}`. {error}")),
         }
@@ -376,23 +423,35 @@ impl Sessions {
 /// A short, readable digest of a stored session: where it ran, when, and the
 /// tail of the conversation. This is what makes the browser useful when five
 /// sessions share the same generic `chat-*` name.
+#[cfg(test)]
 fn preview_text(name: &str, file: &session::SessionFile) -> String {
-    let cwd = sanitize_terminal(
-        &session::session_cwd(file).unwrap_or_else(|| "(working directory unknown)".into()),
-    );
-    let mut out = format!(
-        "{name}\n{}\n{} messages\n",
-        clip(&cwd, 54),
-        file.messages.len()
-    );
+    preview_turns(
+        name,
+        session::session_cwd(file).as_deref(),
+        file.messages.len(),
+        file.messages
+            .iter()
+            .rev()
+            .map(|message| (message.role, message.text())),
+    )
+}
+
+fn preview_turns<'a>(
+    name: &str,
+    cwd: Option<&str>,
+    count: usize,
+    turns: impl Iterator<Item = (crate::llm::Role, &'a str)>,
+) -> String {
+    let cwd = sanitize_terminal(cwd.unwrap_or("(working directory unknown)"));
+    let mut out = format!("{name}\n{}\n{} messages\n", clip(&cwd, 54), count);
     let mut shown = 0usize;
-    for m in file.messages.iter().rev() {
+    for (role, text) in turns {
         if shown >= 6 {
             break;
         }
-        let (label, text) = match m.role {
-            crate::llm::Role::User => ("you", m.text()),
-            crate::llm::Role::Assistant => ("kazi", m.text()),
+        let label = match role {
+            crate::llm::Role::User => "you",
+            crate::llm::Role::Assistant => "kazi",
             _ => continue,
         };
         let text = text.trim();
@@ -482,8 +541,12 @@ pub(super) fn draw_sessions(
             footer,
         });
     }
+    let count = s.matching_rows().count();
+    let (base, cap) = window(s.cursor, count, usize::from(screen.height).max(1));
     let rows: Vec<(String, String)> = s
         .matching_rows()
+        .skip(base)
+        .take(cap)
         .map(|entry| {
             let meta = s.snippets.get(&entry.name).cloned().unwrap_or_else(|| {
                 format!(
@@ -505,11 +568,7 @@ pub(super) fn draw_sessions(
             )
         })
         .collect();
-    let badge = format!(
-        "{} session{}",
-        rows.len(),
-        if rows.len() == 1 { "" } else { "s" }
-    );
+    let badge = format!("{} session{}", count, if count == 1 { "" } else { "s" });
     let confirmation = s
         .confirm_delete
         .as_ref()
@@ -523,7 +582,7 @@ pub(super) fn draw_sessions(
             "sessions"
         },
         rows: &rows,
-        cursor: s.cursor,
+        cursor: s.cursor.saturating_sub(base),
         filter_label: Some("filter:"),
         filter_query: &s.filter,
         filter_placeholder: "search messages, name or folder…",
@@ -533,17 +592,20 @@ pub(super) fn draw_sessions(
         expand_clipped: false,
         failure: confirmation
             .as_deref()
+            .or(s.pattern_error.as_deref())
             .or(s.feedback.as_deref())
             .map(|summary| ListFeedback {
                 summary,
                 details: None,
             }),
     };
-    if screen.width >= 100 && !s.preview.is_empty() {
+    let mut hit = if screen.width >= 100 && !s.preview.is_empty() {
         draw_sessions_with_preview(f, screen, theme, modal, &s.preview)
     } else {
         draw_list(f, screen, theme, modal)
-    }
+    }?;
+    hit.start += base;
+    Some(hit)
 }
 
 /// Sessions browser with a preview pane on wide terminals: the list keeps its
@@ -709,6 +771,89 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
+    #[test]
+    fn regex_search_is_explicit_and_invalid_queries_can_be_corrected() {
+        let mut browser = Sessions::sample();
+        browser.filter = "gate.*time".into();
+        browser.filter_changed();
+        assert!(browser.selected().is_none());
+        browser.filter = "--regex (?i)gate.*time".into();
+        browser.filter_changed();
+        assert_eq!(browser.selected().unwrap().name, "gateway-retry");
+        browser.push('[');
+        assert!(browser.selected().is_none());
+        assert!(draw_text(&browser, 80).contains("Invalid pattern"));
+        browser.pop();
+        assert!(browser.preview.contains("gateway timeout"));
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_session_browser() {
+        use std::time::Instant;
+        let count = std::env::var("KAZI_BENCH_SESSIONS")
+            .unwrap_or_else(|_| "100".into())
+            .parse::<usize>()
+            .unwrap();
+        assert!(matches!(count, 100 | 1000 | 10000));
+        let dir = std::env::temp_dir().join(format!("kazi-bench-{}-{count}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut file = session::SessionFile {
+            version: 1,
+            name: String::new(),
+            system: Some("Working directory: D:/work/kazi.".into()),
+            messages: vec![
+                crate::llm::Message::user("Review a change"),
+                crate::llm::Message::tool_result("id", "output ".repeat(512), false),
+                crate::llm::Message::assistant("The tests passed. ".repeat(20)),
+            ],
+            saved_at: 0,
+        };
+        for index in 0..count {
+            file.name = format!("sample-{index}");
+            if index % 10 == 0 {
+                file.messages[0] = crate::llm::Message::user(format!("timeout {index}"));
+            } else {
+                file.messages[0] = crate::llm::Message::user("Review a change");
+            }
+            std::fs::write(
+                dir.join(format!("{}.json", file.name)),
+                serde_json::to_vec(&file).unwrap(),
+            )
+            .unwrap();
+        }
+        for indexed in [false, true] {
+            if indexed {
+                session::catalog::records(&dir, true).unwrap();
+            }
+            let started = Instant::now();
+            let mut browser = Sessions::from_records(
+                session::catalog::records(&dir, false).unwrap(),
+                "",
+                BTreeSet::new(),
+            );
+            std::hint::black_box(draw_text(&browser, 120));
+            let ready = started.elapsed();
+            let mut samples = Vec::new();
+            for letter in "timeout".chars() {
+                let started = Instant::now();
+                browser.push(letter);
+                std::hint::black_box(draw_text(&browser, 120));
+                samples.push(started.elapsed());
+            }
+            assert_eq!(browser.matching_rows().count(), count / 10);
+            samples.sort();
+            println!(
+                "{count} indexed={indexed} ready={ready:?} median={:?} max={:?}",
+                samples[3], samples[6]
+            );
+        }
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     fn draw_text(s: &Sessions, width: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
         term.draw(|f| {
@@ -805,6 +950,7 @@ mod tests {
             filter: name.clone(),
             ..Sessions::default()
         };
+        s.filter_changed();
 
         s.handle_delete_key(key(KeyCode::Delete));
         std::fs::remove_file(stale_path).unwrap();

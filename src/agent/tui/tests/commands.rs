@@ -38,46 +38,55 @@ fn command_argument_tab_completion() {
     let mut s = test_screen();
     // `re` is ambiguous now (read-only | review): Tab offers the choices
     s.input.set_text("/permission re".into());
-    let note = s
-        .complete_argument(&cfg, None, None)
-        .expect("two modes share the prefix");
-    assert!(
-        note.contains("read-only") && note.contains("review"),
-        "{note}"
-    );
+    s.complete_argument(&cfg, None, None);
+    assert_eq!(s.argument_menu().unwrap().choices, ["read-only", "review"]);
     assert_eq!(s.input.text, "/permission re");
+    s.complete_argument(&cfg, None, None);
+    assert!(s.accept_suggestion());
+    assert_eq!(s.input.text, "/permission review ");
+    assert!(s.transcript.is_empty());
     // one more letter decides
     s.input.set_text("/permission rea".into());
-    assert!(s.complete_argument(&cfg, None, None).is_none());
+    s.complete_argument(&cfg, None, None);
     assert_eq!(s.input.text, "/permission read-only ");
 
     s.input.set_text("/effort de".into());
-    assert!(s.complete_argument(&cfg, None, None).is_none());
+    s.complete_argument(&cfg, None, None);
     assert_eq!(s.input.text, "/effort deep ");
 
     s.input.set_text("/theme so".into());
-    assert!(s.complete_argument(&cfg, None, None).is_none());
+    s.complete_argument(&cfg, None, None);
     assert_eq!(s.input.text, "/theme solarized ");
 
     s.input.set_text("/provider de".into());
-    assert!(s.complete_argument(&cfg, None, None).is_none());
+    s.complete_argument(&cfg, None, None);
     assert_eq!(s.input.text, "/provider deepseek ");
     s.input
         .set_text("/model delegate deepseek/deepseek-chat fa".into());
-    assert!(s.complete_argument(&cfg, None, None).is_none());
+    s.complete_argument(&cfg, None, None);
     assert_eq!(s.input.text, "/model delegate deepseek/deepseek-chat fast ");
 
     // no shared extension beyond `o`: the next Tab lists the candidates
     s.input.set_text("/yolo ".into());
-    assert!(s.complete_argument(&cfg, None, None).is_none());
+    s.complete_argument(&cfg, None, None);
     assert_eq!(s.input.text, "/yolo o");
-    let note = s.complete_argument(&cfg, None, None).expect("two choices");
-    assert!(note.contains("on") && note.contains("off"), "{note}");
+    s.complete_argument(&cfg, None, None);
+    assert_eq!(s.argument_menu().unwrap().choices.len(), 2);
 
     // unknown argument stays untouched
     s.input.set_text("/permission bogus".into());
-    assert!(s.complete_argument(&cfg, None, None).is_none());
+    s.complete_argument(&cfg, None, None);
     assert_eq!(s.input.text, "/permission bogus");
+    s.input.clear();
+    s.correct_argument(&cfg, "sidebar", "hidde");
+    assert_eq!(s.input.text, "/sidebar hidde");
+    assert_eq!(
+        s.argument_menu().unwrap().choices,
+        ["hide", "off", "on", "show"]
+    );
+    assert!(s.accept_suggestion());
+    assert_eq!(s.input.text, "/sidebar hide ");
+    assert!(s.transcript.is_empty());
 }
 
 #[test]
@@ -111,10 +120,14 @@ fn queue_report_lists_and_drops_follow_ups() {
             &bg_tx,
         )
         .await;
-        let text = screen_text(&screen);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        let text = frame_rows(&terminal).join("\n");
         assert!(text.contains("1. first task"), "{text}");
         assert!(text.contains("2. second task"), "{text}");
-        assert!(text.contains("2 paused follow-up(s)"), "{text}");
+        assert!(text.contains("2 · Paused"), "{text}");
+        screen.close_overlay();
+        assert!(screen.transcript.is_empty());
 
         run_command(
             "queue drop 1",
@@ -200,10 +213,15 @@ fn queue_report_lists_and_drops_follow_ups() {
                 &bg_tx,
             )
             .await;
-            let text = screen_text(&screen);
+            let Some(Overlay::Output(view)) = screen.overlay.take() else {
+                panic!("{cmd}")
+            };
+            let text = view.raw();
             assert!(text.contains(needle), "{cmd}: {text}");
+            if cmd == "plan" {
+                assert!(text.contains("[x] write the test"));
+            }
         }
-        assert!(screen_text(&screen).contains("[x] write the test"));
     });
 }
 
@@ -255,6 +273,71 @@ async fn a_project_command_expands_into_the_task() {
 }
 
 #[tokio::test]
+async fn reading_reports_and_retrying_an_empty_save_preserve_the_editor() {
+    let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
+    let mut screen = test_screen();
+    screen.session_name = format!("empty-retry-{}", std::process::id());
+    let mut sess = SessionState {
+        cfg: Default::default(),
+        provider: None,
+        model: None,
+        session_name: screen.session_name.clone(),
+        config_file: None,
+        jobs: None,
+    };
+    let perm = crate::tools::Permission::default();
+    let allows = SessionAllows::default();
+    let (sender, _) = tokio::sync::mpsc::unbounded_channel();
+    let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    screen.input.set_text("a draft 文本".into());
+    screen.input.left();
+    let cursor = screen.input.cursor;
+    for index in 0..50 {
+        screen.transcript.push_assistant(format!("answer {index}"));
+    }
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    screen.scroll_up(15);
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    let original = screen_text(&screen);
+    for command in ["status", "context", "plan", "usage", "usage models", "cost"] {
+        run_command(
+            command,
+            &mut screen,
+            &slot,
+            &mut sess,
+            &allows,
+            &perm,
+            &sender,
+        )
+        .await;
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        let Some(Overlay::Output(view)) = &mut screen.overlay else {
+            panic!("{command}");
+        };
+        view.scroll_page(1);
+        assert!(!view.raw().is_empty());
+        screen.close_overlay();
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        assert_eq!(screen.input.text, "a draft 文本");
+        assert_eq!(screen.input.cursor, cursor);
+        assert_eq!(screen.scroll.get(), 15);
+        assert_eq!(screen_text(&screen), original);
+    }
+    run_command(
+        "save",
+        &mut screen,
+        &slot,
+        &mut sess,
+        &allows,
+        &perm,
+        &sender,
+    )
+    .await;
+    assert_eq!(screen.feedback_text(), Some("Nothing to save yet"));
+    assert!(crate::agent::session::load(&screen.session_name).is_err());
+}
+
+#[tokio::test]
 async fn tui_commands_cover_the_shared_command_set() {
     let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
     let mut sess = SessionState {
@@ -295,6 +378,13 @@ async fn tui_commands_cover_the_shared_command_set() {
     ] {
         let before = screen_text(&screen);
         let follow = run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+        if matches!(cmd, "status" | "context" | "usage" | "plan") {
+            let Some(Overlay::Output(view)) = screen.overlay.take() else {
+                panic!("{cmd}")
+            };
+            assert!(!view.raw().is_empty());
+            assert_eq!(screen_text(&screen), before);
+        }
         let mode = match cmd {
             "permission" => Some(PermissionMode::Review),
             "permission read-only" => Some(PermissionMode::ReadOnly),
@@ -312,9 +402,7 @@ async fn tui_commands_cover_the_shared_command_set() {
     }
 
     let text = screen_text(&screen);
-    assert!(text.contains("provider/model:"), "status:\n{text}");
     assert!(text.contains("no tool output"), "last:\n{text}");
-    assert!(text.contains("context estimate"), "context:\n{text}");
     assert!(text.contains("unknown command"), "unknown:\n{text}");
 
     // `/help` opens the overlay rather than dumping text
@@ -418,8 +506,7 @@ async fn tui_commands_cover_the_shared_command_set() {
         "session switched for later saves"
     );
     assert!(screen.last_task.is_none());
-    let text = screen_text(&screen);
-    assert!(text.contains("new session -> demo"), "new view:\n{text}");
+    assert!(screen.transcript.is_empty());
 
     // compact takes the agent out and finishes in the background
     run_command(
@@ -539,11 +626,7 @@ fn ui_choices_are_persisted_to_the_config_file() {
         let parsed: crate::config::Config = toml::from_str(&text).unwrap();
         assert_eq!(parsed.ui.theme.as_deref(), Some("nord"));
         assert_eq!(parsed.ui.details, Some(true));
-        assert!(
-            screen_text(&screen).contains(" · saved"),
-            "the notice tells the user it stuck: {}",
-            screen_text(&screen)
-        );
+        assert!(screen.transcript.is_empty());
 
         // a session with no config file never claims to have saved
         sess.config_file = None;
@@ -557,7 +640,20 @@ fn ui_choices_are_persisted_to_the_config_file() {
             &bg_tx,
         )
         .await;
-        assert!(!screen_text(&screen).contains("theme -> light · saved"));
+        assert!(screen.transcript.is_empty());
+        sess.config_file = Some(dir.clone());
+        run_command(
+            "sidebar hide",
+            &mut screen,
+            &slot,
+            &mut sess,
+            &allows,
+            &perm,
+            &bg_tx,
+        )
+        .await;
+        assert!(!screen.sidebar);
+        assert!(screen_text(&screen).contains("Could not save sidebar"));
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
@@ -634,6 +730,12 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
         let saved = std::fs::read_to_string(&path).unwrap();
         let parsed: crate::config::Config = toml::from_str(&saved).unwrap();
         assert_eq!(parsed.ui.sidebar, Some(false));
+        for command in ["sidebar show", "sidebar hide", "sidebar"] {
+            run_command(command, &mut s, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+        }
+        assert!(s.sidebar);
+        assert_eq!(s.transcript.len(), 1);
+        assert!(s.transcript.search("sidebar").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     });
 }

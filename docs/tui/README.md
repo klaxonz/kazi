@@ -16,6 +16,9 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 |---|---|
 | `idle` | welcome, editable starter prompts and session shortcuts |
 | `commands` | inline command selection and the action on Enter |
+| `arguments` | parameter choices before filling a command |
+| `queue` | paused follow-ups and their target model |
+| `copied` | temporary confirmation beside the draft |
 | `failure` | a provider error with recovery actions |
 | `models` | model availability and a selected backup after a failure |
 | `sessions` | full-text results, favorites and a conversation preview |
@@ -39,6 +42,12 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 `idle`: [60x20](idle-60x20.txt) · [80x24](idle-80x24.txt) · [100x30](idle-100x30.txt) · [120x34](idle-120x34.txt) · [140x40](idle-140x40.txt) · [160x44](idle-160x44.txt)
 
 `commands`: [60x20](commands-60x20.txt) · [80x24](commands-80x24.txt) · [100x30](commands-100x30.txt) · [120x34](commands-120x34.txt) · [140x40](commands-140x40.txt) · [160x44](commands-160x44.txt)
+
+`arguments`: [60x20](arguments-60x20.txt) · [80x24](arguments-80x24.txt) · [100x30](arguments-100x30.txt) · [120x34](arguments-120x34.txt) · [140x40](arguments-140x40.txt) · [160x44](arguments-160x44.txt)
+
+`queue`: [60x20](queue-60x20.txt) · [80x24](queue-80x24.txt) · [100x30](queue-100x30.txt) · [120x34](queue-120x34.txt) · [140x40](queue-140x40.txt) · [160x44](queue-160x44.txt)
+
+`copied`: [60x20](copied-60x20.txt) · [80x24](copied-80x24.txt) · [100x30](copied-100x30.txt) · [120x34](copied-120x34.txt) · [140x40](copied-140x40.txt) · [160x44](copied-160x44.txt)
 
 `failure`: [60x20](failure-60x20.txt) · [80x24](failure-80x24.txt) · [100x30](failure-100x30.txt) · [120x34](failure-120x34.txt) · [140x40](failure-140x40.txt) · [160x44](failure-160x44.txt)
 

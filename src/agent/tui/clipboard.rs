@@ -78,17 +78,17 @@ pub(super) fn copy_to_clipboard(text: &str) -> Result<String, String> {
 pub(super) fn copy_entry(screen: &mut Screen, idx: usize) {
     match screen.transcript.entry_text(idx) {
         Some(text) if !text.trim().is_empty() => copy_text(screen, &text),
-        _ => screen.push_notice(Level::Info, "nothing to copy here"),
+        _ => screen.flash("Nothing to copy here"),
     }
 }
 
 pub(super) fn copy_text(screen: &mut Screen, text: &str) {
     match copy_to_clipboard(text) {
-        Ok(how) => screen.push_notice(
-            Level::Success,
-            format!("copied ({} chars, {how})", text.chars().count()),
-        ),
-        Err(e) => screen.push_notice(Level::Error, format!("copy failed: {e}")),
+        Ok(_) => screen.flash("Copied"),
+        Err(e) => {
+            screen.flash("Copy failed · see conversation");
+            screen.push_notice(Level::Error, format!("copy failed: {e}"));
+        }
     }
 }
 

@@ -1,6 +1,6 @@
  ◆ plan 2/4  ▶ patch the assertion                                                           ▰▰▰▱▱▱ 
                                                                                                     
- ╭ ◆ help · commands ────────────────────────────────────────────────────────────────────── 23/43 ╮ 
+ ╭ ◆ help · commands ────────────────────────────────────────────────────────────────────── 23/44 ╮ 
  │  /help                    show commands and shortcuts                                          │ 
  │  /undo [n]                restore files from the last n tasks                                  │ 
  │  /rewind [n]              undo n tasks in files and chat                                       │ 

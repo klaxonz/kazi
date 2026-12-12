@@ -1,5 +1,5 @@
- ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ │ workspace                   
-            ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 43 matches ╮            
+ ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ │ workspace                 » 
+            ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 44 matches ╮            
  ❯ fix the f│ ❯ █ type to filter commands…                                                                 │            
             │──────────────────────────────────────────────────────────────────────────────────────────────│t.rs  +2 -1 
  ◆ I will lo│ ❯ /help                   show commands and shortcuts                                        │            
@@ -28,7 +28,7 @@
             │   /status                 provider, model, rounds, usage                                     │            
             │   /usage [models|reset]   compare model performance or reset usage                           │            
             │   /last [n]               open a recent tool result                                          │            
-            │   /diff [n|task [epoch]]  review changes by tool or task                                     │bar         
+            │   /diff [n|task [epoch]]  review changes by tool or task                                     │            
             │ ↑/↓ move · Enter fill · Esc cancel                                                           │            
             ╰──────────────────────────────────────────────────────────────────────────────────────────────╯            
                                                                                                                         

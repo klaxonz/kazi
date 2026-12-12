@@ -1,0 +1,20 @@
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+    ██  ▄█▀   kazi  v0.28.0                                 
+    ██▄█▀                                                   
+    ██▀█▄     fix-flaky-test                                
+    ██  ▀█▄   /Users/dev/Code/kazi                          
+                                                            
+    Ctrl+R Sessions         F2 Settings         F1 Help     
+                                                            
+                                                            
+╭ ◆ Arguments ──────────────────────────────────────── 1/2 ╮
+│ ❯ read-only                                              │
+│   review                                                 │
+╰──────────────────────────────────────────────────────────╯
+╭─ ~/Code/kazi · edit ─────────────────────── high · 6.4% ─╮
+│ ❯ /permission re                                         │
+╰─ Enter fill · Tab next ───────────────── Ctrl+K palette ─╯

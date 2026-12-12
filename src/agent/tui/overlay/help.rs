@@ -38,7 +38,12 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Ctrl+E", "open the latest tool result"),
     ("F1", "open keyboard shortcuts"),
     ("F2", "open settings"),
-    ("F3 / Shift+F3", "next / previous transcript search hit"),
+    (
+        "F3 / Shift+F3",
+        "open search or jump to the next / previous hit",
+    ),
+    ("/queue", "edit, reorder, remove or pause follow-ups"),
+    ("/save", "retry saving this conversation"),
     ("Ctrl+P", "switch to the next permission mode"),
     ("Shift+Tab", "next reasoning preset while idle"),
     ("Shift+↑/↓", "next / previous reasoning preset while idle"),

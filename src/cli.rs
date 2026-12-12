@@ -107,6 +107,14 @@ pub enum Command {
         /// Search user/assistant text across every saved session
         #[arg(long, value_name = "TEXT")]
         find: Option<String>,
+        #[arg(long, requires = "find", help = "Treat --find as a regular expression")]
+        regex: bool,
+        #[arg(
+            long,
+            conflicts_with = "find",
+            help = "Build a local text index of saved conversations"
+        )]
+        reindex: bool,
     },
     /// Delete a saved session by name (exact or unambiguous prefix)
     #[command(name = "rm")]
@@ -170,19 +178,25 @@ pub async fn execute(cli: Cli) -> anyhow::Result<u8> {
         None => chat(&cli.engine, None, cli.config.as_deref()).await,
         Some(Command::Chat { topic, args }) => chat(&args, topic, cli.config.as_deref()).await,
         Some(Command::Run { task, args, output }) => {
-            run_once(
-                &task,
-                &args,
-                output.unwrap_or(OutputFmt::Text),
-                cli.config.as_deref(),
-            )
-            .await
+            let format = output.unwrap_or(OutputFmt::Text);
+            match run_once(&task, &args, format, cli.config.as_deref()).await {
+                Err(error) if format == OutputFmt::Json => {
+                    let report = RunReport::startup_failure(task, args.provider, error.to_string());
+                    println!("{}", serde_json::to_string(&report)?);
+                    Ok(1)
+                }
+                result => result,
+            }
         }
         Some(Command::Config { init }) => config_cmd(init),
         Some(Command::Providers) => providers_cmd(cli.config.as_deref()),
         Some(Command::Auth { cmd }) => auth_cmd(cmd, cli.config.as_deref()),
         Some(Command::Tools) => tools_cmd(),
-        Some(Command::Sessions { find }) => sessions_cmd(find.as_deref()),
+        Some(Command::Sessions {
+            find,
+            regex,
+            reindex,
+        }) => sessions_cmd(find.as_deref(), regex, reindex),
         Some(Command::Rm { session }) => rm_cmd(&session),
         Some(Command::Export {
             session,
@@ -318,6 +332,88 @@ mod tests {
     use super::*;
 
     #[test]
+    fn json_contract_covers_failures_usage_routing_and_parallel_tools() {
+        use serde_json::json;
+        let mut report =
+            RunReport::startup_failure("test".into(), Some("local".into()), "unavailable".into());
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            json!({
+                "ok":false,"provider":"local","task":"test","answer":"","events":[],"tool_calls":[],
+                "usage":{"input_tokens":null,"output_tokens":null},"error":"unavailable"
+            })
+        );
+        report.ok = true;
+        report.answer = "done".into();
+        report.error = None;
+        report.cost_usd = Some(0.02);
+        report.usage.input_tokens = Some(42);
+        report.events = vec![
+            AgentEvent::ModelFallback {
+                from: "local/a".into(),
+                to: "local/b".into(),
+                reason: "HTTP 404".into(),
+                description: "backup".into(),
+                effort: None,
+                context_tokens: 60000,
+            },
+            AgentEvent::ToolStart {
+                id: "one".into(),
+                name: "delegate".into(),
+                summary: "work".into(),
+            },
+            AgentEvent::ToolStart {
+                id: "two".into(),
+                name: "read_file".into(),
+                summary: "file".into(),
+            },
+            AgentEvent::ToolEnd {
+                id: "two".into(),
+                name: "read_file".into(),
+                is_error: true,
+                preview: "missing".into(),
+                output: "missing".into(),
+                diff: None,
+                elapsed_ms: 2,
+            },
+            AgentEvent::SubAgentDone {
+                model: "worker".into(),
+                success: true,
+                usage: Default::default(),
+                cost_usd: None,
+                latency_ms: 10,
+                ttft_ms: None,
+            },
+            AgentEvent::ToolEnd {
+                id: "one".into(),
+                name: "delegate".into(),
+                is_error: false,
+                preview: "ok".into(),
+                output: "ok".into(),
+                diff: None,
+                elapsed_ms: 11,
+            },
+        ];
+        report.tool_calls = tool_calls(&report.events);
+        let value = serde_json::to_value(&report).unwrap();
+        assert!(value.get("error").is_none());
+        assert_eq!(value["cost_usd"], 0.02);
+        assert_eq!(value["usage"]["input_tokens"], 42);
+        assert_eq!(value["events"][0]["kind"], "model_fallback");
+        assert_eq!(value["events"][4]["kind"], "sub_agent_done");
+        assert_eq!(
+            value["tool_calls"],
+            json!([
+                {"id":"one","name":"delegate","is_error":false,"elapsed_ms":11},
+                {"id":"two","name":"read_file","is_error":true,"elapsed_ms":2}
+            ])
+        );
+        assert!(tool_calls(&report.events[..3])
+            .iter()
+            .all(|call| call.is_error.is_none()));
+    }
+
+    #[test]
     fn bare_invocation_accepts_engine_flags() {
         // the reported gap: `kazi --yolo` must work without a subcommand
         let cli = Cli::try_parse_from(["kazi", "--yolo"]).expect("--yolo parses bare");
@@ -407,6 +503,45 @@ fn parse_permission_mode(s: &str) -> Result<String, String> {
 }
 
 #[derive(Serialize)]
+struct RunTool {
+    id: String,
+    name: String,
+    is_error: Option<bool>,
+    elapsed_ms: Option<u64>,
+}
+
+fn tool_calls(events: &[AgentEvent]) -> Vec<RunTool> {
+    let mut calls = Vec::<RunTool>::new();
+    for event in events {
+        match event {
+            AgentEvent::ToolStart { id, name, .. } => calls.push(RunTool {
+                id: id.clone(),
+                name: name.clone(),
+                is_error: None,
+                elapsed_ms: None,
+            }),
+            AgentEvent::ToolEnd {
+                id,
+                is_error,
+                elapsed_ms,
+                ..
+            } => {
+                if let Some(call) = calls
+                    .iter_mut()
+                    .rev()
+                    .find(|call| call.id == *id && call.is_error.is_none())
+                {
+                    call.is_error = Some(*is_error);
+                    call.elapsed_ms = Some(*elapsed_ms);
+                }
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+#[derive(Serialize)]
 struct RunReport {
     ok: bool,
     provider: String,
@@ -414,13 +549,30 @@ struct RunReport {
     answer: String,
     /// `text_delta` / `tool_start` / `tool_end` events, in order.
     events: Vec<AgentEvent>,
-    /// Provider-reported token usage of this task (zeros if unknown).
+    tool_calls: Vec<RunTool>,
+    /// Provider-reported token usage of this task (null if unknown).
     usage: crate::llm::Usage,
     /// USD for this run, when [usage.prices] covers the model.
     #[serde(skip_serializing_if = "Option::is_none")]
     cost_usd: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+}
+
+impl RunReport {
+    fn startup_failure(task: String, provider: Option<String>, error: String) -> Self {
+        Self {
+            ok: false,
+            provider: provider.unwrap_or_default(),
+            task,
+            answer: String::new(),
+            events: vec![],
+            tool_calls: vec![],
+            usage: Default::default(),
+            cost_usd: None,
+            error: Some(error),
+        }
+    }
 }
 
 async fn run_once(
@@ -527,12 +679,13 @@ async fn run_once(
                     provider: describe.clone(),
                     task: task.to_string(),
                     answer,
+                    tool_calls: tool_calls(&events),
                     events,
                     usage,
                     cost_usd: agent.cost_usd(),
                     error: None,
                 };
-                println!("{}", serde_json::to_string(&report).unwrap_or_default());
+                println!("{}", serde_json::to_string(&report)?);
             } else {
                 println!();
                 let cost = agent
@@ -559,12 +712,13 @@ async fn run_once(
                     provider: describe.clone(),
                     task: task.to_string(),
                     answer: String::new(),
+                    tool_calls: tool_calls(&events),
                     events,
                     usage,
                     cost_usd: agent.cost_usd(),
                     error: Some(e.to_string()),
                 };
-                println!("{}", serde_json::to_string(&report).unwrap_or_default());
+                println!("{}", serde_json::to_string(&report)?);
             } else {
                 eprintln!("\n{YELLOW}{held}{RESET}\n{RED}{e}{RESET}");
                 eprintln!(
@@ -1012,9 +1166,13 @@ fn tools_cmd() -> anyhow::Result<u8> {
     Ok(0)
 }
 
-fn sessions_cmd(find: Option<&str>) -> anyhow::Result<u8> {
+fn sessions_cmd(find: Option<&str>, regex: bool, reindex: bool) -> anyhow::Result<u8> {
+    if reindex {
+        println!("Indexed {} conversations", session::reindex()?);
+        return Ok(0);
+    }
     if let Some(text) = find {
-        let hits = crate::agent::session::search(text, 3, 40);
+        let hits = session::search_with(text, regex, 3, 40).map_err(anyhow::Error::msg)?;
         if hits.is_empty() {
             println!("no saved session mentions {text:?} (user/assistant text only)");
             return Ok(0);

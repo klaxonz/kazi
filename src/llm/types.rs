@@ -47,7 +47,7 @@ impl ToolCall {
     }
 }
 
-/// One image attached to a user message.
+/// One image or PDF attached to a user message or tool result.
 ///
 /// The bytes travel base64-encoded because that is what both wires accept and
 /// what a session file can carry: a resumed conversation must be able to
@@ -91,7 +91,7 @@ pub struct Message {
     /// For `Role::Tool`: whether the tool reported a failure.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
-    /// Images sent with a user message. Absent in sessions written before
+    /// Attachments sent with user messages or tool results. Absent in sessions written before
     /// 0.20 (the field defaults to empty), so old files still load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImagePart>,

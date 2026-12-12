@@ -63,6 +63,25 @@ struct CommandHit {
     first: usize,
 }
 
+struct ArgumentMenu {
+    line: String,
+    start: usize,
+    choices: Vec<String>,
+}
+
+#[derive(Clone, Copy)]
+struct ReadingPosition {
+    entry: usize,
+    offset: usize,
+    entries: usize,
+    appended: usize,
+    stream_bytes: usize,
+    width: u16,
+    height: u16,
+    details: bool,
+    theme: ThemeName,
+}
+
 /// Everything needed to render one screenful.
 struct Screen {
     provider_desc: String,
@@ -77,6 +96,11 @@ struct Screen {
     max_context: u64,
     transcript: Transcript,
     input: Input,
+    arguments: Option<ArgumentMenu>,
+    feedback: Option<(String, std::time::Instant)>,
+    reading: std::cell::Cell<Option<ReadingPosition>>,
+    model_visible: std::cell::Cell<bool>,
+    feedback_only_when_model_hidden: bool,
     /// Ring the terminal bell when a task ends (`[ui] bell = true`).
     bell: bool,
     /// The model's plan checklist: (content, status) pairs.
@@ -124,6 +148,8 @@ struct Screen {
     /// Follow-ups typed while a task runs; started automatically when it ends.
     queued: VecDeque<String>,
     queue_paused: bool,
+    parked: BTreeMap<String, (VecDeque<String>, Input)>,
+    save_failed: bool,
     compaction: Option<runtime::Compaction>,
     mcp_status: BTreeMap<String, runtime::McpStatus>,
     /// The last submitted task (`/retry`).
@@ -236,6 +262,11 @@ impl Screen {
             max_context,
             transcript,
             input,
+            arguments: None,
+            feedback: None,
+            reading: Default::default(),
+            model_visible: Default::default(),
+            feedback_only_when_model_hidden: false,
             bell: false,
             todos: Vec::new(),
             rounds: 0,
@@ -268,6 +299,8 @@ impl Screen {
             busy: false,
             queued: VecDeque::new(),
             queue_paused: false,
+            parked: BTreeMap::new(),
+            save_failed: false,
             compaction: None,
             mcp_status: BTreeMap::new(),
             last_task: None,
@@ -363,9 +396,7 @@ impl Screen {
                 self.max_context = context_tokens;
                 self.push_notice(Level::Warn, format!("{from} · {reason} · retrying on {to}"));
             }
-            AgentEvent::SubAgentStarted { model, preset } => {
-                self.push_notice(Level::Info, format!("[sub] {model} · {preset} · started"));
-            }
+            AgentEvent::SubAgentStarted { .. } => {}
             AgentEvent::SubAgentDone {
                 model,
                 success,
@@ -382,34 +413,16 @@ impl Screen {
                 if let Some(cost) = cost_usd {
                     *self.sub_cost.get_or_insert(0.0) += cost;
                 }
-                let result = if success { "finished" } else { "failed" };
-                self.push_notice(
-                    if success { Level::Info } else { Level::Warn },
-                    format!(
-                        "[sub] {model} · {result} · {} tokens out",
-                        usage.output_tokens.unwrap_or(0)
-                    ),
-                );
+                if !success {
+                    self.push_notice(Level::Warn, format!("Delegate failed · {model}"));
+                }
             }
             AgentEvent::TextDelta { text } => {
                 self.task_progress |= !text.is_empty();
                 self.transcript.append_delta(&text);
             }
-            AgentEvent::ChangesetPending { files } => {
+            AgentEvent::ChangesetPending { .. } => {
                 self.flush_streaming();
-                let shown = files
-                    .iter()
-                    .take(6)
-                    .map(|(path, added, removed)| format!("  {path} (+{added} −{removed})"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.push_notice(
-                    Level::Info,
-                    format!(
-                        "changeset: {} file(s) staged for review\n{shown}",
-                        files.len()
-                    ),
-                );
             }
             AgentEvent::ToolStart { id, name, summary } => {
                 self.task_progress = true;
@@ -438,18 +451,16 @@ impl Screen {
             } => {
                 self.flush_streaming();
                 self.task_check = Some((command.clone(), ok));
-                if ok {
-                    self.push_notice(
-                        Level::Success,
-                        format!("feedback `{command}` ok — {preview}"),
-                    );
-                } else {
+                if !ok {
                     self.push_notice(
                         Level::Warn,
                         format!("feedback `{command}` failed — {preview}"),
                     );
                 }
             }
+            AgentEvent::Hook {
+                ok: true, preview, ..
+            } if preview.trim().is_empty() => {}
             AgentEvent::Hook {
                 event,
                 command,
@@ -472,12 +483,15 @@ impl Screen {
             }
             AgentEvent::AutoCompactStarted => {
                 self.auto_compacting = true;
-                self.push_notice(Level::Info, "auto-compacting the context …")
             }
             AgentEvent::AutoCompactDone { note, est_tokens } => {
                 self.auto_compacting = false;
                 self.est_tokens = est_tokens;
-                self.push_notice(Level::Info, format!("{note} (est. {est_tokens} tokens)"));
+                if note.contains("dropped") {
+                    self.push_notice(Level::Warn, note);
+                } else {
+                    self.flash("Older turns summarized");
+                }
             }
             AgentEvent::RoundDone {
                 round,
@@ -512,7 +526,25 @@ impl Screen {
         self.transcript.push_notice(level, text);
     }
 
-    /// Multi-line command output (status/context/undo reports) into the
+    fn flash(&mut self, message: impl Into<String>) {
+        self.feedback_only_when_model_hidden = false;
+        self.feedback = Some((
+            message.into(),
+            std::time::Instant::now() + std::time::Duration::from_secs(3),
+        ));
+    }
+
+    fn feedback_text(&self) -> Option<&str> {
+        if self.feedback_only_when_model_hidden && self.model_visible.get() {
+            return None;
+        }
+        self.feedback
+            .as_ref()
+            .filter(|(_, until)| *until > std::time::Instant::now())
+            .map(|(text, _)| text.as_str())
+    }
+
+    /// Multi-line command output into the
     /// transcript without pretending it is the assistant speaking.
     fn show_text(&mut self, text: impl AsRef<str>) {
         for line in text.as_ref().lines() {
@@ -539,6 +571,9 @@ impl Screen {
     }
 
     fn show_task_result(&mut self, mut status: TaskStatus, changes: Option<TaskChanges>) {
+        if matches!(status, TaskStatus::Cancelled) {
+            self.pause_queue_after_failure();
+        }
         if !matches!(status, TaskStatus::Cancelled) {
             self.record_model_run(matches!(status, TaskStatus::Completed));
         }
@@ -591,6 +626,10 @@ impl Screen {
 
     fn open_tool_output(&mut self, title: String, output: String) {
         self.overlay = Some(Overlay::Output(overlay::OutputView::new(title, output)));
+    }
+
+    fn report(&mut self, title: &str, text: String) {
+        self.overlay = Some(Overlay::Output(overlay::OutputView::report(title, text)));
     }
 
     fn open_transcript_entry(&mut self, index: usize) {
@@ -783,6 +822,13 @@ impl Screen {
 
     /// Completion rows for the inline `/` dropdown.
     fn command_hints(&self) -> Vec<(String, String)> {
+        if let Some(menu) = self.argument_menu() {
+            return menu
+                .choices
+                .iter()
+                .map(|value| (value.clone(), String::new()))
+                .collect();
+        }
         match super::console::pending_command(&self.input.text) {
             Some(token) => super::console::command_rows_with(token, &self.customs),
             None => Vec::new(),
@@ -808,6 +854,13 @@ impl Screen {
     }
 
     fn fill_command(&mut self, row: &str) {
+        if let Some(menu) = self.argument_menu() {
+            let next = format!("{}{row} ", &menu.line[..menu.start]);
+            self.input.set_text(next);
+            self.arguments = None;
+            self.cmd_sel.set(0);
+            return;
+        }
         let (name, argument) = row.split_once(' ').unwrap_or((row, ""));
         let text = if argument.is_empty() {
             name.to_owned()
@@ -848,6 +901,9 @@ impl Screen {
     }
 
     fn selected_suggestion(&self) -> Option<String> {
+        if let Some(menu) = self.argument_menu() {
+            return menu.choices.get(self.cmd_sel.get()).cloned();
+        }
         let token = super::console::pending_command(&self.input.text)?;
         let rows = self.command_hints();
         let index = self.cmd_sel.get().min(rows.len().saturating_sub(1));
@@ -863,46 +919,73 @@ impl Screen {
         true
     }
 
-    /// TAB completion for the first argument of a slash command. Returns a
-    /// note when several choices share no longer prefix (the UI lists them).
+    fn argument_menu(&self) -> Option<&ArgumentMenu> {
+        self.arguments
+            .as_ref()
+            .filter(|menu| menu.line == self.input.text)
+    }
+
+    fn correct_argument(&mut self, cfg: &crate::config::Config, verb: &str, invalid: &str) {
+        let prefix = format!("/{verb} ");
+        let Some((start, choices)) = super::console::arg_completions(cfg, &prefix, None, None)
+            .or_else(|| theme_arg_completion(&prefix))
+        else {
+            return;
+        };
+        if !self.input.text.is_empty() {
+            self.flash(format!("{prefix}{}", choices.join("|")));
+            return;
+        }
+        let line = format!("{prefix}{invalid}");
+        self.input.set_text(line.clone());
+        self.cmd_sel.set(0);
+        self.arguments = Some(ArgumentMenu {
+            line,
+            start,
+            choices,
+        });
+    }
+
     fn complete_argument(
         &mut self,
         cfg: &crate::config::Config,
         provider: Option<&str>,
         model: Option<&str>,
-    ) -> Option<String> {
+    ) {
+        if self.argument_menu().is_some() {
+            self.move_command_sel(1);
+            return;
+        }
+        self.arguments = None;
+        self.cmd_sel.set(0);
         let line = self.input.text.clone();
         let comp = super::console::arg_completions(cfg, &line, provider, model)
             .or_else(|| theme_arg_completion(&line));
-        let (start, candidates) = comp?;
+        let Some((start, candidates)) = comp else {
+            return;
+        };
         let typed = line.get(start..).unwrap_or("");
         if candidates.len() == 1 {
             let mut next = line[..start].to_string();
             next.push_str(&candidates[0]);
             next.push(' ');
             self.input.set_text(next);
-            return None;
+            return;
         }
         let common = super::console::common_prefix(&candidates);
         if common.len() > typed.len() {
             let mut next = line[..start].to_string();
             next.push_str(&common);
             self.input.set_text(next);
-            return None;
+            return;
         }
-        let mut note = format!(
-            "matches: {}",
-            candidates
-                .iter()
-                .take(8)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        if candidates.len() > 8 {
-            note.push_str(&format!(" … +{} more", candidates.len() - 8));
+        if !candidates.is_empty() {
+            self.arguments = Some(ArgumentMenu {
+                line,
+                start,
+                choices: candidates,
+            });
         }
-        Some(note)
     }
 
     /// Mouse click inside the open list overlay: move the selection to the
@@ -931,6 +1014,7 @@ impl Screen {
             Overlay::Palette(p) => p.cursor = idx,
             Overlay::Picker(p) => p.click(idx),
             Overlay::Sessions(s) => s.select(idx),
+            Overlay::Queue(panel) => panel.select(idx),
             Overlay::Search(s) => s.cursor = idx,
             Overlay::Changeset(c) => {
                 c.cursor = idx;
@@ -951,6 +1035,7 @@ impl Screen {
         };
         match ov {
             Overlay::Palette(p) => p.move_cursor(delta),
+            Overlay::Queue(panel) => panel.step(delta, self.queued.len()),
             Overlay::Picker(p) => {
                 let over_feedback = self
                     .overlay_hit

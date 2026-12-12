@@ -1,4 +1,4 @@
- ◆ plan 2/4  ▶ patch the assertion                                                                                   ▰▰▰▱▱▱ │ workspace                         
+ ◆ plan 2/4  ▶ patch the assertion                                                                                   ▰▰▰▱▱▱ │ workspace                       » 
                                                                                                                             │                                   
  ❯ fix the flaky test in src/agent/context.rs and show me the diff                                                          │ Changes (1)                       
                                                                                                                             │ › src/agent/context.rs      +2 -1 
@@ -38,7 +38,7 @@
                                                                                                                             │                                   
                                                                                                                             │                                   
                                                                                                                             │                                   
-                                                                                                                            │ Ctrl+B hide sidebar               
+                                                                                                                            │                                   
 ╭─ D:/tmp · edit · ⠋ Generating 0s ───────────────────────────────────────────────────────────────────────── deepseek/deepseek-chat · high · 73.3%  44k / 60k ─╮
-│ ❯  Queue a follow-up while kazi works                                                                                                                        │
-╰─ Esc stop · / commands · @ file ─────────────────────────────────────────────────────────────────────────────────────────────────── Ctrl+E result · F1 help ─╯
+│ ❯  Queue a follow-up                                                                                                                                         │
+╰─ Esc stop ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Ctrl+E result ─╯

@@ -1,5 +1,5 @@
  ◆ plan 2/4  ▶ patch the assertion                                       ▰▰▰▱▱▱ 
- ╭ ◆ commands ──────────────────────────────────────────────────── 43 matches ╮ 
+ ╭ ◆ commands ──────────────────────────────────────────────────── 44 matches ╮ 
  │ ❯ █ type to filter commands…                                               │ 
  │────────────────────────────────────────────────────────────────────────────│ 
  │ ❯ /help                   show commands and shortcuts                      │ 

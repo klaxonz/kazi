@@ -144,6 +144,7 @@ pub struct SearchHit {
 
 pub struct Transcript {
     entries: Vec<Entry>,
+    appended: usize,
     /// Assistant text currently being streamed (not yet an entry).
     streaming: String,
     rev: Cell<u64>,
@@ -155,6 +156,7 @@ impl Default for Transcript {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            appended: 0,
             streaming: String::new(),
             rev: Cell::new(0),
             details: Cell::new(false),
@@ -183,6 +185,10 @@ impl Transcript {
         !self.entries.iter().any(Entry::is_visible) && self.streaming.trim().is_empty()
     }
 
+    pub(super) fn appended(&self) -> usize {
+        self.appended
+    }
+
     pub fn details(&self) -> bool {
         self.details.get()
     }
@@ -195,6 +201,7 @@ impl Transcript {
     }
 
     fn push_entry(&mut self, entry: Entry) {
+        self.appended = self.appended.saturating_add(1);
         self.entries.push(entry);
         if self.entries.len() > MAX_ENTRIES {
             let excess = self.entries.len() - MAX_ENTRIES;

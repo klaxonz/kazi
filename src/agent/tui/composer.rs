@@ -167,14 +167,14 @@ impl Screen {
         let mut ghost = self.ghost_completion();
         if self.input.text.is_empty() && !browse {
             let hints = if self.busy {
-                [" Queue a follow-up while kazi works", " Add a follow-up"]
+                [" Queue a follow-up", " Add a follow-up"]
             } else if self.transcript.is_empty() {
                 [
                     " Ask about this project or describe a task",
                     " Describe a task",
                 ]
             } else {
-                [" Ask a follow-up or start a new task", " Ask a follow-up"]
+                [" Ask a follow-up", " Ask"]
             };
             ghost = hints
                 .into_iter()
@@ -259,6 +259,22 @@ impl Screen {
             };
             footer.place(Line::styled(label, style), Some(Action::Follow), true);
         }
+        if self.save_failed {
+            footer.place(
+                Line::styled("Unsaved · /save", Style::default().fg(self.theme.warn)),
+                Some(Action::Command("save")),
+                true,
+            );
+        } else if let Some(text) = self.feedback_text() {
+            let available = usize::from(footer.area.width.saturating_sub(5));
+            if available >= 6 {
+                footer.place(
+                    Line::styled(super::clip(text, available), self.theme.key_style()),
+                    None,
+                    true,
+                );
+            }
+        }
         if self.browse.get() {
             if self.focus.get().is_some() {
                 footer.shortcut("Enter", "open", enter, false);
@@ -290,8 +306,10 @@ impl Screen {
             footer.shortcut("Enter", "run", enter, false);
             footer.shortcut("Tab", "complete", tab, false);
         } else if self.input.text.is_empty() {
-            footer.shortcut("/", "commands", key('/'), false);
-            footer.shortcut("@", "file", key('@'), false);
+            if !self.busy {
+                footer.shortcut("/", "commands", key('/'), false);
+                footer.shortcut("@", "file", key('@'), false);
+            }
         } else {
             footer.shortcut(
                 "Enter",
@@ -309,11 +327,15 @@ impl Screen {
             }
         }
         if self.input.text.is_empty() && !self.transcript.is_empty() {
-            footer.shortcut("F1", "help", Action::key(KeyCode::F(1)), true);
+            if !self.busy && self.scroll.get() == 0 {
+                footer.shortcut("F1", "help", Action::key(KeyCode::F(1)), true);
+            }
             if self.transcript.last_tool().is_some() {
                 footer.shortcut("Ctrl+E", "result", Action::ctrl('e'), true);
             }
-        } else if self.input.text.is_empty() || self.input.text.trim_start().starts_with('/') {
+        } else if (!self.busy && self.input.text.is_empty())
+            || self.input.text.trim_start().starts_with('/')
+        {
             footer.shortcut("Ctrl+K", "palette", Action::ctrl('k'), true);
         }
     }
@@ -414,10 +436,26 @@ impl Screen {
             )
         });
         let context_width = context.as_ref().map_or(0, |line| line.width() + 1);
+        let queue = (!self.queued.is_empty()).then(|| {
+            let count = self.queued.len();
+            if self.queue_paused {
+                Line::styled(format!("{count} paused"), Style::default().fg(theme.warn))
+            } else {
+                Line::styled(format!("{count} queued"), Style::default().fg(theme.dim))
+            }
+        });
+        let queue_width = queue.as_ref().map_or(0, |line| line.width() + 3);
         let cwd = self.display_cwd.as_deref().unwrap_or(&self.cwd);
-        let directory_budget = usize::from(area.width / 3)
-            .min(44)
-            .min(usize::from(header.area.width).saturating_sub(mode.width() + context_width + 6));
+        let directory_budget =
+            usize::from(area.width / 3)
+                .min(44)
+                .min(usize::from(header.area.width).saturating_sub(
+                    mode.width()
+                        + context_width
+                        + queue_width
+                        + 6
+                        + if self.busy && queue.is_some() { 24 } else { 0 },
+                ));
         if !cwd.is_empty() && directory_budget >= 4 {
             header.place(
                 Line::styled(
@@ -430,6 +468,9 @@ impl Screen {
         }
         header.place(mode, Some(Action::Command("permission")), false);
 
+        if let Some(line) = queue {
+            header.status(line, Some(Action::Command("queue")), context_width);
+        }
         if self.busy {
             let spinner = theme.spinner(self.spinner.get());
             let available = usize::from(header.area.width).saturating_sub(context_width + 7);
@@ -456,28 +497,6 @@ impl Screen {
                 context_width,
             );
         }
-        if !self.queued.is_empty() {
-            let count = self.queued.len();
-            let (label, color, action) = if self.queue_paused {
-                (
-                    format!("Resume queue ({count})"),
-                    theme.warn,
-                    Some(Action::Command("queue resume")),
-                )
-            } else {
-                (
-                    format!("{count} queued"),
-                    theme.dim,
-                    Some(Action::Command("queue")),
-                )
-            };
-            header.status(
-                Line::styled(label, Style::default().fg(color)),
-                action,
-                context_width,
-            );
-        }
-
         let effort = self.reasoning_effort.as_deref().unwrap_or(&self.preset);
         let model = (!self.provider_model.is_empty()).then(|| {
             let mut line = Line::default();
@@ -514,12 +533,15 @@ impl Screen {
             (!self.busy).then_some(Action::Command("effort")),
             true,
         );
+        self.model_visible.set(false);
         if let Some(model) = model {
+            let before = header.area.width;
             header.place(
                 model,
                 (!self.busy).then_some(Action::Command("model")),
                 true,
             );
+            self.model_visible.set(header.area.width < before);
         }
 
         if self.jobs_running > 0 && !show_sidebar {

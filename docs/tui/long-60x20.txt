@@ -16,5 +16,5 @@
    budget is tight, so the model loses the instructions it │
    got at the start.                                       │
 ╭─ D:/tmp · edit ─────────────────────── balanced · 96.6% ─╮
-│ ❯  Ask a follow-up or start a new task                   │
-╰─ / commands · @ file ──────── F1 help · Ctrl+End latest ─╯
+│ ❯  Ask a follow-up                                       │
+╰─ / commands · @ file ── Ctrl+E result · Ctrl+End latest ─╯

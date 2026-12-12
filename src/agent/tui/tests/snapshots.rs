@@ -36,6 +36,21 @@ fn tui_snapshots() {
             "inline command selection and the action on Enter",
         ),
         (
+            "arguments",
+            snap_arguments,
+            "parameter choices before filling a command",
+        ),
+        (
+            "queue",
+            snap_queue,
+            "paused follow-ups and their target model",
+        ),
+        (
+            "copied",
+            snap_copied,
+            "temporary confirmation beside the draft",
+        ),
+        (
             "failure",
             snap_failure,
             "a provider error with recovery actions",
@@ -261,6 +276,35 @@ fn snap_commands(screen: &mut Screen) {
     screen.move_command_sel(2);
 }
 
+fn snap_arguments(screen: &mut Screen) {
+    snap_idle(screen);
+    screen.input.insert_str("/permission re");
+    screen.complete_argument(&crate::config::Config::default(), None, None);
+}
+
+fn snap_queue(screen: &mut Screen) {
+    snap_idle(screen);
+    screen.queue_paused = true;
+    screen.provider_model = "remote-magpie/auto/deepseek-v4.1-flash".into();
+    screen.queued.extend([
+        "Check the parser on Windows.".into(),
+        "Summarize changes for the release notes.".into(),
+    ]);
+    screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
+}
+
+fn snap_copied(screen: &mut Screen) {
+    snap_idle(screen);
+    screen
+        .transcript
+        .push_user("Which command checks the library?");
+    screen
+        .transcript
+        .push_assistant("Run `cargo test --lib` from the project directory.");
+    screen.input.insert_str("Check the CLI too");
+    screen.flash("Copied");
+}
+
 pub(super) fn snap_failure(screen: &mut Screen) {
     snap_idle(screen);
     screen.cwd = "D:/Code/kazi".into();
@@ -326,7 +370,7 @@ fn snap_performance(screen: &mut Screen) {
             1500,
             Some(320),
         );
-    screen.show_text(screen.model_report());
+    screen.report("Model usage", screen.model_report());
 }
 
 pub(super) fn snap_interrupted(screen: &mut Screen) {
@@ -360,10 +404,6 @@ fn snap_retrying(screen: &mut Screen) {
 fn snap_recovered(screen: &mut Screen) {
     snap_failure(screen);
     screen.provider_model = "remote-magpie/auto/deepseek-v4.1-flash".into();
-    screen.push_notice(
-        super::super::transcript::Level::Success,
-        "Switched to magpie/remote-magpie/auto/deepseek-v4.1-flash",
-    );
     screen.current_task = 2;
     screen.begin_task("你好啊");
     screen

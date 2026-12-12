@@ -4,6 +4,69 @@ use super::commands::BUSY_TEXT;
 use super::transcript::Level;
 use super::{first_lines, Agent, Screen};
 
+pub(super) fn save_history(name: &str, agent: &Agent) -> Result<(), String> {
+    crate::agent::session::save(name, agent.history.system.as_deref(), &agent.history.msgs)
+        .map(|_| ())
+        .map_err(|error| format!("Could not save {name}. {error}"))
+}
+
+fn retry_hint(error: String) -> String {
+    format!("{error}. Retry with /save or use /export <path>.")
+}
+
+impl Screen {
+    pub(super) fn save_now(&mut self, agent: &Agent) -> Result<(), String> {
+        let result = save_history(&self.session_name, agent);
+        self.save_failed = result.is_err();
+        result.map_err(retry_hint)
+    }
+
+    pub(super) fn ensure_saved(&mut self, agent: &Agent) -> Result<(), String> {
+        if self.save_failed {
+            self.save_now(agent)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn saved(&mut self, result: Result<(), String>) {
+        let failed = result.is_err();
+        if let Err(error) = result {
+            if !self.save_failed {
+                self.push_notice(Level::Warn, retry_hint(error));
+            }
+        } else if self.save_failed {
+            self.flash("Session saved");
+        }
+        self.save_failed = failed;
+    }
+
+    pub(super) fn change_session(&mut self, name: String) {
+        if self.session_name != name {
+            let old = std::mem::replace(&mut self.session_name, name);
+            let pending = std::mem::take(&mut self.queued);
+            let draft = std::mem::take(&mut self.input);
+            if !pending.is_empty() || !draft.text.is_empty() {
+                self.parked.insert(old, (pending, draft));
+            }
+            if let Some((pending, draft)) = self.parked.remove(&self.session_name) {
+                self.queued = pending;
+                self.input = draft;
+            } else {
+                self.input =
+                    super::Input::with_history(crate::agent::console::load_input_history());
+            }
+            self.todos.clear();
+        }
+        self.queue_paused = !self.queued.is_empty();
+        self.arguments = None;
+        self.feedback = None;
+        self.search_hits.borrow_mut().clear();
+        self.highlight.set(None);
+        self.focus_input();
+        self.reading.set(None);
+    }
+}
+
 /// Mutable session view the in-TUI slash commands act on.
 pub struct SessionState {
     pub cfg: crate::config::Config,
@@ -18,19 +81,6 @@ pub struct SessionState {
     pub jobs: Option<Arc<crate::tools::jobs::JobTable>>,
 }
 
-/// Best-effort persistence of one `[ui]` setting. Returns "" when there is no
-/// config file behind this session (a library embedder), " · saved" on success,
-/// or a warning suffix when the file could not be rewritten.
-pub(super) fn persist_note(sess: &SessionState, key: &str, value: &str) -> String {
-    let Some(path) = sess.config_file.as_ref() else {
-        return String::new();
-    };
-    match crate::config::set_ui_setting(path, key, value) {
-        Ok(()) => " · saved".to_string(),
-        Err(e) => format!(" · not saved ({e})"),
-    }
-}
-
 /// Paint a resumed session's conversation into the transcript.
 pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
     const TAIL: usize = 20;
@@ -39,10 +89,14 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
         return;
     }
     let start = msgs.len().saturating_sub(TAIL);
-    screen.transcript.push_rule(format!(
-        "replaying the last {} messages",
-        msgs.len() - start
-    ));
+    let range = if start == 0 {
+        format!("{} messages", msgs.len())
+    } else {
+        format!("last {TAIL} of {} messages", msgs.len())
+    };
+    screen
+        .transcript
+        .push_rule(format!("{} · {range}", screen.session_name));
     for m in &msgs[start..] {
         match m.role {
             crate::llm::Role::User => screen.transcript.push_user(first_lines(m.text(), 30)),
@@ -83,6 +137,7 @@ pub(super) async fn resume_session(
 ) -> Result<(), String> {
     let mut guard = slot.lock().await;
     let a = guard.as_mut().ok_or_else(|| BUSY_TEXT.to_string())?;
+    screen.ensure_saved(a)?;
     let (name, text) = if matches!(screen.overlay, Some(super::Overlay::Sessions(_))) {
         crate::agent::console::resume_exact(a, prefix)
     } else {
@@ -95,13 +150,12 @@ pub(super) async fn resume_session(
         cp.identify(&name);
     }
     sess.session_name = name.clone();
-    screen.session_name = name;
+    screen.change_session(name);
     screen.est_tokens = a.history.estimate_tokens();
     screen.transcript.clear();
     screen.last_task = None;
     replay_history(screen, a);
     drop(guard);
-    screen.push_notice(Level::Success, text);
     screen.scroll_to_bottom();
     Ok(())
 }
@@ -131,6 +185,96 @@ pub(super) fn export_session(agent: &Agent, sess: &SessionState, arg: &str) -> S
 mod tests {
     use super::super::tests::{screen_text, stub_agent, test_screen};
     use super::*;
+
+    #[test]
+    fn failed_saves_are_visible_until_a_successful_retry() {
+        for saved_before in [false, true] {
+            let mut screen = test_screen();
+            if saved_before {
+                screen.saved(Ok(()));
+            }
+            assert!(!screen.save_failed);
+            screen.saved(Err("Disk full".into()));
+            screen.saved(Err("Disk full".into()));
+            assert!(screen.save_failed);
+            assert_eq!(screen_text(&screen).matches("Disk full").count(), 1);
+            assert!(screen_text(&screen).contains("/export"));
+            screen.saved(Ok(()));
+            assert_eq!(screen.feedback_text(), Some("Session saved"));
+            assert!(!screen.save_failed);
+            screen.saved(Err("New failure".into()));
+            assert!(screen_text(&screen).contains("New failure"));
+        }
+    }
+
+    #[test]
+    fn retry_saves_the_current_history_after_an_io_error() {
+        let mut screen = test_screen();
+        let mut agent = stub_agent();
+        agent.history.push(crate::llm::Message::user("one"));
+        let name = format!("save-retry-{}", std::process::id());
+        screen.session_name = name.clone();
+        screen.save_now(&agent).unwrap();
+        let path = crate::agent::session::sessions_dir()
+            .unwrap()
+            .join(format!("{name}.json"));
+        agent.history.push(crate::llm::Message::assistant("two"));
+        screen.session_name = format!("{name}.json/unwritable");
+        assert!(screen.save_now(&agent).unwrap_err().contains("/save"));
+        assert!(screen.save_failed);
+        assert_eq!(
+            crate::agent::session::load(&name).unwrap().messages.len(),
+            1
+        );
+        screen.session_name = name.clone();
+        screen.ensure_saved(&agent).unwrap();
+        assert!(!screen.save_failed);
+        assert_eq!(
+            crate::agent::session::load(&name).unwrap().messages,
+            agent.history.msgs
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn replay_shows_one_heading_and_the_actual_tail() {
+        let mut agent = stub_agent();
+        let mut screen = test_screen();
+        replay_history(&mut screen, &agent);
+        assert!(screen.transcript.is_empty());
+        for index in 1..=22 {
+            agent
+                .history
+                .push(crate::llm::Message::user(format!("task {index:02}")));
+        }
+        replay_history(&mut screen, &agent);
+        let text = screen_text(&screen);
+        assert_eq!(text.matches("sess · last 20 of 22 messages").count(), 1);
+        assert!(!text.contains("task 02"));
+        assert!(text.contains("task 03") && text.contains("task 22"));
+    }
+
+    #[test]
+    fn switching_sessions_restores_only_its_own_draft_and_pauses_pending_tasks() {
+        let mut screen = test_screen();
+        screen.queued.push_back("review".into());
+        screen.input.set_text("原来的草稿".into());
+        screen.input.left();
+        let cursor = screen.input.cursor;
+        screen.change_session("another".into());
+        assert!(screen.queued.is_empty() && screen.input.text.is_empty());
+        screen.input.set_text("second draft".into());
+        screen.change_session("sess".into());
+        assert_eq!(screen.input.text, "原来的草稿");
+        assert_eq!(screen.input.cursor, cursor);
+        assert!(screen.queue_paused);
+        assert_eq!(screen.next_queued_task(), None);
+        screen.queue_paused = false;
+        assert_eq!(screen.next_queued_task().as_deref(), Some("review"));
+        screen.change_session("another".into());
+        assert_eq!(screen.input.text, "second draft");
+        assert!(screen.queued.is_empty());
+    }
 
     #[tokio::test]
     async fn malformed_resume_preserves_the_active_session_and_view() {

@@ -16,5 +16,5 @@
                                                            ▐
  ◆ The failure was a stale let n = binding —               ▐
 ╭─ D:/tmp · edit · ⠋ Generating 0s · 1 job ─ high · 73.3% ─╮
-│ ❯  Queue a follow-up while kazi works                    │
-╰─ Esc stop · / commands · @ file ─────────────── F1 help ─╯
+│ ❯  Queue a follow-up                                     │
+╰─ Esc stop ─────────────────────────────── Ctrl+E result ─╯

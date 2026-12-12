@@ -19,7 +19,7 @@ enum EditKind {
 /// Multi-line editor state: text + a char-indexed caret + recallable history
 /// (↑/↓), with readline-style shortcuts (Ctrl+A/E/U/K/W), word-wise motions
 /// (Ctrl+←/→), and an undo stack (Ctrl+Z / Ctrl+Y).
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Input {
     pub(super) text: String,
     /// caret position in CHARS (not bytes); always <= char count

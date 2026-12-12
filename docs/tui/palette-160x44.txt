@@ -1,5 +1,5 @@
- ◆ plan 2/4  ▶ patch the assertion                                                                                   ▰▰▰▱▱▱ │ workspace                         
-                                ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 43 matches ╮                                
+ ◆ plan 2/4  ▶ patch the assertion                                                                                   ▰▰▰▱▱▱ │ workspace                       » 
+                                ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 44 matches ╮                                
  ❯ fix the flaky test in src/age│ ❯ █ type to filter commands…                                                                 │anges (1)                       
                                 │──────────────────────────────────────────────────────────────────────────────────────────────│src/agent/context.rs      +2 -1 
  ◆ I will look at the test first│ ❯ /help                   show commands and shortcuts                                        │                                
@@ -35,10 +35,10 @@
                                 │   /settings               open the settings panel (F2)                                       │                                
                                 │   /theme [name]           switch the colour theme (Ctrl+T)                                   │                                
                                 │   /details [on|off]       toggle tool preview detail (Ctrl+O)                                │                                
-                                │   /sidebar [on|off]       toggle the wide-screen sidebar (Ctrl+B)                            │                                
+                                │   /sidebar                toggle the wide-screen sidebar (Ctrl+B)                            │                                
                                 │   /sessions               browse saved sessions (Ctrl+R)                                     │                                
+                                │   /save                   retry saving this session                                          │                                
                                 │   /export [path]          write the conversation to a markdown file                          │                                
-                                │   /copy                   copy an answer, output, code or diff                               │rl+B hide sidebar               
                                 │ ↑/↓ move · Enter fill · Esc cancel                                                           │                                
                                 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                                
                                                                                                                                                                 

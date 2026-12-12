@@ -10,7 +10,7 @@
  │ filter: timeout█                                                           │ 
  │────────────────────────────────────────────────────────────────────────────│ 
  │ ❯ ★ gateway-retry  Check the gateway timeout                               │ 
- │   review-tests     The timeout test passes with the local serv…            │ 
+ │   review-tests     The timeout test passes with the local server.          │ 
  │                                                                            │ 
  │ Enter resume · F2 star · F3 preview · Tab stars · Delete remove · Esc      │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 

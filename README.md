@@ -166,7 +166,9 @@ Chat and `run` share the same engine and sessions.
   tool output, and `/diff [n]` opens a patch. In either reader `c` copies and
   `Esc` returns to the conversation.
 - **Session controls sit in the composer's upper border.** The left shows the working directory and permission mode. The right shows the provider and model, reasoning effort or preset, and context usage. Click the directory for its full path or the percentage for a breakdown. Click the mode or effort to advance one step. Effort changes and the model picker are available while idle. An approval replaces the composer. If a draft is in progress, `Tab` moves focus from the draft to the approval.
-- **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. Click a file marked `›` for its latest result or the running job count for `/jobs`. `Ctrl+B` or `/sidebar [on|off]` controls the sidebar. Click the plan above the conversation to see all steps.
+- **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. Click a file marked `›` for its latest result or the running job count for `/jobs`. Click `»` to collapse the sidebar. `Ctrl+B` or `/sidebar show|hide` changes the preference silently. Click the plan above the conversation to see all steps.
+- **Keep reading while changing settings.** Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
+- **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models`, `/cost` and `/plan` open a reader. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
 - **Recover from an error.** Open `/model` after a failed request. `Enter` only selects the model. When the picker shows `Retry task #N`, `Ctrl+R` selects the highlighted model and resends that task with the conversation. `/retry` uses the current model. If the failed task already produced text or ran tools, review it in `/task` before choosing whether to run it again. Your draft stays intact.
 - **Inspect the cause.** Click `Details` to inspect a diagnostic and press `c` to copy the original response retained by the provider client. Starting another task folds the earlier error into one line. Reopen it with `/task [id]` and select `View error details`.
 - **Track progress.** The composer shows when kazi is waiting for a response, generating text, using tools or waiting to retry. `/usage` includes first-round time to first token when measured. If a configured check fails, open the result and choose `Draft a fix for the failed check`. Review the draft and press `Enter` to send it.
@@ -177,12 +179,11 @@ Chat and `run` share the same engine and sessions.
 - **The input stays yours.** Click in the composer to focus it and place the caret.
   `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
   word, `Ctrl+Delete`/`Ctrl+Backspace` delete one. `Enter` while the agent is
-  busy *queues* the follow-up (the upper border shows `N queued` when it fits) and runs it
-  when work finishes. A failed task pauses the
-  queue. Click Resume queue or use `/queue resume` to send the follow-ups with the active model.
+  busy queues a follow-up. It appears in the conversation when execution begins.
   `Ctrl+J` starts a new line, the editor grows to six text rows, `↑/↓` walks input
   history (or lines inside a multi-line task), and pasting a block keeps it as
   one task.
+- **Review follow-ups before they run.** Click the queue count or use `/queue` to see the target model. The queue waits while this panel is open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders, `Delete` removes and `p` pauses or resumes. `Esc` cancels an edit or closes the panel. Failure or cancellation pauses pending work. Drafts and pending work stay in memory per session until exit. Returning to a session leaves its queue paused.
 - **Scrolling up pauses automatic scrolling.** The lower border shows how many new lines arrived. Click that count or press `Ctrl+End` to return to the latest output.
 
 Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` completes
@@ -201,17 +202,17 @@ Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`,
-`/resume` (bare opens the session browser), `/sessions`, `/rename <name>`,
+`/resume` (bare opens the session browser), `/sessions`, `/save`, `/rename <name>`,
 `/provider`, `/model`, `/permission`, `/yolo`, `/allow [clear]`, `/status`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/task [id]`, `/diff [n|task [epoch]]`, `/queue [resume|clear|drop <n>]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
+`/task [id]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|clear|drop <n>]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
 `/export [path]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
-`/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find <text>`,
+`/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] <pattern>`,
 `/jobs [id|kill <id>]`, `/mcp`, `/skills [name]`, `/instructions`, `/hooks`,
 `/exit`.
-Every finished task autosaves, so quitting mid-task never costs you the session;
+Chat saves after each task. If writing fails, click `Unsaved` or use `/save` to retry. `/export notes.md` saves a readable copy before you leave.
 `/undo [n]` restores the files the last n tasks changed; `/rewind [n]` does the
 same AND cuts the conversation back to where the oldest of them began (scoped
 to this session, so it never touches another conversation's tasks);
@@ -230,7 +231,7 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 - **Save a model.** Press `F6` to set the highlighted model as the launch default or `F7` to save a backup. Both leave the current conversation on its active model. `/model default` and `/model backup` save the active model and also accept a full `provider/model` argument. With `--profile`, these settings go into the selected profile. Flags and environment variables still take precedence. The six most recent selections and successful requests or tests are saved locally per config and profile. Health checks start fresh on each launch.
 - **Recover automatically.** `/model auto` shows the policy. `/model auto on` allows chat and `kazi run` to resend the conversation, attachments and tool definitions to the backup. After normal retries, a connection error, HTTP 404, 408, 429 or 5xx can trigger one switch on the first round, before any text or tool execution. The backup stays active in chat. `/model back` switches back. `/model auto off` restores manual recovery. Choosing a new backup also resets automatic recovery. `/model backup off` clears both settings.
 - **Compare models.** `/usage models` reports success counts and rates, mean first-round time to first text, output tokens per second of model time, token counts and configured costs by provider/model for this run. It includes delegated tasks and counts each fallback attempt separately. Tests and cancelled tasks are excluded. Missing timings appear as `—`. `/usage reset` clears the totals.
-- **Browse conversations.** `Ctrl+R`, `/sessions` and `/find <text>` open the same browser. Search names, folders and all saved user and assistant messages. Tool output is excluded. `F2` toggles a favorite, `Tab` filters favorites, `F3` opens a scrollable preview and `Enter` resumes the selection. Favorites survive restarts. The search index stays in memory while the browser is open.
+- **Browse conversations.** `Ctrl+R`, `/sessions` and `/find <text>` open the same browser. Search names, folders and saved user and assistant messages. `/find --regex timeout|retry` searches with a case-insensitive regular expression. `F2` toggles a favorite, `Tab` filters favorites, `F3` opens a scrollable preview and `Enter` resumes the selection. Favorites survive restarts.
 - Slash commands complete as you type: the dropdown highlights the matching
   rows and `Tab`/`Enter` accept them (also `@path` for file attachments, and
   an ambiguous prefix such as `/co` lists its candidates).
@@ -329,10 +330,21 @@ kazi run --provider ollama --model qwen3:14b "explain what 115Manager/data is"
 kazi run --output json "check cargo test status" | jq -r .answer   # structured mode
 ```
 
-`--output json` emits one object `{ok, provider, task, answer, events[], error}`
-where `events` carries `text_delta` / `tool_start` / `tool_end` (the latter with
-the call id, the full capped tool output, any unified file diff and the measured
-duration) — pipe it into `jq` or store it as an audit trail.
+`--output json` emits one task report with `ok`, `provider`, `task`, `answer`,
+`events`, `tool_calls` and `usage`. `error` appears on failure. `cost_usd` is
+omitted when pricing is unavailable. `events` preserves arrival order, including
+`model_fallback`, `sub_agent_done` and `tool_end` with capped output and diffs.
+`tool_calls` lists calls in start order even if they finish out of order.
+An unfinished call has `null` for both `is_error` and `elapsed_ms`.
+If setup fails before the provider is ready, the report contains `ok: false`,
+the error, empty event and call lists, and the requested provider or an empty string.
+
+```json
+[
+  {"id":"one","name":"delegate","is_error":false,"elapsed_ms":11},
+  {"id":"two","name":"read_file","is_error":true,"elapsed_ms":2}
+]
+```
 
 Discovery:
 
@@ -446,7 +458,7 @@ configured and whether each one denies or warns.
 | `run_command`| shell command — **approval-gated** (below); `background: true` returns a job id |
 | `job_output` | status + output tail of a background job                |
 | `job_kill`   | stop a background job (process tree included)           |
-| `fetch_url`  | https GET → text; uncompressed PDF text extracted       |
+| `fetch_url`  | HTTPS text, HTML and PDF extraction, or image/PDF with `attach=true` |
 | `mcp_resources` | list/read an MCP server's resources (when configured) |
 | `mcp_prompts`   | list/render an MCP server's prompt templates          |
 | `use_skill`  | load a project skill's procedure (when skills exist)    |
@@ -520,10 +532,18 @@ Saved conversations are visible and exportable:
 kazi chat "fix kproxy delay"  # TUI session named after the topic
 /new refac-todo               # (typed in the TUI) switch sessions
 kazi sessions                 # list: name, message count, first message as topic
+kazi sessions --find "timeout|retry" --regex
+kazi sessions --reindex       # optional local search cache
 kazi export fix-kproxy-delay notes.md
 ```
 
 `--resume <prefix>` accepts any unambiguous name prefix.
+
+Search defaults to literal text. `--regex` matches individual lines, ignoring
+case. The optional `search-v1.index` caches metadata and readable user and
+assistant text in the sessions directory. It may contain sensitive conversation
+text. It excludes tool output and binary parts. Changed files are read directly.
+Rebuild the cache after many changes or remove it to return to scanning files.
 
 ## Safety (read before the first surprise)
 
@@ -540,6 +560,11 @@ kazi export fix-kproxy-delay notes.md
   rejected call.
 - `fetch_url` refuses localhost/private IPs on **every redirect hop** (https only,
   max 5 hops), not just the typed URL.
+- For visual tasks the model can request `fetch_url` with `attach=true`. A
+  matching PNG, JPEG, GIF, WebP or PDF up to 1 MiB is sent to the provider and
+  retained in chat history. The provider must accept the requested format.
+  `vision = false` blocks these parts, including when reopening a session.
+  Without `attach`, images return metadata and PDFs use text extraction.
 - `delete_file` always asks before removing a file (even when `run_command` is
   allowlisted) and checkpoints the content first, so `/undo` brings it back.
 - Model responses can lie or edit aggressively; skim `--yolo` sessions.

@@ -193,19 +193,29 @@ prompt tokens 与估算核对,维护一个比例系数 (`token_calib`,夹在 0.2
 
 ## 7. 会话持久化
 
-`/find` 与 `Ctrl+R` 共用会话浏览器。后台读取每个会话一次，搜索用户和助手的
-消息正文，关闭面板后释放索引。收藏保存在同名 `.favorite` 标记文件里，
-不改变会话时间和内容。列表恢复与删除都按完整名称操作，手动 `/resume` 仍支持唯一前缀。
+`/find` 与 `Ctrl+R` 共用会话浏览器。后台读取会话，在内存中缓存匹配行号，按可视窗口绘制。
+默认按字面量搜索，`/find --regex <pattern>` 和 `kazi sessions --find <pattern> --regex`
+按行匹配，忽略大小写。模式最多 4096 字节，NFA 限制为 2 MiB。收藏使用同名 `.favorite` 文件。
+列表恢复与删除都按完整名称操作，手动 `/resume` 仍支持唯一前缀。
 
-`session.rs`: `dirs::data_dir()/kazi/sessions/<name>.json`,
-存 `system + messages`。`--resume <name>` 恢复;TUI chat 每轮任务后自动保存
-(best-effort,失败只提示不打断)。
+`kazi sessions --reindex` 在会话目录生成可删除的 `search-v1.index`。其中包括元数据和用户、助手正文。
+工具输出与附件字节不进入索引。目录仍是会话清单的来源，大小或修改时间变化的记录从源文件读取。
+索引缺失、损坏或版本不兼容时回到扫描。删除会话时一并移除缓存，重新运行命令可以生成新快照。
+
+`session.rs` 将系统提示和消息写入 `dirs::data_dir()/kazi/sessions/<name>.json`。
+保存先写同目录临时文件，同步后再替换。失败后 `Unsaved` 保留在输入区，`/save` 重试，`/export` 可以另存 Markdown。
+切换会话前重试未保存的内容。退出时按最后一次实际写入报告结果，空会话不创建文件。
 
 ## 8. fetch_url 的网络边界
 
 - 只允许 https;localhost/回环/私网 IP (RFC1918/5737/6598…) 一律拒绝 (基础 SSRF 防护)
 - 1 MiB 字节上限 + 30 秒墙钟上限,双保险读流
 - HTML 粗蜕壳成文本 (剥 script/style + 标签),模型消费的是文字不是浏览器
+- `attach=true` 允许按签名识别 PNG、JPEG、GIF、WebP 和 PDF。图片或 PDF 的声明类型与签名冲突时返回错误。
+  附件通过 `ToolOutcome.attachments` 进入工具消息，事件和预览只显示类型与大小。
+  OpenAI 兼容编码先写完全部并行工具结果，再用带调用编号的多模态消息发送附件。
+  Anthropic 编码将 `image` 或 `document` 块放进对应的 `tool_result`。
+  `vision = false` 阻止附件进入请求。上下文估算暂按每张图片 1024、每份 PDF 4096 个 token 预留，实际用量取决于模型与文件。
 
 ## 9. 并行工具与 MCP(stdio + Streamable HTTP)
 
@@ -331,8 +341,12 @@ AgentEvent ──► Transcript (Entry: User/Assistant/Tool/Notice/Rule)
   是否重跑。失败时后续队列暂停。`RetryProvider` 用任务内的 `watch` 通道报告退避
   截止时间，输入框上沿随时钟刷新。重试状态独立于回复流和 CLI 事件。
 
+- 设置成功直接更新界面。复制等短反馈在三秒后过期。上翻时记录首个可见条目和偏移，重排与新增输出分别计数。
+- `/queue` 面板打开时暂停出队。失败和取消后须手动恢复。草稿和队列按会话名暂存在进程内存中。
+- `/status`、`/context`、`/usage`、`/usage models`、`/cost` 和 `/plan` 共用可滚动的报告阅读器。
+
 布局和色板详见[终端界面设计](tui/DESIGN.md)。[渲染快照](tui/README.md)覆盖
-18 个场景和 6 种终端尺寸（60×20 至 160×44）。设置 `KAZI_TUI_SNAPSHOT=1` 后
+23 个场景和 6 种终端尺寸（60×20 至 160×44）。设置 `KAZI_TUI_SNAPSHOT=1` 后
 运行 `cargo test tui_snapshots` 可重新生成，普通测试不会写入快照。
 
 ### 事件里的工具信息

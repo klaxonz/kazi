@@ -5,8 +5,7 @@ fn ref_path(raw: &str) -> Option<&str> {
     (!path.is_empty()).then_some(path)
 }
 
-/// The `@path` references a task mentions, deduped and in order. The TUI shows
-/// this before the task runs so an attachment is never invisible.
+/// The `@path` references a task mentions, deduped and in order.
 pub fn file_ref_names(task: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for raw in task.split_whitespace() {

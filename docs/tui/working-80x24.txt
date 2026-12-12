@@ -20,5 +20,5 @@
                                                                                 
                                                                                 
 ╭─ D:/tmp · edit · ⠋ Generating 0s ──── deepseek/deepseek-chat · high · 73.3% ─╮
-│ ❯  Queue a follow-up while kazi works                                        │
-╰─ Esc stop · / commands · @ file ─────────────────── Ctrl+E result · F1 help ─╯
+│ ❯  Queue a follow-up                                                         │
+╰─ Esc stop ─────────────────────────────────────────────────── Ctrl+E result ─╯

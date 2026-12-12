@@ -1,5 +1,5 @@
- ◆ plan 2/4  ▶ patch the assertion                                                                ▰▰▰▱▱▱ │ workspace                        
-                      ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 43 matches ╮                      
+ ◆ plan 2/4  ▶ patch the assertion                                                                ▰▰▰▱▱▱ │ workspace                      » 
+                      ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 44 matches ╮                      
  ❯ fix the flaky test │ ❯ █ type to filter commands…                                                                 │                      
                       │──────────────────────────────────────────────────────────────────────────────────────────────│/context.rs     +2 -1 
  ◆ I will look at the │ ❯ /help                   show commands and shortcuts                                        │                      
@@ -34,7 +34,7 @@
                       │   /auth                   check the active API key source                                    │                      
                       │   /settings               open the settings panel (F2)                                       │                      
                       │   /theme [name]           switch the colour theme (Ctrl+T)                                   │                      
-                      │   /details [on|off]       toggle tool preview detail (Ctrl+O)                                │ sidebar              
+                      │   /details [on|off]       toggle tool preview detail (Ctrl+O)                                │                      
                       │ ↑/↓ move · Enter fill · Esc cancel                                                           │                      
                       ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                      
                                                                                                                                             

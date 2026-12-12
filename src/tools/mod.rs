@@ -51,6 +51,7 @@ impl From<std::io::Error> for ToolError {
 pub struct ToolOutcome {
     pub text: String,
     pub is_error: bool,
+    pub attachments: Vec<crate::llm::ImagePart>,
 }
 
 impl ToolOutcome {
@@ -58,12 +59,14 @@ impl ToolOutcome {
         Self {
             text: text.into(),
             is_error: false,
+            attachments: Vec::new(),
         }
     }
     pub fn err(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             is_error: true,
+            attachments: Vec::new(),
         }
     }
     pub fn first_line_preview(&self, cap: usize) -> String {
@@ -493,6 +496,13 @@ pub trait Tool: Send + Sync {
         None
     }
     async fn run(&self, args: &Value, ctx: &ToolCtx) -> Result<String, ToolError>;
+    async fn run_with_attachments(
+        &self,
+        args: &Value,
+        ctx: &ToolCtx,
+    ) -> Result<ToolOutcome, ToolError> {
+        self.run(args, ctx).await.map(ToolOutcome::ok)
+    }
 }
 
 /// Fetch a string argument from a tool-call arguments object; models are not
@@ -743,8 +753,8 @@ impl ToolRegistry {
                 ));
             }
         };
-        match tool.run(&call.arguments, ctx).await {
-            Ok(text) => ToolOutcome::ok(text),
+        match tool.run_with_attachments(&call.arguments, ctx).await {
+            Ok(outcome) => outcome,
             Err(e) => ToolOutcome::err(e.0),
         }
     }

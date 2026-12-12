@@ -113,6 +113,15 @@ impl Screen {
             self.overlay_body.set(area.height.saturating_sub(6));
             let hit = overlay::draw(f, area, self, ov);
             self.overlay_hit.set(hit);
+            if let Some(text) = self.feedback_text().filter(|_| area.height >= 10) {
+                let row = Rect::new(1, area.bottom() - 1, area.width - 2, 1);
+                f.render_widget(
+                    Paragraph::new(clip(text, row.width as usize))
+                        .centered()
+                        .style(self.theme.key_style()),
+                    row,
+                );
+            }
         } else {
             self.draw_command_hints(f, input);
         }
@@ -134,6 +143,17 @@ impl Screen {
         let dim = Style::default().fg(theme.dim);
         let title = theme.heading_style().bg(theme.header_bg);
         f.render_widget(Paragraph::new(" workspace").style(title), row(0));
+        let collapse = Rect::new(inner.right() - 4, inner.y, 4, 1);
+        f.render_widget(
+            Paragraph::new(if theme.glyphs.prompt == ">" {
+                " >> "
+            } else {
+                "  » "
+            })
+            .style(title),
+            collapse,
+        );
+        hits.add(collapse, Action::ctrl('b'));
         let mut offset = 2;
 
         if !files.is_empty() {
@@ -230,15 +250,6 @@ impl Screen {
             );
             hits.add(row(offset + 1), Action::Command("jobs"));
         }
-        let footer = row(inner.height - 1);
-        f.render_widget(
-            Line::from(vec![
-                Span::styled(" Ctrl+B", theme.key_style()),
-                Span::styled(" hide sidebar", dim),
-            ]),
-            footer,
-        );
-        hits.add(footer, Action::ctrl('b'));
     }
 
     /// The plan as a compass, not a map: how far along, and the one step that
@@ -351,6 +362,7 @@ impl Screen {
             self.body_area.set(area);
             self.hit_owner.borrow_mut().clear();
             self.last_total.set(0);
+            self.reading.set(None);
             self.draw_welcome(f, area);
             return;
         }
@@ -358,7 +370,38 @@ impl Screen {
         // a scrolled reader keeps their place as new output arrives
         let previous = self.last_total.replace(total);
         let grew = total.saturating_sub(previous);
-        if grew > 0 && self.scroll.get() > 0 && previous > 0 {
+        let details = self.transcript.details();
+        let appended = self.transcript.appended();
+        let discarded = appended.saturating_sub(cache.starts.len());
+        let reflow = self.reading.get().filter(|pos| {
+            self.scroll.get() > 0
+                && (pos.width != width
+                    || pos.height != main.height
+                    || pos.details != details
+                    || discarded != pos.appended.saturating_sub(pos.entries)
+                    || pos.theme != theme.name)
+        });
+        if let Some(pos) = reflow {
+            let dropped = discarded.saturating_sub(pos.appended.saturating_sub(pos.entries));
+            let anchor = pos.entry.saturating_sub(dropped);
+            let entry = cache.starts.get(anchor).copied().unwrap_or(static_len);
+            let next = cache.starts.get(anchor + 1).copied().unwrap_or(total);
+            let top = (entry + pos.offset).min(next.saturating_sub(1));
+            self.scroll
+                .set(total.saturating_sub(top + main.height as usize));
+            let added = if appended > pos.appended && !cache.starts.is_empty() {
+                let first_new = cache.starts.len().saturating_sub(appended - pos.appended);
+                total.saturating_sub(cache.starts[first_new])
+            } else if stream.len() > pos.stream_bytes {
+                let earlier = stream.get(..pos.stream_bytes).unwrap_or_default();
+                let previous_rows = transcript::answer_lines(earlier, theme, width as usize).len();
+                stream_rows.len().saturating_sub(previous_rows)
+            } else {
+                0
+            };
+            self.new_lines
+                .set(self.new_lines.get().saturating_add(added));
+        } else if grew > 0 && self.scroll.get() > 0 && previous > 0 {
             self.scroll.set(self.scroll.get().saturating_add(grew));
             self.new_lines
                 .set(self.new_lines.get().saturating_add(grew));
@@ -366,6 +409,28 @@ impl Screen {
         let height = main.height as usize;
         let (start, end, off) = scroll_range(total, height, self.scroll.get());
         self.scroll.set(off);
+        self.reading.set((off > 0).then(|| {
+            let entry = if start >= static_len {
+                cache.starts.len()
+            } else {
+                cache
+                    .starts
+                    .partition_point(|row| *row <= start)
+                    .saturating_sub(1)
+            };
+            super::ReadingPosition {
+                entry,
+                entries: cache.starts.len(),
+                appended,
+                stream_bytes: stream.len(),
+                offset: start
+                    .saturating_sub(cache.starts.get(entry).copied().unwrap_or(static_len)),
+                width,
+                height: main.height,
+                details,
+                theme: theme.name,
+            }
+        }));
         if let Some(actions) = cache
             .failure_actions
             .as_ref()
@@ -496,7 +561,12 @@ impl Screen {
         f.render_widget(Clear, area);
         if framed {
             let badge = format!("{}/{}", sel + 1, hints.len());
-            overlay::clear_block(f, area, theme, "Commands", Some(&badge));
+            let title = if self.argument_menu().is_some() {
+                "Arguments"
+            } else {
+                "Commands"
+            };
+            overlay::clear_block(f, area, theme, title, Some(&badge));
         } else {
             f.render_widget(Block::default().style(bg), area);
         }

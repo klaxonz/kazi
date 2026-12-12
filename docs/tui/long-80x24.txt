@@ -20,5 +20,5 @@
                                                                                │
    The compact() helper drops the pinned tail when the budget is tight, so the │
 ╭─ D:/tmp · edit ─────── deepseek/deepseek-chat · balanced · 96.6%  58k / 60k ─╮
-│ ❯  Ask a follow-up or start a new task                                       │
-╰─ / commands · @ file ──────────── Ctrl+E result · F1 help · Ctrl+End latest ─╯
+│ ❯  Ask a follow-up                                                           │
+╰─ / commands · @ file ────────────────────── Ctrl+E result · Ctrl+End latest ─╯

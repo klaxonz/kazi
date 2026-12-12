@@ -17,6 +17,7 @@ pub(in crate::agent::tui) struct OutputView {
     sanitized: Option<String>,
     rows: Cell<usize>,
     wrap: bool,
+    report: bool,
     columns: usize,
     row: usize,
     column: usize,
@@ -24,6 +25,13 @@ pub(in crate::agent::tui) struct OutputView {
 }
 
 impl OutputView {
+    pub(in crate::agent::tui) fn report(title: &str, text: String) -> Self {
+        let mut view = Self::new(title.into(), text);
+        view.wrap = true;
+        view.columns = 0;
+        view.report = true;
+        view
+    }
     pub(in crate::agent::tui) fn diagnostic(title: String, raw: String, display: String) -> Self {
         Self::build(title, raw, Some(sanitize_terminal(&display)), true)
     }
@@ -50,6 +58,7 @@ impl OutputView {
             sanitized,
             rows: Cell::new(rows),
             wrap,
+            report: false,
             columns: if wrap { 0 } else { columns },
             row: 0,
             column: 0,
@@ -84,6 +93,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, view: &OutputView)
         let mut lines = Vec::new();
         for (index, line) in text.lines().enumerate() {
             let style = match index {
+                _ if view.report => theme.body(),
                 0 => theme.heading_style(),
                 1 => Style::default().fg(theme.dim),
                 _ => theme.body(),
@@ -145,8 +155,8 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, view: &OutputView)
         body,
     );
     let keys = match (rows > height, view.columns > width) {
-        (true, _) if view.wrap => " Esc back · c copy raw · PgUp/PgDn",
-        (false, _) if view.wrap => " Esc back · c copy raw",
+        (true, _) if view.wrap && !view.report => " Esc back · c copy raw · PgUp/PgDn",
+        (false, _) if view.wrap && !view.report => " Esc back · c copy raw",
         (true, true) => " Esc back · c copy · PgUp/PgDn · Left/Right",
         (true, false) => " Esc back · c copy · PgUp/PgDn",
         (false, true) => " Esc back · c copy · Left/Right",

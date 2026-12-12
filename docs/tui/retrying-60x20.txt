@@ -16,5 +16,5 @@
                                                             
                                                             
 ╭─ ~/Code/kazi · edit · ⠋ Retry 2/3 in 8s ─── high · 6.4% ─╮
-│ ❯  Queue a follow-up while kazi works                    │
-╰─ Esc stop · / commands · @ file ─────────────── F1 help ─╯
+│ ❯  Queue a follow-up                                     │
+╰─ Esc stop ───────────────────────────────────────────────╯

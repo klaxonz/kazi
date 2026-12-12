@@ -1,6 +1,6 @@
- ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ │ workspace                   
+ ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ │ workspace                 » 
                                                                                           │                             
- ❯ fix the╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 27/43 ╮          
+ ❯ fix the╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 27/44 ╮          
           │  /help                    show commands and shortcuts                                            │rs  +2 -1 
  ◆ I will │  /undo [n]                restore files from the last n tasks                                    │          
           │  /rewind [n]              undo n tasks in files and chat                                         │          
@@ -28,7 +28,7 @@
           │  /usage [models|reset]    compare model performance or reset usage                               │          
           │  /last [n]                open a recent tool result                                              │          
           │  /diff [n|task [epoch]]   review changes by tool or task                                         │          
-          │ Tab shortcuts · PgUp/PgDn scroll · Esc close                                                     │r         
+          │ Tab shortcuts · PgUp/PgDn scroll · Esc close                                                     │          
           ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯          
                                                                                                                         
                                                                                                                         

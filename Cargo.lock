@@ -846,6 +846,8 @@ dependencies = [
  "dirs",
  "futures",
  "ratatui",
+ "regex-automata",
+ "regex-syntax",
  "reqwest",
  "serde",
  "serde_json",

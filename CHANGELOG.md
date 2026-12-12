@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Sidebar, theme, preview and bell changes stay out of conversation history. Parameter choices appear above the draft. Copy confirmation expires after three seconds.
+- `/queue` supports editing, pausing, reordering and removing follow-ups. Drafts and pending tasks stay with their session in memory. Cancellation pauses the queue.
+- Reports open in a scrollable reader. Session writes use a temporary file and replacement. `/save` retries a failed write.
+- Added case-insensitive regex search with `/find --regex` and `sessions --find ... --regex`, an optional `sessions --reindex` cache, and ordered `tool_calls` in JSON task reports.
+- `fetch_url` can return an image or PDF with `attach=true` for compatible providers. The default remains text or metadata.
+- **BREAKING** Library code using `ToolOutcome` struct literals must initialize `attachments`. Existing `Tool` implementations inherit a text-only `run_with_attachments` implementation.
 - Save the launch default and backup from the model picker with `F6` and `F7`. Recent models persist per configuration and profile.
 - `/model auto on` opts into a single backup attempt before any output or tool execution. Manual recovery remains the default.
 - `/model delegate` selects a model and reasoning preset for delegated work. `/usage models` compares outcomes, timings, tokens and priced costs including delegated work.

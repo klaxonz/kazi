@@ -1,4 +1,4 @@
- ◆ plan 2/4  ▶ patch the assertion                                                                ▰▰▰▱▱▱ │ workspace                        
+ ◆ plan 2/4  ▶ patch the assertion                                                                ▰▰▰▱▱▱ │ workspace                      » 
                                                                                                          │                                  
  ❯ fix the flaky test in src/agent/context.rs and show me the diff                                       │ Changes (1)                      
                                                                                                          │ › src/agent/context.rs     +2 -1 
@@ -31,7 +31,7 @@
                                                                                                          │                                  
                                                                                                          │                                  
                                                                                                          │                                  
-                                                                                                         │ Ctrl+B hide sidebar              
+                                                                                                         │                                  
 ╭ ● approval required · task #3 · run_command ─────────────────────────────────────────────────────────────────────────────────────────────╮
 │ $ git push --force origin main                                                                                                           │
 │   cwd: D:/Code/init/kazi                                                                                                                 │

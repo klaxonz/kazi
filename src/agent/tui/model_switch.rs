@@ -138,6 +138,7 @@ impl Screen {
         action: &str,
         arg: &str,
     ) -> bool {
+        let disables_auto = action == "backup" && sess.cfg.agent.auto_fallback;
         match self.save_model_setting(sess, action, arg) {
             Ok(note) => {
                 if let Some(Overlay::Picker(picker)) = &mut self.overlay {
@@ -145,8 +146,12 @@ impl Screen {
                         configured_default(&sess.cfg),
                         sess.cfg.agent.fallback.clone(),
                     );
+                    if disables_auto {
+                        self.flash("Backup changed · automatic fallback off");
+                    }
+                } else {
+                    self.push_notice(Level::Success, note);
                 }
-                self.push_notice(Level::Success, note);
                 true
             }
             Err(error) => {
@@ -390,7 +395,7 @@ impl Screen {
         self.model_states
             .insert(model.clone(), ModelState::Testing(test));
         if picker_id.is_none() {
-            self.push_notice(Level::Info, format!("Testing {model}…"));
+            self.flash(format!("Testing {model}…"));
         }
         let current = self
             .active_model_id()
@@ -466,15 +471,13 @@ impl Screen {
             Ok(()) => {
                 self.remember_ready(model.clone());
                 if picker_id.is_none() {
-                    self.push_notice(
-                        Level::Success,
-                        format!("{model} responded to the connection test"),
-                    );
+                    self.flash(format!("Ready · {model}"));
                 }
             }
             Err((state, error)) => {
                 self.model_states.insert(model.clone(), state);
                 if picker_id.is_none() {
+                    self.feedback = None;
                     self.push_notice(
                         Level::Error,
                         format!("{model} connection test failed: {}", error.summary),
@@ -491,10 +494,6 @@ impl Screen {
     pub(super) fn pause_queue_after_failure(&mut self) {
         if !self.queued.is_empty() {
             self.queue_paused = true;
-            self.push_notice(
-                Level::Info,
-                "Follow-ups paused · /queue resume sends them on the active model",
-            );
         }
     }
 }
@@ -603,10 +602,13 @@ pub(super) async fn switch_agent(
     screen.est_tokens = agent.calibrated_est_tokens();
     if model_changed {
         screen.remember_recent(format!("{}/{}", agent.nick(), screen.provider_model));
-        screen.push_notice(
-            Level::Success,
-            format!("Switched to {}/{}", agent.nick(), screen.provider_model),
-        );
+        let same_label = screen.previous_model.as_ref().is_some_and(|(nick, model)| {
+            nick == agent.nick()
+                && super::render::short_model(model)
+                    == super::render::short_model(&screen.provider_model)
+        });
+        screen.flash(format!("{}/{}", agent.nick(), screen.provider_model));
+        screen.feedback_only_when_model_hidden = !same_label;
         if let Some(hint) = agent.auth_hint() {
             screen.push_notice(Level::Warn, hint.to_string());
         }
@@ -639,8 +641,8 @@ pub(super) async fn set_effort(
             &names[next as usize]
         }
         EffortChoice::Named(name) if names.iter().any(|preset| preset == name) => name,
-        EffortChoice::Named(_) => {
-            screen.show_text(format!("usage: /effort [{}]", names.join("|")));
+        EffortChoice::Named(invalid) => {
+            screen.correct_argument(&sess.cfg, "effort", invalid);
             return;
         }
     };
@@ -659,7 +661,10 @@ pub(super) async fn set_effort(
             "preset",
             &toml::Value::String(name.to_owned()).to_string(),
         ) {
-            screen.push_notice(Level::Warn, format!("Could not save effort: {error}"));
+            screen.push_notice(
+                Level::Warn,
+                format!("Could not save effort. Applied for this session only. {error}"),
+            );
         }
     }
 }

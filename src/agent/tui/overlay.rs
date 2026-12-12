@@ -22,6 +22,7 @@ mod diff;
 mod help;
 mod list;
 mod output;
+mod queue;
 mod sessions;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ pub use help::{help_lines, KEY_BINDINGS};
 pub use list::Hit;
 pub(super) use list::{list_row, name_column, window};
 pub(super) use output::OutputView;
+pub(super) use queue::Queue;
 pub use sessions::Sessions;
 
 #[derive(Debug, Clone)]
@@ -44,6 +46,7 @@ pub enum Overlay {
     Help(Help),
     Diff(DiffView),
     Output(OutputView),
+    Queue(Queue),
     Sessions(Sessions),
     Search(Search),
     Changeset(Changeset),
@@ -92,6 +95,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
             None
         }
         Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s),
+        Overlay::Queue(panel) => queue::draw(f, screen, ui, panel),
         Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c),
         Overlay::Search(s) => choices::draw_search(f, screen, theme, s),
         Overlay::Settings(panel) => settings::draw(f, screen, ui, panel),

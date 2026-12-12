@@ -211,7 +211,7 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/queue",
-        args: "[resume|clear|drop <n>]",
+        args: "[pause|resume|clear|drop <n>]",
         help: "show, resume, or edit queued follow-ups",
         arg: ArgKind::Flag,
     },
@@ -241,7 +241,7 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/sidebar",
-        args: "[on|off]",
+        args: "[show|hide|on|off]",
         help: "toggle the wide-screen sidebar (Ctrl+B)",
         arg: ArgKind::Toggle,
     },
@@ -249,6 +249,12 @@ const COMMANDS: &[CmdSpec] = &[
         name: "/sessions",
         args: "",
         help: "browse saved sessions (Ctrl+R)",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
+        name: "/save",
+        args: "",
+        help: "retry saving this session",
         arg: ArgKind::No,
     },
     CmdSpec {
@@ -295,8 +301,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/find",
-        args: "<text>",
-        help: "search every saved session for a phrase",
+        args: "[--regex] <text>",
+        help: "search saved sessions by text or pattern",
         arg: ArgKind::Topic,
     },
 ];
@@ -565,9 +571,13 @@ pub fn arg_completions(
             .map(|m| m.as_str().to_string())
             .collect(),
         "/effort" => cfg.preset_names(),
-        "/yolo" | "/details" | "/sidebar" => ["on", "off"].iter().map(|s| s.to_string()).collect(),
+        "/yolo" | "/details" => ["on", "off"].map(str::to_string).into(),
+        "/sidebar" => ["on", "off", "show", "hide"].map(str::to_string).into(),
+        "/find" => vec!["--regex".into()],
         "/compact" => vec!["force".to_string()],
-        "/queue" => ["resume", "clear", "drop"].map(str::to_string).into(),
+        "/queue" => ["pause", "resume", "clear", "drop"]
+            .map(str::to_string)
+            .into(),
         "/diff" => vec!["task".to_string()],
         _ => return None,
     };

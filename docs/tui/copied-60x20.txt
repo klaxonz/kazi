@@ -1,0 +1,20 @@
+                                                            
+ ❯ Which command checks the library?                        
+                                                            
+ ◆ Run cargo test --lib from the project directory.         
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+╭─ ~/Code/kazi · edit ─────────────────────── high · 6.4% ─╮
+│ ❯ Check the CLI too                                      │
+╰─ Enter send · Ctrl+J newline ─────────────────── Copied ─╯

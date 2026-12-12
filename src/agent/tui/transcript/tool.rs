@@ -158,6 +158,7 @@ fn describe_output(card: &ToolCard) -> (Option<String>, bool) {
         "write_file" | "apply_patch" if first.starts_with("staged ") => {
             return (Some("staged for review".into()), false);
         }
+        "fetch_url" if first.starts_with("Attachment · ") => return (Some(first.into()), false),
         "read_file" | "fetch_url" => ("line", "lines"),
         "list_dir" => ("entry", "entries"),
         "glob" => ("path", "paths"),
