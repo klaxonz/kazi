@@ -22,10 +22,21 @@ fn approver(yolo: bool) -> Arc<dyn crate::tools::Approver> {
 /// `agent.max_context_tokens`, then the built-in default. A 200k-window
 /// model must not have its memory trimmed by the 60k global default.
 fn context_budget(cfg: &crate::config::Config, model: &str) -> u64 {
-    cfg.model_cfg_for(model)
-        .and_then(|m| m.context_tokens)
-        .or(cfg.agent.max_context_tokens)
-        .unwrap_or(DEFAULT_MAX_CONTEXT_TOKENS)
+    context_budget_source(cfg, model).0
+}
+
+/// Same precedence, plus where the number came from: `/context` prints the
+/// source so two models never look like they share one implicit budget.
+pub(super) fn context_budget_source(cfg: &crate::config::Config, model: &str) -> (u64, String) {
+    if let Some(tokens) = cfg.model_cfg_for(model).and_then(|m| m.context_tokens) {
+        // gateway ids match on their last segment (see `model_cfg_for`)
+        let key = model.rsplit('/').next().unwrap_or(model);
+        return (tokens, format!("models.\"{key}\".context_tokens"));
+    }
+    match cfg.agent.max_context_tokens {
+        Some(tokens) => (tokens, "agent.max_context_tokens".to_string()),
+        None => (DEFAULT_MAX_CONTEXT_TOKENS, "built-in default".to_string()),
+    }
 }
 
 pub struct SubAgentRunnerImpl {
@@ -328,7 +339,7 @@ impl Agent {
         auth_hint: Option<String>,
     ) -> Self {
         let max_rounds = cfg.agent.max_rounds.unwrap_or(DEFAULT_MAX_ROUNDS);
-        let max_context_tokens = context_budget(cfg, &wrapped.model_hint());
+        let (max_context_tokens, budget_source) = context_budget_source(cfg, &wrapped.model_hint());
         // Project instructions ride in the system prompt (and therefore reach
         // sub-agents too). `[agent] instructions = false` opts out.
         let instructions = if cfg.agent.instructions.unwrap_or(true) {
@@ -364,8 +375,22 @@ impl Agent {
         agent.hooks = hooks::Hooks::from_cfg(cfg);
         agent.nick = nick;
         agent.auth_hint = auth_hint;
+        agent.budget_source = budget_source;
         agent.configure_routing(cfg);
         agent
+    }
+
+    /// Budget the configured fallback model would get, with its provenance
+    /// (`/context` must not imply the current model's window applies after a
+    /// switch). `None` when auto-fallback is off or no fallback is configured.
+    pub fn fallback_budget(&self) -> Option<(String, u64, String)> {
+        let cfg = self.fallback_cfg.as_ref()?;
+        let to = cfg.agent.fallback.as_deref()?;
+        let (nick, model) = to
+            .split_once('/')
+            .filter(|(_, model)| !model.trim().is_empty())?;
+        let (tokens, source) = context_budget_source(cfg, model);
+        Some((format!("{nick}/{model}"), tokens, source))
     }
 
     pub(super) fn configure_routing(&mut self, cfg: &crate::config::Config) {
@@ -440,11 +465,13 @@ impl Agent {
         Ok(Self::assemble(wrapped, registry, ctx, cfg, nick, auth_hint))
     }
 
-    /// Append the tools discovered for this session before accepting another task.
+    /// Install (or replace) the tools discovered for this session. A reconnect
+    /// or a `list_changed` refresh hands over the whole catalog, so the
+    /// previous MCP tools — and the two resource/prompt readers — are dropped
+    /// first; otherwise a second install would register the same name twice.
     pub(crate) fn install_mcp_tools(&mut self, tools: Vec<Arc<dyn crate::tools::Tool>>) {
-        self.registry = tools
-            .into_iter()
-            .fold(std::mem::take(&mut self.registry), ToolRegistry::register);
+        self.registry = std::mem::take(&mut self.registry)
+            .replace_where(|name| name.starts_with("mcp_"), tools);
     }
 
     /// Diagnose provider reachability and model validity by sending a non-streaming

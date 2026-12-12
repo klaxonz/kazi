@@ -12,7 +12,7 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use super::McpRegistry;
+use super::McpCatalog;
 use crate::tools::{arg_str, Tool, ToolCtx, ToolError};
 
 /// Cap for one resource/prompt payload: a big document must not swallow the
@@ -20,7 +20,9 @@ use crate::tools::{arg_str, Tool, ToolCtx, ToolError};
 const MAX_CHARS: usize = 64_000;
 
 pub struct McpResources {
-    pub registry: std::sync::Arc<McpRegistry>,
+    /// Live view: a reconnect replaces the session behind the nickname without
+    /// rebuilding this tool.
+    pub catalog: std::sync::Arc<dyn McpCatalog>,
 }
 
 #[async_trait]
@@ -46,11 +48,20 @@ impl Tool for McpResources {
 
     async fn run(&self, args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         let server = arg_str(args, "server")?;
-        let session = self.registry.session(server).ok_or_else(|| {
-            ToolError::new(format!(
-                "no MCP server named {server:?}; configured: {}",
-                self.registry.names().join(", ")
-            ))
+        let session = self.catalog.session(server).ok_or_else(|| {
+            let configured = self.catalog.names();
+            if configured.iter().any(|name| name == server) {
+                // configured but its session never came up (or died): that is a
+                // connection problem, not a typo in the nickname
+                ToolError::new(format!(
+                    "MCP server {server:?} is not connected; /mcp shows its last error"
+                ))
+            } else {
+                ToolError::new(format!(
+                    "no MCP server named {server:?}; configured: {}",
+                    configured.join(", ")
+                ))
+            }
         })?;
         if let Some(uri) = args.get("uri").and_then(Value::as_str) {
             let text = session
@@ -93,7 +104,8 @@ impl Tool for McpResources {
 }
 
 pub struct McpPrompts {
-    pub registry: std::sync::Arc<McpRegistry>,
+    /// Live view, same as [`McpResources`].
+    pub catalog: std::sync::Arc<dyn McpCatalog>,
 }
 
 #[async_trait]
@@ -120,11 +132,20 @@ impl Tool for McpPrompts {
 
     async fn run(&self, args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
         let server = arg_str(args, "server")?;
-        let session = self.registry.session(server).ok_or_else(|| {
-            ToolError::new(format!(
-                "no MCP server named {server:?}; configured: {}",
-                self.registry.names().join(", ")
-            ))
+        let session = self.catalog.session(server).ok_or_else(|| {
+            let configured = self.catalog.names();
+            if configured.iter().any(|name| name == server) {
+                // configured but its session never came up (or died): that is a
+                // connection problem, not a typo in the nickname
+                ToolError::new(format!(
+                    "MCP server {server:?} is not connected; /mcp shows its last error"
+                ))
+            } else {
+                ToolError::new(format!(
+                    "no MCP server named {server:?}; configured: {}",
+                    configured.join(", ")
+                ))
+            }
         })?;
         if let Some(name) = args.get("name").and_then(Value::as_str) {
             let arguments = args.get("arguments").cloned().unwrap_or(json!({}));

@@ -1,5 +1,5 @@
  ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ │ workspace                 » 
-            ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 44 matches ╮            
+            ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 45 matches ╮            
  ❯ fix the f│ ❯ █ type to filter commands…                                                                 │            
             │──────────────────────────────────────────────────────────────────────────────────────────────│t.rs  +2 -1 
  ◆ I will lo│ ❯ /help                   show commands and shortcuts                                        │            

@@ -5,12 +5,16 @@
 //! sessions` on Linux) as one JSON per session. Saving is best-effort from
 //! the CLI; the library functions return `Result` for embedders.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::llm::Message;
 pub(crate) mod catalog;
+
+/// On-disk session format version understood by this build. Unknown versions
+/// are listed (read-only) but never loaded or overwritten.
+pub(crate) const SESSION_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SessionFile {
@@ -20,6 +24,34 @@ pub struct SessionFile {
     pub messages: Vec<Message>,
     /// Unix seconds at save time.
     pub saved_at: u64,
+}
+
+/// Version of the sidecar provenance file (`<name>.branch`). It is separate
+/// from the session file version so older writers never have to understand it.
+pub const BRANCH_VERSION: u32 = 1;
+const MAX_NAME_BYTES: usize = 128;
+
+/// Where a branched session came from. Stored beside the session file instead
+/// of inside [`SessionFile`], so autosave (which rewrites the session) cannot
+/// drop it and older kazi versions still open the branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchInfo {
+    pub version: u32,
+    /// Session name the history was copied from.
+    pub parent: String,
+    /// Parent's save timestamp at branch time (0 when unknown).
+    pub parent_saved_at: u64,
+    /// Messages the parent held at branch time.
+    #[serde(default)]
+    pub parent_messages: usize,
+    pub branched_at: u64,
+}
+
+/// Result of [`branch`]: the new session plus its provenance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    pub info: BranchInfo,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -43,23 +75,31 @@ pub fn save(
     system: Option<&str>,
     messages: &[Message],
 ) -> Result<PathBuf, SessionError> {
+    validate_name(name)?;
     let dir = sessions_dir()?;
     std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{name}.json"));
+    // Never replace a file this build cannot read (future/corrupt format):
+    // the browser keeps listing it, but resume/save leave it untouched.
+    ensure_overwritable(&path)?;
     let file = SessionFile {
-        version: 1,
+        version: SESSION_VERSION,
         name: name.to_string(),
         system: system.map(str::to_string),
         messages: messages.to_vec(),
         saved_at: now_secs(),
     };
-    let path = dir.join(format!("{name}.json"));
     let json = serde_json::to_vec_pretty(&file)
         .map_err(|e| SessionError::Malformed(path.clone(), e.to_string()))?;
     replace_file(&path, &json)?;
+    // Opt-in index: when the user has built one, keep the row for this
+    // session current without reparsing any other session file. A missing,
+    // corrupt or unknown-version index is left untouched (read-only fallback).
+    let _ = catalog::touch(&dir, name);
     Ok(path)
 }
 
-fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -84,11 +124,241 @@ fn replace_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         })
 }
 
+/// A save may only replace a readable, current-version session. Missing files
+/// are fine; unknown versions and unparseable bytes are left for the user.
+fn ensure_overwritable(path: &Path) -> Result<(), SessionError> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    let probe: SessionFile = serde_json::from_slice(&bytes).map_err(|error| {
+        SessionError::Malformed(
+            path.to_path_buf(),
+            format!("existing session is unreadable ({error}); refusing to overwrite"),
+        )
+    })?;
+    if probe.version == SESSION_VERSION {
+        Ok(())
+    } else {
+        Err(SessionError::Malformed(
+            path.to_path_buf(),
+            format!(
+                "unknown session version {}; refusing to overwrite it",
+                probe.version
+            ),
+        ))
+    }
+}
+
+/// Create a file that must not exist yet. Unlike [`replace_file`], this can
+/// never clobber an existing session (branch targets and their sidecar).
+fn create_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+/// One path-safe session name. Names come from [`default_name`] / slugified
+/// user input; reject separators, traversal and control characters so a
+/// session or its state directory can never escape the sessions directory.
+pub(crate) fn validate_name(name: &str) -> Result<(), SessionError> {
+    let invalid = name.is_empty()
+        || name.len() > MAX_NAME_BYTES
+        || name.trim() != name
+        || name == "."
+        || name == ".."
+        || name
+            .chars()
+            .any(|c| c.is_control() || r#"/\<>:"|?*"#.contains(c));
+    if invalid {
+        return Err(SessionError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid session name `{name}`"),
+        )));
+    }
+    Ok(())
+}
+
+/// Directory for optional per-session sidecars (queue/task persistence).
+/// Validation happens before the join; callers create it themselves when
+/// they have something to write.
+pub(crate) fn state_dir(name: &str) -> Result<PathBuf, SessionError> {
+    validate_name(name)?;
+    Ok(sessions_dir()?.join(format!("{name}.state")))
+}
+
+fn branch_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.branch"))
+}
+
+/// Read a branch provenance file. Unknown versions and malformed files are
+/// treated as "no provenance", never rewritten.
+pub(crate) fn read_branch_file(path: &Path) -> Option<BranchInfo> {
+    let bytes = std::fs::read(path).ok()?;
+    let info: BranchInfo = serde_json::from_slice(&bytes).ok()?;
+    (info.version == BRANCH_VERSION).then_some(info)
+}
+
+/// Provenance for a stored session, if it was created by [`branch`].
+pub fn branch_info(name: &str) -> Option<BranchInfo> {
+    validate_name(name).ok()?;
+    let dir = sessions_dir().ok()?;
+    read_branch_file(&branch_path(&dir, name))
+}
+
+/// Copy a stored session's history into a new session. The source file and
+/// its sidecars are left untouched; the new session carries a versioned
+/// `<name>.branch` sidecar with its parent and branch time.
+///
+/// `requested` is an explicit new name: an existing session is an error (no
+/// clobber). Without it the name is `<source>-branch`, then `-2`, `-3`, …
+pub fn branch(source: &str, requested: Option<&str>) -> Result<Branch, SessionError> {
+    branch_in(&sessions_dir()?, source, requested, &[])
+}
+
+/// Like [`branch`], but also skips names held by in-memory parked sessions
+/// (draft/queue only) that have no state file yet.
+pub(crate) fn branch_avoiding(
+    source: &str,
+    requested: Option<&str>,
+    reserved: &[String],
+) -> Result<Branch, SessionError> {
+    branch_in(&sessions_dir()?, source, requested, reserved)
+}
+
+fn branch_in(
+    dir: &Path,
+    source: &str,
+    requested: Option<&str>,
+    reserved: &[String],
+) -> Result<Branch, SessionError> {
+    validate_name(source)?;
+    let source_path = dir.join(format!("{source}.json"));
+    let bytes = std::fs::read(&source_path)?;
+    let file: SessionFile = serde_json::from_slice(&bytes)
+        .map_err(|error| SessionError::Malformed(source_path.clone(), error.to_string()))?;
+    if file.version != SESSION_VERSION {
+        return Err(SessionError::Malformed(
+            source_path,
+            format!(
+                "unknown session version {}; refusing to branch it",
+                file.version
+            ),
+        ));
+    }
+    let name = pick_branch_name(dir, source, requested, reserved)?;
+    let branched_at = now_secs();
+    let parent_saved_at = file.saved_at;
+    let parent_messages = file.messages.len();
+    let copy = SessionFile {
+        version: SESSION_VERSION,
+        name: name.clone(),
+        system: file.system,
+        messages: file.messages,
+        saved_at: branched_at,
+    };
+    let info = BranchInfo {
+        version: BRANCH_VERSION,
+        parent: source.to_string(),
+        parent_saved_at,
+        parent_messages,
+        branched_at,
+    };
+    let path = dir.join(format!("{name}.json"));
+    let json = serde_json::to_vec_pretty(&copy)
+        .map_err(|error| SessionError::Malformed(path.clone(), error.to_string()))?;
+    create_new_file(&path, &json)?;
+    let sidecar_path = branch_path(dir, &name);
+    let sidecar = serde_json::to_vec_pretty(&info)
+        .map_err(|error| SessionError::Malformed(sidecar_path.clone(), error.to_string()))?;
+    if let Err(error) = create_new_file(&sidecar_path, &sidecar) {
+        let _ = std::fs::remove_file(&path);
+        return Err(error.into());
+    }
+    // Index rows are derived: a failure here must not fail the branch.
+    let _ = catalog::touch(dir, &name);
+    Ok(Branch { name, info })
+}
+
+fn pick_branch_name(
+    dir: &Path,
+    source: &str,
+    requested: Option<&str>,
+    reserved: &[String],
+) -> Result<String, SessionError> {
+    let occupied = |name: &str| {
+        dir.join(format!("{name}.json")).exists()
+            || dir.join(format!("{name}.branch")).exists()
+            // a queue-only/parked session has state but no history file yet
+            || dir.join(format!("{name}.state")).exists()
+            || reserved.iter().any(|held| held == name)
+    };
+    match requested {
+        Some(name) => {
+            validate_name(name)?;
+            if name == source {
+                return Err(SessionError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("`{source}` is the source session; choose a new branch name"),
+                )));
+            }
+            if occupied(name) {
+                return Err(SessionError::Io(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!("session `{name}` already exists; choose another branch name"),
+                )));
+            }
+            Ok(name.to_string())
+        }
+        None => {
+            let mut suffix = "-branch".to_owned();
+            let mut n = 2u32;
+            loop {
+                let mut end = source.len().min(MAX_NAME_BYTES - suffix.len());
+                while !source.is_char_boundary(end) {
+                    end -= 1;
+                }
+                let name = format!("{}{suffix}", &source[..end]);
+                if !occupied(&name) {
+                    return Ok(name);
+                }
+                suffix = format!("-branch-{n}");
+                n += 1;
+            }
+        }
+    }
+}
+
 pub fn load(name: &str) -> Result<SessionFile, SessionError> {
     let dir = sessions_dir()?;
+    validate_name(name)?;
     let path = dir.join(format!("{name}.json"));
     let bytes = std::fs::read(&path)?;
-    serde_json::from_slice(&bytes).map_err(|e| SessionError::Malformed(path, e.to_string()))
+    let file: SessionFile = serde_json::from_slice(&bytes)
+        .map_err(|error| SessionError::Malformed(path.clone(), error.to_string()))?;
+    if file.version != SESSION_VERSION {
+        return Err(SessionError::Malformed(
+            path,
+            format!(
+                "unknown session version {}; refusing to load it",
+                file.version
+            ),
+        ));
+    }
+    Ok(file)
 }
 
 /// One match from a cross-session search.
@@ -237,10 +507,19 @@ pub fn delete(name: &str) -> Result<Option<String>, SessionError> {
 }
 
 pub(crate) fn delete_exact(name: &str) -> Result<(), SessionError> {
+    validate_name(name)?;
     let dir = sessions_dir()?;
     std::fs::remove_file(dir.join(format!("{name}.json")))?;
-    let _ = std::fs::remove_file(dir.join(catalog::INDEX));
+    // Only this row: deleting one session must not force a full reindex.
+    let _ = catalog::forget(&dir, name);
     let _ = std::fs::remove_file(dir.join(format!("{name}.favorite")));
+    let _ = std::fs::remove_file(branch_path(&dir, name));
+    // Known per-session sidecars only; unknown files keep the directory.
+    if let Ok(state) = state_dir(name) {
+        let _ = std::fs::remove_file(state.join("tasks.json"));
+        let _ = std::fs::remove_file(state.join("queue.json"));
+        let _ = std::fs::remove_dir(&state);
+    }
     Ok(())
 }
 
@@ -493,5 +772,180 @@ mod tests {
         assert!(md.contains("- calls `list_dir`"));
         assert!(md.contains("> tool `list_dir`:"));
         assert!(md.contains("file.rs | file2.rs"));
+    }
+
+    fn cleanup(names: &[&str]) {
+        let dir = sessions_dir().unwrap();
+        for name in names {
+            let _ = std::fs::remove_file(dir.join(format!("{name}.json")));
+            let _ = std::fs::remove_file(dir.join(format!("{name}.branch")));
+            let _ = std::fs::remove_file(dir.join(format!("{name}.favorite")));
+            let _ = std::fs::remove_dir_all(dir.join(format!("{name}.state")));
+        }
+    }
+
+    #[test]
+    fn branches_copy_history_and_keep_provenance_across_autosave() {
+        let source = format!("branch-src-{}-{}", std::process::id(), now_secs());
+        let source_path = save(
+            &source,
+            Some("sys"),
+            &[Message::user("first"), Message::assistant("second")],
+        )
+        .unwrap();
+        let source_bytes = std::fs::read(&source_path).unwrap();
+        let branched = branch(&source, None).unwrap();
+
+        assert_eq!(branched.name, format!("{source}-branch"));
+        assert_eq!(branched.info.version, BRANCH_VERSION);
+        assert_eq!(branched.info.parent, source);
+        assert_eq!(branched.info.parent_messages, 2);
+        assert_eq!(
+            branched.info.parent_saved_at,
+            load(&source).unwrap().saved_at
+        );
+        assert!(branched.info.branched_at >= branched.info.parent_saved_at);
+        let copy = load(&branched.name).unwrap();
+        assert_eq!(copy.messages.len(), 2);
+        assert_eq!(copy.system.as_deref(), Some("sys"));
+        assert_eq!(
+            std::fs::read(&source_path).unwrap(),
+            source_bytes,
+            "the source session must not change"
+        );
+        assert_eq!(branch_info(&branched.name).unwrap().parent, source);
+        assert!(branch_info(&source).is_none());
+
+        // autosave rewrites the session JSON; the sidecar provenance stays
+        save(&branched.name, Some("sys"), &[Message::user("later")]).unwrap();
+        let after = branch_info(&branched.name).unwrap();
+        assert_eq!(after.parent, source);
+        assert_eq!(after.branched_at, branched.info.branched_at);
+        assert_eq!(load(&branched.name).unwrap().messages.len(), 1);
+        assert_eq!(std::fs::read(&source_path).unwrap(), source_bytes);
+
+        cleanup(&[&source, &branched.name]);
+    }
+
+    #[test]
+    fn branch_names_never_clobber_an_existing_session() {
+        let source = format!("branch-collide-{}-{}", std::process::id(), now_secs());
+        save(&source, None, &[Message::user("source")]).unwrap();
+        let taken = format!("{source}-branch");
+        let taken_path = save(&taken, None, &[Message::user("keep me")]).unwrap();
+        let taken_bytes = std::fs::read(&taken_path).unwrap();
+        // a parked queue-only session has state but no history file yet
+        let parked = format!("{source}-branch-2");
+        let parked_state = sessions_dir().unwrap().join(format!("{parked}.state"));
+        std::fs::create_dir_all(&parked_state).unwrap();
+
+        let auto = branch(&source, None).unwrap();
+        assert_eq!(auto.name, format!("{source}-branch-3"));
+        assert_eq!(std::fs::read(&taken_path).unwrap(), taken_bytes);
+        assert!(
+            branch(&source, Some(&parked)).is_err(),
+            "a queue-only session must occupy its name"
+        );
+        let reserved = vec![format!("{source}-branch-4")];
+        let avoiding = branch_avoiding(&source, None, &reserved).unwrap();
+        assert_eq!(avoiding.name, format!("{source}-branch-5"));
+
+        let error = branch(&source, Some(&taken)).unwrap_err();
+        assert!(
+            matches!(&error, SessionError::Io(io) if io.kind() == std::io::ErrorKind::AlreadyExists),
+            "{error:?}"
+        );
+        assert_eq!(std::fs::read(&taken_path).unwrap(), taken_bytes);
+        assert!(load(&taken).unwrap().messages[0].text().contains("keep me"));
+
+        let named = format!("{source}-named");
+        let explicit = branch(&source, Some(&named)).unwrap();
+        assert_eq!(explicit.name, named);
+        assert_eq!(explicit.info.parent, source);
+
+        let long = "测".repeat(42);
+        let dir = std::env::temp_dir().join(&source);
+        let first = pick_branch_name(&dir, &long, None, &[]).unwrap();
+        let second = pick_branch_name(&dir, &long, None, &[first]).unwrap();
+        validate_name(&second).unwrap();
+        assert_eq!(second, format!("{}-branch-2", "测".repeat(39)));
+
+        cleanup(&[&source, &taken, &auto.name, &named, &parked, &avoiding.name]);
+    }
+
+    #[test]
+    fn unknown_session_versions_are_listed_but_never_loaded_or_overwritten() {
+        let name = format!("version-guard-{}-{}", std::process::id(), now_secs());
+        let path = save(&name, None, &[Message::user("current")]).unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        value["version"] = serde_json::json!(2);
+        let future = serde_json::to_vec_pretty(&value).unwrap();
+        std::fs::write(&path, &future).unwrap();
+
+        let error = load(&name).unwrap_err();
+        assert!(error.to_string().contains("unknown session version 2"));
+        assert!(save(&name, None, &[Message::user("clobber")]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), future, "save is read-only");
+        assert!(branch(&name, None).is_err());
+        let dir = sessions_dir().unwrap();
+        assert!(!dir.join(format!("{name}-branch.json")).exists());
+        assert!(!dir.join(format!("{name}-branch.branch")).exists());
+
+        let truncated = br#"{"version":1,"name":"incomplete"}"#;
+        std::fs::write(&path, truncated).unwrap();
+        assert!(save(&name, None, &[]).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), truncated);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn state_dir_is_safe_and_delete_removes_only_known_sidecars() {
+        assert!(state_dir("../escape").is_err());
+        assert!(state_dir("a/b").is_err());
+        assert!(state_dir("").is_err());
+        assert!(state_dir(".").is_err());
+        assert!(branch_info("../escape").is_none());
+        assert!(load("../escape").is_err());
+        assert!(save("../escape", None, &[]).is_err());
+
+        let name = format!("state-delete-{}-{}", std::process::id(), now_secs());
+        save(&name, None, &[Message::user("hello")]).unwrap();
+        let state = state_dir(&name).unwrap();
+        assert_eq!(state, sessions_dir().unwrap().join(format!("{name}.state")));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("tasks.json"), "[]").unwrap();
+        std::fs::write(state.join("queue.json"), "[]").unwrap();
+        std::fs::write(state.join("notes.txt"), "mine").unwrap();
+
+        delete_exact(&name).unwrap();
+        assert!(!state.join("tasks.json").exists());
+        assert!(!state.join("queue.json").exists());
+        assert!(state.join("notes.txt").exists(), "unknown files survive");
+        assert!(state.exists(), "the directory stays when it is not empty");
+
+        std::fs::remove_file(state.join("notes.txt")).unwrap();
+        std::fs::remove_dir(&state).unwrap();
+    }
+
+    #[test]
+    fn unknown_or_corrupt_branch_metadata_is_ignored_not_rewritten() {
+        let name = format!("branch-compat-{}-{}", std::process::id(), now_secs());
+        let path = save(&name, None, &[Message::user("old session")]).unwrap();
+        let sidecar = sessions_dir().unwrap().join(format!("{name}.branch"));
+        let unknown = br#"{"version":99,"parent":"x","parent_saved_at":1,"branched_at":2}"#;
+        std::fs::write(&sidecar, unknown).unwrap();
+        assert!(branch_info(&name).is_none(), "unknown version falls back");
+        assert!(load(&name).unwrap().messages[0]
+            .text()
+            .contains("old session"));
+        assert_eq!(std::fs::read(&sidecar).unwrap(), unknown.to_vec());
+
+        std::fs::write(&sidecar, b"not json").unwrap();
+        assert!(branch_info(&name).is_none());
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"not json".to_vec());
+
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(sidecar).unwrap();
     }
 }

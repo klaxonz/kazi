@@ -34,6 +34,7 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 | `approval` | the approval prompt with its risk note |
 | `palette` | the Ctrl+K command palette |
 | `diff` | the diff reader hugging its content |
+| `conflict` | reviewing external edits before an explicit overwrite |
 | `settings` | aligned settings and their scope |
 | `receipt` | task details after a failed check |
 | `browse` | a focused tool row and new output in the composer footer |
@@ -78,6 +79,8 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 `palette`: [60x20](palette-60x20.txt) · [80x24](palette-80x24.txt) · [100x30](palette-100x30.txt) · [120x34](palette-120x34.txt) · [140x40](palette-140x40.txt) · [160x44](palette-160x44.txt)
 
 `diff`: [60x20](diff-60x20.txt) · [80x24](diff-80x24.txt) · [100x30](diff-100x30.txt) · [120x34](diff-120x34.txt) · [140x40](diff-140x40.txt) · [160x44](diff-160x44.txt)
+
+`conflict`: [60x20](conflict-60x20.txt) · [80x24](conflict-80x24.txt) · [100x30](conflict-100x30.txt) · [120x34](conflict-120x34.txt) · [140x40](conflict-140x40.txt) · [160x44](conflict-160x44.txt)
 
 `settings`: [60x20](settings-60x20.txt) · [80x24](settings-80x24.txt) · [100x30](settings-100x30.txt) · [120x34](settings-120x34.txt) · [140x40](settings-140x40.txt) · [160x44](settings-160x44.txt)
 

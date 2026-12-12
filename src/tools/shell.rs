@@ -184,14 +184,20 @@ impl Tool for RunCommand {
         let child = c
             .spawn()
             .map_err(|e| ToolError::new(format!("cannot start `{cmd}`: {e}")))?;
-        let output = match tokio::time::timeout(ctx.timeout, child.wait_with_output()).await {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => return Err(ToolError::new(format!("command failed: {e}"))),
-            Err(_) => {
-                return Err(ToolError::new(format!(
-                    "command timed out after {}s (tools.command_timeout_secs); split it into smaller steps",
-                    ctx.timeout.as_secs()
-                )));
+        let output = {
+            let wait = wait_for_output(child);
+            tokio::pin!(wait);
+            tokio::select! {
+                out = &mut wait => match out {
+                    Ok(o) => o,
+                    Err(e) => return Err(ToolError::new(format!("command failed: {e}"))),
+                },
+                _ = tokio::time::sleep(ctx.timeout) => {
+                    return Err(ToolError::new(format!(
+                        "command timed out after {}s (tools.command_timeout_secs); split it into smaller steps",
+                        ctx.timeout.as_secs()
+                    )));
+                }
             }
         };
         let duration_ms = started.elapsed().as_millis();
@@ -213,6 +219,27 @@ impl Tool for RunCommand {
     }
 }
 
+/// Drop the tree guard before dropping the wait future. On Windows the shell
+/// must still exist for taskkill to find its descendants.
+pub(crate) async fn wait_for_output(
+    child: tokio::process::Child,
+) -> std::io::Result<std::process::Output> {
+    struct Tree(Option<u32>);
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            super::jobs::kill_process_tree(self.0);
+        }
+    }
+    let pid = child.id();
+    let wait = std::pin::pin!(child.wait_with_output());
+    let mut tree = Tree(pid);
+    let result = wait.await;
+    if result.is_ok() {
+        tree.0 = None;
+    }
+    result
+}
+
 pub(crate) fn build_command(cmd: &str, dir: &std::path::Path) -> Command {
     let mut c = if cfg!(windows) {
         let mut c = Command::new("cmd");
@@ -224,6 +251,8 @@ pub(crate) fn build_command(cmd: &str, dir: &std::path::Path) -> Command {
         c
     };
     no_console_window(&mut c);
+    #[cfg(unix)]
+    c.process_group(0);
     c.current_dir(dir).kill_on_drop(true);
     c
 }
@@ -309,6 +338,30 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.0.contains("read-only"), "got: {}", err.0);
+    }
+
+    /// A timed-out command must take its child down too, or the timeout leaves
+    /// a server/watcher holding a port after the round already returned.
+    #[tokio::test]
+    async fn timeout_stops_the_process_tree() {
+        let mut ctx = super::super::tests::test_ctx();
+        ctx.timeout = std::time::Duration::from_millis(300);
+        let cmd = if cfg!(windows) {
+            "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+        } else {
+            "sleep 30"
+        };
+        let started = std::time::Instant::now();
+        let err = RunCommand
+            .run(&json!({"command": cmd}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(err.0.contains("timed out"), "{}", err.0);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the timeout must bite promptly, took {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

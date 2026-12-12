@@ -1,6 +1,6 @@
  ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ │ workspace                 » 
                                                                                           │                             
- ❯ fix the╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 27/44 ╮          
+ ❯ fix the╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 27/46 ╮          
           │  /help                    show commands and shortcuts                                            │rs  +2 -1 
  ◆ I will │  /undo [n]                restore files from the last n tasks                                    │          
           │  /rewind [n]              undo n tasks in files and chat                                         │          
@@ -20,7 +20,7 @@
           │  /context                 see what uses the context window                                       │          
           │  /jobs [id|kill <id>]     inspect or stop background jobs                                        │          
           │  /tools                   list built-in tools (+ MCP servers)                                    │          
-          │  /mcp                     inspect MCP connections and tools                                      │          
+          │  /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                              │          
           │  /instructions            list loaded project instructions                                       │          
           │  /skills [name]           list skills or read a skill                                            │          
           │  /hooks                   inspect project hooks and policies                                     │          

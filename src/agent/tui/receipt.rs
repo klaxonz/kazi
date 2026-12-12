@@ -19,6 +19,7 @@ pub(super) enum ReceiptAction {
     Details,
     FixCheck,
     Changes,
+    Audit,
     Undo,
     Retry,
     Continue,
@@ -30,6 +31,7 @@ impl ReceiptAction {
             Self::Details => "View error details",
             Self::FixCheck => "Draft a fix for the failed check",
             Self::Changes => "View changes",
+            Self::Audit => "View task record and patch",
             Self::Undo => "Undo task changes…",
             Self::Retry => "Run this task again",
             Self::Continue => "Back to conversation",
@@ -43,6 +45,14 @@ impl ReceiptAction {
     ) -> Option<&'static str> {
         match self {
             Self::Undo if receipt.undone => Some("Already undone"),
+            Self::Undo
+                if receipt
+                    .changes
+                    .as_ref()
+                    .is_some_and(|changes| changes.historical()) =>
+            {
+                Some("Archived · view only")
+            }
             Self::FixCheck if !screen.input.text.is_empty() => Some("Draft in use"),
             Self::FixCheck if receipt.undone => Some("Changes undone"),
             Self::Undo | Self::Retry | Self::FixCheck if screen.busy => {
@@ -55,22 +65,22 @@ impl ReceiptAction {
 
 impl ReceiptPanel {
     pub(super) fn actions(receipt: &TaskReceipt) -> &'static [ReceiptAction] {
-        use ReceiptAction::{Changes, Continue, Details, FixCheck, Retry, Undo};
+        use ReceiptAction::{Audit, Changes, Continue, Details, FixCheck, Retry, Undo};
         match (
             receipt.status.failure().is_some(),
             receipt.changes.is_some(),
         ) {
-            (true, true) => &[Details, Changes, Undo, Retry, Continue],
-            (true, false) => &[Details, Retry, Continue],
+            (true, true) => &[Details, Changes, Audit, Undo, Retry, Continue],
+            (true, false) => &[Details, Audit, Retry, Continue],
             (false, true) if receipt.status == TaskStatus::Completed && receipt.check_failed() => {
-                &[Changes, FixCheck, Undo, Retry, Continue]
+                &[Changes, FixCheck, Audit, Undo, Retry, Continue]
             }
             (false, false) if receipt.status == TaskStatus::Completed && receipt.check_failed() => {
-                &[FixCheck, Retry, Continue]
+                &[FixCheck, Audit, Retry, Continue]
             }
-            (false, true) => &[Changes, Undo, Retry, Continue],
-            (false, false) if receipt.review_before_retry() => &[Continue, Retry],
-            (false, false) => &[Retry, Continue],
+            (false, true) => &[Changes, Audit, Undo, Retry, Continue],
+            (false, false) if receipt.review_before_retry() => &[Continue, Audit, Retry],
+            (false, false) => &[Audit, Retry, Continue],
         }
     }
 
@@ -263,11 +273,13 @@ impl Screen {
             return;
         };
         let title = format!("Task {id} · Error details");
-        let view = super::overlay::OutputView::diagnostic(
-            title,
-            failure.details.clone(),
-            failure.diagnostic(),
-        );
+        let diagnostic = failure.diagnostic();
+        let raw = if failure.details.is_empty() {
+            diagnostic.clone()
+        } else {
+            failure.details.clone()
+        };
+        let view = super::overlay::OutputView::diagnostic(title, raw, diagnostic);
         self.push_overlay(super::overlay::Overlay::Output(view));
     }
 

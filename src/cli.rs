@@ -467,6 +467,427 @@ mod tests {
         assert_eq!(resolve_pick("nope", &items, 0), None);
         assert_eq!(resolve_pick("1", &[], 0), None, "nothing to pick");
     }
+
+    // ---- `kazi run --output json` contract snapshots -------------------
+    //
+    // §13.6 asks for snapshots of the success, failure, cancel, parallel-tool,
+    // delegation and fallback paths. They go through `RunReport::from_result`,
+    // the same constructor `run_once` prints, so a contract change cannot slip
+    // in without touching these tests. Volatile fields (durations, token
+    // estimates) are stripped before comparing; everything else is exact.
+
+    use crate::llm::mock::MockProvider;
+    use crate::llm::{LlmResponse, Provider, ToolCall};
+    use crate::tools::{AutoApprover, ToolCtx, ToolRegistry};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn cli_ctx(dir: &std::path::Path) -> ToolCtx {
+        ToolCtx {
+            cwd: dir.to_path_buf(),
+            sandbox_root: None,
+            timeout: std::time::Duration::from_secs(10),
+            output_limit: 4096,
+            allow_commands: vec![],
+            approver: Arc::new(AutoApprover),
+            checkpointing: None,
+            todos: None,
+            permission: crate::tools::Permission::default(),
+            subagent: None,
+            staged: None,
+            reviewer: None,
+            jobs: None,
+        }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let id = std::process::id() as u64
+            + std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos() as u64;
+        let dir = std::env::temp_dir().join(format!("kazi-cli-json-{name}-{id}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn mock_agent(script: Vec<LlmResponse>, dir: &std::path::Path) -> Agent {
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider::new(script));
+        Agent::with_parallel(
+            provider,
+            ToolRegistry::builtin(),
+            cli_ctx(dir),
+            Some("sys".into()),
+            6,
+            20_000,
+            2,
+        )
+    }
+
+    fn contract(
+        agent: &Agent,
+        task: &str,
+        result: &Result<String, AgentError>,
+        events: Vec<AgentEvent>,
+    ) -> serde_json::Value {
+        let mut value = serde_json::to_value(RunReport::from_result(
+            agent.provider().describe(),
+            task.to_string(),
+            result,
+            events,
+            agent.usage(),
+            agent.cost_usd(),
+        ))
+        .unwrap();
+        strip_volatile(&mut value);
+        value
+    }
+
+    /// Remove the fields that legitimately vary run to run (wall time and the
+    /// calibrated estimate) so the snapshot pins the contract, not the clock.
+    fn strip_volatile(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for key in ["elapsed_ms", "latency_ms", "ttft_ms", "est_tokens"] {
+                    map.remove(key);
+                }
+                for inner in map.values_mut() {
+                    strip_volatile(inner);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for inner in items {
+                    strip_volatile(inner);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn json_contract_success_snapshot() {
+        let dir = scratch("success");
+        let mut agent = mock_agent(
+            vec![LlmResponse {
+                content: Some("hello".into()),
+                ..Default::default()
+            }],
+            &dir,
+        );
+        let mut events = Vec::new();
+        let result = agent.run_task("greet", |event| events.push(event)).await;
+        let value = contract(&agent, "greet", &result, events);
+        assert_eq!(
+            value,
+            json!({
+                "ok": true,
+                "provider": "mock scripted (no network)",
+                "task": "greet",
+                "answer": "hello",
+                "events": [
+                    {"kind": "text_delta", "text": "hello"},
+                    {"kind": "round_done", "round": 1,
+                     "usage": {"input_tokens": null, "output_tokens": null}}
+                ],
+                "tool_calls": [],
+                "usage": {"input_tokens": null, "output_tokens": null}
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn json_contract_failure_snapshot() {
+        let dir = scratch("failure");
+        // an exhausted script fails the very first round
+        let mut agent = mock_agent(Vec::new(), &dir);
+        let result = agent.run_task("boom", |_| {}).await;
+        assert!(result.is_err());
+        let value = contract(&agent, "boom", &result, Vec::new());
+        assert_eq!(
+            value,
+            json!({
+                "ok": false,
+                "provider": "mock scripted (no network)",
+                "task": "boom",
+                "answer": "",
+                "events": [],
+                "tool_calls": [],
+                "usage": {"input_tokens": null, "output_tokens": null},
+                "error": "provider response could not be parsed: mock script exhausted"
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn json_contract_cancel_snapshot() {
+        let dir = scratch("cancel");
+        let mut agent = mock_agent(
+            vec![LlmResponse {
+                tool_calls: vec![ToolCall {
+                    id: "c1".into(),
+                    name: "list_dir".into(),
+                    arguments: json!({}),
+                }],
+                ..Default::default()
+            }],
+            &dir,
+        );
+        let mut events = Vec::new();
+        let result = {
+            let sink = &mut events;
+            let flag = agent.cancel_token();
+            agent
+                .run_task("cancel me", move |event| {
+                    if matches!(event, AgentEvent::ToolStart { .. }) {
+                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    sink.push(event);
+                })
+                .await
+        };
+        let value = contract(&agent, "cancel me", &result, events);
+        assert!(!value["ok"].as_bool().unwrap(), "{value}");
+        assert_eq!(value["answer"], "");
+        assert_eq!(value["error"], "task cancelled");
+        assert_eq!(
+            value["events"],
+            json!([
+                {"kind": "round_done", "round": 1,
+                 "usage": {"input_tokens": null, "output_tokens": null}},
+                {"kind": "tool_start", "id": "c1", "name": "list_dir", "summary": "."},
+                {"kind": "tool_end", "id": "c1", "name": "list_dir", "is_error": true,
+                 "preview": "not started: the task was interrupted before this call began, so it had no effect",
+                 "output": "not started: the task was interrupted before this call began, so it had no effect",
+                 "diff": null},
+            ])
+        );
+        assert_eq!(
+            value["tool_calls"],
+            json!([{"id": "c1", "name": "list_dir", "is_error": true}])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn json_contract_parallel_tools_snapshot() {
+        let dir = scratch("parallel");
+        std::fs::write(dir.join("note.txt"), "first line").unwrap();
+        let mut agent = mock_agent(
+            vec![
+                LlmResponse {
+                    tool_calls: vec![
+                        ToolCall {
+                            id: "a".into(),
+                            name: "read_file".into(),
+                            arguments: json!({"path": "note.txt"}),
+                        },
+                        ToolCall {
+                            id: "b".into(),
+                            name: "list_dir".into(),
+                            arguments: json!({}),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                LlmResponse {
+                    content: Some("both done".into()),
+                    ..Default::default()
+                },
+            ],
+            &dir,
+        );
+        let mut events = Vec::new();
+        let result = agent
+            .run_task("two tools", |event| events.push(event))
+            .await;
+        let value = contract(&agent, "two tools", &result, events);
+        assert!(value["ok"].as_bool().unwrap(), "{value}");
+        assert_eq!(value["answer"], "both done");
+        // call order is stable even though completion order is not
+        assert_eq!(
+            value["tool_calls"],
+            json!([
+                {"id": "a", "name": "read_file", "is_error": false},
+                {"id": "b", "name": "list_dir", "is_error": false}
+            ])
+        );
+        let kinds: Vec<(String, String)> = value["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event.get("kind").and_then(|kind| kind.as_str()),
+                    Some("tool_start" | "tool_end")
+                )
+            })
+            .map(|event| {
+                let field = |name: &str| {
+                    event
+                        .get(name)
+                        .and_then(|value| value.as_str())
+                        .unwrap()
+                        .to_string()
+                };
+                (field("kind"), field("id"))
+            })
+            .collect();
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|entry| entry.0 == "tool_start" && (entry.1 == "a" || entry.1 == "b"))
+                .count(),
+            2,
+            "exactly one start per call"
+        );
+        assert_eq!(
+            kinds
+                .iter()
+                .filter(|entry| entry.0 == "tool_end" && (entry.1 == "a" || entry.1 == "b"))
+                .count(),
+            2,
+            "exactly one end per call"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn json_contract_delegation_snapshot() {
+        use crate::agent::SubAgentRunnerImpl;
+        let dir = scratch("delegation");
+        let mut ctx = cli_ctx(&dir);
+        let sub_provider: Arc<dyn Provider> = Arc::new(MockProvider::new(vec![LlmResponse {
+            content: Some("FOUND 42".into()),
+            ..Default::default()
+        }]));
+        ctx.subagent = Some(Arc::new(SubAgentRunnerImpl::new(
+            sub_provider,
+            ctx.clone(),
+            "sub system".into(),
+            3,
+            1_000,
+        )));
+        let provider: Arc<dyn Provider> = Arc::new(MockProvider::new(vec![
+            LlmResponse {
+                tool_calls: vec![ToolCall {
+                    id: "d1".into(),
+                    name: "delegate".into(),
+                    arguments: json!({"prompt": "find the answer"}),
+                }],
+                ..Default::default()
+            },
+            LlmResponse {
+                content: Some("done".into()),
+                ..Default::default()
+            },
+        ]));
+        let mut agent = Agent::with_parallel(
+            provider,
+            ToolRegistry::builtin(),
+            ctx,
+            Some("sys".into()),
+            6,
+            20_000,
+            2,
+        );
+        let mut events = Vec::new();
+        let result = agent
+            .run_task("delegate it", |event| events.push(event))
+            .await;
+        let value = contract(&agent, "delegate it", &result, events);
+        assert!(value["ok"].as_bool().unwrap(), "{value}");
+        assert_eq!(value["answer"], "done");
+        assert_eq!(
+            value["tool_calls"],
+            json!([{"id": "d1", "name": "delegate", "is_error": false}])
+        );
+        let kinds: Vec<&str> = value["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event.get("kind").and_then(|kind| kind.as_str()).unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "round_done",
+                "tool_start",
+                "sub_agent_started",
+                "sub_agent_done",
+                "tool_end",
+                "text_delta",
+                "round_done"
+            ],
+            "the sub-agent lifecycle is visible and the delegate end follows it"
+        );
+        assert!(
+            agent
+                .history
+                .msgs
+                .iter()
+                .any(|m| m.text().contains("FOUND 42")),
+            "the sub-agent's report reaches the main history"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_contract_fallback_snapshot() {
+        let events = vec![
+            AgentEvent::ModelFallback {
+                from: "local/a".into(),
+                to: "local/b".into(),
+                reason: "HTTP 404".into(),
+                description: "backup".into(),
+                effort: None,
+                context_tokens: 60_000,
+            },
+            AgentEvent::ToolStart {
+                id: "t1".into(),
+                name: "read_file".into(),
+                summary: "a.txt".into(),
+            },
+            AgentEvent::ToolEnd {
+                id: "t1".into(),
+                name: "read_file".into(),
+                is_error: false,
+                preview: "ok".into(),
+                output: "ok".into(),
+                diff: None,
+                elapsed_ms: 3,
+            },
+        ];
+        let result: Result<String, AgentError> = Ok("done".into());
+        let mut value = serde_json::to_value(RunReport::from_result(
+            "backup".into(),
+            "go".into(),
+            &result,
+            events,
+            Default::default(),
+            None,
+        ))
+        .unwrap();
+        strip_volatile(&mut value);
+        assert!(value["ok"].as_bool().unwrap(), "{value}");
+        assert_eq!(
+            value["events"][0],
+            json!({
+                "kind": "model_fallback",
+                "from": "local/a",
+                "to": "local/b",
+                "reason": "HTTP 404",
+                "description": "backup",
+                "effort": null,
+                "context_tokens": 60000
+            })
+        );
+        assert_eq!(
+            value["tool_calls"],
+            json!([{"id": "t1", "name": "read_file", "is_error": false}])
+        );
+    }
 }
 
 /// Startup permission mode: `--permission-mode` wins, then `--yolo`, then
@@ -560,6 +981,30 @@ struct RunReport {
 }
 
 impl RunReport {
+    /// The one construction path used by `kazi run` for both success and
+    /// failure: the JSON contract (and its snapshots) cannot drift from what
+    /// the command actually prints.
+    fn from_result(
+        provider: String,
+        task: String,
+        result: &Result<String, AgentError>,
+        events: Vec<AgentEvent>,
+        usage: crate::llm::Usage,
+        cost_usd: Option<f64>,
+    ) -> Self {
+        Self {
+            ok: result.is_ok(),
+            provider,
+            task,
+            answer: result.as_ref().cloned().unwrap_or_default(),
+            tool_calls: tool_calls(&events),
+            events,
+            usage,
+            cost_usd,
+            error: result.as_ref().err().map(|error| error.to_string()),
+        }
+    }
+
     fn startup_failure(task: String, provider: Option<String>, error: String) -> Self {
         Self {
             ok: false,
@@ -671,20 +1116,17 @@ async fn run_once(
     drop(on_event);
     let describe = agent.provider().describe();
     let usage = agent.usage();
+    let report = RunReport::from_result(
+        describe,
+        task.to_string(),
+        &result,
+        events,
+        usage.clone(),
+        agent.cost_usd(),
+    );
     match result {
-        Ok(answer) => {
+        Ok(_) => {
             if fmt == OutputFmt::Json {
-                let report = RunReport {
-                    ok: true,
-                    provider: describe.clone(),
-                    task: task.to_string(),
-                    answer,
-                    tool_calls: tool_calls(&events),
-                    events,
-                    usage,
-                    cost_usd: agent.cost_usd(),
-                    error: None,
-                };
                 println!("{}", serde_json::to_string(&report)?);
             } else {
                 println!();
@@ -707,17 +1149,6 @@ async fn run_once(
                 _ => (1u8, "agent failed"),
             };
             if fmt == OutputFmt::Json {
-                let report = RunReport {
-                    ok: false,
-                    provider: describe.clone(),
-                    task: task.to_string(),
-                    answer: String::new(),
-                    tool_calls: tool_calls(&events),
-                    events,
-                    usage,
-                    cost_usd: agent.cost_usd(),
-                    error: Some(e.to_string()),
-                };
                 println!("{}", serde_json::to_string(&report)?);
             } else {
                 eprintln!("\n{YELLOW}{held}{RESET}\n{RED}{e}{RESET}");

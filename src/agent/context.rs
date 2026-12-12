@@ -273,7 +273,7 @@ fn first_lines(text: &str, max: usize) -> String {
     out
 }
 
-fn estimate_msg_tokens(m: &Message) -> u64 {
+pub(super) fn estimate_msg_tokens(m: &Message) -> u64 {
     let mut tokens = estimate_str(m.text()) + 32;
     for attachment in &m.images {
         tokens += if attachment.media_type == "application/pdf" {

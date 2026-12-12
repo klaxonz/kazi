@@ -3,16 +3,20 @@ use crate::llm::LlmError;
 
 use super::{theme::sanitize_terminal, ModelState};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Failure {
-    pub title: &'static str,
+    pub title: std::borrow::Cow<'static, str>,
     pub status: Option<u16>,
     pub reason: String,
-    pub hint: &'static str,
+    pub hint: std::borrow::Cow<'static, str>,
+    #[serde(skip)]
     pub command: Option<(&'static str, &'static str)>,
     pub model: String,
+    // Raw upstream responses and executable UI actions stay in this process.
+    #[serde(skip)]
     pub details: String,
     pub partial: bool,
+    #[serde(skip)]
     pub model_state: Option<ModelState>,
 }
 
@@ -27,9 +31,9 @@ impl Failure {
         command: Option<(&'static str, &'static str)>,
     ) -> Self {
         Self {
-            title,
+            title: title.into(),
             reason: reason.into(),
-            hint,
+            hint: hint.into(),
             command,
             status: None,
             model: String::new(),
@@ -85,7 +89,7 @@ impl Failure {
     pub fn test_summary(&self) -> String {
         let reason = super::clip(&self.reason, 96);
         let message = if reason.is_empty() {
-            self.title.to_owned()
+            self.title.to_string()
         } else if reason
             .to_ascii_lowercase()
             .starts_with(&self.title.to_ascii_lowercase())
@@ -104,6 +108,12 @@ impl Failure {
         let code = self
             .status
             .map_or(String::new(), |status| format!("  HTTP {status}"));
+        if self.details.is_empty() {
+            return format!(
+                "{}{}\n{}\n\n{}\n{}",
+                self.title, code, self.model, self.reason, self.hint
+            );
+        }
         let body = serde_json::from_str::<serde_json::Value>(&self.details)
             .and_then(|value| serde_json::to_string_pretty(&value))
             .unwrap_or_else(|_| self.details.clone());

@@ -50,11 +50,14 @@ pub(super) enum BackgroundEvent {
         result: Result<(), (ModelState, SwitchError)>,
     },
     Compacted(Option<Result<String, crate::agent::AgentError>>),
-    McpServer {
-        nick: String,
-        result: Result<Vec<String>, String>,
-    },
-    McpReady(Vec<Arc<dyn crate::tools::Tool>>),
+    /// One server's health/catalog, sent as each discovery step finishes.
+    McpServer(crate::mcp::ServerSnapshot),
+    /// `/mcp reconnect [name]`: re-establish one server, or all of them.
+    McpReconnect(Option<String>),
+    /// `/mcp refresh [name]`: re-list catalogs on the live sessions.
+    McpRefresh(Option<String>),
+    /// One transcript line after an explicit `/mcp` action finished.
+    McpReport(String),
     /// Live model candidates for the open picker (rows are `nick/model`).
     Choices {
         picker_id: u64,
@@ -64,8 +67,40 @@ pub(super) enum BackgroundEvent {
 
 pub(super) enum McpStatus {
     Connecting,
-    Connected(Vec<String>),
-    Failed(String),
+    /// Last known state; `state.health` says whether it is still usable.
+    Known(crate::mcp::ServerSnapshot),
+}
+
+impl McpStatus {
+    fn from_state(state: crate::mcp::ServerSnapshot) -> Self {
+        match state.health {
+            crate::mcp::Health::Connecting => Self::Connecting,
+            _ => Self::Known(state),
+        }
+    }
+}
+
+/// Wait for a `list_changed` announcement and everything already queued behind
+/// it, one entry per server: a burst costs one refresh. With no MCP servers
+/// configured the branch parks forever, so it costs nothing in the select loop.
+async fn next_capability_changes(
+    changes: &mut Option<crate::mcp::CapabilityReceiver>,
+) -> Vec<crate::mcp::CapabilityChange> {
+    match changes {
+        Some(rx) => {
+            let Some(first) = rx.recv().await else {
+                return Vec::new();
+            };
+            let mut out = vec![first];
+            while let Ok(more) = rx.try_recv() {
+                if !out.iter().any(|change| change.server == more.server) {
+                    out.push(more);
+                }
+            }
+            out
+        }
+        None => std::future::pending().await,
+    }
 }
 
 pub(super) struct Compaction {
@@ -110,6 +145,7 @@ enum Pump {
     Done {
         result: Result<String, crate::agent::AgentError>,
         changes: std::io::Result<Option<TaskChanges>>,
+        epoch: Option<u64>,
     },
 }
 
@@ -122,13 +158,29 @@ async fn launch_task(
     tx: &tokio::sync::mpsc::UnboundedSender<Pump>,
     task: String,
 ) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
+    let Some(id) = screen
+        .current_task
+        .checked_add(1)
+        .filter(|&id| id < u64::MAX)
+    else {
+        screen.finish_queued(&TaskStatus::Cancelled);
+        screen.push_notice(
+            Level::Warn,
+            "Task number limit reached. Start a new session.",
+        );
+        return None;
+    };
     let Some(mut owned) = slot.lock().await.take() else {
         screen.push_notice(Level::Warn, BUSY_TEXT);
         return None;
     };
     owned.fallback_cfg = cfg.agent.auto_fallback.then(|| Arc::new(cfg.clone()));
-    screen.current_task += 1;
+    screen.current_task = id;
+    if screen.state.inflight.is_some() {
+        crate::agent::console::remember_input(&task);
+    }
     screen.begin_task(&task);
+    screen.audit.boundary = Some((owned.history.msgs_len(), owned.history.head_dropped));
     let cancel = owned.cancel_token();
     let expanded = crate::agent::expand_file_refs(&task, &owned.ctx.cwd);
     // images go as message parts, not as text; anything that could not be
@@ -152,10 +204,10 @@ async fn launch_task(
             let _ = tx2.send(Pump::Ev(ev));
         });
         let out = crate::llm::retry::RETRY_STATUS.scope(retry_tx, task).await;
-        let changes = match checkpoint
+        let epoch = checkpoint
             .and_then(|cp| cp.current_epoch())
-            .filter(|epoch| Some(*epoch) != before)
-        {
+            .filter(|epoch| Some(*epoch) != before);
+        let changes = match epoch {
             Some(epoch) => crate::agent::console::task_changes(&owned, epoch),
             None => Ok(None),
         };
@@ -163,6 +215,7 @@ async fn launch_task(
         let _ = tx2.send(Pump::Done {
             result: out,
             changes,
+            epoch,
         });
     });
     Some((handle, cancel))
@@ -209,7 +262,7 @@ pub async fn chat_loop_with_config(
             };
             let mut name = base.clone();
             let mut n = 2;
-            while crate::agent::session::load(&name).is_ok() {
+            while super::session::name_taken(&name) {
                 name = format!("{base}-{n}");
                 n += 1;
             }
@@ -246,7 +299,7 @@ pub async fn chat_loop_with_config(
                     agent.history = crate::agent::context::History::new(sys);
                     agent.history.msgs = f.messages;
                 }
-                Err(e) => eprintln!("cannot resume `{n}`: {e}"),
+                Err(e) => anyhow::bail!("cannot resume `{n}`: {e}"),
             },
             None => eprintln!(
                 "no stored session matches `{name}` — starting a NEW session named `{name}`"
@@ -255,7 +308,9 @@ pub async fn chat_loop_with_config(
     }
 
     let save = |name: &str, agent: &Agent| {
-        if agent.history.msgs_len() == 0 {
+        if agent.history.msgs_len() == 0
+            && !crate::agent::session::state_dir(name).is_ok_and(|dir| dir.exists())
+        {
             return Ok(());
         }
         super::session::save_history(name, agent)
@@ -273,6 +328,7 @@ pub async fn chat_loop_with_config(
         agent,
         session_name,
         save,
+        true,
         ask_rx,
         &mut sess,
         session_allows,
@@ -313,6 +369,7 @@ pub async fn chat_loop_tui(
             on_session_save(name, agent);
             Ok(())
         },
+        false,
         approval_rx,
         sess,
         session_allows,
@@ -322,10 +379,12 @@ pub async fn chat_loop_tui(
     .map(|(code, _)| code)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_tui(
     agent: Agent,
     session_name: String,
     on_session_save: impl Fn(&str, &Agent) -> Result<(), String>,
+    local_storage: bool,
     mut approvals: tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
     sess: &mut SessionState,
     session_allows: SessionAllows,
@@ -388,6 +447,9 @@ async fn run_tui(
         screen.push_notice(Level::Warn, hint.to_string());
     }
     replay_history(&mut screen, &agent);
+    if local_storage {
+        screen.restore_state(&agent);
+    }
 
     screen.mcp_status.extend(
         sess.cfg
@@ -397,25 +459,27 @@ async fn run_tui(
             .cloned()
             .map(|nick| (nick, McpStatus::Connecting)),
     );
-    let mcp = (!screen.mcp_status.is_empty()).then(|| {
-        let mcp_cfg = sess.cfg.mcp.clone();
+    // One lifecycle for the whole session: discovery, `list_changed` refreshes
+    // and `/mcp reconnect` all go through it, so health and catalogs never come
+    // from two places.
+    let lifecycle = (!screen.mcp_status.is_empty()).then(|| {
+        crate::mcp::McpLifecycle::new(
+            sess.cfg.mcp.clone(),
+            std::time::Duration::from_secs(crate::mcp::MCP_CALL_TIMEOUT_SECS),
+        )
+    });
+    let mut mcp_changes = lifecycle
+        .as_ref()
+        .and_then(|lifecycle| lifecycle.take_changes());
+    let mcp = lifecycle.as_ref().map(|lifecycle| {
+        let lifecycle = lifecycle.clone();
         let tx = bg_tx.clone();
         tokio::spawn(async move {
-            let tools = crate::mcp::load_mcp_tools_with_progress(
-                &mcp_cfg,
-                std::time::Duration::from_secs(crate::mcp::MCP_CALL_TIMEOUT_SECS),
-                |nick, result| {
-                    let result = result
-                        .map(|tools| tools.iter().map(|tool| tool.name().to_string()).collect())
-                        .map_err(|error| error.to_string());
-                    let _ = tx.send(BackgroundEvent::McpServer {
-                        nick: nick.to_string(),
-                        result,
-                    });
-                },
-            )
-            .await;
-            let _ = tx.send(BackgroundEvent::McpReady(tools));
+            lifecycle
+                .update_servers(lifecycle.nicks(), true, |state| {
+                    let _ = tx.send(BackgroundEvent::McpServer(state));
+                })
+                .await;
         })
     });
 
@@ -431,6 +495,8 @@ async fn run_tui(
         &mut background,
         &bg_tx,
         &mut review_rx,
+        lifecycle.as_ref(),
+        &mut mcp_changes,
     )
     .await;
     if let Some(mcp) = mcp {
@@ -448,7 +514,9 @@ async fn run_tui(
 
     let agent = res?;
     let saved = agent.as_ref().and_then(|agent| {
-        let result = on_session_save(&sess.session_name, agent);
+        let result = screen
+            .save_state()
+            .and(on_session_save(&sess.session_name, agent));
         (agent.history.msgs_len() > 0 || result.is_err()).then_some(result)
     });
     Ok((if screen.quit { 0 } else { 1 }, saved))
@@ -488,6 +556,8 @@ async fn tui_inner(
     background: &mut tokio::sync::mpsc::UnboundedReceiver<BackgroundEvent>,
     bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
     reviews: &mut tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
+    mcp: Option<&Arc<crate::mcp::McpLifecycle>>,
+    mcp_changes: &mut Option<crate::mcp::CapabilityReceiver>,
 ) -> anyhow::Result<Option<Agent>> {
     let shared_agent: Arc<tokio::sync::Mutex<Option<Agent>>> =
         Arc::new(tokio::sync::Mutex::new(Some(agent)));
@@ -495,19 +565,20 @@ async fn tui_inner(
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Pump>();
     let mut runner: Option<tokio::task::JoinHandle<()>> = None;
     let mut current_cancel: Option<Arc<AtomicBool>> = None;
-    let mut pending_mcp = None;
+    let mut pending_mcp = false;
 
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(200));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     while !screen.quit {
+        screen.flush_pending();
         if !screen.busy {
-            if let Some(tools) = pending_mcp.take() {
+            if let Some(lifecycle) = mcp.filter(|_| std::mem::take(&mut pending_mcp)) {
                 let mut slot = shared_agent.lock().await;
                 slot.as_mut()
                     .expect("an idle session owns its agent")
-                    .install_mcp_tools(tools);
+                    .install_mcp_tools(lifecycle.tools());
             }
             if let Some(next) = screen.next_queued_task() {
                 if let Some((handle, cancel)) =
@@ -515,15 +586,16 @@ async fn tui_inner(
                 {
                     runner = Some(handle);
                     current_cancel = Some(cancel);
+                } else {
+                    screen.finish_queued(&TaskStatus::Cancelled);
                 }
             }
         }
-        // cheap enough per frame (a handful of jobs) and always current
-        screen.jobs_running = sess.jobs.as_ref().map(|t| t.running()).unwrap_or(0);
+        screen.jobs_running = sess.jobs.as_ref().map(|t| t.live()).unwrap_or(0);
         let _ = terminal.draw(|f| screen.draw(f));
 
         tokio::select! {
-            _ = ticker.tick(), if screen.busy || screen.feedback.is_some() => {
+            _ = ticker.tick(), if screen.busy || screen.feedback.is_some() || screen.draft_pending() => {
                 screen.feedback.take_if(|(_, until)| *until <= std::time::Instant::now());
                 screen.spinner.set(screen.spinner.get().wrapping_add(1));
             }
@@ -560,21 +632,38 @@ async fn tui_inner(
                             None => screen.push_notice(Level::Info, "Compaction cancelled"),
                         }
                     }
-                    BackgroundEvent::McpServer { nick, result } => {
-                        let status = match result {
-                            Ok(names) => McpStatus::Connected(names),
-                            Err(error) => {
-                                screen.push_notice(Level::Warn, format!("MCP {nick} could not connect: {error}"));
-                                McpStatus::Failed(error)
-                            }
-                        };
-                        screen.mcp_status.insert(nick, status);
+                    BackgroundEvent::McpServer(state) => {
+                        if matches!(screen.mcp_status.get(&state.nick), Some(McpStatus::Known(old)) if old.revision >= state.revision) { continue; }
+                        pending_mcp = true;
+                        if let Some(error) = &state.last_error {
+                            screen.push_notice(
+                                Level::Warn,
+                                format!("MCP {} · {}: {error}", state.nick, state.health.label()),
+                            );
+                        }
+                        let nick = state.nick.clone();
+                        screen.mcp_status.insert(nick, McpStatus::from_state(state));
                     }
-                    BackgroundEvent::McpReady(tools) => {
-                        if !tools.is_empty() {
-                            pending_mcp = Some(tools);
+                    action @ (BackgroundEvent::McpReconnect(_) | BackgroundEvent::McpRefresh(_)) => {
+                        if let Some(lifecycle) = mcp.cloned() {
+                            let (target, reconnect) = match action {
+                                BackgroundEvent::McpReconnect(nick) => (nick, true),
+                                BackgroundEvent::McpRefresh(nick) => (nick, false),
+                                _ => unreachable!(),
+                            };
+                            let tx = bg_tx.clone();
+                            tokio::spawn(async move {
+                                let nicks = target.map_or_else(|| lifecycle.nicks(), |name| vec![name]);
+                                lifecycle.update_servers(nicks, reconnect, |state| {
+                                    let verb = if reconnect { "reconnect" } else { "refresh" };
+                                    let report = format!("MCP {verb} · {} · {}", state.nick, state.health.label());
+                                    let _ = tx.send(BackgroundEvent::McpServer(state));
+                                    let _ = tx.send(BackgroundEvent::McpReport(report));
+                                }).await;
+                            });
                         }
                     }
+                    BackgroundEvent::McpReport(text) => screen.flash(text),
                     BackgroundEvent::Choices { picker_id, rows } => {
                         if let Some(Overlay::Picker(picker)) = screen.overlay.as_mut() {
                             picker.merge_models(picker_id, rows);
@@ -584,11 +673,18 @@ async fn tui_inner(
             }
 
             Some(ask) = reviews.recv() => {
+                if ask.reply.is_closed() { continue; }
+                if ask.conflict {
+                    screen.audit.notes.push("Review · refreshed disk diff requires explicit overwrite".into());
+                }
                 screen.changeset_reply = Some((ask.paths, ask.reply));
-                screen.push_overlay(Overlay::Changeset(overlay::Changeset::new(ask.files, ask.epoch)));
+                let mut panel = overlay::Changeset::new(ask.files, ask.epoch);
+                panel.conflict = ask.conflict;
+                screen.push_overlay(Overlay::Changeset(panel));
             }
 
             Some(mut ask) = approvals.recv() => {
+                if ask.reply.is_closed() { continue; }
                 if runner.is_some() {
                     ask.task = screen.current_task;
                 }
@@ -597,6 +693,30 @@ async fn tui_inner(
                     reason_mode: false,
                     reason: String::new(),
                     scroll: 0,
+                });
+            }
+
+            changes = next_capability_changes(mcp_changes) => {
+                let Some(lifecycle) = mcp.cloned() else { continue };
+                if changes.is_empty() {
+                    continue;
+                }
+                for change in &changes {
+                    screen.push_notice(
+                        Level::Info,
+                        format!(
+                            "MCP {} · {} changed — refreshing",
+                            change.server,
+                            change.kind.label()
+                        ),
+                    );
+                }
+                let nicks: Vec<String> = changes.into_iter().map(|change| change.server).collect();
+                let tx = bg_tx.clone();
+                tokio::spawn(async move {
+                    lifecycle.update_servers(nicks, false, |state| {
+                        let _ = tx.send(BackgroundEvent::McpServer(state));
+                    }).await;
                 });
             }
 
@@ -610,7 +730,7 @@ async fn tui_inner(
                     }
                     screen.consume(ev);
                 },
-                Some(Pump::Done { result: res, changes }) => {
+                Some(Pump::Done { result: res, changes, epoch }) => {
                     screen.flush_streaming();
                     if res.is_err() {
                         screen
@@ -633,10 +753,15 @@ async fn tui_inner(
                     let changes = match changes {
                         Ok(changes) => changes,
                         Err(error) => {
+                            screen.audit.notes.push(format!("Checkpoint capture failed · {error}"));
                             screen.push_notice(Level::Warn, format!("Could not read task changes: {error}"));
                             None
                         }
                     };
+                    screen.audit.epoch = epoch;
+                    if screen.changeset_reply.take().is_some() && matches!(screen.overlay, Some(Overlay::Changeset(_))) {
+                        screen.close_overlay();
+                    }
                     screen.show_task_result(status, changes);
                     screen.retry_wait = None;
                     screen.finish_task_usage();
@@ -650,7 +775,8 @@ async fn tui_inner(
                     // agent waiting on a oneshot and a modal on screen.
                     screen.deny_pending_approvals("task already finished");
                     if let Some(agent) = shared_agent.lock().await.as_ref() {
-                        screen.saved(on_session_save(&sess.session_name, agent));
+                        let saved = screen.save_state().and(on_session_save(&sess.session_name, agent));
+                        screen.saved(saved);
                     }
                     if screen.bell {
                         let mut out = std::io::stdout();
@@ -664,6 +790,7 @@ async fn tui_inner(
             maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| screen.shortcut_event(event))) {
                 Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
                     log_key_event(&key);
+                    screen.draft_changed();
                     if key.kind == KeyEventKind::Repeat && matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                         continue;
                     }
@@ -707,6 +834,7 @@ async fn tui_inner(
                         let mut receipt_action = None;
                         let mut search_snapshot: Option<(Vec<SearchHit>, usize)> = None;
                         let mut changeset_done: Option<(Vec<overlay::ChangesetFile>, bool)> = None;
+                        let queue_target = matches!(screen.overlay, Some(Overlay::Queue(_))).then(|| screen.target());
                         let body_h = screen.overlay_body.get() as usize;
                         let page = (body_h as isize).max(1);
                         {
@@ -714,7 +842,18 @@ async fn tui_inner(
                             match ov {
                                 Overlay::Settings(panel) => setting = panel.key(key),
                                 Overlay::Queue(panel) => {
-                                    close = panel.key(key, &mut screen.queued, &mut screen.queue_paused);
+                                    if key.code == KeyCode::Char('t') && panel.editor.is_none() {
+                                        if let Some(item) = screen.queued.get_mut(panel.cursor) {
+                                            item.target = queue_target;
+                                            screen.queue_paused = true;
+                                        }
+                                    } else {
+                                        close = panel.key(key, &mut screen.queued, &mut screen.queue_paused);
+                                        if key.code == KeyCode::Char('p') && close { screen.state.step = false; }
+                                    }
+                                    if panel.editor.is_none() && matches!(key.code, KeyCode::Char('t') | KeyCode::Delete | KeyCode::Enter | KeyCode::Up | KeyCode::Down) {
+                                        screen.queue_changed();
+                                    }
                                 }
                                 Overlay::Receipt(panel) => {
                                     if key.code == KeyCode::Esc {
@@ -876,11 +1015,21 @@ async fn tui_inner(
                                     KeyCode::Char('n') | KeyCode::Char('N') => c.reject_all(),
                                     KeyCode::Esc => {
                                         c.reject_all();
-                                        changeset_done = Some((c.files.clone(), true));
+                                        changeset_done = Some((std::mem::take(&mut c.files), true));
                                         close = true;
                                     }
-                                    KeyCode::Enter => {
-                                        changeset_done = Some((c.files.clone(), false));
+                                    KeyCode::Char('r') if c.conflict => {
+                                        // Return the selected paths for a fresh disk read. No write
+                                        // is authorized until the user chooses overwrite.
+                                        changeset_done = Some((std::mem::take(&mut c.files), false));
+                                        close = true;
+                                    }
+                                    KeyCode::Enter if !c.conflict => {
+                                        changeset_done = Some((std::mem::take(&mut c.files), false));
+                                        close = true;
+                                    }
+                                    KeyCode::Char('o') if c.conflict && key.kind == KeyEventKind::Press => {
+                                        changeset_done = Some((std::mem::take(&mut c.files), false));
                                         close = true;
                                     }
                                     _ => {}
@@ -953,6 +1102,12 @@ async fn tui_inner(
                         }) {
                             match action {
                                 ReceiptAction::Details => screen.open_failure_details(id),
+                                ReceiptAction::Audit => {
+                                    if let Some(receipt) = screen.transcript.task_receipt(id) {
+                                        let text = super::session::task_markdown(receipt);
+                                        screen.push_overlay(Overlay::Output(overlay::OutputView::report(&format!("Task {id} · /export task {id} [path]"), text)));
+                                    }
+                                }
                                 ReceiptAction::FixCheck => screen.draft_check_fix(id),
                                 ReceiptAction::Changes | ReceiptAction::Undo => {
                                     if let Some(epoch) = screen.transcript.task_receipt(id)
@@ -967,13 +1122,15 @@ async fn tui_inner(
                                     }
                                 }
                                 ReceiptAction::Retry => {
-                                    if let Some(task) = screen.transcript.task_receipt(id).map(|r| r.goal.clone()) {
+                                    if let Some(task) = screen.retry_task(id, false) {
                                         screen.close_overlay();
                                         screen.browse.set(false);
                                         screen.focus.set(None);
                                         if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
                                             runner = Some(handle);
                                             current_cancel = Some(cancel);
+                                        } else {
+                                            screen.finish_queued(&TaskStatus::Cancelled);
                                         }
                                     }
                                 }
@@ -994,6 +1151,8 @@ async fn tui_inner(
                             match result {
                                 Ok(outcome) if outcome.failed.is_empty() => {
                                     screen.transcript.mark_task_undone(epoch);
+                                    screen.state.dirty = true;
+                                    if let Err(error) = screen.save_state() { screen.saved(Err(error)); }
                                     let task = screen.transcript.task_receipt_for_epoch(Some(epoch))
                                         .map_or_else(|| format!("Checkpoint {epoch}"), |receipt| format!("Task {}", receipt.id));
                                     screen.push_notice(Level::Success, format!("{task} undone · {} restored · {} removed", outcome.restored.len(), outcome.removed.len()));
@@ -1037,52 +1196,26 @@ async fn tui_inner(
                         if let Some((files, cancelled)) = changeset_done {
                             // hand the per-file verdict back to the agent task
                             if let Some((paths, reply)) = screen.changeset_reply.take() {
-                                let outcome = if cancelled {
-                                    crate::tools::ReviewOutcome {
-                                        files: paths
-                                            .iter()
-                                            .map(|p| crate::tools::ReviewedFile {
-                                                path: p.clone(),
-                                                accepted: false,
-                                            })
-                                            .collect(),
-                                        note: Some(
-                                            "the user cancelled the changeset review; no files were written"
-                                                .to_string(),
-                                        ),
-                                    }
+                                // Approval is provisional until the reviewer rechecks the disk.
+                                // ToolEnd reports the actual result once per call.
+                                let note = if cancelled {
+                                    Some("the user discarded the changeset without writing any files".into())
+                                } else if key.code == KeyCode::Char('r') {
+                                    Some("reread".into())
                                 } else {
-                                    crate::tools::ReviewOutcome {
-                                        files: paths
-                                            .iter()
-                                            .enumerate()
-                                            .map(|(i, p)| crate::tools::ReviewedFile {
-                                                path: p.clone(),
-                                                accepted: files
-                                                    .get(i)
-                                                    .map(|f| f.accepted)
-                                                    .unwrap_or(false),
-                                            })
-                                            .collect(),
-                                        note: None,
-                                    }
+                                    None
                                 };
-                                let (accepted, total) = outcome
-                                    .files
-                                    .iter()
-                                    .fold((0, 0), |(a, t), f| (a + usize::from(f.accepted), t + 1));
-                                let _ = reply.send(outcome);
-                                screen.push_notice(
-                                    Level::Info,
-                                    format!(
-                                        "changeset: {accepted}/{total} file(s) accepted{}",
-                                        if cancelled {
-                                            " — the task was told nothing was written"
-                                        } else {
-                                            ""
-                                        }
-                                    ),
-                                );
+                                let verdicts = paths.into_iter().zip(files).map(|(path, file)| {
+                                    let action = match key.code {
+                                        KeyCode::Char('r') => "reread requested",
+                                        _ if !file.accepted => "rejected",
+                                        KeyCode::Char('o') => "overwrite approved",
+                                        _ => "approved pending disk check",
+                                    };
+                                    screen.audit.notes.push(format!("Review · {action} · {}", file.path));
+                                    crate::tools::ReviewedFile { path, accepted: file.accepted }
+                                }).collect();
+                                let _ = reply.send(crate::tools::ReviewOutcome { files: verdicts, note });
                             }
                         }
                         if let Some(entry) = jump {
@@ -1096,7 +1229,10 @@ async fn tui_inner(
                                 resume_session(screen, &shared_agent, sess, &prefix).await
                             };
                             match result {
-                                Ok(()) => screen.close_overlay(),
+                                Ok(()) => {
+                                    session_allows.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                    screen.close_overlay();
+                                }
                                 Err(error) => {
                                     if let Some(Overlay::Sessions(browser)) = &mut screen.overlay {
                                         browser.show_error(error);
@@ -1231,7 +1367,7 @@ async fn tui_inner(
                         KeyCode::Char('l')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
-                            screen.transcript.clear();
+                            screen.transcript.clear_view();
                             if !screen.busy {
                                 screen.last_task = None;
                             }
@@ -1277,11 +1413,11 @@ async fn tui_inner(
                                 continue;
                             }
                             if let Some(text) = screen.input.submit() {
-                                crate::agent::console::remember_input(&text);
                                 if let Some(cmdline) = text.strip_prefix('/') {
+                                    crate::agent::console::remember_input(&text);
                                     run_command(cmdline.trim(), screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
                                 } else {
-                                    screen.queued.push_back(text);
+                                    screen.enqueue(text);
                                 }
                             }
                         }
@@ -1486,6 +1622,7 @@ async fn tui_inner(
                     }
                 }
                 Some(Ok(CtEvent::Paste(text))) => {
+                    screen.draft_changed();
                     if screen.approval_draft_focus {
                         screen.input.insert_str(&text);
                     } else if !screen.has_approval() {
@@ -1518,21 +1655,49 @@ async fn tui_inner(
     if let Some(flag) = &current_cancel {
         flag.store(true, Ordering::Relaxed);
     }
-    if let Some(handle) = runner.take() {
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), handle).await;
+    screen.deny_pending_approvals("session closed");
+    screen.changeset_reply.take();
+    approvals.close();
+    reviews.close();
+    if let Some(mut handle) = runner.take() {
+        if tokio::time::timeout(std::time::Duration::from_secs(5), &mut handle)
+            .await
+            .is_err()
+        {
+            handle.abort();
+            let _ = handle.await;
+        }
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                Pump::Ev(event) => screen.consume(event),
+                Pump::Done {
+                    result,
+                    changes,
+                    epoch,
+                } => {
+                    screen.audit.epoch = epoch;
+                    let status = match result {
+                        Ok(_) => TaskStatus::Completed,
+                        Err(crate::agent::AgentError::Cancelled) => TaskStatus::Cancelled,
+                        Err(error) => TaskStatus::Failed(Box::new(Failure::describe(&error))),
+                    };
+                    screen.show_task_result(status, changes.unwrap_or_default());
+                }
+            }
+        }
     }
+    if let Some(jobs) = &sess.jobs {
+        jobs.stop_all();
+    }
+    screen.finish_queued(&TaskStatus::Cancelled);
     let returned = shared_agent.lock().await.take();
+    if returned.is_none() {
+        screen.save_state().map_err(anyhow::Error::msg)?;
+    }
     Ok(returned)
 }
 
 impl Screen {
-    pub(super) fn next_queued_task(&mut self) -> Option<String> {
-        if self.busy || self.queue_paused || matches!(self.overlay, Some(Overlay::Queue(_))) {
-            return None;
-        }
-        self.queued.pop_front()
-    }
-
     pub(super) fn open_sessions(
         &mut self,
         tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,

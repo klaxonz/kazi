@@ -1,6 +1,6 @@
  ◆ plan 2/4  ▶ patch the assertion                                                                ▰▰▰▱▱▱ │ workspace                      » 
                                                                                                          │                                  
- ❯ fix the flaky tes╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 33/44 ╮                    
+ ❯ fix the flaky tes╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 33/46 ╮                    
                     │  /help                    show commands and shortcuts                                            │ontext.rs     +2 -1 
  ◆ I will look at th│  /undo [n]                restore files from the last n tasks                                    │                    
                     │  /rewind [n]              undo n tasks in files and chat                                         │bs                  
@@ -20,7 +20,7 @@
                     │  /context                 see what uses the context window                                       │                    
                     │  /jobs [id|kill <id>]     inspect or stop background jobs                                        │                    
                     │  /tools                   list built-in tools (+ MCP servers)                                    │                    
-                    │  /mcp                     inspect MCP connections and tools                                      │                    
+                    │  /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                              │                    
                     │  /instructions            list loaded project instructions                                       │                    
                     │  /skills [name]           list skills or read a skill                                            │                    
                     │  /hooks                   inspect project hooks and policies                                     │                    
@@ -29,11 +29,11 @@
                     │  /last [n]                open a recent tool result                                              │                    
                     │  /diff [n|task [epoch]]   review changes by tool or task                                         │                    
                     │  /task [id]               review or rerun a finished task                                        │                    
-                    │  /queue [pause|resume|clear|drop <n>]  show, resume, or edit queued follow-ups                   │                    
+                    │  /queue [pause|resume|next|clear|drop <n>|persist on|off]  review follow-ups or save them for    │                    
+                    │                                                            paused recovery                       │                    
                     │  /auth                    check the active API key source                                        │                    
                     │  /settings                open the settings panel (F2)                                           │                    
                     │  /theme [name]            switch the colour theme (Ctrl+T)                                       │                    
-                    │  /details [on|off]        toggle tool preview detail (Ctrl+O)                                    │                    
                     │ Tab shortcuts · PgUp/PgDn scroll · Esc close                                                     │                    
                     ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                    
                                                                                                                                             

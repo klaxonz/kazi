@@ -519,7 +519,7 @@ pub(super) async fn apply_selection(
     chosen: String,
     retry: Option<u64>,
 ) -> Option<String> {
-    let task = if let Some(id) = retry {
+    if let Some(id) = retry {
         let Some(Overlay::Picker(picker)) = screen.overlay.as_ref() else {
             return None;
         };
@@ -530,10 +530,8 @@ pub(super) async fn apply_selection(
         {
             return None;
         }
-        Some(screen.transcript.task_receipt(id)?.goal.clone())
-    } else {
-        None
-    };
+        screen.transcript.task_receipt(id)?;
+    }
     let (provider, model) = if picker_id.is_some() {
         let (provider, model) =
             split_model_choice(&sess.cfg, screen.model_provider.as_deref(), &chosen);
@@ -544,12 +542,13 @@ pub(super) async fn apply_selection(
     match switch_agent(screen, slot, sess, provider, model).await {
         Ok(()) => {
             screen.close_overlay();
-            if task.is_some() {
+            if let Some(id) = retry {
                 screen.overlay = None;
                 screen.overlay_parents.clear();
                 screen.focus_input();
+                return screen.retry_task(id, true);
             }
-            task
+            None
         }
         Err(error) => {
             if let Some(Overlay::Picker(picker)) = screen.overlay.as_mut() {
@@ -585,6 +584,9 @@ pub(super) async fn switch_agent(
     let model_changed = screen.model_provider.as_deref() != Some(agent.nick())
         || screen.provider_model != model_name;
     if model_changed {
+        if let Some(jobs) = &sess.jobs {
+            jobs.stop_all();
+        }
         screen.previous_model = screen
             .model_provider
             .take()
@@ -597,6 +599,7 @@ pub(super) async fn switch_agent(
     screen.preset = agent.preset().to_string();
     screen.reasoning_effort = agent.provider().reasoning_effort().map(str::to_owned);
     std::mem::swap(&mut agent.history, &mut active.history);
+    agent.context_stats = std::mem::take(&mut active.context_stats);
     screen.max_rounds = agent.max_rounds();
     screen.max_context = agent.max_context_tokens();
     screen.est_tokens = agent.calibrated_est_tokens();

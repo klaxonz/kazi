@@ -39,6 +39,8 @@ pub struct HttpMcpSession {
     http: reqwest::Client,
     session: RwLock<Option<String>>,
     next_id: AtomicU64,
+    /// Told about `notifications/*/list_changed` riding in a response stream.
+    on_change: Option<super::ChangeHook>,
 }
 
 impl HttpMcpSession {
@@ -55,6 +57,27 @@ impl HttpMcpSession {
             http,
             session: RwLock::new(None),
             next_id: AtomicU64::new(1),
+            on_change: None,
+        }
+    }
+
+    /// Install the capability-change hook the lifecycle uses.
+    pub fn with_change_hook(mut self, hook: super::ChangeHook) -> Self {
+        self.on_change = Some(hook);
+        self
+    }
+
+    /// A notification has no id and expects no reply, but `list_changed` is
+    /// how a server says its catalog moved — report it to the hook.
+    fn note_notification(&self, message: &Value) {
+        let Some(method) = message["method"].as_str() else {
+            return;
+        };
+        let Some(kind) = super::CapabilityKind::from_method(method) else {
+            return;
+        };
+        if let Some(hook) = &self.on_change {
+            hook(kind);
         }
     }
 
@@ -121,6 +144,7 @@ impl HttpMcpSession {
                 .map_err(|e| McpError::Protocol(format!("non-JSON body: {e}")))?;
             if v.get("id").is_none() {
                 // header-only notification riding as JSON — no result expected
+                self.note_notification(&v);
                 return Ok(PostReply::Accepted);
             }
             Ok(PostReply::Response(v))
@@ -143,7 +167,9 @@ impl HttpMcpSession {
                             if v.get("id").is_some() {
                                 return Ok(PostReply::Response(v));
                             }
-                            // notification riding in the stream → keep scanning
+                            // notification riding in the stream → report and
+                            // keep scanning for this request's response
+                            self.note_notification(&v);
                         }
                     }
                 }
@@ -432,6 +458,13 @@ mod tests {
         sock.write_all(head_out.as_bytes()).await?;
 
         if sse {
+            if req["method"] == "tools/list" {
+                // a server announcing its catalog moved, before its reply
+                sock.write_all(
+                    b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+                )
+                .await?;
+            }
             let payload = format!("data: {}\n\n", reply);
             sock.write_all(payload.as_bytes()).await?;
         } else {
@@ -484,6 +517,32 @@ mod tests {
         c.initialize().await.expect("handshake over SSE");
         let out = c.call_tool("echo", json!({"msg": "sse"})).await.unwrap();
         assert_eq!(out.text, "echo:sse");
+    }
+
+    #[tokio::test]
+    async fn sse_notification_reaches_the_change_hook() {
+        // the POST stream carries a `list_changed` notification before the
+        // response; the lifecycle hook must see it
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let hook: crate::mcp::ChangeHook = std::sync::Arc::new(move |kind| {
+            let _ = tx.send(kind);
+        });
+        let url = spawn_mock(MockCfg {
+            sse: true,
+            hang: false,
+            auth_seen: Default::default(),
+            session_seen: Default::default(),
+        })
+        .await;
+        let c = HttpMcpSession::new(&url, None, Duration::from_millis(700)).with_change_hook(hook);
+        c.initialize().await.expect("handshake");
+        let tools = c.list_tools().await.expect("list over SSE");
+        assert_eq!(tools[0].0, "echo");
+        let kind = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("notification observed")
+            .expect("hook channel open");
+        assert_eq!(kind, crate::mcp::CapabilityKind::Tools);
     }
 
     #[tokio::test]

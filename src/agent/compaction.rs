@@ -1,6 +1,6 @@
-use crate::llm::{LlmError, LlmRequest, Message, Usage};
+use crate::llm::{LlmError, LlmRequest, Message, Role, Usage};
 
-use super::{Agent, AgentError, AgentEvent};
+use super::{Agent, AgentError, AgentEvent, CompactionRecord, TrimRecord};
 
 impl Agent {
     /// Context budget in estimated tokens (`/context` display).
@@ -12,6 +12,12 @@ impl Agent {
     /// by `/context` so the number is not a mystery.
     pub fn compact_threshold_percent() -> u32 {
         (Self::COMPACT_THRESHOLD * 100.0) as u32
+    }
+
+    /// Share of the budget auto-compaction compacts down to (percent) — the
+    /// second number `/context` prints.
+    pub fn compact_target_percent() -> u32 {
+        (Self::COMPACT_TARGET * 100.0) as u32
     }
 
     /// Rough token weight of the tool catalog — the same formula `/context`
@@ -75,8 +81,11 @@ impl Agent {
 
     /// Manual compaction replaces older turns once the provider has returned
     /// a nonempty summary. `force` allows compaction even within the budget.
+    /// History is only mutated after a usable summary: a failed manual
+    /// compaction keeps the whole conversation (and says so in `/context`).
     pub async fn compact(&mut self, force: bool) -> Result<String, AgentError> {
         let before_tokens = self.history.estimate_tokens();
+        let head_before = self.history.head_dropped;
         let target = if force { 0 } else { self.max_context_tokens };
         let Some((cut, transcript)) = self.history.plan_compaction(before_tokens, target) else {
             return Ok(if !force && before_tokens <= target {
@@ -85,18 +94,124 @@ impl Agent {
                 "Nothing to compact. There are no eligible older messages.".into()
             });
         };
-        let summary = self.summarize_dropped(transcript).await?;
+        let summary = match self.summarize_dropped(transcript).await {
+            Ok(summary) => summary,
+            Err(error) => {
+                self.record_compaction(CompactionRecord {
+                    model: self.provider_model(),
+                    planned_msgs: cut,
+                    planned_from: head_before + 1,
+                    planned_to: head_before + cut,
+                    kept_from: head_before + 1,
+                    kept_to: head_before + self.history.msgs_len(),
+                    tokens_before: before_tokens,
+                    tokens_after: before_tokens,
+                    error: Some(error.to_string()),
+                    ..Default::default()
+                });
+                return Err(error);
+            }
+        };
         if summary.trim().is_empty() {
-            return Err(LlmError::Format("the summarizer returned an empty summary".into()).into());
+            let error: AgentError =
+                LlmError::Format("the summarizer returned an empty summary".into()).into();
+            self.record_compaction(CompactionRecord {
+                model: self.provider_model(),
+                planned_msgs: cut,
+                planned_from: head_before + 1,
+                planned_to: head_before + cut,
+                kept_from: head_before + 1,
+                kept_to: head_before + self.history.msgs_len(),
+                tokens_before: before_tokens,
+                tokens_after: before_tokens,
+                error: Some(error.to_string()),
+                ..Default::default()
+            });
+            return Err(error);
         }
 
-        self.history.drop_head(cut);
-        self.history.insert_summary(summary);
+        let structured = summary.contains("FILES:");
+        let summary_chars = summary.chars().count();
+        self.apply_summary(cut, summary);
+        let after_tokens = self.history.estimate_tokens();
+        self.record_compaction(CompactionRecord {
+            model: self.provider_model(),
+            planned_msgs: cut,
+            planned_from: head_before + 1,
+            planned_to: head_before + cut,
+            structured,
+            summary_chars,
+            kept_from: self.history.head_dropped + 1,
+            kept_to: self.history.head_dropped + self.history.msgs_len(),
+            tokens_before: before_tokens,
+            tokens_after: after_tokens,
+            error: None,
+        });
         let messages = if cut == 1 { "message" } else { "messages" };
         Ok(format!(
-            "Compacted {cut} {messages} into a summary ({before_tokens} → {} estimated tokens).",
-            self.history.estimate_tokens()
+            "Compacted {cut} {messages} into a summary ({before_tokens} → {after_tokens} estimated tokens)."
         ))
+    }
+
+    fn apply_summary(&mut self, cut: usize, summary: String) {
+        self.context_stats.dropped_turns += self.history.msgs[..cut]
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .count() as u64;
+        self.history.drop_head(cut);
+        self.history.insert_summary(summary);
+    }
+
+    /// Keep one compaction attempt for `/context`: successes count as
+    /// compactions, failures as summarizer failures (they explain why older
+    /// turns were trimmed instead of summarized).
+    fn record_compaction(&mut self, record: CompactionRecord) {
+        if record.error.is_some() {
+            self.context_stats.summarizer_failures += 1;
+        } else {
+            self.context_stats.compactions += 1;
+        }
+        self.context_stats.last_compaction = Some(record);
+    }
+
+    /// Plain safety trim between rounds, recorded for `/context`: which
+    /// messages (and turns) went, which range survived, and how far the
+    /// estimate moved. `target` defaults to the raw context budget.
+    pub(super) fn trim_context(&mut self, target: Option<u64>) {
+        let len = self.history.msgs_len();
+        let head_before = self.history.head_dropped;
+        let turns_before = self
+            .history
+            .msgs
+            .iter()
+            .filter(|message| message.role == Role::User)
+            .count();
+        let before_tokens = self.history.estimate_tokens();
+        self.history
+            .trim_to_tokens(target.unwrap_or(self.max_context_tokens));
+        let dropped = len - self.history.msgs_len();
+        if dropped == 0 {
+            return;
+        }
+        let turns_after = self
+            .history
+            .msgs
+            .iter()
+            .filter(|message| message.role == Role::User)
+            .count();
+        let record = TrimRecord {
+            dropped_msgs: dropped,
+            dropped_turns: turns_before.saturating_sub(turns_after),
+            from_msg: head_before + 1,
+            to_msg: head_before + dropped,
+            kept_from: self.history.head_dropped + 1,
+            kept_to: self.history.head_dropped + self.history.msgs_len(),
+            before_tokens,
+            after_tokens: self.history.estimate_tokens(),
+        };
+        self.context_stats.trims += 1;
+        self.context_stats.dropped_turns += record.dropped_turns as u64;
+        self.context_stats.last_trim = Some(record);
     }
 
     /// Auto-compact trigger point: at this share of the token budget the next
@@ -127,28 +242,71 @@ impl Agent {
         // goal: (R' + tools) × calib ≤ budget × target  →  R' ≤ budget×target/calib − tools
         let raw_target = ((budget as f64 * Self::COMPACT_TARGET) / self.token_calib) as u64;
         let raw_target = raw_target.saturating_sub(self.tools_est_tokens());
-        let dropped = self.history.take_beyond_text(raw_target)?;
+        let before_tokens = self.history.estimate_tokens();
+        let head_before = self.history.head_dropped;
+        // Plan first, mutate only after a usable summary: a summarizer
+        // failure must not silently drop the turns it was meant to preserve.
+        let (cut, transcript) = self.history.plan_compaction(before_tokens, raw_target)?;
         on_event(AgentEvent::AutoCompactStarted);
-        let note: String = match self.summarize_dropped(dropped).await {
-            Ok(summary) if !summary.is_empty() => {
-                let labelled = if summary.contains("FILES:") {
+        let model = self.provider_model();
+        let note: String = match self.summarize_dropped(transcript).await {
+            Ok(summary) if !summary.trim().is_empty() => {
+                let structured = summary.contains("FILES:");
+                let summary_chars = summary.chars().count();
+                let labelled = if structured {
                     summary
                 } else {
                     // a model that ignored the shape still gets a label, so the
                     // UI can say the summary is unstructured
                     format!("[unstructured summary]\n{summary}")
                 };
-                self.history.insert_summary(labelled);
+                self.apply_summary(cut, labelled);
+                self.record_compaction(CompactionRecord {
+                    model,
+                    planned_msgs: cut,
+                    planned_from: head_before + 1,
+                    planned_to: head_before + cut,
+                    structured,
+                    summary_chars,
+                    kept_from: self.history.head_dropped + 1,
+                    kept_to: self.history.head_dropped + self.history.msgs_len(),
+                    tokens_before: before_tokens,
+                    tokens_after: self.history.estimate_tokens(),
+                    error: None,
+                });
                 "auto-compacted: older turns replaced by a summary".into()
             }
-            _ => {
-                // summarizer unavailable → fall back to silent trimming so
-                // the next round still fits
-                self.history.trim_to_tokens(
+            result => {
+                let error = match result {
+                    Ok(_) => "the summarizer returned an empty summary".to_string(),
+                    Err(error) => error.to_string(),
+                };
+                // summarizer unavailable → plain trimming remains the safety
+                // net, but only what the calibrated budget really needs goes
+                self.trim_context(Some(
                     ((budget as f64 / self.token_calib) as u64)
                         .saturating_sub(self.tools_est_tokens()),
-                );
-                "auto-compacted: older turns dropped (summarizer unavailable)".into()
+                ));
+                // the safety trim may have nothing it is allowed to drop
+                // (single turn, pinned turn); say which one happened
+                let dropped = self.history.head_dropped > head_before;
+                self.record_compaction(CompactionRecord {
+                    model,
+                    planned_msgs: cut,
+                    planned_from: head_before + 1,
+                    planned_to: head_before + cut,
+                    kept_from: self.history.head_dropped + 1,
+                    kept_to: self.history.head_dropped + self.history.msgs_len(),
+                    tokens_before: before_tokens,
+                    tokens_after: self.history.estimate_tokens(),
+                    error: Some(error),
+                    ..Default::default()
+                });
+                if dropped {
+                    "auto-compacted: older turns dropped (summarizer unavailable)".into()
+                } else {
+                    "auto-compacted: summarizer unavailable, original history kept intact".into()
+                }
             }
         };
         on_event(AgentEvent::AutoCompactDone {
@@ -351,7 +509,148 @@ mod tests {
             let error = agent.compact(true).await.unwrap_err().to_string();
             assert!(error.contains(reason), "{error}");
             assert_same_history(&agent.history, &before);
+            // `/context` must be able to say which range the failure kept
+            let stats = agent.context_stats();
+            assert_eq!(stats.summarizer_failures, 1);
+            let record = stats.last_compaction.as_ref().expect("failure recorded");
+            assert!(record.error.as_deref().is_some_and(|e| e.contains(reason)));
+            assert_eq!(record.planned_from, before.head_dropped + 1);
+            assert!(record.planned_msgs > 0);
+            assert_eq!(record.kept_from, before.head_dropped + 1);
+            assert_eq!(record.kept_to, before.head_dropped + before.msgs_len());
         }
+    }
+
+    #[tokio::test]
+    async fn compact_records_summary_provenance_and_dropped_range() {
+        let mut agent = agent_with(vec![LlmResponse {
+            content: Some("GOAL: keep going\nFILES: earlier.txt (read)".into()),
+            ..Default::default()
+        }]);
+        agent.history = compactable_history();
+        let head = agent.history.head_dropped;
+        let before = agent.history.estimate_tokens();
+        agent.max_context_tokens = before - 1;
+
+        let note = agent.compact(false).await.expect("compaction succeeds");
+        assert!(note.contains("into a summary"), "{note}");
+        let stats = agent.context_stats();
+        assert_eq!(stats.compactions, 1);
+        assert_eq!(stats.summarizer_failures, 0);
+        let record = stats.last_compaction.as_ref().expect("success recorded");
+        assert_eq!(record.model, "mock", "the summarizer model is named");
+        assert_eq!(record.planned_msgs, 4);
+        assert_eq!(record.planned_from, head + 1);
+        assert_eq!(record.planned_to, head + 4);
+        assert!(record.structured, "a FILES: summary is marked structured");
+        assert!(record.summary_chars > 0);
+        assert!(record.error.is_none());
+        assert_eq!(record.kept_from, agent.history.head_dropped + 1);
+        assert_eq!(
+            record.kept_to,
+            agent.history.head_dropped + agent.history.msgs_len()
+        );
+        assert_eq!(record.tokens_before, before);
+        assert_eq!(record.tokens_after, agent.history.estimate_tokens());
+    }
+
+    #[tokio::test]
+    async fn failed_auto_compact_keeps_the_planned_range() {
+        // No scripted summarizer: the summarizer call fails after the plan.
+        let mut agent = agent_with(vec![]);
+        agent.history = compactable_history();
+        let head = agent.history.head_dropped;
+        // Trigger the 80% rule and demand a compaction far below the plan
+        // (the tool catalog alone dominates this budget).
+        agent.max_context_tokens = agent.tools_est_tokens() + 200;
+
+        let note = agent
+            .maybe_auto_compact(&mut |_| {})
+            .await
+            .expect("over budget: compaction is attempted");
+        assert!(note.contains("summarizer unavailable"), "{note}");
+
+        let stats = agent.context_stats();
+        assert_eq!(stats.summarizer_failures, 1);
+        let record = stats.last_compaction.as_ref().expect("failure recorded");
+        assert_eq!(record.planned_from, head + 1);
+        assert_eq!(record.planned_to, head + 6);
+        assert!(
+            record
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("mock script exhausted")),
+            "{:?}",
+            record.error
+        );
+        // the failed attempt itself dropped nothing; the safety trim owns the
+        // final head, and the record states what survived
+        let trim = stats.last_trim.as_ref().expect("safety trim recorded");
+        assert_eq!(
+            record.kept_from,
+            agent.history.head_dropped + 1,
+            "kept range starts right after everything actually dropped"
+        );
+        assert_eq!(
+            record.kept_to,
+            agent.history.head_dropped + agent.history.msgs_len()
+        );
+        // The summary would have replaced six messages to reach 60%. Only
+        // the four-message first turn needs trimming to fit the full budget.
+        assert_eq!(trim.dropped_msgs, 4);
+        assert_eq!(agent.history.msgs[0].text(), "second task");
+        assert_eq!(agent.history.pins_len(), 1, "the pinned turn survived");
+    }
+
+    #[tokio::test]
+    async fn failed_auto_compact_without_a_droppable_turn_keeps_every_message() {
+        // One long task with several tool rounds: the plan can fold completed
+        // rounds, but a failed summarizer must not apply that plan. The safety
+        // trim only knows whole turns, so it drops nothing → every message is
+        // still there, and `/context` says so.
+        let mut agent = agent_with(vec![]); // summarizer call fails
+        agent.history = History::new(Some("sys".into()));
+        agent.history.push(Message::user("one long task"));
+        for i in 0..3 {
+            agent.history.push(Message::assistant_with_calls(
+                None,
+                vec![ToolCall {
+                    id: format!("c{i}"),
+                    name: "list_dir".into(),
+                    arguments: json!({"path": "."}),
+                }],
+            ));
+            agent
+                .history
+                .push(Message::tool_result(format!("c{i}"), "listing", false));
+        }
+        let before = agent.history.msgs_len();
+        // tools alone exceed the trigger, so the plan always has work
+        agent.max_context_tokens = agent.tools_est_tokens() + 200;
+
+        let note = agent
+            .maybe_auto_compact(&mut |_| {})
+            .await
+            .expect("an over-budget single task is still planned");
+        assert!(note.contains("kept intact"), "{note}");
+        assert_eq!(agent.history.msgs_len(), before, "nothing may be lost");
+        assert_eq!(agent.history.head_dropped, 0);
+
+        let stats = agent.context_stats();
+        assert!(
+            stats.last_trim.is_none(),
+            "the safety trim had no whole turn to drop"
+        );
+        let record = stats.last_compaction.as_ref().expect("failure recorded");
+        assert_eq!(record.planned_msgs, 3, "the plan covered completed rounds");
+        assert_eq!(record.planned_from, 1);
+        assert_eq!(record.planned_to, 3);
+        assert_eq!(record.kept_from, 1);
+        assert_eq!(record.kept_to, before);
+        assert!(record.error.is_some());
+        let report = crate::agent::console::context_report(&agent);
+        assert!(report.contains("original history kept intact"), "{report}");
+        assert!(report.contains("planned #1–#3"), "{report}");
     }
 
     #[tokio::test]

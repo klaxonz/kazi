@@ -1369,3 +1369,418 @@ fn transcript_helper_text_and_details() {
     s.transcript.set_details(true);
     assert!(s.transcript.details());
 }
+
+const WINDOW_NEEDLE: &str = "NEEDLE-137";
+
+/// A session long enough to matter: two hundred turns, one tool card every
+/// fifth turn, and one unique searchable line buried in the middle.
+fn seed_long_conversation(screen: &mut crate::agent::tui::Screen, turns: usize) {
+    for turn in 0..turns {
+        screen
+            .transcript
+            .push_user(format!("Turn {turn}: trace the retry path"));
+        if turn % 5 == 0 {
+            let id = format!("tool-{turn}");
+            screen.transcript.start_tool(
+                id.clone(),
+                "read_file",
+                format!("src/m_{}.rs", turn % 40),
+            );
+            let output: String = (1..=6)
+                .map(|line| format!("{line}: line {line} of turn {turn}\n"))
+                .collect();
+            screen
+                .transcript
+                .finish_tool(&id, "read_file", false, output, None, 12);
+        }
+        let needle = if turn == 137 {
+            format!("\n{WINDOW_NEEDLE} lives here.")
+        } else {
+            String::new()
+        };
+        screen.transcript.push_assistant(format!(
+            "### Turn {turn}\n\nRetry keeps `attempt` local and resets it on success.{needle}\n\n```rust\nfn turn_{turn}() -> u32 {{ {} }}\n```\n\nA closing sentence for turn {turn}.",
+            turn % 7
+        ));
+    }
+}
+
+#[test]
+fn two_hundred_turns_stay_scrollable_searchable_and_approvable_at_every_width() {
+    use std::time::Instant;
+
+    for width in [60u16, 80, 120, 160] {
+        let mut screen = test_screen();
+        seed_long_conversation(&mut screen, 200);
+        let entries = screen.transcript.len();
+        assert_eq!(entries, 440, "200 turns and 40 tool cards");
+        screen.scroll_to_bottom();
+        screen.highlight.set(None);
+        screen.transcript.set_details(false);
+        screen.theme = Theme::default();
+        screen.sidebar = true;
+        let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        screen.transcript.reset_entry_renders();
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert!(
+            screen.transcript.entry_renders() <= 60,
+            "{width}: the first frame rendered {} entries",
+            screen.transcript.entry_renders()
+        );
+        let rows = frame_rows(&term);
+        assert!(
+            rows.iter().all(|row| row.width() == usize::from(width)),
+            "{width}: rows must fit the terminal"
+        );
+        let tail = rows.join("\n").to_lowercase();
+        assert!(tail.contains("turn 199"), "{width}: tail lost\n{tail}");
+        assert!(
+            screen.transcript.cached_entries() <= 48,
+            "{width}: only the viewport may keep styled rows, got {}",
+            screen.transcript.cached_entries()
+        );
+
+        // search jumps to the middle of the history and lands on its entry
+        let hits = screen.transcript.search(WINDOW_NEEDLE);
+        assert_eq!(hits.len(), 1, "{width}");
+        let hit = hits[0].entry;
+        screen.remember_search(hits, 0);
+        assert_eq!(screen.step_search(1), Some(hit));
+        screen.scroll_to_entry(hit);
+        screen.highlight.set(Some(hit));
+        screen.transcript.reset_entry_renders();
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert!(
+            screen.transcript.entry_renders() <= 60,
+            "{width}: a search jump rendered {} entries",
+            screen.transcript.entry_renders()
+        );
+        assert_eq!(
+            screen.reading.get().expect("scrolled").entry,
+            hit,
+            "{width}"
+        );
+        assert!(
+            frame_rows(&term).join("\n").contains(WINDOW_NEEDLE),
+            "{width}: the searched entry is not on screen"
+        );
+
+        // a resize re-anchors on the same entry at every width
+        for other in [60u16, 80, 120, 160] {
+            let mut resized = Terminal::new(TestBackend::new(other, 24)).unwrap();
+            screen.transcript.reset_entry_renders();
+            resized.draw(|f| screen.draw(f)).unwrap();
+            assert!(
+                screen.transcript.entry_renders() <= 60,
+                "{width} -> {other}: a resize rendered {} entries",
+                screen.transcript.entry_renders()
+            );
+            assert_eq!(
+                screen.reading.get().unwrap().entry,
+                hit,
+                "{width} -> {other}: reading position moved"
+            );
+            assert_eq!(screen.transcript.len(), entries);
+        }
+
+        // theme, preview density, sidebar and feedback change presentation
+        // only: no conversation records, no lost reading position
+        for name in ThemeName::ALL {
+            screen.theme = Theme::for_name(name);
+            screen.transcript.set_details(name == ThemeName::Light);
+            screen.flash("Copied");
+            screen.transcript.reset_entry_renders();
+            term.draw(|f| screen.draw(f)).unwrap();
+            assert!(
+                screen.transcript.entry_renders() <= 60,
+                "{width}/{name:?}: a presentation change rendered {} entries",
+                screen.transcript.entry_renders()
+            );
+            assert_eq!(screen.transcript.len(), entries, "{width}/{name:?}");
+            assert_eq!(screen.reading.get().unwrap().entry, hit, "{width}/{name:?}");
+        }
+        screen.theme = Theme::default();
+        screen.transcript.set_details(false);
+        screen.sidebar = !screen.sidebar;
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert_eq!(screen.transcript.len(), entries);
+        assert_eq!(screen.reading.get().unwrap().entry, hit);
+        assert!(
+            screen.transcript.search("Copied").is_empty(),
+            "feedback must stay out of the conversation"
+        );
+
+        // typing redraws the same history (no re-render of the tail into it)
+        screen.input.insert_str("h");
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert_eq!(screen.transcript.len(), entries);
+        assert_eq!(screen.input.text, "h");
+        screen.input.clear();
+
+        // cancelling stays visible with the long history in place
+        screen.busy = true;
+        screen.started.set(Some(Instant::now()));
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        handle_work_area_escape(&mut screen, Some(&flag));
+        assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert!(
+            frame_rows(&term).join("\n").contains("Cancelling"),
+            "{width}: cancel state not shown"
+        );
+        screen.cancelling = false;
+
+        // an approval queued while the transcript is scrolled is drawn and
+        // kept, not overwritten by the next frame
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let approval_needle = format!("APPROVAL-{width}");
+        let summary = format!("{approval_needle} cargo test");
+        screen.push_approval(PendingApproval {
+            ask: ApprovalAsk {
+                id: next_ask_id(),
+                task: 1,
+                origin: AskOrigin::Main,
+                tool: "run_command".into(),
+                summary: summary.clone(),
+                reply: tx,
+            },
+            reason_mode: false,
+            reason: String::new(),
+            scroll: 0,
+        });
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert_eq!(screen.approvals.len(), 1, "{width}: approval lost");
+        assert!(
+            frame_rows(&term).join("\n").contains(&approval_needle),
+            "{width}: approval not on screen"
+        );
+        let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+        crate::agent::tui::approval::handle_approval(&mut screen, &yes);
+        assert!(matches!(rx.try_recv(), Ok(crate::tools::Decision::Allow)));
+        assert!(screen.approvals.is_empty());
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert!(!frame_rows(&term).join("\n").contains(&approval_needle));
+        assert_eq!(screen.transcript.len(), entries + 1, "one verdict");
+    }
+}
+
+#[test]
+#[ignore]
+fn benchmark_transcript_window() {
+    use std::time::{Duration, Instant};
+
+    fn median(mut samples: Vec<Duration>) -> Duration {
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    }
+
+    let turns = 200;
+    for width in [60u16, 80, 120, 160] {
+        let mut screen = test_screen();
+        seed_long_conversation(&mut screen, turns);
+        let entries = screen.transcript.len();
+        let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        screen.scroll_to_bottom();
+        screen.transcript.reset_entry_renders();
+        let started = Instant::now();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let first_frame = started.elapsed();
+        let first_renders = screen.transcript.entry_renders();
+
+        // every frame moves the viewport, so each draw must render its window
+        screen.scroll_up(120);
+        let mut samples = Vec::with_capacity(40);
+        for _ in 0..40 {
+            let started = Instant::now();
+            screen.scroll_up(1);
+            term.draw(|f| screen.draw(f)).unwrap();
+            samples.push(started.elapsed());
+        }
+        let scroll_median = median(samples.clone());
+        let scroll_max = *samples.iter().max().unwrap();
+
+        let started = Instant::now();
+        let hits = screen.transcript.search(WINDOW_NEEDLE);
+        screen.scroll_to_entry(hits[0].entry);
+        term.draw(|f| screen.draw(f)).unwrap();
+        let search_jump = started.elapsed();
+
+        screen.theme = Theme::for_name(ThemeName::Light);
+        screen.transcript.reset_entry_renders();
+        let started = Instant::now();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let theme_switch = started.elapsed();
+        let theme_renders = screen.transcript.entry_renders();
+        screen.theme = Theme::default();
+        // warm the default theme so the append timing measures one new entry,
+        // not a width/theme relayout
+        term.draw(|f| screen.draw(f)).unwrap();
+
+        screen.scroll_to_bottom();
+        let before = screen.transcript.len();
+        screen.transcript.push_user("benchmark follow-up");
+        screen.transcript.push_assistant("benchmark answer");
+        screen.transcript.reset_entry_renders();
+        let started = Instant::now();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let append = started.elapsed();
+        let append_renders = screen.transcript.entry_renders();
+
+        let started = Instant::now();
+        screen.input.insert_str("x");
+        term.draw(|f| screen.draw(f)).unwrap();
+        let keystroke = started.elapsed();
+        screen.input.clear();
+
+        println!(
+            "turns={turns} entries={entries} width={width} first={first_frame:?} \
+             first_renders={first_renders} scroll_median={scroll_median:?} \
+             scroll_max={scroll_max:?} search={search_jump:?} theme={theme_switch:?} \
+             theme_renders={theme_renders} append={append:?} append_renders={append_renders} \
+             key={keystroke:?}"
+        );
+        assert_eq!(screen.transcript.len(), before + 2);
+    }
+}
+
+#[test]
+fn finishing_a_tool_card_remeasures_and_shows_its_output() {
+    let mut s = test_screen();
+    for index in 0..30 {
+        s.transcript.push_assistant(format!("filler {index}"));
+    }
+    s.transcript.start_tool("job", "run_command", "cargo test");
+    let tool_entry = s.transcript.len() - 1;
+    let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let running_rows = s
+        .transcript
+        .entry_rows(s.theme, s.body_width.get(), tool_entry);
+    assert!(
+        !frame_rows(&term).join("\n").contains("all green"),
+        "a running card has no output yet"
+    );
+
+    s.transcript.finish_tool(
+        "job",
+        "run_command",
+        false,
+        "exit code: 0\n--- stdout ---\nall green\n--- stderr ---\n\n--- end (5 ms) ---",
+        None,
+        5,
+    );
+    term.draw(|f| s.draw(f)).unwrap();
+    assert!(
+        frame_rows(&term).join("\n").contains("all green"),
+        "the finished card's preview must be rendered"
+    );
+    let finished_rows = s
+        .transcript
+        .entry_rows(s.theme, s.body_width.get(), tool_entry);
+    assert_eq!(
+        finished_rows,
+        running_rows + 1,
+        "one more preview row, measured once"
+    );
+    assert!(s.transcript.cached_entries() <= 48);
+}
+
+#[test]
+fn windowed_rows_match_the_full_render_at_any_offset() {
+    fn line_text(line: &ratatui::text::Line<'static>) -> String {
+        line.spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
+
+    let mut transcript = crate::agent::tui::transcript::Transcript::new();
+    transcript.push_user("first **question** with enough words to wrap a few times");
+    transcript.push_assistant("# answer\n\n- one\n- two\n\n```rust\nfn x() {}\n```");
+    transcript.start_tool("a", "run_command", "cargo test");
+    transcript.finish_tool(
+        "a",
+        "run_command",
+        false,
+        "exit code: 0\n--- stdout ---\nok\n--- stderr ---\n\n--- end (2 ms) ---",
+        None,
+        2,
+    );
+    transcript.push_rule("turn one");
+    for index in 0..12 {
+        transcript.push_assistant(format!("para {index} {}", "word ".repeat(9)));
+    }
+    transcript.start_tool("b", "read_file", "src/lib.rs");
+    transcript.finish_tool(
+        "b",
+        "read_file",
+        false,
+        "1: fn a() {}\n2: fn b() {}",
+        None,
+        3,
+    );
+    transcript.push_user("closing question");
+
+    let theme = Theme::default();
+    for width in [17u16, 60, 80, 120] {
+        let full = transcript.rendered(theme, width);
+        let total = full.lines.len();
+        // Tail: a viewport of N rows anchored N rows above the bottom shows
+        // exactly the last N rows of the full render.
+        for rows in [1usize, 7, total.min(24)] {
+            let top = transcript.anchor_from_bottom(theme, width, rows);
+            let window = transcript.viewport(theme, width, top, rows);
+            let expected: Vec<String> = full
+                .lines
+                .iter()
+                .skip(total - rows)
+                .take(rows)
+                .map(line_text)
+                .collect();
+            let got: Vec<String> = window.lines.iter().map(line_text).collect();
+            assert_eq!(got, expected, "width {width}, tail rows {rows}");
+            let expected_owner: Vec<usize> = full
+                .owner
+                .iter()
+                .skip(total - rows)
+                .take(rows)
+                .copied()
+                .collect();
+            assert_eq!(
+                window.owner, expected_owner,
+                "width {width}, tail rows {rows}: mouse owners"
+            );
+        }
+        // Anchored at every entry, the viewport matches the full render. The
+        // block's row 0 is the separator row, which the full render leaves
+        // unowned, so the comparison starts one row earlier for prose after a
+        // tool.
+        for entry in 0..transcript.len() {
+            let start = full.starts[entry];
+            let separator =
+                usize::from(start > 0 && full.owner.get(start - 1).copied() == Some(usize::MAX));
+            let rows = 7;
+            let window = transcript.viewport(theme, width, (entry, 0), rows);
+            let expected: Vec<String> = full
+                .lines
+                .iter()
+                .skip(start - separator)
+                .take(rows)
+                .map(line_text)
+                .collect();
+            let got: Vec<String> = window.lines.iter().map(line_text).collect();
+            assert_eq!(got, expected, "width {width}, entry {entry}");
+            let expected_owner: Vec<usize> = full
+                .owner
+                .iter()
+                .skip(start - separator)
+                .take(rows)
+                .copied()
+                .collect();
+            assert_eq!(
+                window.owner, expected_owner,
+                "width {width}, entry {entry}: mouse owners"
+            );
+        }
+    }
+}

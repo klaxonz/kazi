@@ -3,7 +3,12 @@ use crate::llm::{LlmError, LlmRequest, StreamEvent};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-async fn fixture(responses: Vec<(u16, String)>) -> (Agent, tokio::task::JoinHandle<Vec<Value>>) {
+/// Scratch server + the config that points at it. Separate from the agent so
+/// a test can build several agents against one endpoint (cooldown is
+/// process-wide and keyed by the endpoint description).
+async fn fixture_parts(
+    responses: Vec<(u16, String)>,
+) -> (crate::config::Config, tokio::task::JoinHandle<Vec<Value>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -56,8 +61,12 @@ async fn fixture(responses: Vec<(u16, String)>) -> (Agent, tokio::task::JoinHand
     "#
     ))
     .unwrap();
+    (cfg, server)
+}
+
+fn agent_for(cfg: &crate::config::Config) -> Agent {
     let mut agent = Agent::local_cli_with_approver(
-        &cfg,
+        cfg,
         Some("gateway"),
         Some("primary"),
         Arc::new(AutoApprover),
@@ -65,7 +74,12 @@ async fn fixture(responses: Vec<(u16, String)>) -> (Agent, tokio::task::JoinHand
     )
     .unwrap();
     agent.ctx.checkpointing = None;
-    (agent, server)
+    agent
+}
+
+async fn fixture(responses: Vec<(u16, String)>) -> (Agent, tokio::task::JoinHandle<Vec<Value>>) {
+    let (cfg, server) = fixture_parts(responses).await;
+    (agent_for(&cfg), server)
 }
 
 fn stream(delta: Value) -> (u16, String) {
@@ -101,30 +115,177 @@ async fn fallback_reuses_request_once_and_keeps_the_session_and_cancel_token() {
 }
 
 #[tokio::test]
-async fn fallback_never_loops_or_replays_after_a_tool_call() {
+async fn no_fallback_or_replay_after_an_earlier_round_produced_a_tool_call() {
     let tool = json!({"tool_calls":[{"index":0,"id":"t1","function":{"name":"missing","arguments":"{}"}}]});
-    for (first, expected) in [((404, "gone".into()), 1), (stream(tool), 0)] {
-        let (mut agent, server) = fixture(vec![first, (503, "down".into())]).await;
-        let mut switches = 0;
-        let result = agent
-            .run_task("try", |event| {
-                if matches!(event, AgentEvent::ModelFallback { .. }) {
-                    switches += 1;
-                }
-            })
-            .await;
-        assert!(result.is_err());
-        assert_eq!(switches, expected);
-        let requests = server.await.unwrap();
-        assert_eq!(
-            requests[1]["model"],
-            if expected == 1 {
-                "auto/backup"
-            } else {
-                "primary"
+
+    // (a) round 0 fails before anything ran: one fallback, then the failed
+    //     first round is rewound so a manual retry starts clean.
+    let (mut agent, server) = fixture(vec![(404, "gone".into()), (503, "down".into())]).await;
+    let mut switches = 0;
+    let result = agent
+        .run_task("try", |event| {
+            if matches!(event, AgentEvent::ModelFallback { .. }) {
+                switches += 1;
             }
-        );
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(switches, 1);
+    let requests = server.await.unwrap();
+    assert_eq!(requests[1]["model"], "auto/backup");
+    assert_eq!(
+        agent.history_msgs_len(),
+        0,
+        "a failed first round is rewound, not left half-done"
+    );
+
+    // (b) round 0 commits a tool call and its result; round 1 then fails
+    //     before producing anything. The task already has output, so the
+    //     opt-in fallback is off the table — no switch, and no replay of the
+    //     committed tool round either.
+    let (mut agent, server) = fixture(vec![stream(tool), (503, "down".into())]).await;
+    let mut switches = 0;
+    let result = agent
+        .run_task("try", |event| {
+            if matches!(event, AgentEvent::ModelFallback { .. }) {
+                switches += 1;
+            }
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(
+        switches, 0,
+        "after any task output a fallback would replay committed work"
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests[1]["model"], "primary");
+    assert_eq!(
+        agent.history_msgs_len(),
+        3,
+        "the committed tool round survives the switch"
+    );
+    let messages = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(
+        messages.iter().filter(|m| m["role"] == "tool").count(),
+        1,
+        "the tool result appears once in the re-issued request"
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty()))
+            .count(),
+        1,
+        "the assistant tool call appears once"
+    );
+}
+
+#[tokio::test]
+async fn a_failing_backup_never_switches_a_second_time() {
+    // The first round fails on the primary and is re-issued once on the
+    // backup. When that also fails the task ends on the backup: never a
+    // second switch, and never a second copy of the same request.
+    let (mut agent, server) =
+        fixture(vec![(503, "down".into()), (503, "backup also down".into())]).await;
+    let mut switches = 0;
+    let result = agent
+        .run_task("try", |event| {
+            if matches!(event, AgentEvent::ModelFallback { .. }) {
+                switches += 1;
+            }
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(switches, 1, "one switch per task, never a ping-pong");
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0]["model"], "primary");
+    assert_eq!(
+        requests[1]["model"], "auto/backup",
+        "the backup is the last endpoint tried; no second switch"
+    );
+}
+
+#[tokio::test]
+async fn fallback_starts_the_backup_with_its_own_calibration_and_budget() {
+    let warm = json!({"choices":[{"delta":{"content":"warm"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12000,"completion_tokens":5}});
+    let (mut agent, server) = fixture(vec![
+        (200, format!("data: {warm}\n\ndata: [DONE]\n\n")),
+        (503, "down".into()),
+        stream(json!({"content":"ok"})),
+    ])
+    .await;
+    // the calibration floor needs a prompt big enough to be meaningful
+    while agent.history.estimate_tokens() < 4_000 {
+        agent
+            .history
+            .push(crate::llm::Message::user("filler ".repeat(50)));
     }
+    assert_eq!(agent.run_task("warmup", |_| {}).await.unwrap(), "warm");
+    assert!(
+        agent.token_calib() > 1.0,
+        "the primary's tokenizer was measured"
+    );
+    assert_eq!(agent.measured_prompt_tokens(), Some(12_000));
+
+    assert_eq!(agent.run_task("second", |_| {}).await.unwrap(), "ok");
+    // the ratio described the primary's tokenizer; the backup starts clean
+    assert_eq!(agent.token_calib(), 1.0);
+    assert_eq!(agent.measured_prompt_tokens(), None);
+    assert_eq!(agent.max_context_tokens(), 24_000);
+    assert!(
+        agent.context_budget_source().contains("\"backup\""),
+        "the budget provenance follows the backup model: {}",
+        agent.context_budget_source()
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests[2]["model"], "auto/backup");
+}
+
+#[tokio::test]
+async fn repeated_provider_failures_cool_down_and_skip_the_dead_endpoint() {
+    let (cfg, server) = fixture_parts(vec![
+        (503, "down".into()),
+        stream(json!({"content":"one"})),
+        (503, "down".into()),
+        stream(json!({"content":"two"})),
+        stream(json!({"content":"three"})),
+    ])
+    .await;
+
+    let mut first = agent_for(&cfg);
+    assert_eq!(first.run_task("first", |_| {}).await.unwrap(), "one");
+    let mut second = agent_for(&cfg);
+    assert_eq!(second.run_task("second", |_| {}).await.unwrap(), "two");
+
+    // two exhausted failures on the same endpoint tripped the process-wide
+    // circuit: the third agent must not send the request at all
+    let mut third = agent_for(&cfg);
+    let mut reason = None;
+    let answer = third
+        .run_task("third", |event| {
+            if let AgentEvent::ModelFallback { reason: why, .. } = event {
+                reason = Some(why);
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(answer, "three");
+    let requests = server.await.unwrap();
+    assert_eq!(
+        requests.len(),
+        5,
+        "the third primary call never left the process"
+    );
+    assert_eq!(requests[3]["model"], "auto/backup");
+    assert_eq!(requests[4]["model"], "auto/backup");
+    let reason = reason.expect("the fail-fast still reports a switch");
+    assert!(
+        reason.contains("cooldown"),
+        "the reason names the circuit: {reason}"
+    );
 }
 
 #[tokio::test]

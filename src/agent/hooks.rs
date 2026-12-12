@@ -148,7 +148,8 @@ impl Hooks {
                 let _ = stdin.write_all(b"\n").await;
             });
         }
-        let waited = tokio::time::timeout(hook.timeout, child.wait_with_output()).await;
+        let waited =
+            tokio::time::timeout(hook.timeout, crate::tools::shell::wait_for_output(child)).await;
         let (ok, output) = match waited {
             Err(_) => (
                 false,

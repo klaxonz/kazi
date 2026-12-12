@@ -10,7 +10,7 @@
                                                            │
  ❯ question 8: why does the test fail?                     │
                                                            │
- ◆ Answer 8.                                               │
+ ◆ Answer 8.                                               ▐
                                                            ▐
    The compact() helper drops the pinned tail when the     ▐
    budget is tight, so the model loses the instructions it │

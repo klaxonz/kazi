@@ -68,7 +68,7 @@ impl Tool for ApplyPatch {
         // stale disk copy, or the two changes would silently disagree.
         let staging = ctx.staged.as_ref().filter(|_| ctx.reviewing());
         let staged_before = staging.and_then(|s| s.pending_text(&path));
-        let text = match staged_before.clone() {
+        let text = match staged_before {
             Some(t) => t,
             None => {
                 let bytes = tokio::fs::read(&path)
@@ -102,7 +102,8 @@ impl Tool for ApplyPatch {
                 )));
             }
         };
-        let second = text[first + 1..].find(find).map(|p| first + 1 + p);
+        let next = first + find.chars().next().expect("nonempty find").len_utf8();
+        let second = text[next..].find(find).map(|p| next + p);
         if second.is_some() {
             // report the first match's line so the model can widen context
             let line = text[..first].matches('\n').count() + 1;
@@ -118,10 +119,9 @@ impl Tool for ApplyPatch {
 
         let start_line = text[..first].matches('\n').count() + 1;
         if let Some(staging) = staging {
-            // The pre-round content: what the file held before ANY staged
-            // change touched it (a follow-up patch must not report its own
-            // predecessor's text as the baseline).
-            let before = crate::tools::checkpoint::read_text_lossy(&path);
+            // Keep exactly the bytes we patched. Staging preserves the first
+            // baseline across subsequent edits to this path.
+            let before = Some(text);
             staging.stage(crate::tools::checkpoint::StagedChange {
                 tool: self.name().to_string(),
                 path: path.clone(),
@@ -210,6 +210,30 @@ mod tests {
         let text = std::fs::read_to_string(d.join("code.rs")).unwrap();
         assert_eq!(text, "fn main() {\n    a();\n    d();\n}\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn unicode_match_rejects_overlaps_at_character_boundaries() {
+        let (d, ctx) = setup().await;
+        let file = d.join("code.rs");
+        std::fs::write(&file, "好好好\n").unwrap();
+        let error = ApplyPatch
+            .run(
+                &json!({"path":"code.rs", "find":"好好", "replace":"x"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("at least 2"));
+        ApplyPatch
+            .run(
+                &json!({"path":"code.rs", "find":"好好好", "replace":"成功"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "成功\n");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[tokio::test]

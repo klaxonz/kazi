@@ -1,6 +1,8 @@
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use futures::{stream, FutureExt, StreamExt};
 use tokio::sync::mpsc;
 
 use crate::llm::{LlmRequest, LlmResponse, Message, StreamEvent, ToolCall, Usage};
@@ -12,6 +14,11 @@ use super::{Agent, AgentError, AgentEvent, MAX_EVENT_OUTPUT};
 /// guarded anyway; this keeps the event loop from reading a huge file).
 const MAX_DIFF_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Provider switches allowed per task: one. A second switch would mostly
+/// ping-pong between two equally broken endpoints, resetting usage/cost and
+/// confusing which model actually served the task.
+const MAX_FALLBACK_SWITCHES: u32 = 1;
+
 /// Run the post-edit feedback check (`agent.feedback_command`) and shape its
 /// output for the model: `(ok, one-line preview, full message)`.
 async fn run_feedback(cmd: &str, ctx: &crate::tools::ToolCtx) -> (bool, String, String) {
@@ -20,17 +27,31 @@ async fn run_feedback(cmd: &str, ctx: &crate::tools::ToolCtx) -> (bool, String, 
     c.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .stdin(std::process::Stdio::null());
-    let output = match c.spawn() {
-        Ok(child) => match tokio::time::timeout(ctx.timeout, child.wait_with_output()).await {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => {
-                return (
-                    false,
-                    format!("failed to run: {e}"),
-                    format!("[feedback] `{cmd}` failed to run: {e}"),
-                );
-            }
-            Err(_) => {
+    let child = match c.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return (
+                false,
+                format!("cannot start: {e}"),
+                format!("[feedback] `{cmd}` cannot start: {e}"),
+            );
+        }
+    };
+    let output = {
+        let wait = crate::tools::shell::wait_for_output(child);
+        tokio::pin!(wait);
+        tokio::select! {
+            out = &mut wait => match out {
+                Ok(o) => o,
+                Err(e) => {
+                    return (
+                        false,
+                        format!("failed to run: {e}"),
+                        format!("[feedback] `{cmd}` failed to run: {e}"),
+                    );
+                }
+            },
+            _ = tokio::time::sleep(ctx.timeout) => {
                 return (
                     false,
                     "timed out".to_string(),
@@ -40,13 +61,6 @@ async fn run_feedback(cmd: &str, ctx: &crate::tools::ToolCtx) -> (bool, String, 
                     ),
                 );
             }
-        },
-        Err(e) => {
-            return (
-                false,
-                format!("cannot start: {e}"),
-                format!("[feedback] `{cmd}` cannot start: {e}"),
-            );
         }
     };
     let code = output.status.code().unwrap_or(-1);
@@ -130,20 +144,38 @@ impl Agent {
         on_event(event);
     }
 
-    fn fallback_after(&mut self, error: &AgentError, has_images: bool) -> Option<AgentEvent> {
+    /// Human reason for an *exhausted* round failure, when the class is
+    /// transient enough that another provider might succeed. Non-transient
+    /// failures (auth, malformed body, mid-stream abort) are not eligible:
+    /// another endpoint cannot fix them and retrying would repeat the risk.
+    fn fallback_reason(error: &crate::llm::LlmError) -> Option<String> {
         use crate::llm::LlmError;
-        let AgentError::Provider(error) = error else {
-            return None;
-        };
-        let reason = match error {
-            LlmError::Network(_) => "Connection failed".to_owned(),
-            LlmError::RateLimited { .. } => "Rate limited".to_owned(),
+        match error {
+            LlmError::Network(_) => Some("Connection failed".to_owned()),
+            LlmError::RateLimited { .. } => Some("Rate limited".to_owned()),
+            LlmError::Api { status, body } if body.starts_with(crate::llm::retry::COOLDOWN_TAG) => {
+                Some(format!("Provider cooldown (HTTP {status})"))
+            }
             LlmError::Api {
                 status: status @ (404 | 408 | 429 | 500..=599),
                 ..
-            } => format!("HTTP {status}"),
-            _ => return None,
+            } => Some(format!("HTTP {status}")),
+            _ => None,
+        }
+    }
+
+    /// Switch to `agent.fallback` once per task, only while the task has
+    /// produced nothing at all (caller-enforced: first round, no stream event,
+    /// no committed tool round). Re-issuing that first request against the
+    /// backup therefore cannot duplicate work the user or a tool already saw.
+    fn fallback_after(&mut self, error: &AgentError, has_images: bool) -> Option<AgentEvent> {
+        let AgentError::Provider(error) = error else {
+            return None;
         };
+        let reason = Self::fallback_reason(error)?;
+        if self.fallback_switches >= MAX_FALLBACK_SWITCHES {
+            return None;
+        }
         let cfg = self.fallback_cfg.as_ref()?;
         let to = cfg.agent.fallback.clone()?;
         let from = format!("{}/{}", self.nick, self.provider_model());
@@ -156,6 +188,21 @@ impl Agent {
             return None;
         }
         backup.cancel = self.cancel.clone();
+        // The running task's accounting survives the rebuild: usage, cost,
+        // the conversation's trim/compaction ledger, and the switch count.
+        // `token_calib`/`measured_prompt` deliberately do NOT move — they
+        // describe the previous model's tokenizer and prompt pricing, and
+        // carrying them over would misstate the backup's budget.
+        backup.fallback_switches = self.fallback_switches + 1;
+        backup.usage = std::mem::take(&mut self.usage);
+        backup.delegated_usage = std::mem::take(&mut self.delegated_usage);
+        backup.delegated_cost = self.delegated_cost.take();
+        backup.cost_usd = self.cost_usd;
+        backup.priced = self.priced;
+        backup.context_stats = std::mem::take(&mut self.context_stats);
+        // a different provider must not inherit background jobs started under
+        // the old one (same rule as a manual `/provider` switch)
+        self.stop_jobs();
         std::mem::swap(&mut backup.history, &mut self.history);
         *self = backup;
         Some(AgentEvent::ModelFallback {
@@ -233,6 +280,8 @@ impl Agent {
         self.delegated_cost = None;
         self.cost_usd = 0.0;
         self.priced = false;
+        // the switch budget is per task: a new task may fall back again
+        self.fallback_switches = 0;
         self.clear_cancel();
         // every task run gets a fresh checkpoint epoch: `/undo` restores the
         // files, `/rewind` also cuts the conversation back to `boundary`
@@ -244,6 +293,8 @@ impl Agent {
 
         for round in 0..self.max_rounds {
             if self.cancelled() {
+                // a cancelled task leaves no background job behind
+                self.stop_jobs();
                 return Err(AgentError::Cancelled);
             }
             let mut req = LlmRequest {
@@ -260,22 +311,26 @@ impl Agent {
             } else {
                 req.tools.retain(|tool| tool.name != "delegate");
             }
-            let mut streamed = false;
+            // `produced` = the task has put ANYTHING in front of the user or
+            // committed a tool round: streamed text (including a partial tool
+            // block a future protocol client may expose) is final, and earlier
+            // rounds' tool calls are already executed. A fallback may only
+            // re-issue the very first round while the task is still silent —
+            // established opt-in behavior; later rounds are never replayed.
+            let mut produced = false;
             let mut result = self
-                .stream_round(&req, &mut |event| {
-                    streamed |=
-                        matches!(&event, AgentEvent::TextDelta { text } if !text.is_empty());
-                    on_event(event);
-                })
+                .stream_round(&req, &mut |event| on_event(event), &mut produced)
                 .await;
-            if round == 0 && !streamed {
+            if round == 0 && !produced {
                 if let Err(error) = &result {
                     if let Some(event) = self.fallback_after(error, has_images) {
                         on_event(event);
+                        // nothing of the failed first round was appended, so
+                        // the same request is re-issued (not replayed)
                         result = if self.cancelled() {
                             Err(AgentError::Cancelled)
                         } else {
-                            self.stream_round(&req, &mut on_event).await
+                            self.stream_round(&req, &mut on_event, &mut produced).await
                         };
                     }
                 }
@@ -285,6 +340,9 @@ impl Agent {
                 Err(error) => {
                     if round == 0 {
                         self.history.truncate_to(boundary);
+                    }
+                    if matches!(&error, AgentError::Cancelled) {
+                        self.stop_jobs();
                     }
                     return Err(error);
                 }
@@ -321,17 +379,18 @@ impl Agent {
                 // post_task hooks are advisory: they run, get reported, and
                 // never change the answer that already exists
                 if !self.hooks.is_empty() {
-                    let runs = self
-                        .hooks
-                        .after(
-                            "post_task",
-                            &self.ctx.cwd,
-                            serde_json::json!({
-                                "ok": true,
-                                "answer": crate::tools::clip_line(&text, 2000),
-                            }),
-                        )
-                        .await;
+                    let hooks = self.hooks.after(
+                        "post_task",
+                        &self.ctx.cwd,
+                        serde_json::json!({
+                            "ok": true,
+                            "answer": crate::tools::clip_line(&text, 2000),
+                        }),
+                    );
+                    let Some(runs) = cancel_aware(&self.cancel, hooks).await else {
+                        self.stop_jobs();
+                        return Err(AgentError::Cancelled);
+                    };
                     for run in runs {
                         on_event(AgentEvent::Hook {
                             event: run.event,
@@ -345,270 +404,184 @@ impl Agent {
             }
 
             // ---- tool round ------------------------------------------
-            // 1) Serial pre-flight: only tools that gate on approval get
-            //    asked (one at a time, so prompts never interleave).
-            // 2) Everything remaining is dispatched concurrently behind a
-            //    semaphore; completions stream ToolEnd as they land.
-            // 3) History is appended in CALL order — ids must not shuffle.
-            let calls = resp.tool_calls.clone();
-            self.history.push(Message::assistant_with_calls(
-                resp.content.clone(),
-                calls.clone(),
-            ));
+            // 1) One `ToolStart` per call, in CALL order, before anything
+            //    runs: queued and cancelled calls still get a card that can
+            //    close.
+            // 2) Serial pre-flight: project hooks and approvals run one at a
+            //    time, so prompts never interleave. Cancellation wins over an
+            //    abandoned prompt (session/provider switch, Esc).
+            // 3) Dispatch is class-scheduled: reads overlap up to
+            //    `agent.max_parallel_tools`, writes run one at a time (two
+            //    overlapping writes make every `before` snapshot and diff
+            //    lie), background-job starts get their own small bound.
+            // 4) History is appended in CALL order — ids must not shuffle.
+            // 5) Every call ends with exactly one ToolEnd and one tool result,
+            //    even when the task is cancelled mid-round.
+            let calls = resp.tool_calls;
+            self.history
+                .push(Message::assistant_with_calls(resp.content, calls.clone()));
 
-            let mut verdicts: Vec<Option<(ToolOutcome, u64)>> = vec![None; calls.len()];
-            // Pre-edit content of every file this round is about to rewrite.
-            // Read before dispatch (and before approval) so the UI can show a
-            // real diff instead of just "wrote N bytes".
-            let before: Vec<Option<String>> = calls
-                .iter()
-                .map(|c| {
-                    crate::tools::edited_path(c)
-                        .and_then(|rel| read_text_for_diff(&self.ctx.cwd, rel))
-                })
-                .collect();
-            let mut pending: Vec<(usize, ToolCall)> = Vec::new();
+            let mut ledger = RoundLedger::new(&calls);
+            for call in &calls {
+                on_event(AgentEvent::ToolStart {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    summary: crate::tools::call_summary(call),
+                });
+            }
+
+            let mut pending = [Vec::new(), Vec::new(), Vec::new()];
+            let mut cancelled = false;
             for (i, call) in calls.iter().enumerate() {
+                if self.cancelled() {
+                    cancelled = true;
+                    break;
+                }
                 // project policy first: a pre_tool hook may refuse before the
                 // human is even asked (the hook IS the project's own gate)
                 if !self.hooks.is_empty() {
-                    if let Some(reason) = self
+                    let check = self
                         .hooks
-                        .pre_tool(&self.ctx.cwd, &call.name, &call.arguments)
-                        .await
-                    {
+                        .pre_tool(&self.ctx.cwd, &call.name, &call.arguments);
+                    let Some(decision) = cancel_aware(&self.cancel, check).await else {
+                        cancelled = true;
+                        break;
+                    };
+                    if let Some(reason) = decision {
                         let denied = ToolOutcome::err(reason);
-                        on_event(AgentEvent::ToolStart {
-                            id: call.id.clone(),
-                            name: call.name.clone(),
-                            summary: crate::tools::call_summary(call),
-                        });
-                        on_event(AgentEvent::ToolEnd {
-                            id: call.id.clone(),
-                            name: call.name.clone(),
-                            is_error: true,
-                            preview: denied.first_line_preview(160),
-                            output: event_output(&denied.text),
-                            diff: None,
-                            elapsed_ms: 0,
-                        });
-                        verdicts[i] = Some((denied, 0));
+                        ledger.finish(i, denied, 0, &self.ctx.cwd, &mut on_event);
                         continue;
                     }
                 }
                 if let Some(summary) = self.registry.approval_summary(call, &self.ctx) {
-                    on_event(AgentEvent::ToolStart {
-                        id: call.id.clone(),
-                        name: call.name.clone(),
-                        summary: crate::tools::call_summary(call),
-                    });
-                    match self.ctx.approver.decide(&call.name, &summary).await {
-                        crate::tools::Decision::Deny(reason) => {
+                    let approver = self.ctx.approver.clone();
+                    let flag = self.cancel.clone();
+                    // An abandoned prompt must not hang the round: cancelling
+                    // the wait leaves the queued calls with an explicit status.
+                    match cancel_aware(&flag, approver.decide(&call.name, &summary)).await {
+                        None => {
+                            cancelled = true;
+                            break;
+                        }
+                        Some(crate::tools::Decision::Deny(reason)) => {
                             let denied = ToolOutcome::err(crate::tools::shell::command_denied(
                                 reason.as_deref(),
                             ));
-                            on_event(AgentEvent::ToolEnd {
-                                id: call.id.clone(),
-                                name: call.name.clone(),
-                                is_error: true,
-                                preview: denied.first_line_preview(160),
-                                output: event_output(&denied.text),
-                                diff: None,
-                                elapsed_ms: 0,
-                            });
-                            verdicts[i] = Some((denied, 0));
+                            ledger.finish(i, denied, 0, &self.ctx.cwd, &mut on_event);
                         }
                         // Allow / AllowSession (the approver already recorded
                         // session memory) both run the call now.
-                        _ => pending.push((i, call.clone())),
+                        Some(_) => pending[tool_class(call) as usize].push(i),
                     }
                 } else {
-                    on_event(AgentEvent::ToolStart {
-                        id: call.id.clone(),
-                        name: call.name.clone(),
-                        summary: crate::tools::call_summary(call),
-                    });
-                    pending.push((i, call.clone()));
+                    pending[tool_class(call) as usize].push(i);
                 }
+            }
+            if cancelled || self.cancelled() {
+                return Err(self.finish_cancelled_round(&mut ledger, &mut on_event));
             }
 
             let registry = self.registry.clone();
             let ctx = self.ctx.clone();
-            let sem = Arc::new(tokio::sync::Semaphore::new(self.max_parallel_tools));
-            let mut set = tokio::task::JoinSet::new();
             let (sub_tx, mut sub_rx) = mpsc::unbounded_channel();
-            for (i, call) in pending {
-                let permit = sem.clone();
-                let registry = registry.clone();
-                let ctx = ctx.clone();
+            let flag = self.cancel.clone();
+            let started = ledger.started.clone();
+            let started = &started;
+            // Each stream admits calls in input order. With one write slot,
+            // the next snapshot is taken only after the preceding write ends.
+            let execute = |i: usize| {
+                let call = &calls[i];
+                let registry = &registry;
+                let ctx = &ctx;
+                let flag = &flag;
                 let sub_events = sub_tx.clone();
-                set.spawn(async move {
-                    let _permit = permit.acquire_owned().await.expect("semaphore open");
-                    let started = std::time::Instant::now();
-                    let outcome = super::setup::SUB_EVENTS
-                        .scope(sub_events, registry.execute(&call, &ctx))
-                        .await;
-                    (i, outcome, started.elapsed().as_millis() as u64)
-                });
-            }
-            // Esc must bite while a tool runs too: poll the flag and abort the
-            // tool tasks (spawned commands are kill_on_drop, so a hung
-            // `run_command` dies with its task instead of holding the run).
-            let mut remaining = set.len();
-            while remaining > 0 {
+                async move {
+                    if flag.load(Ordering::Relaxed) {
+                        return (i, cancelled_outcome(false), 0, None);
+                    }
+                    started[i].store(true, Ordering::Relaxed);
+                    let began = std::time::Instant::now();
+                    let before = crate::tools::edited_path(call)
+                        .and_then(|rel| read_text_for_diff(&ctx.cwd, rel));
+                    let run =
+                        super::setup::SUB_EVENTS.scope(sub_events, registry.execute(call, ctx));
+                    let outcome = std::panic::AssertUnwindSafe(run)
+                        .catch_unwind()
+                        .await
+                        .unwrap_or_else(|_| {
+                            ToolOutcome::err("the tool panicked before returning a result")
+                        });
+                    (i, outcome, began.elapsed().as_millis() as u64, before)
+                }
+            };
+            let limits = [
+                self.max_parallel_tools,
+                WRITE_CONCURRENCY,
+                BACKGROUND_CONCURRENCY,
+            ];
+            let streams = pending
+                .into_iter()
+                .zip(limits)
+                .map(|(queue, limit)| stream::iter(queue).map(execute).buffer_unordered(limit));
+            let mut running = stream::select_all(streams);
+            let mut timer = tokio::time::interval(CANCEL_POLL);
+            loop {
                 tokio::select! {
-                    biased;
+                    _ = timer.tick() => if self.cancelled() { break; },
                     Some(event) = sub_rx.recv() => self.collect_sub_event(event, &mut on_event),
-                    joined = set.join_next() => match joined {
-                        Some(Ok((i, mut outcome, elapsed_ms))) => {
-                            if self.vision == Some(false) && !outcome.attachments.is_empty() {
-                                outcome = ToolOutcome::err("Attachments disabled for this provider. Use text mode without attach=true.");
-                            }
-                            while let Ok(event) = sub_rx.try_recv() {
-                                self.collect_sub_event(event, &mut on_event);
-                            }
-                            let diff = if outcome.is_error {
-                                None
-                            } else {
-                                diff_for(&self.ctx.cwd, &calls[i], before[i].as_deref())
-                            };
-                            on_event(AgentEvent::ToolEnd {
-                                id: calls[i].id.clone(),
-                                name: calls[i].name.clone(),
-                                is_error: outcome.is_error,
-                                preview: outcome.first_line_preview(160),
-                                output: event_output(&outcome.text),
-                                diff,
-                                elapsed_ms,
-                            });
-                            // advisory hooks see what happened; their output is
-                            // reported, never used to undo the call
-                            if !self.hooks.is_empty() {
-                                let runs = self
-                                    .hooks
-                                    .after(
-                                        "post_tool",
-                                        &self.ctx.cwd,
-                                        serde_json::json!({
-                                            "tool": calls[i].name,
-                                            "args": calls[i].arguments,
-                                            "is_error": outcome.is_error,
-                                            "preview": outcome.first_line_preview(200),
-                                        }),
-                                    )
-                                    .await;
-                                for run in runs {
-                                    on_event(AgentEvent::Hook {
-                                        event: run.event,
-                                        command: run.command,
-                                        ok: run.ok,
-                                        preview: run.output,
-                                    });
-                                }
-                            }
-                            verdicts[i] = Some((outcome, elapsed_ms));
-                            remaining -= 1;
+                    joined = running.next() => {
+                        let Some((i, mut outcome, elapsed_ms, before)) = joined else { break; };
+                        ledger.before[i] = before;
+                        if self.vision == Some(false) && !outcome.attachments.is_empty() {
+                            outcome = ToolOutcome::err("Attachments disabled for this provider. Use text mode without attach=true.");
                         }
-                        Some(Err(_)) => remaining -= 1, // panicked tool task
-                        None => break,
-                    },
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {
-                        if self.cancelled() {
-                            set.shutdown().await;
-                            return Err(AgentError::Cancelled);
+                        while let Ok(event) = sub_rx.try_recv() {
+                            self.collect_sub_event(event, &mut on_event);
+                        }
+                        if !outcome.is_error && self.awaits_review(&calls[i]) {
+                            ledger.deferred[i] = true;
+                            ledger.verdicts[i] = Some((outcome, elapsed_ms));
+                        } else {
+                            ledger.finish(i, outcome, elapsed_ms, &self.ctx.cwd, &mut on_event);
+                            let outcome = &ledger.verdicts[i].as_ref().unwrap().0;
+                            self.run_post_tool_hook(&calls[i], outcome, &mut on_event).await;
                         }
                     }
                 }
+                if self.cancelled() {
+                    break;
+                }
+            }
+            drop(running);
+            if self.cancelled() {
+                return Err(self.finish_cancelled_round(&mut ledger, &mut on_event));
             }
 
             // ---- review mode ------------------------------------------
             // Write tools parked their content instead of touching the disk.
             // Show the changeset, take a per-file verdict, write only what was
-            // accepted, then rewrite each staged call's tool result so the
-            // model learns which of its writes actually happened.
-            if let (Some(staging), Some(reviewer)) =
-                (self.ctx.staged.as_ref(), self.ctx.reviewer.as_ref())
-            {
-                if !staging.is_empty() && self.ctx.reviewing() {
-                    let changes = staging.take();
-                    let summary: Vec<(String, usize, usize)> = changes
-                        .iter()
-                        .map(|c| {
-                            let (added, removed) = c.counts(&self.ctx.cwd);
-                            (c.display_path(&self.ctx.cwd), added, removed)
-                        })
-                        .collect();
-                    on_event(AgentEvent::ChangesetPending { files: summary });
-                    let outcome = reviewer.review(&self.ctx.cwd, &changes).await;
-                    let results = crate::tools::apply_reviewed(
-                        &changes,
-                        &outcome,
-                        self.ctx.checkpointing.as_ref().map(|c| c.as_ref()),
-                    );
-                    // The note (if any) rides inside each rejected tool result:
-                    // a user message inserted here would sit between the
-                    // assistant's tool_calls and their results, which the
-                    // Anthropic wire rejects outright.
-                    let note_suffix = outcome
-                        .note
-                        .as_deref()
-                        .map(|n| format!(" ({n})"))
-                        .unwrap_or_default();
-                    // map path -> verdict text, then attach to the calls that
-                    // produced each staged change (last write wins per path)
-                    for (change, result) in changes.iter().zip(results) {
-                        let is_error = result.is_err();
-                        let text = match result {
-                            Ok(()) => format!(
-                                "reviewed + written: {} ({} bytes)",
-                                change.display_path(&self.ctx.cwd),
-                                change.after.len()
-                            ),
-                            Err(reason) => format!(
-                                "NOT written: {} — {reason}{note_suffix}. Keep the rest of the plan; do not retry this file unless the user asks.",
-                                change.display_path(&self.ctx.cwd)
-                            ),
-                        };
-                        let targets: Vec<usize> = calls
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, c)| {
-                                crate::tools::edited_path(c)
-                                    .map(|p| self.ctx.cwd.join(p) == change.path)
-                                    .unwrap_or(false)
-                            })
-                            .map(|(i, _)| i)
-                            .collect();
-                        for i in targets {
-                            let (outcome_text, _) =
-                                std::mem::take(&mut verdicts[i]).expect("outcome exists");
-                            let _ = outcome_text;
-                            verdicts[i] = Some((
-                                crate::tools::ToolOutcome {
-                                    text: text.clone(),
-                                    is_error,
-                                    attachments: Vec::new(),
-                                },
-                                0,
-                            ));
-                        }
-                    }
-                }
+            // accepted, then broadcast each staged call's REAL result: exactly
+            // one ToolEnd per call, after `apply_reviewed` (which owns the
+            // conflict checks) — never a "staged" card that never closes.
+            if let Some(error) = self.review_staged(&mut ledger, &mut on_event).await {
+                return Err(error);
             }
+            self.flush_deferred(&mut ledger, &mut on_event).await;
 
             // did this round really change files? Computed AFTER review, so a
             // rejected changeset does not trigger the post-edit feedback run.
             let wrote = calls.iter().enumerate().any(|(i, c)| {
                 crate::tools::is_edit_tool(&c.name)
-                    && verdicts[i]
+                    && ledger.verdicts[i]
                         .as_ref()
                         .map(|(o, _)| !o.is_error)
                         .unwrap_or(false)
             });
 
             for (i, call) in calls.iter().enumerate() {
-                let (outcome, _) =
-                    std::mem::take(&mut verdicts[i]).expect("every call gets an outcome");
+                let (outcome, _) = ledger.verdicts[i]
+                    .take()
+                    .expect("every call gets an outcome");
                 let mut message = Message::tool_result(&call.id, outcome.text, outcome.is_error);
                 message.images = outcome.attachments;
                 self.history.push(message);
@@ -633,7 +606,15 @@ impl Agent {
                 if let Some(cmd) = self.feedback.clone() {
                     let writes = self.ctx.permission.get().writes_allowed();
                     if writes {
-                        let (ok, preview, body) = run_feedback(&cmd, &self.ctx).await;
+                        // Esc must bite during the check too: dropping the
+                        // wait kills the command (kill_on_drop), and a
+                        // cancelled check contributes no half-message.
+                        let cancel = self.cancel.clone();
+                        let run = cancel_aware(&cancel, run_feedback(&cmd, &self.ctx)).await;
+                        let Some((ok, preview, body)) = run else {
+                            self.stop_jobs();
+                            return Err(AgentError::Cancelled);
+                        };
                         on_event(AgentEvent::Feedback {
                             command: cmd,
                             ok,
@@ -643,7 +624,7 @@ impl Agent {
                     }
                 }
             }
-            self.history.trim_to_tokens(self.max_context_tokens);
+            self.trim_context(None);
             if let (Some(budget), Some(spent)) = (self.max_usd_per_task, self.cost_usd()) {
                 if spent >= budget {
                     return Err(AgentError::BudgetExceeded { spent, budget });
@@ -655,16 +636,27 @@ impl Agent {
             // turns become a summary instead of the next trim silently
             // dropping them. Placed here — not at loop top — so the ordering
             // with the scripted-provider test responses stays intuitive.
-            self.maybe_auto_compact(&mut on_event).await;
+            let cancel = self.cancel.clone();
+            if cancel_aware(&cancel, self.maybe_auto_compact(&mut on_event))
+                .await
+                .is_none()
+            {
+                self.stop_jobs();
+                return Err(AgentError::Cancelled);
+            }
         }
         Err(AgentError::RoundsExceeded(self.max_rounds))
     }
 
     /// One provider round, relaying streaming text deltas as they arrive.
+    /// `produced` flips on the first event of any kind: that round can no
+    /// longer be replayed (a fallback would duplicate what the user saw or a
+    /// tool block the protocol client already started streaming).
     async fn stream_round(
         &self,
         req: &LlmRequest,
         on_event: &mut impl FnMut(AgentEvent),
+        produced: &mut bool,
     ) -> Result<(LlmResponse, RoundTiming), AgentError> {
         let (tx, mut rx) = mpsc::channel(64);
         let started = std::time::Instant::now();
@@ -674,44 +666,41 @@ impl Agent {
 
         // Relay deltas as they land; the loop resolves when the provider
         // future completes (it owns the sender for its whole lifetime).
+        let mut closed = false;
+        let mut cancellation = tokio::time::interval(CANCEL_POLL);
         let resp = loop {
-            let mut closed = false;
+            if self.cancelled() {
+                return Err(AgentError::Cancelled);
+            }
             tokio::select! {
                 ev = rx.recv(), if !closed => match ev {
-                    Some(StreamEvent::TextDelta(t)) => {
+                    Some(event) => {
+                        // any forwarded variant means part of this round is
+                        // already out; future tool-block events included
+                        *produced = true;
+                        let StreamEvent::TextDelta(t) = event;
                         if ttft.is_none() {
                             ttft = Some(started.elapsed());
                         }
-                        on_event(AgentEvent::TextDelta { text: t })
+                        on_event(AgentEvent::TextDelta { text: t });
                     }
-                    _ => closed = true,
+                    None => closed = true,
                 },
                 r = &mut fut => break r,
-                // cancellation: poll the flag twice a second while streaming;
-                // dropping `fut` cancels the in-flight HTTP response
-                _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
-                    if self.cancelled() {
-                        return Err(AgentError::Cancelled);
-                    }
-                }
-            }
-            if closed {
-                // Sender vanished with the future still pending: stop waiting
-                // on the channel and let the future drive us to a verdict.
-                tokio::select! {
-                    r = &mut fut => break r,
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
-                        // retry channel reading — defensive, should not happen
-                    }
-                }
+                _ = cancellation.tick() => continue,
             }
         };
         // Drain late events so nothing arrives after the final response.
-        while let Ok(StreamEvent::TextDelta(t)) = rx.try_recv() {
+        while let Ok(event) = rx.try_recv() {
+            *produced = true;
+            let StreamEvent::TextDelta(t) = event;
             if ttft.is_none() {
                 ttft = Some(started.elapsed());
             }
             on_event(AgentEvent::TextDelta { text: t });
+        }
+        if self.cancelled() {
+            return Err(AgentError::Cancelled);
         }
         Ok((
             resp?,
@@ -723,10 +712,523 @@ impl Agent {
     }
 }
 
+/// How a tool call is scheduled inside one round. Reads may overlap; writes
+/// are serialized (a second write while the first is landing would make every
+/// `before` snapshot and diff lie); background-job starts get their own bound
+/// so a burst of servers cannot starve the round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolClass {
+    Read = 0,
+    Write = 1,
+    Background = 2,
+}
+
+/// Writes run one at a time.
+const WRITE_CONCURRENCY: usize = 1;
+/// Background jobs are starts, not runs: two at a time keeps a fan-out of
+/// servers from turning one round into a fork bomb.
+const BACKGROUND_CONCURRENCY: usize = 2;
+/// Cancellation polling interval while a tool, an approval or a review is in
+/// flight. Short enough that Esc feels immediate, long enough not to spin.
+const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Conservative classification: only the tools we KNOW are pure reads may
+/// overlap. Anything else — writes, commands, `delegate`, MCP servers — is
+/// serialized, because its side effects are not ours to assume.
+fn tool_class(call: &ToolCall) -> ToolClass {
+    let background = call
+        .arguments
+        .get("background")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if call.name == "run_command" && background {
+        return ToolClass::Background;
+    }
+    match call.name.as_str() {
+        "read_file" | "list_dir" | "glob" | "search_files" | "fetch_url" | "job_output"
+        | "use_skill" | "mcp_resources" | "mcp_prompts" => ToolClass::Read,
+        _ => ToolClass::Write,
+    }
+}
+
+/// Explicit terminal text for a call the task never let run (or cut short).
+fn cancelled_outcome(started: bool) -> ToolOutcome {
+    ToolOutcome::err(if started {
+        "cancelled while running: the task was interrupted, so this call has no result and a file it was writing may be partial"
+    } else {
+        "not started: the task was interrupted before this call began, so it had no effect"
+    })
+}
+
+/// `future`, unless the task is cancelled first (`None`). The two places a
+/// round could otherwise hang forever waiting on the UI — an approval prompt
+/// and a review prompt — go through this.
+async fn cancel_aware<T>(cancel: &Arc<AtomicBool>, future: impl Future<Output = T>) -> Option<T> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            biased;
+            value = &mut future => return Some(value),
+            _ = tokio::time::sleep(CANCEL_POLL) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// One tool round's book-keeping: exactly one terminal result and one
+/// `ToolEnd` per call, in call order, whatever happens (success, refusal,
+/// cancellation).
+struct RoundLedger<'a> {
+    calls: &'a [ToolCall],
+    /// Pre-edit file content per call (for the diff after a write).
+    before: Vec<Option<String>>,
+    /// `(outcome, elapsed_ms)` per call once known.
+    verdicts: Vec<Option<(ToolOutcome, u64)>>,
+    /// Whether the call's `ToolEnd` already went out (exactly once).
+    ended: Vec<bool>,
+    /// Distinguishes unstarted calls from calls interrupted mid-execution.
+    started: Arc<Vec<AtomicBool>>,
+    /// Calls whose write was staged: their `ToolEnd` waits for the review
+    /// verdict so the UI/JSON shows the final result, not "staged".
+    deferred: Vec<bool>,
+}
+
+impl<'a> RoundLedger<'a> {
+    fn new(calls: &'a [ToolCall]) -> Self {
+        let n = calls.len();
+        Self {
+            calls,
+            before: vec![None; n],
+            verdicts: vec![None; n],
+            ended: vec![false; n],
+            started: Arc::new((0..n).map(|_| AtomicBool::new(false)).collect()),
+            deferred: vec![false; n],
+        }
+    }
+
+    fn calls_len(&self) -> usize {
+        self.calls.len()
+    }
+
+    fn emit_end(
+        &mut self,
+        i: usize,
+        outcome: &ToolOutcome,
+        diff: Option<String>,
+        elapsed_ms: u64,
+        on_event: &mut impl FnMut(AgentEvent),
+    ) {
+        if self.ended[i] {
+            return;
+        }
+        self.ended[i] = true;
+        on_event(AgentEvent::ToolEnd {
+            id: self.calls[i].id.clone(),
+            name: self.calls[i].name.clone(),
+            is_error: outcome.is_error,
+            preview: outcome.first_line_preview(160),
+            output: event_output(&outcome.text),
+            diff,
+            elapsed_ms,
+        });
+    }
+
+    /// Record the outcome and broadcast its terminal event (the diff compares
+    /// against the pre-round snapshot for a successful write).
+    fn finish(
+        &mut self,
+        i: usize,
+        outcome: ToolOutcome,
+        elapsed_ms: u64,
+        cwd: &std::path::Path,
+        on_event: &mut impl FnMut(AgentEvent),
+    ) {
+        let diff = if outcome.is_error {
+            None
+        } else {
+            diff_for(cwd, &self.calls[i], self.before[i].as_deref())
+        };
+        self.emit_end(i, &outcome, diff, elapsed_ms, on_event);
+        self.verdicts[i] = Some((outcome, elapsed_ms));
+    }
+
+    /// Give every call a terminal result after a cancellation: queued calls
+    /// say "not started", running ones say their result is unknown, and a
+    /// staged write says it never landed.
+    fn cancel_fill(&mut self, on_event: &mut impl FnMut(AgentEvent)) {
+        for i in 0..self.calls_len() {
+            if self.deferred[i] {
+                let path = crate::tools::edited_path(&self.calls[i]).unwrap_or("the file");
+                let elapsed = self.verdicts[i].as_ref().map(|(_, ms)| *ms).unwrap_or(0);
+                self.verdicts[i] = Some((
+                    ToolOutcome::err(format!(
+                        "NOT written: {path} — the task was cancelled before the changeset was reviewed; the file is unchanged"
+                    )),
+                    elapsed,
+                ));
+                self.deferred[i] = false;
+            }
+            if self.verdicts[i].is_none() {
+                let started = self.started[i].load(Ordering::Relaxed);
+                self.verdicts[i] = Some((cancelled_outcome(started), 0));
+            }
+            if !self.ended[i] {
+                let (outcome, elapsed) = self.verdicts[i]
+                    .clone()
+                    .expect("every verdict was filled above");
+                self.emit_end(i, &outcome, None, elapsed, on_event);
+            }
+        }
+    }
+}
+
+impl Agent {
+    /// Stop every background job of this session and return how many were
+    /// running. The TUI calls this on a `/provider`, `/model` or `/session`
+    /// switch, so a switch never leaves orphaned servers behind; a cancelled
+    /// task calls it before returning.
+    pub fn stop_jobs(&self) -> usize {
+        self.ctx
+            .jobs
+            .as_ref()
+            .map(|jobs| jobs.stop_all())
+            .unwrap_or(0)
+    }
+
+    /// Interrupt the running task AND stop its background jobs (Esc in the
+    /// TUI, or the last thing before a session/provider switch).
+    pub fn abort_task(&self) -> usize {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.stop_jobs()
+    }
+
+    /// Ask the reviewer about the staged batch, write what was accepted, and
+    /// record each staged call's final verdict. Returns the cancellation error
+    /// when the review prompt was abandoned — then nothing is written, because
+    /// a staged approval must never outlive the task that produced it.
+    async fn review_staged(
+        &mut self,
+        ledger: &mut RoundLedger<'_>,
+        on_event: &mut impl FnMut(AgentEvent),
+    ) -> Option<AgentError> {
+        if !self.ctx.reviewing() {
+            // A mid-round switch out of review must not leave a staged batch
+            // behind to be applied later under a different mode; `flush_deferred`
+            // turns each staged call into an explicit "not written".
+            if let Some(staging) = &self.ctx.staged {
+                let _ = staging.take();
+            }
+            return None;
+        }
+        let staging = self.ctx.staged.clone()?;
+        let mut changes = staging.take();
+        if changes.is_empty() {
+            return None;
+        }
+        let summary: Vec<(String, usize, usize)> = changes
+            .iter()
+            .map(|c| {
+                let (added, removed) = c.counts(&self.ctx.cwd);
+                (c.display_path(&self.ctx.cwd), added, removed)
+            })
+            .collect();
+        on_event(AgentEvent::ChangesetPending { files: summary });
+        // clone the handles the review future borrows: the future's temporaries
+        // live through the match arms, and a cancelled review must be able to
+        // borrow `self` mutably right there
+        let cancel = self.cancel.clone();
+        let cwd = self.ctx.cwd.clone();
+        let outcome = match self.ctx.reviewer.clone() {
+            Some(reviewer) => {
+                // An abandoned review prompt must not park the round.
+                match cancel_aware(&cancel, reviewer.review_current(&cwd, &mut changes)).await {
+                    Some(outcome) => outcome,
+                    None => return Some(self.finish_cancelled_round(ledger, on_event)),
+                }
+            }
+            // fail closed: no reviewer, nothing is written
+            None => crate::tools::ReviewOutcome::reject_all(
+                &changes,
+                "review is unavailable in this configuration",
+            ),
+        };
+        if self.cancelled() {
+            return Some(self.finish_cancelled_round(ledger, on_event));
+        }
+        let results = crate::tools::apply_reviewed(
+            &changes,
+            &outcome,
+            self.ctx.checkpointing.as_ref().map(|c| c.as_ref()),
+        );
+        // The note (if any) rides inside each rejected tool result: a user
+        // message inserted here would sit between the assistant's tool_calls
+        // and their results, which the Anthropic wire rejects outright.
+        let note_suffix = outcome
+            .note
+            .as_deref()
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+        for (change, result) in changes.iter().zip(results) {
+            let is_error = result.is_err();
+            let text = match result {
+                Ok(()) => format!(
+                    "reviewed + written: {} ({} bytes)",
+                    change.display_path(&self.ctx.cwd),
+                    change.after.len()
+                ),
+                Err(reason) => format!(
+                    "NOT written: {} — {reason}{note_suffix}. Keep the rest of the plan; do not retry this file unless the user asks.",
+                    change.display_path(&self.ctx.cwd)
+                ),
+            };
+            // one path can be touched by several calls in a round; the last
+            // staged content wins, so every call that wrote it shares the
+            // verdict
+            for i in 0..ledger.calls_len() {
+                let targets = crate::tools::edited_path(&ledger.calls[i])
+                    .map(|p| self.ctx.cwd.join(p) == change.path)
+                    .unwrap_or(false);
+                if !ledger.deferred[i] || !targets {
+                    continue;
+                }
+                let elapsed = ledger.verdicts[i].as_ref().map(|(_, ms)| *ms).unwrap_or(0);
+                ledger.verdicts[i] = Some((
+                    crate::tools::ToolOutcome {
+                        text: text.clone(),
+                        is_error,
+                        attachments: Vec::new(),
+                    },
+                    elapsed,
+                ));
+                // the diff the UI shows must describe the write that actually
+                // happened; the reviewer may have refreshed the base on a
+                // conflict re-read
+                if !is_error {
+                    ledger.before[i] = change.before.clone();
+                }
+                ledger.deferred[i] = true;
+            }
+        }
+        None
+    }
+
+    /// Would this call's terminal event be a lie right now? True when its
+    /// write was parked in the review staging area and is still undecided.
+    fn awaits_review(&self, call: &ToolCall) -> bool {
+        if !self.ctx.reviewing() {
+            return false;
+        }
+        let (Some(staging), Some(rel)) =
+            (self.ctx.staged.as_ref(), crate::tools::edited_path(call))
+        else {
+            return false;
+        };
+        staging.pending_text(&self.ctx.cwd.join(rel)).is_some()
+    }
+
+    /// post_tool hooks are advisory: they run, get reported, and never change
+    /// the result the model already has.
+    async fn run_post_tool_hook(
+        &mut self,
+        call: &ToolCall,
+        outcome: &ToolOutcome,
+        on_event: &mut impl FnMut(AgentEvent),
+    ) {
+        if self.hooks.is_empty() {
+            return;
+        }
+        let hooks = self.hooks.after(
+            "post_tool",
+            &self.ctx.cwd,
+            serde_json::json!({
+                "tool": call.name,
+                "args": call.arguments,
+                "is_error": outcome.is_error,
+                "preview": outcome.first_line_preview(200),
+            }),
+        );
+        let Some(runs) = cancel_aware(&self.cancel, hooks).await else {
+            return;
+        };
+        for run in runs {
+            on_event(AgentEvent::Hook {
+                event: run.event,
+                command: run.command,
+                ok: run.ok,
+                preview: run.output,
+            });
+        }
+    }
+
+    /// Close every deferred (staged) call after the review: one `ToolEnd`,
+    /// now that the disk state is final, plus the post_tool hooks that were
+    /// held back. A staged write that never got a verdict means nothing
+    /// landed, and the model is told so.
+    async fn flush_deferred(
+        &mut self,
+        ledger: &mut RoundLedger<'_>,
+        on_event: &mut impl FnMut(AgentEvent),
+    ) {
+        let cwd = self.ctx.cwd.clone();
+        for i in 0..ledger.calls_len() {
+            if !ledger.deferred[i] || ledger.ended[i] {
+                continue;
+            }
+            let Some((outcome, elapsed_ms)) = ledger.verdicts[i].take() else {
+                continue;
+            };
+            let outcome = if outcome.text.starts_with("staged ") {
+                let path = crate::tools::edited_path(&ledger.calls[i]).unwrap_or("the file");
+                ToolOutcome::err(format!(
+                    "NOT written: {path} — the staged change was not applied; the file is unchanged"
+                ))
+            } else {
+                outcome
+            };
+            let diff = if outcome.is_error {
+                None
+            } else {
+                diff_for(&cwd, &ledger.calls[i], ledger.before[i].as_deref())
+            };
+            ledger.emit_end(i, &outcome, diff, elapsed_ms, on_event);
+            ledger.deferred[i] = false;
+            self.run_post_tool_hook(&ledger.calls[i], &outcome, on_event)
+                .await;
+            ledger.verdicts[i] = Some((outcome, elapsed_ms));
+        }
+    }
+
+    /// Finalize a round a cancellation cut short: every call gets a terminal
+    /// result (queued calls say "not started"), the staged review is discarded
+    /// unwritten, background jobs are stopped, and the history stays valid
+    /// (one tool result per call, in call order) before the error propagates.
+    fn finish_cancelled_round(
+        &mut self,
+        ledger: &mut RoundLedger<'_>,
+        on_event: &mut impl FnMut(AgentEvent),
+    ) -> AgentError {
+        if let Some(staging) = &self.ctx.staged {
+            let _ = staging.take();
+        }
+        self.stop_jobs();
+        ledger.cancel_fill(on_event);
+        for i in 0..ledger.calls_len() {
+            let (outcome, _) = ledger.verdicts[i]
+                .take()
+                .expect("every call has a terminal result");
+            let mut message =
+                Message::tool_result(&ledger.calls[i].id, outcome.text, outcome.is_error);
+            message.images = outcome.attachments;
+            self.history.push(message);
+        }
+        AgentError::Cancelled
+    }
+}
+
 /// What one provider round cost in wall time, measured end-to-end at the
 /// agent level (retries inside the provider wrapper included — the user
 /// waits through those too).
 struct RoundTiming {
     latency_ms: u64,
     ttft_ms: Option<u64>,
+}
+
+#[cfg(test)]
+mod backpressure_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn call(name: &str, args: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: "t".into(),
+            name: name.into(),
+            arguments: args,
+        }
+    }
+
+    /// The classification is deliberately conservative: only known-pure reads
+    /// overlap. An unknown (or MCP) tool is serialized because its side effects
+    /// are not ours to assume.
+    #[test]
+    fn tool_classes_are_conservative() {
+        for name in [
+            "read_file",
+            "list_dir",
+            "glob",
+            "search_files",
+            "fetch_url",
+            "job_output",
+        ] {
+            assert_eq!(
+                tool_class(&call(name, json!({}))),
+                ToolClass::Read,
+                "{name}"
+            );
+        }
+        for name in [
+            "todo_write",
+            "write_file",
+            "apply_patch",
+            "delete_file",
+            "move_file",
+            "delegate",
+            "run_command",
+            "mcp_server_do_thing",
+            "unknown_tool",
+        ] {
+            assert_eq!(
+                tool_class(&call(name, json!({"path": "x"}))),
+                ToolClass::Write,
+                "{name}"
+            );
+        }
+        // a background start is its own class, a foreground command is a write
+        assert_eq!(
+            tool_class(&call(
+                "run_command",
+                json!({"command": "serve", "background": true})
+            )),
+            ToolClass::Background
+        );
+        assert_eq!(
+            tool_class(&call("run_command", json!({"command": "serve"}))),
+            ToolClass::Write
+        );
+    }
+
+    /// The two cancellation states are distinguishable and name what happened:
+    /// a queued call never ran, a running one may have left a partial write.
+    #[test]
+    fn cancelled_outcomes_name_the_state() {
+        let queued = cancelled_outcome(false);
+        assert!(queued.is_error);
+        assert!(queued.text.contains("not started"));
+        let running = cancelled_outcome(true);
+        assert!(running.is_error);
+        assert!(running.text.contains("cancelled while running"));
+        assert_ne!(queued.text, running.text);
+    }
+
+    /// The ledger is the round's single source of terminal results: filling a
+    /// cancelled round twice must not emit two ToolEnd events per call.
+    #[test]
+    fn ledger_emits_one_end_per_call_even_when_filled_twice() {
+        let calls = vec![
+            call("write_file", json!({"path": "a"})),
+            call("other", json!({})),
+        ];
+        let mut ledger = RoundLedger::new(&calls);
+        let mut events = 0;
+        ledger.cancel_fill(&mut |_| events += 1);
+        ledger.cancel_fill(&mut |_| events += 1);
+        assert_eq!(events, 2, "one ToolEnd per call, even on a double fill");
+        assert!(ledger.verdicts.iter().all(|v| v.is_some()));
+        assert!(ledger.ended.iter().all(|ended| *ended));
+    }
 }

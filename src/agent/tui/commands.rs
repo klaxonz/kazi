@@ -5,7 +5,7 @@ use super::model_switch::{set_effort, split_model_choice, switch_agent, EffortCh
 use super::overlay::{self, Overlay, Picker};
 use super::preferences::Preference;
 use super::runtime::{BackgroundEvent, Compaction};
-use super::session::{export_session, resume_session};
+use super::session::{export_session, export_task, resume_session};
 use super::theme::ThemeName;
 use super::transcript::Level;
 use super::{clip, first_lines, Agent, Screen, SessionAllows, SessionState};
@@ -28,6 +28,53 @@ Steps:
 4. Keep it under 60 lines. When done, tell the user to restart kazi so KAZI.md is loaded."#;
 
 pub(super) const BUSY_TEXT: &str = "the agent is busy — try again when the task finishes";
+
+/// `/mcp`: every configured server with its transport, health, catalog sizes
+/// and last error. Health comes from the lifecycle's snapshots, never from a
+/// second copy of the connection state.
+fn mcp_report(screen: &Screen, sess: &SessionState) -> String {
+    use super::runtime::McpStatus;
+    if sess.cfg.mcp.servers.is_empty() {
+        return "no MCP servers configured — add [mcp.servers.<nick>] to config.toml".to_string();
+    }
+    let mut out = format!(
+        "MCP servers ({}) · /mcp reconnect [name] · /mcp refresh [name]\n",
+        sess.cfg.mcp.servers.len()
+    );
+    for (nick, entry) in &sess.cfg.mcp.servers {
+        let status = screen.mcp_status.get(nick);
+        let transport = match status {
+            Some(McpStatus::Known(state)) => state.transport.clone(),
+            _ => crate::mcp::lifecycle::describe_transport(entry),
+        };
+        let detail = match status {
+            Some(McpStatus::Connecting) => "connecting…".to_string(),
+            Some(McpStatus::Known(state)) => {
+                let mut line = format!(
+                    "{} · {} tool(s)",
+                    state.health.label(),
+                    state.tool_names.len()
+                );
+                if !state.tool_names.is_empty() {
+                    line.push_str(&format!(" ({})", state.tool_names.join(", ")));
+                }
+                if state.resources > 0 || state.prompts > 0 {
+                    line.push_str(&format!(
+                        " · {} resource(s), {} prompt(s)",
+                        state.resources, state.prompts
+                    ));
+                }
+                if let Some(error) = &state.last_error {
+                    line.push_str(&format!("\n    last error: {error}"));
+                }
+                line
+            }
+            None => "not started".to_string(),
+        };
+        out.push_str(&format!("  {nick}\n    {transport}\n    {detail}\n"));
+    }
+    out.trim_end().to_string()
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_command(
@@ -121,7 +168,7 @@ pub(super) async fn run_command(
                                     &tail
                                 }
                             );
-                            if job.status().is_running() {
+                            if job.is_live() {
                                 out.push_str("\n  (/jobs kill <id> stops it)");
                             }
                             screen.show_text(out);
@@ -138,8 +185,9 @@ pub(super) async fn run_command(
                         );
                     } else {
                         let mut out = format!(
-                            "background jobs ({} running of {}):\n",
-                            table.running(),
+                            "background jobs ({} live of {} allowed, {} total)\n",
+                            table.live(),
+                            table.capacity(),
                             jobs.len()
                         );
                         for job in &jobs {
@@ -269,13 +317,15 @@ pub(super) async fn run_command(
                 screen.push_notice(Level::Warn, error);
                 return None;
             }
+            if let Some(jobs) = &sess.jobs {
+                jobs.stop_all();
+            }
             let (base, _) = console::start_new_session(a, topic);
             let mut name = base.clone();
             let mut suffix = 2;
             while name == screen.session_name
                 || screen.parked.contains_key(&name)
-                || crate::agent::session::sessions_dir()
-                    .is_ok_and(|dir| dir.join(format!("{name}.json")).exists())
+                || super::session::name_taken(&name)
             {
                 name = format!("{base}-{suffix}");
                 suffix += 1;
@@ -286,15 +336,26 @@ pub(super) async fn run_command(
             screen.est_tokens = a.history.estimate_tokens();
             sess.session_name = name.clone();
             screen.change_session(name);
-            drop(guard);
             screen.transcript.clear();
+            session_allows
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            if screen.state.enabled {
+                screen.restore_state(a);
+            }
+            drop(guard);
             screen.last_task = None;
             screen.scroll_to_bottom();
         }
         "save" => {
             let guard = slot.lock().await;
             if let Some(agent) = guard.as_ref() {
-                if agent.history.msgs_len() == 0 && !screen.save_failed {
+                if agent.history.msgs_len() == 0
+                    && !screen.save_failed
+                    && !screen.state.persist_queue
+                    && !screen.state.dirty
+                {
                     screen.flash("Nothing to save yet");
                     return None;
                 }
@@ -329,8 +390,22 @@ pub(super) async fn run_command(
                 return None;
             }
             let guard = slot.lock().await;
+            if let Err(error) = screen.save_state() {
+                screen.push_notice(Level::Error, error);
+                return None;
+            }
+            if super::session::name_taken(&name) {
+                screen.push_notice(
+                    Level::Error,
+                    "That name is already in use. Choose a new name.",
+                );
+                return None;
+            }
             let saved = guard.as_ref().and_then(|a| {
-                (a.history.msgs_len() > 0).then(|| {
+                (a.history.msgs_len() > 0
+                    || screen.state.persist_queue
+                    || screen.transcript.last_task_receipt().is_some())
+                .then(|| {
                     crate::agent::session::save(&name, a.history.system.as_deref(), &a.history.msgs)
                 })
             });
@@ -341,7 +416,12 @@ pub(super) async fn run_command(
             drop(guard);
             let old = std::mem::replace(&mut sess.session_name, name.clone());
             screen.session_name = name.clone();
+            screen.state.dirty = true;
+            screen.queue_changed();
             screen.save_failed = matches!(saved, Some(Err(_)));
+            if let Err(error) = screen.save_state() {
+                screen.saved(Err(error));
+            }
             match saved {
                 Some(Ok(path)) => screen.push_notice(
                     Level::Success,
@@ -358,6 +438,71 @@ pub(super) async fn run_command(
                     Level::Info,
                     format!("auto-save now targets `{name}` (nothing to save yet)"),
                 ),
+            }
+        }
+        "branch" => {
+            let requested = if arg.is_empty() {
+                None
+            } else {
+                let name = console::slugify(arg);
+                if name.is_empty() {
+                    screen.show_text("that name has no usable characters — try letters or digits");
+                    return None;
+                }
+                Some(name)
+            };
+            let source = {
+                let mut guard = slot.lock().await;
+                let Some(a) = guard.as_mut() else {
+                    drop(guard);
+                    screen.show_text(BUSY_TEXT);
+                    return None;
+                };
+                // The branch must copy exactly what is on screen, so force a
+                // snapshot even when autosave has not run since the last turn.
+                if let Err(error) = screen.save_now(a) {
+                    drop(guard);
+                    screen.push_notice(Level::Warn, error);
+                    return None;
+                }
+                sess.session_name.clone()
+            };
+            let reserved: Vec<String> = screen.parked.keys().cloned().collect();
+            let info = match crate::agent::session::branch_avoiding(
+                &source,
+                requested.as_deref(),
+                &reserved,
+            ) {
+                Ok(info) => info,
+                Err(error) => {
+                    screen
+                        .push_notice(Level::Warn, format!("Could not branch `{source}`. {error}"));
+                    return None;
+                }
+            };
+            let name = info.name.clone();
+            match resume_session(screen, slot, sess, &name).await {
+                Ok(()) => {
+                    // a branch is a different conversation: approvals granted
+                    // in the source must not carry over
+                    session_allows
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .clear();
+                    screen.push_notice(
+                        Level::Success,
+                        format!(
+                            "branched `{source}` → `{name}` (parent and branch time are recorded)"
+                        ),
+                    )
+                }
+                Err(error) => {
+                    screen.push_notice(Level::Error, error);
+                    screen.push_notice(
+                        Level::Info,
+                        format!("branch `{name}` is saved; /resume {name} opens it"),
+                    );
+                }
             }
         }
         "compact" => {
@@ -383,6 +528,11 @@ pub(super) async fn run_command(
                 screen.open_sessions(bg_tx, "");
             } else if let Err(error) = resume_session(screen, slot, sess, arg).await {
                 screen.push_notice(Level::Error, error);
+            } else {
+                session_allows
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
             }
         }
         "provider" => {
@@ -552,7 +702,14 @@ pub(super) async fn run_command(
                 }
             };
             let text = match slot.lock().await.as_ref() {
-                Some(a) => console::undo_text(a, tasks),
+                Some(a) => {
+                    let report = console::undo_text(a, tasks);
+                    screen.sync_undo(a);
+                    if let Err(error) = screen.save_state() {
+                        screen.saved(Err(error));
+                    }
+                    report
+                }
                 None => BUSY_TEXT.to_string(),
             };
             screen.show_text(text);
@@ -576,6 +733,7 @@ pub(super) async fn run_command(
                 return None;
             };
             let text = console::rewind_text(a, tasks);
+            screen.sync_undo(a);
             // the stored session must agree with the cut history, even if
             // the user quits before another task autosaves
             if let Err(error) = screen.save_now(a) {
@@ -635,14 +793,15 @@ pub(super) async fn run_command(
             let text = match slot.lock().await.as_ref() {
                 Some(a) => console::context_report(a),
                 None => format!(
-                    "context estimate: ≈ {} / {} tokens ({}%)\n  the agent is busy — the full breakdown returns when the task ends",
+                    "context estimate: ≈ {} / {} tokens ({}%, ~{} left)\n  the agent is busy — the full breakdown returns when the task ends",
                     screen.est_tokens,
                     screen.max_context,
                     screen
                         .est_tokens
                         .saturating_mul(100)
                         .checked_div(screen.max_context)
-                        .unwrap_or(0)
+                        .unwrap_or(0),
+                    screen.max_context.saturating_sub(screen.est_tokens)
                 ),
             };
             screen.report("Context", text);
@@ -765,21 +924,59 @@ pub(super) async fn run_command(
             let lower = arg.to_ascii_lowercase();
             if arg.is_empty() {
                 screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
-            } else if matches!(lower.as_str(), "resume" | "pause") {
+            } else if matches!(lower.as_str(), "persist on" | "persist off") {
+                let on = lower == "persist on";
+                if on
+                    && screen.state.enabled
+                    && screen.busy
+                    && !crate::agent::session::sessions_dir()
+                        .is_ok_and(|dir| dir.join(format!("{}.json", screen.session_name)).exists())
+                {
+                    if let Err(error) = crate::agent::session::save(&screen.session_name, None, &[])
+                    {
+                        screen.push_notice(
+                            Level::Warn,
+                            format!("Could not create a session for the queue. {error}"),
+                        );
+                        return None;
+                    }
+                } else if on && screen.state.enabled && !screen.busy {
+                    let guard = slot.lock().await;
+                    if let Some(agent) = guard.as_ref() {
+                        if let Err(error) = screen.save_now(agent) {
+                            screen.push_notice(Level::Warn, error);
+                            return None;
+                        }
+                    }
+                }
+                match screen.set_persistence(on) {
+                    Ok(()) => screen.flash(if on {
+                        "Queue and draft saved locally · restore paused"
+                    } else {
+                        "Queue and draft kept in memory only"
+                    }),
+                    Err(error) => screen.push_notice(Level::Warn, error),
+                }
+            } else if matches!(lower.as_str(), "resume" | "pause" | "next") {
                 if screen.queued.is_empty() {
                     screen.flash("Queue empty");
+                } else if screen.busy && lower == "next" {
+                    screen.flash("Use /queue next when idle");
                 } else {
                     screen.queue_paused = lower == "pause";
+                    screen.state.step = lower == "next";
                 }
             } else if lower == "clear" || lower == "drop all" {
                 let n = screen.queued.len();
                 screen.queue_paused = false;
                 screen.queued.clear();
+                screen.queue_changed();
                 screen.flash(format!("Removed {n} follow-ups"));
             } else if let Some(idx) = lower.strip_prefix("drop ") {
                 match idx.trim().parse::<usize>() {
                     Ok(n) if n >= 1 && n <= screen.queued.len() => {
                         if screen.queued.remove(n - 1).is_some() {
+                            screen.queue_changed();
                             if screen.queued.is_empty() {
                                 screen.queue_paused = false;
                             }
@@ -914,43 +1111,68 @@ pub(super) async fn run_command(
             screen.show_text(text);
         }
         "mcp" => {
-            use super::runtime::McpStatus;
-            let mut out = String::new();
-            if sess.cfg.mcp.servers.is_empty() {
-                out.push_str("no MCP servers configured — add [mcp.servers.<nick>] to config.toml");
-            } else {
-                out.push_str(&format!("MCP servers ({})\n", sess.cfg.mcp.servers.len()));
-                for (nick, entry) in &sess.cfg.mcp.servers {
-                    let transport = match (&entry.url, &entry.command) {
-                        (Some(url), _) => format!("http {url}"),
-                        (None, Some(cmd)) => {
-                            let args = if entry.args.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" {}", entry.args.join(" "))
-                            };
-                            format!("stdio {cmd}{args}")
-                        }
-                        (None, None) => "misconfigured (no url, no command)".to_string(),
-                    };
-                    let status = &screen.mcp_status[nick];
-                    let detail = match status {
-                        McpStatus::Connecting => "Connecting…".into(),
-                        McpStatus::Connected(names) if names.is_empty() => {
-                            "Connected · no tools".into()
-                        }
-                        McpStatus::Connected(names) => format!("Connected · {}", names.join(", ")),
-                        McpStatus::Failed(error) => format!("Connection failed: {error}"),
-                    };
-                    out.push_str(&format!("  {nick}\n    {transport}\n    {detail}\n"));
+            let mut parts = arg.split_whitespace();
+            let action = parts.next().unwrap_or("").to_ascii_lowercase();
+            let target = parts.next().map(str::to_string);
+            let configured: Vec<&String> = sess.cfg.mcp.servers.keys().collect();
+            let known = target
+                .as_deref()
+                .map(|nick| sess.cfg.mcp.servers.contains_key(nick))
+                .unwrap_or(true);
+            match action.as_str() {
+                "" | "list" | "status" | "health" => {
+                    let report = mcp_report(screen, sess);
+                    screen.show_text(report);
+                }
+                "reconnect" | "refresh" if !known => {
+                    screen.show_text(format!(
+                        "no MCP server named {:?}; configured: {}",
+                        target.unwrap_or_default(),
+                        configured
+                            .iter()
+                            .map(|nick| nick.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                "reconnect" | "refresh" => {
+                    if configured.is_empty() {
+                        screen.show_text(
+                            "no MCP servers configured — add [mcp.servers.<nick>] to config.toml",
+                        );
+                    } else {
+                        let verb = if action == "reconnect" {
+                            "Reconnecting"
+                        } else {
+                            "Refreshing"
+                        };
+                        let scope = target.clone().unwrap_or_else(|| "all servers".to_string());
+                        let event = if action == "reconnect" {
+                            BackgroundEvent::McpReconnect(target)
+                        } else {
+                            BackgroundEvent::McpRefresh(target)
+                        };
+                        let _ = bg_tx.send(event);
+                        screen.show_text(format!(
+                            "{verb} {scope}…\n  the current tools stay installed until the new catalog lands"
+                        ));
+                    }
+                }
+                other => {
+                    screen.show_text(format!(
+                        "unknown /mcp action `{other}` — try /mcp, /mcp reconnect [name], /mcp refresh [name]"
+                    ));
                 }
             }
-            screen.show_text(out.trim_end());
         }
         "export" => {
-            let text = match slot.lock().await.as_ref() {
-                Some(a) => export_session(a, sess, arg),
-                None => BUSY_TEXT.to_string(),
+            let text = if arg.split_whitespace().next() == Some("task") {
+                export_task(screen, arg)
+            } else {
+                match slot.lock().await.as_ref() {
+                    Some(a) => export_session(a, sess, arg),
+                    None => BUSY_TEXT.to_string(),
+                }
             };
             screen.show_text(text);
         }
@@ -996,6 +1218,13 @@ pub(super) async fn run_command(
             {
                 screen.open_task_receipt(None);
                 return None;
+            }
+            if let Some(receipt) = screen
+                .transcript
+                .last_task_receipt()
+                .filter(|r| r.audit.queued)
+            {
+                return screen.retry_task(receipt.id, false);
             }
             if screen.last_task.is_none() {
                 screen.push_notice(Level::Info, "No task to retry in this conversation");
@@ -1045,7 +1274,7 @@ fn pin_report(agent: &mut Agent, arg: &str) -> (String, Option<usize>) {
         let pins = agent.history.pins_list();
         if pins.is_empty() {
             return (
-                "nothing pinned. /pin <n> keeps the turn around message n through trimming                  (n = the number shown by /last, /plan or an error)"
+                "nothing pinned. /pin <n> keeps the turn containing message n (current history, starting at 0)."
                     .to_string(),
                 Some(0),
             );

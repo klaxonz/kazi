@@ -157,9 +157,9 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/mcp",
-        args: "",
+        args: "[reconnect|refresh [name]]",
         help: "inspect MCP connections and tools",
-        arg: ArgKind::No,
+        arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/instructions",
@@ -211,8 +211,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/queue",
-        args: "[pause|resume|clear|drop <n>]",
-        help: "show, resume, or edit queued follow-ups",
+        args: "[pause|resume|next|clear|drop <n>|persist on|off]",
+        help: "review follow-ups or save them for paused recovery",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -259,8 +259,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/export",
-        args: "[path]",
-        help: "write the conversation to a markdown file",
+        args: "[path|task [id] [path]]",
+        help: "write the conversation or a task change set to markdown",
         arg: ArgKind::Topic,
     },
     CmdSpec {
@@ -273,6 +273,12 @@ const COMMANDS: &[CmdSpec] = &[
         name: "/rename",
         args: "<name>",
         help: "keep the old session and save under a new name",
+        arg: ArgKind::Topic,
+    },
+    CmdSpec {
+        name: "/branch",
+        args: "[name]",
+        help: "fork this session and its provenance into a new one",
         arg: ArgKind::Topic,
     },
     CmdSpec {
@@ -525,7 +531,7 @@ pub fn arg_completions(
     }
     let (verb, rest) = trimmed.split_once(char::is_whitespace)?;
     let arg = rest.trim_start();
-    if verb != "/model" && arg.contains(char::is_whitespace) {
+    if !matches!(verb, "/model" | "/queue") && arg.contains(char::is_whitespace) {
         return None;
     }
     let prefix = arg.to_ascii_lowercase();
@@ -575,10 +581,18 @@ pub fn arg_completions(
         "/sidebar" => ["on", "off", "show", "hide"].map(str::to_string).into(),
         "/find" => vec!["--regex".into()],
         "/compact" => vec!["force".to_string()],
-        "/queue" => ["pause", "resume", "clear", "drop"]
-            .map(str::to_string)
-            .into(),
-        "/diff" => vec!["task".to_string()],
+        "/queue" => [
+            "pause",
+            "resume",
+            "next",
+            "clear",
+            "drop",
+            "persist on",
+            "persist off",
+        ]
+        .map(str::to_string)
+        .into(),
+        "/diff" | "/export" => vec!["task".to_string()],
         _ => return None,
     };
     candidates.retain(|c| c.to_ascii_lowercase().starts_with(&prefix));
@@ -731,6 +745,9 @@ mod tests {
     fn usage_lines_match_args_hints() {
         assert!(usage_line(spec_of("/resume").unwrap()).contains("<prefix>"));
         assert!(usage_line(spec_of("/clear").unwrap()).contains("no argument"));
+        let branch = help_for("/branch").expect("known command");
+        assert!(branch.contains("/branch [name]"), "{branch}");
+        assert!(branch.contains("fork this session"), "{branch}");
     }
 
     #[test]

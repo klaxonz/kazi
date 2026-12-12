@@ -373,6 +373,16 @@ pub trait Reviewer: Send + Sync {
         cwd: &std::path::Path,
         changes: &[checkpoint::StagedChange],
     ) -> ReviewOutcome;
+
+    /// Interactive reviewers can show a changed base and obtain a fresh verdict.
+    /// Non-interactive implementations retain the original snapshot.
+    async fn review_current(
+        &self,
+        cwd: &std::path::Path,
+        changes: &mut [checkpoint::StagedChange],
+    ) -> ReviewOutcome {
+        self.review(cwd, changes).await
+    }
 }
 
 /// Accepts every staged change (library default; review mode is then a no-op
@@ -398,20 +408,39 @@ pub fn apply_reviewed(
     outcome: &ReviewOutcome,
     checkpointing: Option<&checkpoint::Checkpointing>,
 ) -> Vec<Result<(), String>> {
+    // Validate the entire selection before creating directories or checkpoints.
+    let conflict = changes
+        .iter()
+        .filter(|c| outcome.is_accepted(&c.path))
+        .find_map(|change| change.verify_base().err());
     changes
         .iter()
         .map(|change| {
             if !outcome.is_accepted(&change.path) {
                 return Err("rejected by the user".to_string());
             }
-            if let Some(cp) = checkpointing {
-                cp.snapshot(&change.path);
+            if let Some(reason) = &conflict {
+                return Err(format!("review stopped before writing any files: {reason}"));
             }
             if let Some(parent) = change.path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("cannot create parent dirs: {e}"))?;
             }
-            std::fs::write(&change.path, change.after.as_bytes())
+            change.verify_base()?;
+            if let Some(cp) = checkpointing {
+                cp.snapshot(&change.path);
+            }
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true);
+            if change.before.is_none() {
+                options.create_new(true);
+            } else {
+                options.truncate(true);
+            }
+            options
+                .open(&change.path)
+                .and_then(|mut f| f.write_all(change.after.as_bytes()))
                 .map_err(|e| format!("cannot write {:?}: {e}", change.path))
         })
         .collect()
@@ -680,6 +709,19 @@ impl ToolRegistry {
         self
     }
 
+    /// Drop every tool whose name satisfies `stale`, then append `tools`.
+    /// A rebuilt catalog (MCP reconnect or refresh) goes through here, so the
+    /// same name can never be registered twice.
+    pub fn replace_where(
+        mut self,
+        stale: impl Fn(&str) -> bool,
+        tools: Vec<Arc<dyn Tool>>,
+    ) -> Self {
+        self.tools.retain(|tool| !stale(tool.name()));
+        self.tools.extend(tools);
+        self
+    }
+
     /// Standard toolset shipped with kazi.
     pub fn builtin() -> Self {
         Self::new()
@@ -765,6 +807,51 @@ mod tests {
     use super::*;
     use crate::llm::ToolCall;
     use serde_json::json;
+
+    #[test]
+    fn replacing_a_catalog_never_duplicates_a_name() {
+        struct NamedTool(&'static str);
+
+        #[async_trait]
+        impl Tool for NamedTool {
+            fn name(&self) -> &str {
+                self.0
+            }
+            fn description(&self) -> &str {
+                "test tool"
+            }
+            fn parameters(&self) -> Value {
+                json!({"type": "object"})
+            }
+            async fn run(&self, _args: &Value, _ctx: &ToolCtx) -> Result<String, ToolError> {
+                Ok(String::new())
+            }
+        }
+
+        // the MCP install path: a reconnect hands over the whole catalog again
+        let base = ToolRegistry::new()
+            .register(Arc::new(NamedTool("read_file")))
+            .register(Arc::new(NamedTool("mcp_old_echo")));
+        let first = base.replace_where(
+            |name| name.starts_with("mcp_"),
+            vec![
+                Arc::new(NamedTool("mcp_a_echo")),
+                Arc::new(NamedTool("mcp_resources")),
+            ],
+        );
+        let second = first.replace_where(
+            |name| name.starts_with("mcp_"),
+            vec![
+                Arc::new(NamedTool("mcp_a_echo")),
+                Arc::new(NamedTool("mcp_b_search")),
+                Arc::new(NamedTool("mcp_resources")),
+            ],
+        );
+        assert_eq!(
+            second.names(),
+            vec!["read_file", "mcp_a_echo", "mcp_b_search", "mcp_resources"]
+        );
+    }
 
     #[test]
     fn builtin_registry_spec_shapes() {

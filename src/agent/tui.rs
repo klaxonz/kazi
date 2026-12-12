@@ -28,6 +28,7 @@ mod render;
 mod runtime;
 mod session;
 mod settings;
+mod state;
 mod theme;
 mod transcript;
 mod welcome;
@@ -69,6 +70,9 @@ struct ArgumentMenu {
     choices: Vec<String>,
 }
 
+/// A scrolled reader's place: an entry and the row within its block. Absolute
+/// row numbers are deliberately absent — the layout above the viewport may not
+/// be measured, and the anchor must survive a resize or a theme change.
 #[derive(Clone, Copy)]
 struct ReadingPosition {
     entry: usize,
@@ -76,10 +80,6 @@ struct ReadingPosition {
     entries: usize,
     appended: usize,
     stream_bytes: usize,
-    width: u16,
-    height: u16,
-    details: bool,
-    theme: ThemeName,
 }
 
 /// Everything needed to render one screenful.
@@ -129,7 +129,6 @@ struct Screen {
     /// Hits of the last transcript search, so `F3` repeats it.
     search_hits: std::cell::RefCell<Vec<SearchHit>>,
     search_pos: std::cell::Cell<usize>,
-    last_total: std::cell::Cell<usize>,
     /// Rows of the last frame's conversation area, for click hit-testing.
     body_area: std::cell::Cell<Rect>,
     /// Composer geometry of the last frame, for click-to-caret.
@@ -146,9 +145,11 @@ struct Screen {
     spinner: std::cell::Cell<usize>,
     busy: bool,
     /// Follow-ups typed while a task runs; started automatically when it ends.
-    queued: VecDeque<String>,
+    queued: VecDeque<state::FollowUp>,
     queue_paused: bool,
-    parked: BTreeMap<String, (VecDeque<String>, Input)>,
+    parked: BTreeMap<String, (VecDeque<state::FollowUp>, Input)>,
+    state: state::State,
+    audit: transcript::TaskAudit,
     save_failed: bool,
     compaction: Option<runtime::Compaction>,
     mcp_status: BTreeMap<String, runtime::McpStatus>,
@@ -285,7 +286,6 @@ impl Screen {
             focus: std::cell::Cell::new(None),
             search_hits: std::cell::RefCell::new(Vec::new()),
             search_pos: std::cell::Cell::new(0),
-            last_total: std::cell::Cell::new(0),
             body_area: std::cell::Cell::new(Rect::new(0, 0, 0, 0)),
             input_hit: std::cell::Cell::new(None),
             composer_hits: std::cell::RefCell::default(),
@@ -300,6 +300,8 @@ impl Screen {
             queued: VecDeque::new(),
             queue_paused: false,
             parked: BTreeMap::new(),
+            state: state::State::default(),
+            audit: transcript::TaskAudit::default(),
             save_failed: false,
             compaction: None,
             mcp_status: BTreeMap::new(),
@@ -394,6 +396,9 @@ impl Screen {
                 self.provider_desc = description;
                 self.reasoning_effort = effort;
                 self.max_context = context_tokens;
+                self.audit
+                    .notes
+                    .push(format!("Fallback · {from} → {to} · {reason}"));
                 self.push_notice(Level::Warn, format!("{from} · {reason} · retrying on {to}"));
             }
             AgentEvent::SubAgentStarted { .. } => {}
@@ -440,6 +445,12 @@ impl Screen {
                 ..
             } => {
                 self.active_tools.remove(&id);
+                if crate::tools::is_edit_tool(&name) {
+                    let result = if is_error { "failed" } else { "completed" };
+                    self.audit
+                        .notes
+                        .push(format!("{name} {result} · {}", first_lines(&output, 2)));
+                }
                 self.transcript
                     .finish_tool(&id, &name, is_error, output, diff, elapsed_ms);
             }
@@ -451,6 +462,10 @@ impl Screen {
             } => {
                 self.flush_streaming();
                 self.task_check = Some((command.clone(), ok));
+                self.audit.notes.push(format!(
+                    "Check {} · {command} · {preview}",
+                    if ok { "passed" } else { "failed" }
+                ));
                 if !ok {
                     self.push_notice(
                         Level::Warn,
@@ -557,6 +572,15 @@ impl Screen {
         self.flush_streaming();
         self.transcript.push_user(task);
         self.last_task = Some(task.to_string());
+        self.audit = transcript::TaskAudit {
+            queued: self.state.inflight.is_some(),
+            ..Default::default()
+        };
+        let target = self.target();
+        self.audit.notes.push(format!(
+            "{} · {} · {} · {}",
+            target.model, target.preset, target.permission, target.cwd
+        ));
         self.task_progress = false;
         self.auto_compacting = false;
         self.active_tools.clear();
@@ -571,7 +595,7 @@ impl Screen {
     }
 
     fn show_task_result(&mut self, mut status: TaskStatus, changes: Option<TaskChanges>) {
-        if matches!(status, TaskStatus::Cancelled) {
+        if matches!(status, TaskStatus::Cancelled) || matches!(self.task_check, Some((_, false))) {
             self.pause_queue_after_failure();
         }
         if !matches!(status, TaskStatus::Cancelled) {
@@ -593,7 +617,10 @@ impl Screen {
             .map(|start| start.elapsed())
             .unwrap_or_default();
         self.last_elapsed.set(Some(elapsed));
+        self.finish_queued(&status);
+        self.state.dirty = true;
         self.transcript.push_task_receipt(TaskReceipt {
+            audit: std::mem::take(&mut self.audit),
             id: self.current_task,
             goal: self.last_task.clone().unwrap_or_default(),
             elapsed,
@@ -763,25 +790,101 @@ impl Screen {
         u.cache_hit_percent()
     }
 
+    fn reading_position(&self, entry: usize, offset: usize) -> ReadingPosition {
+        ReadingPosition {
+            entry,
+            offset,
+            entries: self.transcript.entries_len(),
+            appended: self.transcript.appended(),
+            stream_bytes: self.transcript.streaming().len(),
+        }
+    }
+
+    /// Scroll up `n` rows. The anchor moves with the content, so only entries
+    /// that are scrolled through are ever measured or rendered.
     fn scroll_up(&self, n: usize) {
-        self.scroll.set(self.scroll.get().saturating_add(n));
+        if n == 0 {
+            return;
+        }
         self.new_lines.set(0);
+        let width = self.body_width.get().max(20);
+        let height = self.body_area.get().height as usize;
+        if height == 0 {
+            self.scroll.set(self.scroll.get().saturating_add(n));
+            return;
+        }
+        let anchor = match self.reading.get() {
+            Some(pos) => self.transcript.shift_anchor(
+                self.theme,
+                width,
+                (pos.entry, pos.offset),
+                -(n as isize),
+            ),
+            None if self.scroll.get() == 0 => Some(self.transcript.anchor_from_bottom(
+                self.theme,
+                width,
+                height.saturating_add(n),
+            )),
+            None => Some(self.transcript.anchor_from_bottom(
+                self.theme,
+                width,
+                self.scroll.get().saturating_add(height + n),
+            )),
+        };
+        if let Some((entry, offset)) = anchor {
+            let rows = self.transcript.entry_rows(self.theme, width, entry).max(1);
+            self.reading
+                .set(Some(self.reading_position(entry, offset.min(rows - 1))));
+            self.scroll.set(self.scroll.get().saturating_add(n));
+        }
     }
 
     fn scroll_down(&self, n: usize) {
-        self.scroll.set(self.scroll.get().saturating_sub(n));
-        if self.scroll.get() == 0 {
-            self.new_lines.set(0);
+        if n == 0 {
+            return;
+        }
+        let width = self.body_width.get().max(20);
+        let height = self.body_area.get().height as usize;
+        if height == 0 {
+            self.scroll.set(self.scroll.get().saturating_sub(n));
+            return;
+        }
+        let anchor = match self.reading.get() {
+            Some(pos) => Some((pos.entry, pos.offset)),
+            None if self.scroll.get() > 0 => Some(self.transcript.anchor_from_bottom(
+                self.theme,
+                width,
+                self.scroll.get().saturating_add(height),
+            )),
+            None => None,
+        };
+        let Some((entry, offset)) = anchor else {
+            return;
+        };
+        match self
+            .transcript
+            .shift_anchor(self.theme, width, (entry, offset), n as isize)
+        {
+            Some((entry, offset)) => {
+                let rows = self.transcript.entry_rows(self.theme, width, entry).max(1);
+                self.reading
+                    .set(Some(self.reading_position(entry, offset.min(rows - 1))));
+                self.scroll.set(self.scroll.get().saturating_sub(n));
+            }
+            None => self.scroll_to_bottom(),
         }
     }
 
     fn scroll_to_bottom(&self) {
         self.scroll.set(0);
         self.new_lines.set(0);
+        self.reading.set(None);
     }
 
     fn scroll_to_top(&self) {
-        self.scroll.set(usize::MAX); // clamped in draw()
+        self.scroll.set(usize::MAX);
+        self.reading
+            .set((self.transcript.entries_len() > 0).then(|| self.reading_position(0, 0)));
     }
 
     /// Remember a completed search so `F3` / `Shift+F3` can walk it again.
@@ -805,19 +908,18 @@ impl Screen {
 
     /// Put the viewport at the top of one transcript entry (search jump).
     fn scroll_to_entry(&self, entry: usize) {
-        let width = self.body_width.get().max(20);
-        let height = self.body_area.get().height as usize;
-        let cache = self.transcript.rendered(self.theme, width);
-        let Some(start) = cache.starts.get(entry).copied() else {
-            return;
-        };
-        let total = cache.lines.len();
-        drop(cache);
-        if height == 0 {
+        let entries = self.transcript.entries_len();
+        if entries == 0 {
             return;
         }
-        let off = total.saturating_sub(start + height);
-        self.scroll.set(off);
+        let entry = entry.min(entries - 1);
+        let width = self.body_width.get().max(20);
+        self.reading.set(Some(self.reading_position(entry, 0)));
+        self.scroll.set(
+            self.transcript
+                .rows_above_estimate(self.theme, width, entry)
+                .max(1),
+        );
     }
 
     /// Completion rows for the inline `/` dropdown.

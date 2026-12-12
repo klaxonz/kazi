@@ -4,12 +4,11 @@
 //! foreground `run_command` blocks the agent loop for the whole duration (and
 //! usually hits the timeout). Here they get a job id, a capped output tail and
 //! an exit status, and the model can poll them with `job_output` between
-//! rounds. The table lives in [`super::ToolCtx`], so a provider switch keeps
-//! the jobs; dropping the last reference kills what is still running (no
-//! orphaned servers after kazi exits).
+//! rounds. Provider and session changes stop live jobs and keep their output
+//! available in the table until its final owner exits.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +16,11 @@ use std::time::{Duration, Instant};
 const OUTPUT_CAP: usize = 256 * 1024;
 /// How often the waiter checks `try_wait` so `kill` can act.
 const POLL: Duration = Duration::from_millis(120);
+/// Live background jobs one session may hold at once. Admission is atomic and
+/// counts LIVE children, not round starts: a per-round semaphore alone admits
+/// a fresh batch every round, and a timed-out job whose child is still alive
+/// must keep counting until it actually dies (or is killed).
+pub const MAX_LIVE_JOBS: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobStatus {
@@ -52,6 +56,11 @@ pub struct Job {
     status: Mutex<JobStatus>,
     output: Mutex<Vec<u8>>,
     child: Mutex<Option<tokio::process::Child>>,
+    /// The table's live counter, shared so the child's death releases its
+    /// admission slot exactly once.
+    live: Arc<AtomicUsize>,
+    /// Whether this job still holds its admission slot.
+    admitted: AtomicBool,
 }
 
 impl Job {
@@ -81,6 +90,21 @@ impl Job {
         self.output.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
+    /// Whether the child process is still alive. A job whose timeout fired is
+    /// no longer `running`, but until the process actually dies it still holds
+    /// an admission slot — and it still needs `job_kill`.
+    pub fn is_live(&self) -> bool {
+        self.admitted.load(Ordering::SeqCst)
+    }
+
+    /// Release the admission slot once the child is really gone (exit, error,
+    /// or kill). Idempotent: an exit racing a kill releases one slot, not two.
+    fn release_slot(&self) {
+        if self.admitted.swap(false, Ordering::SeqCst) {
+            self.live.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
     fn push(&self, bytes: &[u8]) {
         let mut buf = self.output.lock().unwrap_or_else(|e| e.into_inner());
         buf.extend_from_slice(bytes);
@@ -97,6 +121,9 @@ impl Job {
 pub struct JobTable {
     next: AtomicU64,
     jobs: Mutex<VecDeque<Arc<Job>>>,
+    /// Live children across ALL rounds (including ones whose status is
+    /// `Failed` because they outlived their timeout but are still running).
+    live: Arc<AtomicUsize>,
 }
 
 impl JobTable {
@@ -129,6 +156,17 @@ impl JobTable {
             .count()
     }
 
+    /// Admission slots in use: every job whose child is still alive, whether
+    /// it is `Running` or was marked failed by its timeout.
+    pub fn live(&self) -> usize {
+        self.live.load(Ordering::SeqCst)
+    }
+
+    /// How many live jobs one session may hold ([`MAX_LIVE_JOBS`]).
+    pub fn capacity(&self) -> usize {
+        MAX_LIVE_JOBS
+    }
+
     /// Spawn `command` in `cwd` and return its job. The child's stdout and
     /// stderr are drained into a capped buffer by background tasks, so a chatty
     /// server cannot grow memory without bound.
@@ -138,11 +176,25 @@ impl JobTable {
         cwd: &std::path::Path,
         timeout: Duration,
     ) -> std::io::Result<Arc<Job>> {
+        // Reserve first (fetch_add is atomic), then verify: concurrent rounds
+        // cannot each "see room" and overshoot the cap.
+        if self.live.fetch_add(1, Ordering::SeqCst) + 1 > MAX_LIVE_JOBS {
+            self.live.fetch_sub(1, Ordering::SeqCst);
+            return Err(std::io::Error::other(format!(
+                "too many live background jobs ({MAX_LIVE_JOBS} max); stop one with job_kill before starting another"
+            )));
+        }
         let mut cmd = super::shell::build_command(command, cwd);
         cmd.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .stdin(std::process::Stdio::null());
-        let mut child = cmd.spawn()?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                self.live.fetch_sub(1, Ordering::SeqCst);
+                return Err(error);
+            }
+        };
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let job = Arc::new(Job {
             id,
@@ -152,6 +204,8 @@ impl JobTable {
             status: Mutex::new(JobStatus::Running),
             output: Mutex::new(Vec::new()),
             child: Mutex::new(None),
+            live: self.live.clone(),
+            admitted: AtomicBool::new(true),
         });
 
         // drain both pipes into the same buffer (order is arrival order)
@@ -213,8 +267,26 @@ impl JobTable {
                 }
                 tokio::time::sleep(POLL).await;
             }
+            // the child is really gone: its admission slot is free again
+            job2.release_slot();
         });
         Ok(job)
+    }
+
+    /// Stop every job that is still running — task cancellation, and the TUI's
+    /// `/provider` and `/session` switches, call this so a switch never leaves
+    /// orphaned servers behind. Finished jobs stay listed (with their tail) so
+    /// `/jobs` and `job_output` can still explain what happened.
+    ///
+    /// Returns how many jobs were killed.
+    pub fn stop_all(&self) -> usize {
+        let mut killed = 0;
+        for job in self.list() {
+            if self.kill(job.id) {
+                killed += 1;
+            }
+        }
+        killed
     }
 
     /// Terminate a running job (and, on Windows, its whole process tree).
@@ -231,23 +303,24 @@ impl JobTable {
         let Some(child) = guard.as_mut() else {
             return false;
         };
-        let pid = child.id();
-        let killed = child.start_kill().is_ok();
+        let killed = kill_process_tree(child.id()) || child.start_kill().is_ok();
         if killed {
-            kill_tree(pid);
             *job.status.lock().unwrap_or_else(|e| e.into_inner()) = JobStatus::Killed;
             *guard = None;
+            job.release_slot();
         }
         killed
     }
 }
 
-/// Windows: terminate the process tree rooted at `pid` (best effort — the
-/// direct kill already happened). A no-op elsewhere: `sh -c` usually execs a
-/// single command, so the direct kill reaches it.
-fn kill_tree(pid: Option<u32>) {
+/// Stop descendants before dropping the direct child handle. Foreground
+/// commands, checks and jobs all start in their own Unix process group.
+pub(crate) fn kill_process_tree(pid: Option<u32>) -> bool {
+    let Some(pid) = pid else {
+        return false;
+    };
     #[cfg(windows)]
-    if let Some(pid) = pid {
+    {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut c = std::process::Command::new("taskkill");
@@ -256,20 +329,25 @@ fn kill_tree(pid: Option<u32>) {
             .stderr(std::process::Stdio::null())
             .stdin(std::process::Stdio::null())
             .creation_flags(CREATE_NO_WINDOW);
-        let _ = c.status();
+        c.status().is_ok_and(|status| status.success())
     }
-    #[cfg(not(windows))]
-    let _ = pid;
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{pid}")])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
 }
 
 impl Drop for JobTable {
     fn drop(&mut self) {
-        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        for job in jobs.iter() {
-            if let Some(child) = job.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                let _ = child.start_kill();
-            }
-        }
+        self.stop_all();
     }
 }
 
@@ -357,7 +435,7 @@ impl super::Tool for JobOutput {
             } else {
                 String::new()
             },
-            if job.status().is_running() {
+            if job.is_live() {
                 "\n(still running — poll again, or job_kill to stop it)"
             } else {
                 ""
@@ -495,6 +573,42 @@ mod tests {
         assert!(!t.kill(job.id), "a finished job cannot be killed twice");
     }
 
+    /// Cancellation and session/provider switches must not leave servers
+    /// holding ports: `stop_all` kills the running ones and keeps the finished
+    /// ones readable.
+    #[tokio::test]
+    async fn stop_all_kills_running_jobs_and_keeps_the_list() {
+        let t = table();
+        let cmd = if cfg!(windows) {
+            "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+        } else {
+            "sleep 30"
+        };
+        let slow = t
+            .spawn(cmd, std::path::Path::new("."), Duration::from_secs(60))
+            .unwrap();
+        let quick = t
+            .spawn(
+                "echo done-already",
+                std::path::Path::new("."),
+                Duration::from_secs(20),
+            )
+            .unwrap();
+        for _ in 0..100 {
+            if !quick.status().is_running() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(quick.status(), JobStatus::Exited(0));
+        assert_eq!(t.running(), 1);
+        assert_eq!(t.stop_all(), 1, "exactly the running job is killed");
+        assert_eq!(slow.status(), JobStatus::Killed);
+        assert_eq!(t.running(), 0, "nothing stays alive after stop_all");
+        assert_eq!(t.list().len(), 2, "finished jobs remain inspectable");
+        assert_eq!(t.stop_all(), 0, "a second stop_all is a no-op");
+    }
+
     #[tokio::test]
     async fn output_is_capped() {
         let job = Job {
@@ -505,6 +619,8 @@ mod tests {
             status: Mutex::new(JobStatus::Running),
             output: Mutex::new(Vec::new()),
             child: Mutex::new(None),
+            live: Arc::new(AtomicUsize::new(0)),
+            admitted: AtomicBool::new(false),
         };
         // ~1 KiB per line, a few more lines than the cap holds
         for i in 0..(OUTPUT_CAP / 1024 + 8) {
@@ -516,5 +632,91 @@ mod tests {
         assert!(truncated, "older lines must be reported as dropped");
         assert!(tail.ends_with("THE-END"), "newest output survives");
         assert!(!tail.contains("line 0 "), "oldest output is gone");
+    }
+
+    fn long_sleep() -> &'static str {
+        if cfg!(windows) {
+            "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+        } else {
+            "sleep 30"
+        }
+    }
+
+    /// Admission is session-wide, not per round: once `MAX_LIVE_JOBS` children
+    /// are alive, the next spawn is refused instead of piling up servers.
+    #[tokio::test]
+    async fn admission_refuses_more_than_the_live_cap_and_frees_a_slot_on_kill() {
+        let t = table();
+        let dir = std::env::temp_dir();
+        let mut jobs = Vec::new();
+        for _ in 0..MAX_LIVE_JOBS {
+            jobs.push(
+                t.spawn(long_sleep(), &dir, Duration::from_secs(60))
+                    .unwrap(),
+            );
+        }
+        assert_eq!(t.live(), MAX_LIVE_JOBS);
+        let error = t
+            .spawn(long_sleep(), &dir, Duration::from_secs(60))
+            .err()
+            .expect("the cap refuses another live job");
+        assert!(
+            error.to_string().contains("too many live background jobs"),
+            "the refusal names the limit: {error}"
+        );
+        assert_eq!(t.live(), MAX_LIVE_JOBS, "a refused spawn leaks no slot");
+
+        assert!(t.kill(jobs[0].id), "kill the first job");
+        for _ in 0..40 {
+            if t.live() < MAX_LIVE_JOBS {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(t.live(), MAX_LIVE_JOBS - 1, "the kill freed one slot");
+        let admit = t
+            .spawn(long_sleep(), &dir, Duration::from_secs(60))
+            .expect("a freed slot admits the next job");
+        assert!(admit.status().is_running());
+        t.stop_all();
+        for _ in 0..40 {
+            if t.live() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(t.live(), 0, "every killed child released its slot");
+    }
+
+    /// A job whose timeout fired but whose child is still alive keeps its
+    /// slot: otherwise every round could start another one and nothing would
+    /// bound the number of live processes.
+    #[tokio::test]
+    async fn a_timed_out_child_still_counts_against_the_cap_until_it_dies() {
+        let t = table();
+        let dir = std::env::temp_dir();
+        let job = t
+            .spawn(long_sleep(), &dir, Duration::from_millis(150))
+            .unwrap();
+        for _ in 0..100 {
+            if !job.status().is_running() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        match job.status() {
+            JobStatus::Failed(message) => assert!(
+                message.contains("still running"),
+                "the timeout explains itself: {message}"
+            ),
+            other => panic!("expected the timeout status, got {other:?}"),
+        }
+        assert_eq!(
+            t.live(),
+            1,
+            "the child is alive, so its admission slot stays taken"
+        );
+        assert!(t.kill(job.id));
+        assert_eq!(t.live(), 0, "killing the child frees the slot");
     }
 }

@@ -287,6 +287,7 @@ fn a_failed_check_leaves_one_actionable_row_without_changes() {
     t.start_tool("read", "read_file", "src/lib.rs");
     t.finish_tool("read", "read_file", false, "contents", None, 1);
     t.push_task_receipt(TaskReceipt {
+        audit: Default::default(),
         id: 42,
         goal: "Inspect \x1b[31mfiles in the source directory and report back".into(),
         elapsed: Duration::from_millis(2400),
@@ -332,6 +333,7 @@ fn routine_replies_end_at_the_answer_even_after_a_passing_check() {
         t.push_user("Why is this flaky?");
         t.push_assistant("The two tests share a directory.");
         t.push_task_receipt(TaskReceipt {
+            audit: Default::default(),
             id: 42,
             goal: "Why is this flaky?".into(),
             elapsed: Duration::from_secs(9),
@@ -368,6 +370,7 @@ fn recorded_file_changes_leave_a_single_row_with_the_count() {
 
     let mut t = Transcript::new();
     t.push_task_receipt(TaskReceipt {
+        audit: Default::default(),
         id: 1,
         goal: "Write a file".into(),
         elapsed: Duration::from_secs(1),
@@ -394,6 +397,7 @@ fn receipt_id_tracks_the_task_when_older_entries_are_trimmed() {
     t.push_user("Earlier task");
     let goal = "First line\nSecond line\n";
     t.push_task_receipt(TaskReceipt {
+        audit: Default::default(),
         id: 42,
         goal: goal.into(),
         elapsed: Duration::ZERO,
@@ -413,6 +417,7 @@ fn receipt_id_tracks_the_task_when_older_entries_are_trimmed() {
     assert_eq!(receipt.status, TaskStatus::Cancelled);
 
     t.push_task_receipt(TaskReceipt {
+        audit: Default::default(),
         id: 43,
         goal: "Another task".into(),
         elapsed: Duration::ZERO,
@@ -423,7 +428,7 @@ fn receipt_id_tracks_the_task_when_older_entries_are_trimmed() {
         changes: None,
         undone: false,
     });
-    assert!(t.task_receipt(42).is_none());
+    assert_eq!(t.task_receipt(42).unwrap().goal, goal);
     assert_eq!(t.last_task_receipt().map(|receipt| receipt.id), Some(43));
 }
 

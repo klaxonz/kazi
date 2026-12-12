@@ -107,10 +107,14 @@ TUI 先通过 `console::model_choices_static()` 打开列表，再由 `console::
 对当前配置或所选 profile 做局部 TOML 编辑，保留注释，再用同目录临时文件替换。
 最近使用的六个模型按配置路径保存在本机数据目录，健康状态只在本次运行中有效。
 
-只有明确打开 `agent.auto_fallback` 才允许向备用模型发送原请求。主模型的
-常规重试结束后，`run_task_with_images` 只在首轮、没有文字输出且没有取消时
-处理连接错误和 HTTP 404、408、429、5xx。备用模型沿用历史、取消标志和任务检查点。
-切换只发生一次，`ModelFallback` 同步更新终端和统计归属。
+`RetryProvider` 按 `Provider::describe()` 在进程内共享最多 64 条故障记录。
+同一目标连续两次耗尽可重试请求后，冷却时间从 5 秒起步，后续失败依次延长到
+10、20、40、60 秒。冷却期间请求在本地返回带等待时间的 503，成功后清零。
+
+只有明确打开 `agent.auto_fallback` 才允许向备用模型发送原请求。常规重试结束后，
+首轮尚无流事件、未执行工具且未取消时，连接错误、限流、冷却或 HTTP 404、408、429、5xx
+可触发一次切换。备用模型沿用历史、取消标志和任务检查点，重新计算预算与校准。
+`ModelFallback` 同步更新终端和统计归属。后续轮次或已输出的请求不会重放。
 
 `delegate` 可选 `model` 和 `preset`。父模型只能选当前模型、`agent.delegate_model`
 或 `agent.delegate_models` 中明确列出的模型。子任务使用独立历史与权限单元，
@@ -189,7 +193,10 @@ prompt tokens 与估算核对,维护一个比例系数 (`token_calib`,夹在 0.2
 而不是丢单条消息——因为 Anthropic 拒绝「tool_result 没有对应 tool_use
 父消息」的历史,单条裁剪会制造幽灵。最新一轮永不丢弃。
 
-`/compact` 手动触发同一逻辑。
+`/compact` 在超预算时尝试摘要，`/compact force` 主动压缩可摘要的旧轮次。
+收到有效摘要后才替换历史。`/context` 同时列出预算来源、剩余量、估算与实测、
+校准、固定轮、最近裁剪和摘要来源。压缩失败时报告保留范围。轮次从 1 开始，
+`/pin` 仍使用当前保留消息中从 0 开始的下标。切换会话时重置本次报告的统计。
 
 ## 7. 会话持久化
 
@@ -200,11 +207,22 @@ prompt tokens 与估算核对,维护一个比例系数 (`token_calib`,夹在 0.2
 
 `kazi sessions --reindex` 在会话目录生成可删除的 `search-v1.index`。其中包括元数据和用户、助手正文。
 工具输出与附件字节不进入索引。目录仍是会话清单的来源，大小或修改时间变化的记录从源文件读取。
-索引缺失、损坏或版本不兼容时回到扫描。删除会话时一并移除缓存，重新运行命令可以生成新快照。
+保存和删除仅重算或移除相应记录，仍需反序列化并原子替换整份索引。浏览器复用记录中的
+正文，按选中项生成并缓存预览。索引缺失、损坏或版本不兼容时回到扫描。损坏和未知版本
+即使显式执行 `--reindex` 也会保留，移开旧文件后可重新生成。
 
 `session.rs` 将系统提示和消息写入 `dirs::data_dir()/kazi/sessions/<name>.json`。
 保存先写同目录临时文件，同步后再替换。失败后 `Unsaved` 保留在输入区，`/save` 重试，`/export` 可以另存 Markdown。
-切换会话前重试未保存的内容。退出时按最后一次实际写入报告结果，空会话不创建文件。
+切换会话前重试未保存的内容。退出时按最后一次实际写入报告结果。`/branch [name]`
+先保存源会话，再独立创建会话和 `<name>.branch`，记录源会话名、保存时间、消息数和分支时间。
+分支不继承草稿、队列、任务档案、收藏或审批。重名时拒绝覆盖，自动命名会避开已占用的名称。
+
+CLI 把每个会话最近 800 条任务记录写入 `<name>.state/tasks.json`，可选的队列和草稿写入
+同目录的 `queue.json`。两者和分支文件都单独带版本号，均为本地明文。读到损坏或未知版本
+时保留原文件。写入任务或队列前校验打开时记录的内容摘要，避免覆盖已发现的外部修改。
+`/task` 按会话任务号查看，`/diff task` 按检查点编号查看，`/export task` 只新建文件。
+每个任务共享 256 KiB 差异文本额度，单文件读取上限 4 MiB。历史档案省略恢复路径和启动标识，
+只供审阅与导出。`/undo` 仍从全局检查点恢复文件，`/rewind` 仅接受本次启动、本会话的边界。
 
 ## 8. fetch_url 的网络边界
 
@@ -219,37 +237,33 @@ prompt tokens 与估算核对,维护一个比例系数 (`token_calib`,夹在 0.2
 
 ## 9. 并行工具与 MCP(stdio + Streamable HTTP)
 
-**并行工具调用**。`Agent::run_task` 的工具轮执行顺序:
+每轮先按调用顺序发送 `ToolStart`，串行进行项目钩子和审批。`RoundLedger` 跟踪每项调用，
+拒绝、取消和正常完成都只发一次 `ToolEnd`。已暂存的写操作等审阅完成后才报告最终结果。
+三组流独立限制并发，最终按请求顺序回填模型历史。
 
-```text
-① 预检(串行):对每个 call 问 Tool::approval_summary —— 需要审批的逐个问
-   (run_command 非白名单),拒绝 → 直接产生 is_error 结果,不再分发
-② 分发(并发):其余 call 一起进 JoinSet,Semaphore(max_parallel_tools,默认 4)
-③ 完成:JoinSet 完成一个发一个 ToolEnd(UI 即时可见)
-④ 回填:最终按【调用顺序】写回历史——OpenAI/Claude 的 tool_call id
-   必须与 tool_result 顺序对应,乱序会被 Anthropic 拒绝
-```
+| 类别 | 上限 | 范围 |
+|---|---:|---|
+| 已知只读调用 | `agent.max_parallel_tools`，默认 4 | 每轮 |
+| 写入、前台命令、委派、普通 MCP 工具等 | 1 | 每轮，按调用顺序启动 |
+| 后台命令启动 | 2 | 每轮 |
+| 存活的后台作业 | 8 | 每会话，超时但未退出的进程仍占名额 |
 
-关键取舍:**审批询问必须串行**(终端问答不能互相穿插),而执行可以并发——
-所以把审批逻辑从 `Tool::run` 内部提出来(`approval_summary`),执行时假定已批准。
+取消时区分未启动与执行中断，停止会话作业并清理待答审批。切换会话或模型、退出时也停止作业。
+前台命令、检查和钩子共用进程树清理逻辑。Windows 使用 `taskkill /T`，Unix 使用独立进程组。
 
-**MCP 客户端**。MCP = JSON-RPC 2.0;kazi 手写两个约 300 行的传输,共用一个
-`McpSession` 抽象(initialize / tools/list / tools/call 三个调用,桥接层零感知):
+`McpLifecycle` 统一管理 stdio 与 Streamable HTTP。`/mcp` 显示每台服务器的连接、就绪、
+降级或失败状态及最近错误。`/mcp refresh [name]` 刷新能力，`/mcp reconnect [name]`
+重新握手。不同服务器最多四台并发，同一台串行。工具、资源、提示模板并行列举，工具目录
+成功后才替换连接和目录。失败保留已有连接。TUI 按修订号接收更新，在任务空闲时安装，
+在途调用持有原连接直至返回。
 
-- **stdio** (`client.rs`):本地子进程,换行分隔 JSON-RPC;后台 reader 按响应 id
-  路由到 pending 表 → **同一服务器天然支持并发在途**(引擎的
-  max_parallel_tools 决定实际上限);服务器主动 ping 由 reader 应答;
-  子进程 kill_on_drop,Arc 归零即收割
-- **streamable HTTP** (`http.rs`):远程服务器;每条 JSON-RPC 消息一次 POST,
-  响应可以是纯 JSON 或 SSE 流(复用 llm 的 SseDecoder 按 id 扫描);
-  `Mcp-Session-Id` 捕获后回带;`Authorization: Bearer`(key 只在环境变量);
-  notifications → 202 丢弃;**不实现 GET 推送流**(规范可选——代价仅是不收
-  主动通知,请求/响应流完整);每次请求独立超时——握手阶段没到响应头或
-  工具调用挂起,统一报 Timeout
+- stdio 子进程按行传递 JSON-RPC，后台读取器按请求 ID 分发结果，处理 ping 和列表变化通知。
+  EOF 会释放等待者，最后一个连接引用释放时结束子进程。
+- HTTP 每次请求使用 POST，响应支持 JSON 或 SSE。后续请求带回 `Mcp-Session-Id`。
+  `Authorization` 的值来自配置指定的环境变量。仅消费响应流中的列表变化通知，空闲时可用
+  `/mcp refresh` 主动同步。没有单独的 GET 推送流。
 
-测试全部 in-process:dulex 伪 stdio 服务器、手写 HTTP/1.1 mock 服务器,
-覆盖握手/列表/调用/isError/超时/会话与鉴权断言/乱序并发回复(服务器
-先答第二个请求)。
+回环测试覆盖握手、列表、乱序调用、超时、SSE 通知和更新期间的在途结果。
 
 ## 10. 添加一个新工具 (30 行以内)
 
@@ -280,24 +294,10 @@ schema 会自动进入下一轮请求;模型调用它时循环零改动。
 
 ## 11. TUI:结构化转录 + 渲染管线
 
-旧 TUI 只有 `Vec<(kind, String)>` 的行列表;模型答案里的 markdown、工具输出、
-diff 全被压成一行文本。现在分成**状态**与**渲染**两层:
-
-```text
-AgentEvent ──► Transcript (Entry: User/Assistant/Tool/Notice/Rule)
-                    │  rev++（只有内容变化才失效缓存）
-                    ▼
-   渲染缓存 (rev, width, theme, details) ──► Vec<Line<'static>> + owner[]
-                    │                              │
-        markdown.rs / highlight.rs         鼠标点击命中测试
-                    │                              │
-                    └──────── ratatui Frame ◄──────┘
-```
-
-- **transcript.rs** 是唯一的状态:助手答案是 markdown 原文,工具调用是
-  `ToolCard`(id、参数摘要、状态、完整输出、diff、耗时、是否展开)。流式答案
-  不进缓存(每帧重渲染),冻结部分按 `(rev,width,theme,details)` 缓存,
-  所以滚动/缩放只重排一次。
+- `Transcript` 保存结构化条目、Markdown 原文、工具结果、diff 和任务收据。
+  `ReadingPosition` 记录首个可见条目与行偏移。渲染器只测量窗口需要的条目，未测量的
+  高度用于估算滚动范围。`LineCache` 最多缓存 48 个条目，按可见行记录点击目标。
+  纯配色变化保留高度，宽度、字形或详情密度变化按需重排。流式输出单独绘制。
 - **markdown.rs** 把标题、列表、引用、表格、代码块和内联样式变成带样式的行;
   换行在这里完成(而不是交给 `Paragraph`),因为滚动位置要按真实屏幕行计算。
   宽字符按显示宽度处理,未知语法原样保留。
@@ -342,7 +342,10 @@ AgentEvent ──► Transcript (Entry: User/Assistant/Tool/Notice/Rule)
   截止时间，输入框上沿随时钟刷新。重试状态独立于回复流和 CLI 事件。
 
 - 设置成功直接更新界面。复制等短反馈在三秒后过期。上翻时记录首个可见条目和偏移，重排与新增输出分别计数。
-- `/queue` 面板打开时暂停出队。失败和取消后须手动恢复。草稿和队列按会话名暂存在进程内存中。
+- `/queue` 打开时暂停出队。默认在内存中保留草稿和等待项。`/queue persist on` 后，草稿变动
+  等待 350 毫秒再保存，取出任务时先保存运行状态。重启时运行项标为中断并放回队首，恢复后
+  队列暂停。失败、检查失败、取消也会保留队首并暂停。模型、档位、权限或目录变化需按 `t`
+  明确更新目标。`/queue next` 只执行一项。等待项启动时才进入共享输入历史。
 - `/status`、`/context`、`/usage`、`/usage models`、`/cost` 和 `/plan` 共用可滚动的报告阅读器。
 
 布局和色板详见[终端界面设计](tui/DESIGN.md)。[渲染快照](tui/README.md)覆盖
@@ -395,14 +398,16 @@ TUI 端从"一个槽位"改成 `VecDeque`:先到的先答,弹窗上写清是哪�
 一轮工具结束后,引擎(`run_task`)取走整批:
 
 ```text
-staging.take() → Reviewer::review(cwd, changes)
-                   ├─ TUI: 弹 changeset 浮层,逐文件取舍
-                   └─ 无 UI: AutoReviewer 全接受(headless)
-→ apply_reviewed():接受的文件先 checkpoint 再写;拒绝的文件根本不写
+staging.take() → Reviewer::review_current(cwd, changes)
+                   ├─ TUI 逐文件取舍，检测到外部修改时显示刷新后的差异
+                   └─ 默认委托已有的 review 实现，AutoReviewer 接受全部
+→ apply_reviewed() 整批预检，逐文件复核，接受的文件先 checkpoint 再写
 → 每个 staged call 的工具结果被改写成「reviewed + written」或「NOT written: 原因」
 ```
 
-被拒绝的路径以 `is_error` 回传,模型因此知道"这部分没发生",而不是以为自己写成功了。
+冲突时 `Enter` 无效，`r` 重读、`o` 明确覆盖选中项、`Esc` 放弃。不可读、二进制、超限或
+经过符号链接的路径拒写。整批预检失败时不会写入任何文件。随后逐个写入，无法保证跨文件
+事务或阻止外部程序在最后一次检查之后同时写入。拒绝的路径以 `is_error` 回传。
 提交后才计算 `wrote`,所以 `feedback_command` 不会为一次被拒绝的改动白跑一遍。
 
 ### 12.4 成本与缓存:数字必须可核对

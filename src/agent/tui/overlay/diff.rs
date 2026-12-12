@@ -30,6 +30,7 @@ pub struct Changeset {
     /// The checkpoint epoch this batch belongs to: shown as the task label,
     /// so it matches what `/undo` would name for the same work.
     pub epoch: Option<u64>,
+    pub conflict: bool,
 }
 
 impl Changeset {
@@ -39,6 +40,7 @@ impl Changeset {
             cursor: 0,
             scroll: 0,
             epoch,
+            conflict: false,
         }
     }
 
@@ -131,9 +133,12 @@ pub(super) fn draw_changeset(
 ) -> Option<Hit> {
     let rect = centred(screen, 120, screen.height.saturating_sub(2).max(6));
     let (accepted, _) = cs.tally();
-    let title = match cs.epoch {
-        Some(epoch) => format!("Pending changes · task {epoch}"),
-        None => "Pending changes".to_string(),
+    let title = if cs.conflict {
+        "Conflict · disk changed · refreshed diff".to_owned()
+    } else if let Some(epoch) = cs.epoch {
+        format!("Pending changes · task {epoch}")
+    } else {
+        "Pending changes".to_owned()
     };
     clear_block(
         f,
@@ -248,7 +253,11 @@ pub(super) fn draw_changeset(
         format!("Enter apply {accepted}")
     };
     let mut keys = vec![Line::styled(
-        format!(" {apply} · Esc cancel"),
+        if cs.conflict {
+            " r reread · o overwrite selected · Esc discard".to_owned()
+        } else {
+            format!(" {apply} · Esc cancel")
+        },
         Style::default().fg(theme.warn),
     )];
     if footer_h == 2 {

@@ -63,6 +63,7 @@ pub struct ChangesetAsk {
     /// The checkpoint epoch the staged batch belongs to (`None` outside a
     /// run): the overlay shows it, matching `/undo`'s task numbering.
     pub epoch: Option<u64>,
+    pub conflict: bool,
     pub reply: tokio::sync::oneshot::Sender<crate::tools::ReviewOutcome>,
 }
 
@@ -90,18 +91,53 @@ impl crate::tools::Reviewer for TuiReviewer {
         cwd: &std::path::Path,
         changes: &[crate::tools::checkpoint::StagedChange],
     ) -> crate::tools::ReviewOutcome {
-        let files: Vec<overlay::ChangesetFile> = changes
+        self.ask(cwd, changes, None).await
+    }
+
+    async fn review_current(
+        &self,
+        cwd: &std::path::Path,
+        changes: &mut [crate::tools::checkpoint::StagedChange],
+    ) -> crate::tools::ReviewOutcome {
+        let mut outcome = self.review(cwd, changes).await;
+        loop {
+            let mut conflict = outcome.note.as_deref() == Some("reread");
+            for change in changes.iter_mut().filter(|c| outcome.is_accepted(&c.path)) {
+                let current = match change.disk_text() {
+                    Ok(current) => current,
+                    Err(error) => return crate::tools::ReviewOutcome::reject_all(changes, error),
+                };
+                if current != change.before {
+                    change.before = current;
+                    conflict = true;
+                }
+            }
+            if !conflict {
+                return outcome;
+            }
+            outcome = self.ask(cwd, changes, Some(&outcome)).await;
+        }
+    }
+}
+
+impl TuiReviewer {
+    async fn ask(
+        &self,
+        cwd: &std::path::Path,
+        changes: &[crate::tools::checkpoint::StagedChange],
+        previous: Option<&crate::tools::ReviewOutcome>,
+    ) -> crate::tools::ReviewOutcome {
+        let files = changes
             .iter()
             .map(|c| {
-                let (added, removed) = c.counts(cwd);
+                let diff = c.diff(cwd);
+                let (added, removed) = diff.as_ref().map_or((0, 0), |d| (d.added, d.removed));
                 overlay::ChangesetFile {
                     path: c.display_path(cwd),
                     added,
                     removed,
-                    diff: c.diff(cwd).map(|d| d.text).unwrap_or_default(),
-                    // default to accepting: "yes, do what you planned" is the
-                    // common case, and rejecting one file is one keystroke
-                    accepted: true,
+                    diff: diff.map(|d| d.text).unwrap_or_default(),
+                    accepted: previous.is_none_or(|p| p.is_accepted(&c.path)),
                 }
             })
             .collect();
@@ -109,6 +145,7 @@ impl crate::tools::Reviewer for TuiReviewer {
         if self
             .tx
             .send(ChangesetAsk {
+                conflict: previous.is_some(),
                 paths: changes.iter().map(|c| c.path.clone()).collect(),
                 files,
                 epoch: self.checkpoints.as_ref().and_then(|cp| cp.current_epoch()),
@@ -381,6 +418,12 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
             Decision::Deny(None) => "denied",
             Decision::Deny(Some(_)) => "denied with a reason",
         };
+        screen.audit.notes.push(format!(
+            "{} · {} · {verdict} · {}",
+            p.ask.origin.label(),
+            p.ask.tool,
+            p.ask.summary
+        ));
         let _ = p.ask.reply.send(decision);
         let more = screen.approvals.len();
         if more == 0 {

@@ -110,6 +110,11 @@ fn tui_snapshots() {
         ("palette", snap_palette, "the Ctrl+K command palette"),
         ("diff", snap_diff, "the diff reader hugging its content"),
         (
+            "conflict",
+            snap_conflict,
+            "reviewing external edits before an explicit overwrite",
+        ),
+        (
             "settings",
             snap_settings,
             "aligned settings and their scope",
@@ -245,6 +250,7 @@ pub(super) fn snap_receipt(s: &mut Screen) {
     s.transcript
         .push_assistant("The fixture shares a mutable directory between tests.");
     s.transcript.push_task_receipt(TaskReceipt {
+        audit: Default::default(),
         id: 3,
         goal: "Explain why the test sometimes fails".into(),
         elapsed: std::time::Duration::from_millis(2400),
@@ -282,14 +288,23 @@ fn snap_arguments(screen: &mut Screen) {
     screen.complete_argument(&crate::config::Config::default(), None, None);
 }
 
+fn snap_conflict(screen: &mut Screen) {
+    let mut panel = overlay::Changeset::new(vec![overlay::ChangesetFile {
+        path: "src/config.rs".into(), added: 1, removed: 1, accepted: true,
+        diff: "--- src/config.rs\n+++ src/config.rs\n@@ -1 +1 @@\n-const LIMIT: usize = 8;\n+const LIMIT: usize = 12;".into(),
+    }], Some(7));
+    panel.conflict = true;
+    screen.overlay = Some(Overlay::Changeset(panel));
+}
+
 fn snap_queue(screen: &mut Screen) {
     snap_idle(screen);
     screen.queue_paused = true;
     screen.provider_model = "remote-magpie/auto/deepseek-v4.1-flash".into();
-    screen.queued.extend([
-        "Check the parser on Windows.".into(),
-        "Summarize changes for the release notes.".into(),
-    ]);
+    screen.state.persist_queue = true;
+    screen.enqueue("Check the parser on Windows.".into());
+    screen.enqueue("Summarize changes for the release notes.".into());
+    screen.queued[0].progress = super::super::state::Progress::Interrupted;
     screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
 }
 

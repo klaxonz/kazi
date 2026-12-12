@@ -352,91 +352,90 @@ impl Screen {
         if !stream_rows.is_empty() && self.transcript.ends_with_tool() {
             stream_rows.insert(0, Line::default());
         }
-        let cache = self.transcript.rendered(theme, width);
-        let static_len = cache.lines.len();
+        let entries = self.transcript.entries_len();
         // A fresh session has no conversation to show, so the band holds the
         // welcome instead. A plan rail alone is not a conversation either —
         // a task that has not spoken yet still gets the welcome.
         if self.transcript.is_empty() && !self.busy {
-            drop(cache);
             self.body_area.set(area);
             self.hit_owner.borrow_mut().clear();
-            self.last_total.set(0);
             self.reading.set(None);
             self.draw_welcome(f, area);
             return;
         }
-        let total = static_len + stream_rows.len();
-        // a scrolled reader keeps their place as new output arrives
-        let previous = self.last_total.replace(total);
-        let grew = total.saturating_sub(previous);
-        let details = self.transcript.details();
+        let height = main.height as usize;
         let appended = self.transcript.appended();
-        let discarded = appended.saturating_sub(cache.starts.len());
-        let reflow = self.reading.get().filter(|pos| {
-            self.scroll.get() > 0
-                && (pos.width != width
-                    || pos.height != main.height
-                    || pos.details != details
-                    || discarded != pos.appended.saturating_sub(pos.entries)
-                    || pos.theme != theme.name)
-        });
-        if let Some(pos) = reflow {
+        let mut scroll = self.scroll.get();
+        let mut reading = self.reading.get().filter(|_| scroll > 0);
+        // New content lands below an anchored reader instead of dragging the
+        // viewport: count it for the footer and keep the anchor's content.
+        if let Some(pos) = reading {
+            let discarded = appended.saturating_sub(entries);
             let dropped = discarded.saturating_sub(pos.appended.saturating_sub(pos.entries));
-            let anchor = pos.entry.saturating_sub(dropped);
-            let entry = cache.starts.get(anchor).copied().unwrap_or(static_len);
-            let next = cache.starts.get(anchor + 1).copied().unwrap_or(total);
-            let top = (entry + pos.offset).min(next.saturating_sub(1));
-            self.scroll
-                .set(total.saturating_sub(top + main.height as usize));
-            let added = if appended > pos.appended && !cache.starts.is_empty() {
-                let first_new = cache.starts.len().saturating_sub(appended - pos.appended);
-                total.saturating_sub(cache.starts[first_new])
-            } else if stream.len() > pos.stream_bytes {
+            let mut entry = pos.entry.saturating_sub(dropped);
+            if entry >= entries {
+                entry = entries.saturating_sub(1);
+            }
+            let added_entries = if appended > pos.appended && entries > 0 {
+                let first_new = entries.saturating_sub(appended - pos.appended);
+                (first_new..entries)
+                    .map(|index| self.transcript.entry_rows(theme, width, index))
+                    .sum::<usize>()
+            } else {
+                0
+            };
+            let added_stream = if stream.len() > pos.stream_bytes {
                 let earlier = stream.get(..pos.stream_bytes).unwrap_or_default();
                 let previous_rows = transcript::answer_lines(earlier, theme, width as usize).len();
                 stream_rows.len().saturating_sub(previous_rows)
             } else {
                 0
             };
-            self.new_lines
-                .set(self.new_lines.get().saturating_add(added));
-        } else if grew > 0 && self.scroll.get() > 0 && previous > 0 {
-            self.scroll.set(self.scroll.get().saturating_add(grew));
-            self.new_lines
-                .set(self.new_lines.get().saturating_add(grew));
-        }
-        let height = main.height as usize;
-        let (start, end, off) = scroll_range(total, height, self.scroll.get());
-        self.scroll.set(off);
-        self.reading.set((off > 0).then(|| {
-            let entry = if start >= static_len {
-                cache.starts.len()
-            } else {
-                cache
-                    .starts
-                    .partition_point(|row| *row <= start)
-                    .saturating_sub(1)
-            };
-            super::ReadingPosition {
+            let added = added_entries.saturating_add(added_stream);
+            if added > 0 {
+                self.new_lines
+                    .set(self.new_lines.get().saturating_add(added));
+                scroll = scroll.saturating_add(added);
+            }
+            let rows = self.transcript.entry_rows(theme, width, entry).max(1);
+            reading = Some(super::ReadingPosition {
                 entry,
-                entries: cache.starts.len(),
+                offset: pos.offset.min(rows - 1),
+                entries,
                 appended,
                 stream_bytes: stream.len(),
-                offset: start
-                    .saturating_sub(cache.starts.get(entry).copied().unwrap_or(static_len)),
-                width,
-                height: main.height,
-                details,
-                theme: theme.name,
-            }
-        }));
-        if let Some(actions) = cache
-            .failure_actions
-            .as_ref()
-            .filter(|actions| (start..end).contains(&actions.row))
-        {
-            let row = main.y + (actions.row - start) as u16;
+            });
+        } else if scroll == 0 {
+            self.new_lines.set(0);
+        }
+        let tail = scroll == 0;
+        self.scroll.set(scroll);
+        let stream_show = if tail { stream_rows.len() } else { 0 };
+        let static_need = height.saturating_sub(stream_show);
+        let anchor = match reading {
+            Some(pos) => (pos.entry, pos.offset),
+            None if tail => self
+                .transcript
+                .anchor_from_bottom(theme, width, static_need),
+            None => self
+                .transcript
+                .anchor_from_bottom(theme, width, scroll.saturating_add(height)),
+        };
+        let mut window = self.transcript.viewport(theme, width, anchor, static_need);
+        let (top_entry, top_offset) = window.top;
+        if tail {
+            self.reading.set(None);
+        } else {
+            self.reading.set(Some(super::ReadingPosition {
+                entry: top_entry,
+                offset: top_offset,
+                entries,
+                appended,
+                stream_bytes: stream.len(),
+            }));
+        }
+        if let Some(actions) = window.failure_actions.as_ref() {
+            let row = main.y + actions.row as u16;
             let mut hits = self.composer_hits.borrow_mut();
             for &(offset, width, action) in &actions.hits {
                 if !self.busy || matches!(action, Action::FailureDetails(_)) {
@@ -445,42 +444,47 @@ impl Screen {
             }
         }
 
-        let mut visible: Vec<Line<'static>> = Vec::with_capacity(end.saturating_sub(start));
-        let mut owners: Vec<usize> = Vec::with_capacity(end.saturating_sub(start));
+        let mut visible: Vec<Line<'static>> = Vec::with_capacity(height);
+        let mut owners: Vec<usize> = Vec::with_capacity(height);
         let highlight = self.highlight.get();
         let focus = if self.browse.get() {
             self.focus.get()
         } else {
             None
         };
-        for i in start..end {
-            if i < static_len {
-                let owner = cache.owner.get(i).copied().unwrap_or(usize::MAX);
-                let mut line = cache.lines[i].clone();
-                if highlight.is_some() && highlight == Some(owner) {
-                    line = line.patch_style(theme.selection());
+        let window_owner = std::mem::take(&mut window.owner);
+        for (mut line, owner) in window.lines.into_iter().zip(window_owner) {
+            if highlight.is_some() && highlight == Some(owner) {
+                line = line.patch_style(theme.selection());
+            }
+            if focus.is_some() && focus == Some(owner) {
+                line = line.patch_style(focus_style(theme));
+                if let Some(first) = line.spans.first_mut().filter(|span| span.content == " ") {
+                    *first = Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.accent));
                 }
-                if focus.is_some() && focus == Some(owner) {
-                    line = line.patch_style(focus_style(theme));
-                    if let Some(first) = line.spans.first_mut().filter(|span| span.content == " ") {
-                        *first =
-                            Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.accent));
-                    }
-                }
-                visible.push(line);
-                owners.push(owner);
-            } else if let Some(row) = stream_rows.get(i - static_len) {
-                visible.push(row.clone());
+            }
+            visible.push(line);
+            owners.push(owner);
+        }
+        if tail {
+            for row in stream_rows {
+                visible.push(row);
                 owners.push(usize::MAX);
             }
         }
-        drop(cache);
         *self.hit_owner.borrow_mut() = owners;
         self.body_area.set(main);
         f.render_widget(Paragraph::new(visible), main);
 
-        if total > height && height > 0 && bar.width > 0 {
-            let mut state = ScrollbarState::new(total.saturating_sub(height)).position(start);
+        let above = self
+            .transcript
+            .rows_above_estimate(theme, width, top_entry)
+            .saturating_add(top_offset)
+            .saturating_add(stream_show.saturating_sub(height));
+        let estimate = above.saturating_add(height).saturating_add(scroll);
+        if estimate > height && height > 0 && bar.width > 0 {
+            let max = estimate - height;
+            let mut state = ScrollbarState::new(max).position(above.min(max));
             let thumb = if theme.glyphs.prompt == ">" {
                 "#"
             } else {
@@ -580,13 +584,6 @@ fn focus_style(theme: Theme) -> Style {
     } else {
         Style::default().bg(theme.surface(theme.accent, 30))
     }
-}
-
-fn scroll_range(total: usize, height: usize, off: usize) -> (usize, usize, usize) {
-    let off = off.min(total.saturating_sub(height));
-    let end = total.saturating_sub(off);
-    let start = end.saturating_sub(height);
-    (start, end, off)
 }
 
 fn spans_width(spans: &[Span<'static>]) -> usize {

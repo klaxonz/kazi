@@ -140,7 +140,7 @@ fn queue_report_lists_and_drops_follow_ups() {
         )
         .await;
         assert_eq!(screen.queued.len(), 1);
-        assert_eq!(screen.queued[0], "second task");
+        assert_eq!(screen.queued[0].text, "second task");
         assert!(screen.queue_paused);
         run_command(
             "queue resume",
@@ -153,7 +153,7 @@ fn queue_report_lists_and_drops_follow_ups() {
         )
         .await;
         assert!(!screen.queue_paused);
-        assert_eq!(screen.queued[0], "second task");
+        assert_eq!(screen.queued[0].text, "second task");
 
         run_command(
             "queue clear",
@@ -528,6 +528,62 @@ async fn tui_commands_cover_the_shared_command_set() {
         slot.lock().await.is_some(),
         "the next task can use the agent"
     );
+}
+
+#[test]
+fn branch_command_switches_to_a_copy_and_clears_session_approvals() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
+        let source = format!("branch-cmd-{}", std::process::id());
+        if let Some(agent) = slot.lock().await.as_mut() {
+            agent
+                .history
+                .push(crate::llm::Message::user("branch this history"));
+        }
+        let mut sess = SessionState {
+            cfg: crate::config::Config::default(),
+            provider: None,
+            model: None,
+            session_name: source.clone(),
+            config_file: None,
+            jobs: None,
+        };
+        let mut screen = test_screen();
+        screen.session_name = source.clone();
+        let perm = crate::tools::Permission::default();
+        let allows = SessionAllows::default();
+        allows.lock().unwrap().push("cargo test".into());
+        let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
+
+        run_command(
+            "branch",
+            &mut screen,
+            &slot,
+            &mut sess,
+            &allows,
+            &perm,
+            &bg_tx,
+        )
+        .await;
+
+        assert_ne!(sess.session_name, source);
+        assert_eq!(screen.session_name, sess.session_name);
+        assert!(
+            allows.lock().unwrap().is_empty(),
+            "a new branch starts with no session approvals"
+        );
+        let copy = crate::agent::session::load(&sess.session_name).unwrap();
+        assert!(copy.messages[0].text().contains("branch this history"));
+        let info = crate::agent::session::branch_info(&sess.session_name).unwrap();
+        assert_eq!(info.parent, source);
+        assert_eq!(info.parent_messages, 1);
+        let original = crate::agent::session::load(&source).unwrap();
+        assert_eq!(original.messages.len(), 1, "source history is untouched");
+
+        let _ = crate::agent::session::delete(&source);
+        let _ = crate::agent::session::delete(&sess.session_name);
+    });
 }
 
 #[test]
@@ -959,5 +1015,5 @@ async fn switch_and_retry_uses_the_failed_goal_only_after_a_successful_switch() 
     assert!(screen.overlay.is_none());
     assert_eq!(screen.input.text, "draft");
     assert!(screen.queue_paused);
-    assert_eq!(screen.queued[0], "follow-up");
+    assert_eq!(screen.queued[0].text, "follow-up");
 }

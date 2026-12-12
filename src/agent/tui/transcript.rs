@@ -7,9 +7,11 @@
 //! markdown is rendered, and every rendered row remembers which entry it came
 //! from (mouse hit-testing).
 //!
-//! Rendering is cached per `(revision, width, theme, details)`, so scrolling or
-//! resizing costs one pass, not one per frame. Streamed assistant text stays
-//! outside the cache and is rendered by the caller each frame.
+//! Layout is windowed: each entry's height is measured once per revision and
+//! cached, while styled rows are rendered only for the entries in the visible
+//! window (plus a small slack) and dropped when the window moves away. A new
+//! turn therefore costs one entry, not the whole history. Streamed assistant
+//! text stays outside this cache and is rendered by the caller each frame.
 
 use std::cell::{Cell, RefCell};
 
@@ -22,11 +24,14 @@ mod tests;
 mod text;
 mod tool;
 
+#[cfg(test)]
 use render::CacheKey;
+use render::{Layout, LineCache};
 use text::clip;
 
-pub(super) use receipt::{TaskCheck, TaskReceipt, TaskStatus};
+pub(super) use receipt::{TaskAudit, TaskCheck, TaskReceipt, TaskStatus};
 pub(super) use render::answer_lines;
+#[cfg(test)]
 pub(crate) use render::Rendered;
 pub(super) use text::clip_spans;
 pub use text::wrap_plain;
@@ -144,23 +149,52 @@ pub struct SearchHit {
 
 pub struct Transcript {
     entries: Vec<Entry>,
+    // Older and resumed receipts are addressable via /task without adding
+    // synthetic rows to the replayed conversation.
+    archived: std::collections::VecDeque<TaskReceipt>,
+    /// Per-entry revision. A cached row height (and its rendered lines) stays
+    /// valid until this moves, so appending a turn never re-renders history.
+    stamps: Vec<u64>,
+    next_stamp: u64,
     appended: usize,
     /// Assistant text currently being streamed (not yet an entry).
     streaming: String,
     rev: Cell<u64>,
     details: Cell<bool>,
+    /// Full materialisation cache for `rendered` (tests, one-shot copies).
+    #[cfg(test)]
     cache: RefCell<Option<(CacheKey, Rendered)>>,
+    /// Windowed layout: heights and styled rows are measured on demand for the
+    /// viewport and a little slack above/below it, never for the whole history.
+    layout: RefCell<Option<Layout>>,
+    lines: RefCell<LineCache>,
+    /// Newest entry that reads the "latest task" rendering; `None` in the cell
+    /// means "not computed", the dirty flag makes recomputation explicit.
+    latest_cache: Cell<Option<usize>>,
+    latest_dirty: Cell<bool>,
+    #[cfg(test)]
+    renders: Cell<usize>,
 }
 
 impl Default for Transcript {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            archived: Default::default(),
+            stamps: Vec::new(),
+            next_stamp: 0,
             appended: 0,
             streaming: String::new(),
             rev: Cell::new(0),
             details: Cell::new(false),
+            #[cfg(test)]
             cache: RefCell::new(None),
+            layout: RefCell::new(None),
+            lines: RefCell::new(LineCache::default()),
+            latest_cache: Cell::new(None),
+            latest_dirty: Cell::new(true),
+            #[cfg(test)]
+            renders: Cell::new(0),
         }
     }
 }
@@ -172,6 +206,49 @@ impl Transcript {
 
     fn bump(&self) {
         self.rev.set(self.rev.get().wrapping_add(1));
+    }
+
+    fn alloc_stamp(&mut self) -> u64 {
+        self.next_stamp = self.next_stamp.wrapping_add(1);
+        self.next_stamp
+    }
+
+    /// Drop the measured layout and every cached rendered row.
+    fn invalidate_layout(&self) {
+        *self.layout.borrow_mut() = None;
+        self.lines.borrow_mut().clear();
+        self.latest_dirty.set(true);
+    }
+
+    fn latest_index(&self) -> Option<usize> {
+        if self.latest_dirty.get() {
+            let latest = self
+                .entries
+                .iter()
+                .rposition(|entry| matches!(entry, Entry::TaskReceipt(_) | Entry::User { .. }));
+            self.latest_cache.set(latest);
+            self.latest_dirty.set(false);
+        }
+        self.latest_cache.get()
+    }
+
+    fn note_render(&self) {
+        #[cfg(test)]
+        self.renders.set(self.renders.get().wrapping_add(1));
+    }
+
+    #[cfg(test)]
+    pub(in crate::agent::tui) fn entry_renders(&self) -> usize {
+        self.renders.get()
+    }
+
+    #[cfg(test)]
+    pub(in crate::agent::tui) fn reset_entry_renders(&self) {
+        self.renders.set(0);
+    }
+
+    pub(super) fn entries_len(&self) -> usize {
+        self.entries.len()
     }
 
     #[cfg(test)]
@@ -202,10 +279,19 @@ impl Transcript {
 
     fn push_entry(&mut self, entry: Entry) {
         self.appended = self.appended.saturating_add(1);
+        let newest = matches!(entry, Entry::User { .. } | Entry::TaskReceipt(_));
         self.entries.push(entry);
+        let stamp = self.alloc_stamp();
+        self.stamps.push(stamp);
+        if newest {
+            self.latest_cache.set(Some(self.entries.len() - 1));
+            self.latest_dirty.set(false);
+        }
         if self.entries.len() > MAX_ENTRIES {
             let excess = self.entries.len() - MAX_ENTRIES;
-            self.entries.drain(0..excess);
+            self.archive_entries(excess);
+            self.stamps.drain(0..excess);
+            self.invalidate_layout();
         }
         self.bump();
     }
@@ -234,8 +320,35 @@ impl Transcript {
         self.task_receipts().next()
     }
 
-    fn task_receipts(&self) -> impl Iterator<Item = &TaskReceipt> {
-        self.entries.iter().rev().filter_map(Entry::task_receipt)
+    pub(super) fn task_receipts(&self) -> impl Iterator<Item = &TaskReceipt> {
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(Entry::task_receipt)
+            .chain(self.archived.iter().rev())
+    }
+
+    fn archive_entries(&mut self, count: usize) {
+        for entry in self.entries.drain(..count) {
+            if let Entry::TaskReceipt(receipt) = entry {
+                self.archived.push_back(receipt);
+                if self.archived.len() > MAX_ENTRIES {
+                    self.archived.pop_front();
+                }
+            }
+        }
+    }
+
+    pub(super) fn restore_tasks(&mut self, receipts: std::collections::VecDeque<TaskReceipt>) {
+        self.archived = receipts;
+    }
+
+    pub(super) fn clear_view(&mut self) {
+        self.archive_entries(self.entries.len());
+        self.stamps.clear();
+        self.streaming.clear();
+        self.invalidate_layout();
+        self.bump();
     }
 
     pub(super) fn task_result(&self, epoch: Option<u64>) -> Option<&TaskChanges> {
@@ -261,7 +374,7 @@ impl Transcript {
                 && receipt
                     .changes
                     .as_ref()
-                    .is_some_and(|changes| changes.epoch == epoch)
+                    .is_some_and(|changes| changes.epoch == epoch && !changes.historical())
         })
     }
 
@@ -269,10 +382,19 @@ impl Transcript {
         let index = (0..self.entries.len())
             .rev()
             .find(|&index| self.task_result_epoch_at(index) == Some(epoch));
-        let entry = index.and_then(|index| self.entries.get_mut(index));
-        if let Some(Entry::TaskReceipt(receipt)) = entry {
+        if let Some(index) = index {
+            if let Entry::TaskReceipt(receipt) = &mut self.entries[index] {
+                receipt.undone = true;
+                self.stamps[index] = self.alloc_stamp();
+                self.bump();
+            }
+        } else if let Some(receipt) = self
+            .archived
+            .iter_mut()
+            .rev()
+            .find(|r| r.changes.as_ref().is_some_and(|c| c.epoch == epoch))
+        {
             receipt.undone = true;
-            self.bump();
         }
     }
 
@@ -315,6 +437,7 @@ impl Transcript {
                 card.output.clear();
                 card.diff = None;
                 card.elapsed_ms = 0;
+                self.stamps[idx] = self.alloc_stamp();
                 self.bump();
                 return;
             }
@@ -357,6 +480,7 @@ impl Transcript {
                 card.output = output.into();
                 card.diff = diff;
                 card.elapsed_ms = elapsed_ms;
+                self.stamps[idx] = self.alloc_stamp();
                 self.bump();
                 return;
             }
@@ -394,13 +518,18 @@ impl Transcript {
     /// showing them as spinning forever.
     pub fn abandon_running(&mut self, reason: &str) {
         let mut touched = false;
-        for entry in &mut self.entries {
-            if let Entry::Tool(card) = entry {
-                if card.state == ToolState::Running {
+        for index in 0..self.entries.len() {
+            let changed = match &mut self.entries[index] {
+                Entry::Tool(card) if card.state == ToolState::Running => {
                     card.state = ToolState::Error;
                     card.output = reason.to_string();
-                    touched = true;
+                    true
                 }
+                _ => false,
+            };
+            if changed {
+                self.stamps[index] = self.alloc_stamp();
+                touched = true;
             }
         }
         if touched {
@@ -429,7 +558,10 @@ impl Transcript {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.archived.clear();
+        self.stamps.clear();
         self.streaming.clear();
+        self.invalidate_layout();
         self.bump();
     }
 

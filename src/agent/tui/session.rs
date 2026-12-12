@@ -1,13 +1,24 @@
 use std::sync::Arc;
 
 use super::commands::BUSY_TEXT;
-use super::transcript::Level;
+use super::transcript::{Level, TaskReceipt};
 use super::{first_lines, Agent, Screen};
+
+#[cfg(test)]
+use super::transcript::{TaskCheck, TaskStatus};
 
 pub(super) fn save_history(name: &str, agent: &Agent) -> Result<(), String> {
     crate::agent::session::save(name, agent.history.system.as_deref(), &agent.history.msgs)
         .map(|_| ())
         .map_err(|error| format!("Could not save {name}. {error}"))
+}
+
+pub(super) fn name_taken(name: &str) -> bool {
+    crate::agent::session::sessions_dir().is_ok_and(|dir| {
+        ["json", "branch", "state"]
+            .iter()
+            .any(|ext| dir.join(format!("{name}.{ext}")).exists())
+    })
 }
 
 fn retry_hint(error: String) -> String {
@@ -16,7 +27,7 @@ fn retry_hint(error: String) -> String {
 
 impl Screen {
     pub(super) fn save_now(&mut self, agent: &Agent) -> Result<(), String> {
-        let result = save_history(&self.session_name, agent);
+        let result = save_history(&self.session_name, agent).and(self.save_state());
         self.save_failed = result.is_err();
         result.map_err(retry_hint)
     }
@@ -25,12 +36,13 @@ impl Screen {
         if self.save_failed {
             self.save_now(agent)?;
         }
-        Ok(())
+        self.save_state()
     }
 
     pub(super) fn saved(&mut self, result: Result<(), String>) {
         let failed = result.is_err();
         if let Err(error) = result {
+            self.queue_paused |= !self.queued.is_empty();
             if !self.save_failed {
                 self.push_notice(Level::Warn, retry_hint(error));
             }
@@ -45,7 +57,7 @@ impl Screen {
             let old = std::mem::replace(&mut self.session_name, name);
             let pending = std::mem::take(&mut self.queued);
             let draft = std::mem::take(&mut self.input);
-            if !pending.is_empty() || !draft.text.is_empty() {
+            if !self.state.persist_queue && (!pending.is_empty() || !draft.text.is_empty()) {
                 self.parked.insert(old, (pending, draft));
             }
             if let Some((pending, draft)) = self.parked.remove(&self.session_name) {
@@ -56,6 +68,9 @@ impl Screen {
                     super::Input::with_history(crate::agent::console::load_input_history());
             }
             self.todos.clear();
+            self.state.inflight = None;
+            self.state.step = false;
+            self.current_task = 0;
         }
         self.queue_paused = !self.queued.is_empty();
         self.arguments = None;
@@ -149,12 +164,19 @@ pub(super) async fn resume_session(
     if let Some(cp) = &a.ctx.checkpointing {
         cp.identify(&name);
     }
+    a.reset_context_ledger();
+    if let Some(jobs) = &sess.jobs {
+        jobs.stop_all();
+    }
     sess.session_name = name.clone();
     screen.change_session(name);
     screen.est_tokens = a.history.estimate_tokens();
     screen.transcript.clear();
     screen.last_task = None;
     replay_history(screen, a);
+    if screen.state.enabled {
+        screen.restore_state(a);
+    }
     drop(guard);
     screen.scroll_to_bottom();
     Ok(())
@@ -179,6 +201,132 @@ pub(super) fn export_session(agent: &Agent, sess: &SessionState, arg: &str) -> S
         Ok(()) => format!("exported session to {}", path.display()),
         Err(e) => format!("export failed: {e}"),
     }
+}
+
+/// Export one in-memory task receipt as a reviewable Markdown change set.
+/// `arg` includes the `task` keyword. An omitted id selects the newest task,
+/// a numeric id selects that receipt, and a non-numeric remainder is a path
+/// for the newest receipt.
+pub(super) fn export_task(screen: &Screen, arg: &str) -> String {
+    let rest = arg.strip_prefix("task").unwrap_or("").trim_start();
+    let first_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let first = &rest[..first_end];
+    let tail = rest[first_end..].trim();
+    let (id, path) = match first.parse::<u64>() {
+        Ok(id) => (Some(id), tail),
+        Err(_) if !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit()) => {
+            return "invalid task number".into()
+        }
+        Err(_) => (None, rest),
+    };
+    let receipt = match id {
+        Some(id) => screen.transcript.task_receipt(id),
+        None => screen.transcript.last_task_receipt(),
+    };
+    let Some(receipt) = receipt else {
+        return id.map_or_else(
+            || "no task receipt in this conversation view".to_string(),
+            |id| format!("no task receipt #{id} in this conversation view"),
+        );
+    };
+    let path = if path.is_empty() {
+        std::path::PathBuf::from(format!("task-{}.md", receipt.id))
+    } else {
+        std::path::PathBuf::from(path)
+    };
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(task_markdown(receipt).as_bytes()))
+    {
+        Ok(()) => format!("exported task {} to {}", receipt.id, path.display()),
+        Err(error) => format!("export failed for {}: {error}", path.display()),
+    }
+}
+
+fn literal(out: &mut String, language: &str, value: &str) {
+    use std::fmt::Write as _;
+    let mut fence = 3;
+    for line in value.lines() {
+        fence = fence.max(1 + line.trim_start().bytes().take_while(|b| *b == b'`').count());
+    }
+    let marker = "`".repeat(fence);
+    let _ = writeln!(
+        out,
+        "{marker}{language}\n{}\n{marker}\n",
+        value.trim_end_matches('\n')
+    );
+}
+
+pub(super) fn task_markdown(receipt: &TaskReceipt) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = format!(
+        "# kazi task {}\n\n## Outcome\n{}\n\n",
+        receipt.id,
+        receipt.outcome()
+    );
+    out.push_str("## Goal\n\n");
+    literal(&mut out, "text", &receipt.goal);
+    if receipt.audit.queued {
+        out.push_str("Started from the queue.\n\n");
+    }
+    if let Some(epoch) = receipt.audit.epoch {
+        let _ = writeln!(out, "Checkpoint epoch {epoch}.\n");
+    }
+    if let Some((boundary, dropped)) = receipt.audit.boundary {
+        let _ = writeln!(out, "History before submission held {boundary} messages, with {dropped} earlier messages trimmed.\n");
+    }
+    if !receipt.audit.notes.is_empty() {
+        out.push_str("## Activity and approvals\n\n");
+        for note in &receipt.audit.notes {
+            literal(&mut out, "text", note);
+        }
+    }
+    let _ = writeln!(out, "## Elapsed\n\n{:.1}s\n", receipt.elapsed.as_secs_f64());
+    match &receipt.check {
+        Some(check) => {
+            let result = if check.passed { "passed" } else { "failed" };
+            let _ = writeln!(out, "## Check\n\nCheck {result}.\n");
+            literal(&mut out, "sh", &check.command);
+        }
+        None => out.push_str("## Check\n\nNo configured check ran.\n\n"),
+    }
+    if let Some(failure) = receipt.status.failure() {
+        out.push_str("## Failure\n\n");
+        literal(&mut out, "text", &failure.reason);
+        let _ = writeln!(out, "{}\n", failure.hint);
+    }
+    let Some(changes) = &receipt.changes else {
+        out.push_str("## Changes\n\nNo recorded file changes.\n");
+        return out;
+    };
+    let state = if receipt.undone {
+        "reverted"
+    } else {
+        "captured at task completion"
+    };
+    let _ = writeln!(
+        out,
+        "## Changes\n\nCheckpoint {} · {state} · {} file(s)\n",
+        changes.epoch,
+        changes.files.len()
+    );
+    if changes.historical() {
+        out.push_str("Archived checkpoint. Task undo is available only in the original session and launch.\n\n");
+    }
+    for file in &changes.files {
+        literal(&mut out, "diff", &file.unified_diff());
+    }
+    out
 }
 
 #[cfg(test)]
@@ -274,6 +422,33 @@ mod tests {
         screen.change_session("another".into());
         assert_eq!(screen.input.text, "second draft");
         assert!(screen.queued.is_empty());
+    }
+
+    #[test]
+    fn task_export_writes_goal_result_and_check_to_markdown() {
+        let mut screen = test_screen();
+        screen.transcript.push_task_receipt(TaskReceipt {
+            audit: Default::default(),
+            id: 7,
+            goal: "fix the flaky test".into(),
+            elapsed: std::time::Duration::from_secs(2),
+            status: TaskStatus::Completed,
+            check: Some(TaskCheck {
+                command: "cargo test flaky".into(),
+                passed: true,
+            }),
+            changes: None,
+            undone: false,
+        });
+        let path = std::env::temp_dir().join(format!("kazi-task-export-{}.md", std::process::id()));
+        let message = export_task(&screen, &format!("task 7 {}", path.display()));
+        assert!(message.contains("exported task 7"), "{message}");
+        let markdown = std::fs::read_to_string(&path).unwrap();
+        assert!(markdown.contains("# kazi task 7"));
+        assert!(markdown.contains("fix the flaky test"));
+        assert!(markdown.contains("Check passed."));
+        assert!(markdown.contains("```sh\ncargo test flaky\n```"));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

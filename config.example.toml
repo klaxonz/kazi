@@ -10,7 +10,9 @@ provider = "deepseek"
 # [agent]
 # max_rounds = 30                  # hard cap on model<->tool rounds per task
 # max_context_tokens = 60000       # rough budget; oldest non-system turns are dropped
-# max_parallel_tools = 4           # concurrent tool executions within a round
+# max_parallel_tools = 4           # concurrent reads per round
+# Writes run one at a time. Up to 2 background commands can start together,
+# with a limit of 8 live jobs per session.
 # permission_mode = "edit"         # plan | read-only | review | edit | yolo
 # preset = "balanced"              # fast | balanced | deep (the TUI's /effort writes this line)
 # fallback = "ollama/qwen3:14b"    # suggested backup for the model picker

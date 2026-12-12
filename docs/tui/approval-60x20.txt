@@ -2,7 +2,7 @@
                                                            │
      • read the failing test                               │
      • reproduce it                                        │
-     • patch the assertion                                 │
+     • patch the assertion                                 ▐
  › Read src/agent/context.rs  · 3 lines  · 0.1s            ▐
  ✗ Run cargo test --lib  · 0.8s                            ▐
    │ error[E0308]: mismatched types                        ▐

@@ -26,12 +26,13 @@ pub struct Sessions {
     pub preview: String,
     loading: Option<u64>,
     preview_for: Option<String>,
-    text: BTreeMap<String, String>,
+    turns: BTreeMap<String, Vec<(crate::llm::Role, String)>>,
     previews: BTreeMap<String, String>,
     snippets: BTreeMap<String, String>,
     results: Option<Vec<usize>>,
     pattern_error: Option<String>,
     favorites: BTreeSet<String>,
+    branches: BTreeMap<String, session::BranchInfo>,
     favorites_only: bool,
     expanded: bool,
     offset: usize,
@@ -76,9 +77,13 @@ impl Sessions {
                 cwd: session::session_cwd(&file),
                 saved_at: 0,
             });
-            browser
-                .text
-                .insert(name.into(), format!("{topic}\n{reply}"));
+            browser.turns.insert(
+                name.into(),
+                vec![
+                    (crate::llm::Role::User, topic.into()),
+                    (crate::llm::Role::Assistant, reply.into()),
+                ],
+            );
             browser
                 .previews
                 .insert(name.into(), preview_text(name, &file));
@@ -141,13 +146,19 @@ impl Sessions {
     }
 
     pub fn search(filter: &str) -> Self {
-        let records = session::sessions_dir().and_then(|dir| {
-            if dir.exists() {
-                session::catalog::records(&dir, false)
-            } else {
-                Ok(Vec::new())
+        let dir = match session::sessions_dir() {
+            Ok(dir) => dir,
+            Err(error) => {
+                let mut browser = Self::default();
+                browser.show_error(error.to_string());
+                return browser;
             }
-        });
+        };
+        let records = if dir.exists() {
+            session::catalog::records(&dir, false)
+        } else {
+            Ok(Vec::new())
+        };
         match records {
             Ok(records) => Self::from_records(records, filter, session::favorites()),
             Err(error) => {
@@ -163,36 +174,24 @@ impl Sessions {
         filter: &str,
         favorites: BTreeSet<String>,
     ) -> Self {
-        let mut text = BTreeMap::new();
-        let mut previews = BTreeMap::new();
+        let mut turns = BTreeMap::new();
+        let mut branches = BTreeMap::new();
         let mut rows = Vec::with_capacity(records.len());
         for record in records {
-            let name = &record.summary.name;
-            previews.insert(
-                name.clone(),
-                preview_turns(
-                    name,
-                    record.summary.cwd.as_deref(),
-                    record.summary.messages,
-                    record
-                        .turns
-                        .iter()
-                        .rev()
-                        .map(|(role, text)| (*role, text.as_str())),
-                ),
-            );
-            let mut body = String::new();
-            for (_, message) in record.turns {
-                body.push_str(&message);
-                body.push('\n');
+            let name = record.summary.name.clone();
+            // Preserve roles for lazy previews without reopening session files.
+            if let Some(branch) = record.branch {
+                branches.insert(name.clone(), branch);
             }
-            text.insert(name.clone(), body);
+            if !record.unreadable {
+                turns.insert(name, record.turns);
+            }
             rows.push(record.summary);
         }
         let mut browser = Self {
             rows,
-            text,
-            previews,
+            turns,
+            branches,
             favorites,
             filter: filter.to_owned(),
             ..Self::default()
@@ -213,8 +212,11 @@ impl Sessions {
             match session::catalog::Query::new(query, pattern.is_some()) {
                 Ok(matcher) => {
                     for (index, row) in self.rows.iter().enumerate() {
-                        let snippet = self.text.get(&row.name).and_then(|body| {
-                            body.lines().find_map(|line| matcher.snippet(line, 64))
+                        let snippet = self.turns.get(&row.name).and_then(|turns| {
+                            turns
+                                .iter()
+                                .flat_map(|(_, text)| text.lines())
+                                .find_map(|line| matcher.snippet(line, 64))
                         });
                         if let Some(snippet) = snippet {
                             self.snippets
@@ -228,6 +230,10 @@ impl Sessions {
                                 .topic
                                 .as_deref()
                                 .is_some_and(|value| matcher.matches(value))
+                            && !self
+                                .branches
+                                .get(&row.name)
+                                .is_some_and(|branch| matcher.matches(&branch.parent))
                         {
                             continue;
                         }
@@ -301,26 +307,45 @@ impl Sessions {
         }
     }
 
-    /// Load (and cache) the selected session's preview. Called whenever the
-    /// selection or the filter changes, so opening the browser never reads the
-    /// same file twice per keystroke.
+    /// Format the selected preview on demand from the search snapshot.
     fn refresh_preview(&mut self) {
-        let name = self.selected().map(|s| s.name.as_str());
-        if name == self.preview_for.as_deref() {
+        let selected = self.selected();
+        if selected.map(|row| row.name.as_str()) == self.preview_for.as_deref()
+            && selected.is_some()
+        {
             return;
         }
-        let mut preview = name
-            .map(|name| {
-                self.previews
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| format!("{name}\n(stored session could not be read)"))
-            })
-            .unwrap_or_default();
-        if let Some(found) = name.and_then(|name| self.snippets.get(name)) {
+        let name = selected.map(|row| row.name.clone());
+        let mut preview = String::new();
+        if let Some(row) = selected {
+            if let Some(cached) = self.previews.get(&row.name) {
+                preview = cached.clone();
+            } else {
+                let branch = self.branches.get(&row.name);
+                preview = match self.turns.get(&row.name) {
+                    Some(turns) => preview_turns(
+                        &row.name,
+                        row.cwd.as_deref(),
+                        row.messages,
+                        branch,
+                        turns
+                            .iter()
+                            .rev()
+                            .map(|(role, text)| (*role, text.as_str())),
+                    ),
+                    None => format!(
+                        "{}\n(stored session could not be read)\n{} messages",
+                        row.name, row.messages
+                    ),
+                };
+                let key = row.name.clone();
+                self.previews.insert(key, preview.clone());
+            }
+        }
+        if let Some(found) = name.as_deref().and_then(|name| self.snippets.get(name)) {
             preview.insert_str(0, &format!("Match · {found}\n"));
         }
-        self.preview_for = name.map(str::to_owned);
+        self.preview_for = name;
         self.preview = sanitize_terminal(&preview);
         self.offset = 0;
         if self.preview.is_empty() {
@@ -407,8 +432,9 @@ impl Sessions {
                 self.deleted = Some(name.to_owned());
                 let cursor = self.cursor;
                 self.rows.retain(|row| row.name != name);
-                self.text.remove(name);
+                self.turns.remove(name);
                 self.previews.remove(name);
+                self.branches.remove(name);
                 self.favorites.remove(name);
                 self.snippets.remove(name);
                 self.filter_changed();
@@ -429,6 +455,7 @@ fn preview_text(name: &str, file: &session::SessionFile) -> String {
         name,
         session::session_cwd(file).as_deref(),
         file.messages.len(),
+        None,
         file.messages
             .iter()
             .rev()
@@ -440,10 +467,20 @@ fn preview_turns<'a>(
     name: &str,
     cwd: Option<&str>,
     count: usize,
+    branch: Option<&session::BranchInfo>,
     turns: impl Iterator<Item = (crate::llm::Role, &'a str)>,
 ) -> String {
     let cwd = sanitize_terminal(cwd.unwrap_or("(working directory unknown)"));
     let mut out = format!("{name}\n{}\n{} messages\n", clip(&cwd, 54), count);
+    if let Some(branch) = branch {
+        out.push_str(&format!(
+            "branch of {} · {} message{} at the branch · branched {}\n",
+            clip(&sanitize_terminal(&branch.parent), 40),
+            branch.parent_messages,
+            if branch.parent_messages == 1 { "" } else { "s" },
+            age(branch.branched_at)
+        ));
+    }
     let mut shown = 0usize;
     for (role, text) in turns {
         if shown >= 6 {
@@ -549,13 +586,23 @@ pub(super) fn draw_sessions(
         .take(cap)
         .map(|entry| {
             let meta = s.snippets.get(&entry.name).cloned().unwrap_or_else(|| {
-                format!(
-                    "{} msg{} · {} · {}",
+                let mut meta = format!(
+                    "{} msg{} · {}",
                     entry.messages,
                     if entry.messages == 1 { "" } else { "s" },
-                    age(entry.saved_at),
-                    entry.topic.as_deref().unwrap_or("(no messages)")
-                )
+                    age(entry.saved_at)
+                );
+                if let Some(branch) = s.branches.get(&entry.name) {
+                    meta.push_str(&format!(
+                        " · branch of {} · {} msgs at branch · {}",
+                        clip(&branch.parent, 24),
+                        branch.parent_messages,
+                        age(branch.branched_at)
+                    ));
+                }
+                meta.push_str(" · ");
+                meta.push_str(entry.topic.as_deref().unwrap_or("(no messages)"));
+                meta
             });
             let name = if s.favorites.contains(&entry.name) {
                 format!("★ {}", entry.name)
@@ -790,13 +837,19 @@ mod tests {
     #[test]
     #[ignore]
     fn benchmark_session_browser() {
-        use std::time::Instant;
+        use std::time::{Duration, Instant};
+        fn median(samples: &mut [Duration]) -> Duration {
+            samples.sort_unstable();
+            samples[samples.len() / 2]
+        }
+
         let count = std::env::var("KAZI_BENCH_SESSIONS")
             .unwrap_or_else(|_| "100".into())
             .parse::<usize>()
             .unwrap();
         assert!(matches!(count, 100 | 1000 | 10000));
         let dir = std::env::temp_dir().join(format!("kazi-bench-{}-{count}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         let mut file = session::SessionFile {
             version: 1,
@@ -822,32 +875,80 @@ mod tests {
             )
             .unwrap();
         }
-        for indexed in [false, true] {
-            if indexed {
-                session::catalog::records(&dir, true).unwrap();
-            }
-            let started = Instant::now();
-            let mut browser = Sessions::from_records(
-                session::catalog::records(&dir, false).unwrap(),
-                "",
-                BTreeSet::new(),
-            );
-            std::hint::black_box(draw_text(&browser, 120));
-            let ready = started.elapsed();
-            let mut samples = Vec::new();
+        let index_path = dir.join(session::catalog::INDEX);
+        let _ = std::fs::remove_file(&index_path);
+
+        // cold open: no index, every JSON is parsed once
+        let started = Instant::now();
+        let mut cold = Sessions::from_records(
+            session::catalog::records(&dir, false).unwrap(),
+            "",
+            BTreeSet::new(),
+        );
+        std::hint::black_box(draw_text(&cold, 120));
+        assert!(
+            !cold.preview.contains("could not be read"),
+            "previews must come from the fixture directory"
+        );
+        let open_cold = started.elapsed();
+
+        // warm open: the versioned index supplies summaries and turns
+        session::catalog::records(&dir, true).unwrap();
+        let started = Instant::now();
+        let mut warm = Sessions::from_records(
+            session::catalog::records(&dir, false).unwrap(),
+            "",
+            BTreeSet::new(),
+        );
+        std::hint::black_box(draw_text(&warm, 120));
+        let open_warm = started.elapsed();
+
+        // filtering uses the same summaries/turns as the open path
+        let mut cold_filter = Vec::new();
+        let mut warm_filter = Vec::new();
+        for (browser, samples) in [(&mut cold, &mut cold_filter), (&mut warm, &mut warm_filter)] {
             for letter in "timeout".chars() {
                 let started = Instant::now();
                 browser.push(letter);
-                std::hint::black_box(draw_text(&browser, 120));
+                std::hint::black_box(draw_text(browser, 120));
                 samples.push(started.elapsed());
             }
             assert_eq!(browser.matching_rows().count(), count / 10);
-            samples.sort();
-            println!(
-                "{count} indexed={indexed} ready={ready:?} median={:?} max={:?}",
-                samples[3], samples[6]
-            );
         }
+
+        // Time first formatting and repeated selection of the same indexed rows.
+        let picks: Vec<usize> = (0..(count / 10).min(20)).collect();
+        let mut preview_cold = Vec::new();
+        for &pick in &picks {
+            warm.previews.clear();
+            warm.preview_for = None;
+            let started = Instant::now();
+            warm.select(pick);
+            std::hint::black_box(&warm.preview);
+            preview_cold.push(started.elapsed());
+        }
+        for &pick in &picks {
+            warm.select(pick);
+        }
+        let mut preview_warm = Vec::new();
+        for &pick in &picks {
+            let started = Instant::now();
+            warm.select(pick);
+            std::hint::black_box(&warm.preview);
+            preview_warm.push(started.elapsed());
+        }
+
+        println!(
+            "{count} open_cold={open_cold:?} open_warm={open_warm:?} \
+             filter_cold={:?}/{:?} filter_warm={:?}/{:?} \
+             preview_cold={:?} preview_warm={:?}",
+            median(&mut cold_filter),
+            cold_filter.iter().max().unwrap(),
+            median(&mut warm_filter),
+            warm_filter.iter().max().unwrap(),
+            median(&mut preview_cold),
+            median(&mut preview_warm),
+        );
         for entry in std::fs::read_dir(&dir).unwrap() {
             std::fs::remove_file(entry.unwrap().path()).unwrap();
         }
@@ -1052,5 +1153,115 @@ mod tests {
             .collect();
         assert!(text.contains("D:/work/demo"), "{text}");
         assert!(text.contains("fix the test"), "{text}");
+    }
+
+    #[test]
+    fn branch_provenance_is_visible_and_reopenable() {
+        let source = format!(
+            "browser-branch-{}-{}",
+            std::process::id(),
+            session::now_secs()
+        );
+        session::save(
+            &source,
+            None,
+            &[
+                crate::llm::Message::user("shared history"),
+                crate::llm::Message::assistant("copied reply"),
+            ],
+        )
+        .unwrap();
+        let branched = session::branch(&source, None).unwrap();
+
+        let mut browser = Sessions::search(&source);
+        let provenance = browser
+            .branches
+            .get(&branched.name)
+            .expect("records must carry the branch sidecar");
+        assert_eq!(provenance.parent_messages, 2);
+        let cursor = browser
+            .matching_rows()
+            .position(|row| row.name == branched.name)
+            .expect("branch row");
+        browser.select(cursor);
+        assert!(
+            browser
+                .preview
+                .contains(&format!("branch of {source} · 2 messages at the branch")),
+            "{}",
+            browser.preview
+        );
+        let text = draw_text(&browser, 120);
+        assert!(text.contains(&format!("branch of {source}")), "{text}");
+        assert!(text.contains("shared history"), "{text}");
+
+        session::delete_exact(&source).unwrap();
+        session::delete_exact(&branched.name).unwrap();
+    }
+
+    #[test]
+    fn opening_the_browser_reads_only_the_selected_preview() {
+        let base = format!(
+            "lazy-preview-{}-{}",
+            std::process::id(),
+            session::now_secs()
+        );
+        let newer = format!("{base}-b");
+        let older = format!("{base}-a");
+        session::save(&older, None, &[crate::llm::Message::user("older")]).unwrap();
+        session::save(&newer, None, &[crate::llm::Message::user("newer")]).unwrap();
+        let dir = session::sessions_dir().unwrap();
+        let records = session::catalog::records(&dir, false).unwrap();
+
+        let mut browser = Sessions::from_records(records, &base, BTreeSet::new());
+        assert_eq!(browser.matching_rows().count(), 2);
+        assert_eq!(browser.previews.len(), 1, "only the selected row is read");
+        // Both the filter and a never-selected preview must use the snapshot.
+        let second = browser.matching_rows().nth(1).unwrap().name.clone();
+        let expected = if second == older { "older" } else { "newer" };
+        std::fs::write(dir.join(format!("{second}.json")), b"unreadable now").unwrap();
+        browser.select(1);
+        assert_eq!(browser.previews.len(), 2);
+        assert!(
+            browser.preview.contains(&format!("you: {expected}")),
+            "{}",
+            browser.preview
+        );
+        browser.select(0);
+        assert_eq!(browser.previews.len(), 2, "revisits use the cache");
+        browser.filter = format!("--regex ^{expected}$");
+        browser.filter_changed();
+        assert_eq!(browser.selected().unwrap().name, second);
+        assert!(browser.preview.contains(&format!("you: {expected}")));
+
+        session::delete_exact(&older).unwrap();
+        session::delete_exact(&newer).unwrap();
+    }
+
+    #[test]
+    fn a_corrupt_session_preview_falls_back_to_the_index_summary() {
+        let name = format!(
+            "corrupt-preview-{}-{}",
+            std::process::id(),
+            session::now_secs()
+        );
+        let path = session::save(&name, None, &[crate::llm::Message::user("gone")]).unwrap();
+        std::fs::write(&path, b"not json").unwrap();
+
+        let browser = Sessions::search(&name);
+        assert_eq!(browser.selected().unwrap().name, name);
+        assert!(
+            browser.preview.contains("could not be read"),
+            "{}",
+            browser.preview
+        );
+        assert!(browser.preview.contains(&name), "{}", browser.preview);
+
+        std::fs::remove_file(path).unwrap();
+        let _ = std::fs::remove_file(
+            session::sessions_dir()
+                .unwrap()
+                .join(format!("{name}.branch")),
+        );
     }
 }

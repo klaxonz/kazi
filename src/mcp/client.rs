@@ -60,6 +60,10 @@ pub struct McpClient {
     write: Mutex<Writer>,
     pending: PendingMap,
     call_timeout: Duration,
+    // Resource/prompt readers can outlive a catalog replacement too.
+    _child: Option<Arc<tokio::process::Child>>,
+    /// Told about `notifications/*/list_changed` in watched clients.
+    on_change: Option<super::ChangeHook>,
 }
 
 impl McpClient {
@@ -69,14 +73,40 @@ impl McpClient {
         write: impl AsyncWrite + Send + Unpin + 'static,
         call_timeout: Duration,
     ) -> Arc<Self> {
+        Self::over_watched(read, write, call_timeout, None)
+    }
+
+    /// Same, plus the capability-change hook the lifecycle installs.
+    pub fn over_watched(
+        read: impl AsyncRead + Send + Unpin + 'static,
+        write: impl AsyncWrite + Send + Unpin + 'static,
+        call_timeout: Duration,
+        on_change: Option<super::ChangeHook>,
+    ) -> Arc<Self> {
+        Self::over_process(read, write, call_timeout, on_change, None)
+    }
+
+    pub(super) fn over_process(
+        read: impl AsyncRead + Send + Unpin + 'static,
+        write: impl AsyncWrite + Send + Unpin + 'static,
+        call_timeout: Duration,
+        on_change: Option<super::ChangeHook>,
+        child: Option<Arc<tokio::process::Child>>,
+    ) -> Arc<Self> {
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let client = Arc::new(Self {
             id: AtomicU64::new(1),
             write: Mutex::new(Box::new(write)),
             pending: pending.clone(),
+            _child: child,
             call_timeout,
+            on_change,
         });
-        tokio::spawn(reader_loop(BufReader::new(read), pending, client.clone()));
+        tokio::spawn(reader_loop(
+            BufReader::new(read),
+            pending,
+            Arc::downgrade(&client),
+        ));
         client
     }
 
@@ -261,21 +291,28 @@ impl McpClient {
 }
 
 /// Background reader: routes responses to their pending calls, answers
-/// server-initiated pings, ignores notifications.
+/// server-initiated pings and forwards catalog notifications. A weak handle
+/// lets the final call release both stdin and the subprocess on reconnect.
 async fn reader_loop<R: AsyncRead + Unpin + Send>(
     mut lines: BufReader<R>,
     pending: PendingMap,
-    client: Arc<McpClient>,
+    client: std::sync::Weak<McpClient>,
 ) {
     let mut line = String::new();
     loop {
         line.clear();
         match lines.read_line(&mut line).await {
-            Ok(0) | Err(_) => return, // server closed / stream dead
+            Ok(0) | Err(_) => {
+                pending.lock().await.clear();
+                return;
+            }
             Ok(_) => {}
         }
         let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
             continue; // tolerate keepalive junk lines
+        };
+        let Some(client) = client.upgrade() else {
+            return;
         };
         let method = v["method"].as_str();
         let id = v.get("id").and_then(Value::as_u64);
@@ -284,8 +321,18 @@ async fn reader_loop<R: AsyncRead + Unpin + Send>(
             client.reply_ping(v["id"].clone()).await;
             continue;
         }
+        // A notification carries no id. Only capability announcements matter:
+        // they tell the lifecycle to re-list that server's catalog.
+        if id.is_none() {
+            if let Some(kind) = method.and_then(super::CapabilityKind::from_method) {
+                if let Some(hook) = &client.on_change {
+                    hook(kind);
+                }
+            }
+            continue;
+        }
         // Responses must carry an id that a pending call is waiting on.
-        let Some(id) = id else { continue }; // notification → ignore
+        let Some(id) = id else { continue };
         if let Some(res) = v.get("result") {
             if let Some(tx) = pending.lock().await.remove(&id) {
                 let _ = tx.send(Ok(res.clone()));

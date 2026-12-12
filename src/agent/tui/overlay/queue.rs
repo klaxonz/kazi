@@ -8,6 +8,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use super::super::input::{accepted_char, Input};
+use super::super::state::{FollowUp, Progress};
 use super::super::theme::{sanitize_terminal, Theme};
 use super::super::Screen;
 use super::{centred, clear_block, draw_shortcuts, window, Hit};
@@ -29,9 +30,9 @@ impl Queue {
         } else if empty {
             "Esc close"
         } else if paused {
-            "Enter edit · p resume · Esc close"
+            "Enter edit · p resume · t use current · Esc close"
         } else {
-            "Enter edit · p pause · Esc close"
+            "Enter edit · p pause · t use current · Esc close"
         }
     }
 
@@ -56,6 +57,7 @@ impl Queue {
             "Enter" => KeyCode::Enter,
             "Esc" => KeyCode::Esc,
             "p" => KeyCode::Char('p'),
+            "t" => KeyCode::Char('t'),
             "Delete" => KeyCode::Delete,
             "Ctrl+J" => return Some(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)),
             "Shift+Up" => return Some(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)),
@@ -79,12 +81,19 @@ impl Queue {
         );
     }
 
-    pub fn key(&mut self, key: KeyEvent, tasks: &mut VecDeque<String>, paused: &mut bool) -> bool {
+    pub fn key(
+        &mut self,
+        key: KeyEvent,
+        tasks: &mut VecDeque<FollowUp>,
+        paused: &mut bool,
+    ) -> bool {
         if let Some(input) = self.editor.as_mut() {
             match key.code {
                 KeyCode::Esc => self.editor = None,
                 KeyCode::Enter if !input.text.trim().is_empty() => {
-                    tasks[self.cursor] = std::mem::take(&mut input.text);
+                    tasks[self.cursor].text = std::mem::take(&mut input.text);
+                    tasks[self.cursor].progress = Progress::Pending;
+                    tasks[self.cursor].last_attempt = None;
                     self.editor = None;
                 }
                 KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => input.newline(),
@@ -116,7 +125,7 @@ impl Queue {
             }
             KeyCode::Enter => {
                 let mut editor = Input::default();
-                editor.set_text(tasks[self.cursor].clone());
+                editor.set_text(tasks[self.cursor].text.clone());
                 self.editor = Some(editor);
             }
             KeyCode::Delete if key.kind == KeyEventKind::Press => {
@@ -139,7 +148,7 @@ impl Queue {
 #[test]
 fn edit_cancel_reorder_pause_resume_and_remove() {
     let mut panel = Queue::default();
-    let mut tasks = VecDeque::from(["first".to_owned(), "second".to_owned()]);
+    let mut tasks = VecDeque::from([FollowUp::from("first"), FollowUp::from("second")]);
     let mut paused = false;
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
     panel.key(
@@ -147,12 +156,12 @@ fn edit_cancel_reorder_pause_resume_and_remove() {
         &mut tasks,
         &mut paused,
     );
-    assert_eq!(tasks[0], "second");
+    assert_eq!(tasks[0].text, "second");
     assert_eq!(panel.cursor, 1);
     panel.key(key(KeyCode::Enter), &mut tasks, &mut paused);
     panel.key(key(KeyCode::Backspace), &mut tasks, &mut paused);
     panel.key(key(KeyCode::Esc), &mut tasks, &mut paused);
-    assert_eq!(tasks[1], "first");
+    assert_eq!(tasks[1].text, "first");
     panel.key(key(KeyCode::Enter), &mut tasks, &mut paused);
     panel.key(
         KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
@@ -161,7 +170,7 @@ fn edit_cancel_reorder_pause_resume_and_remove() {
     );
     panel.key(key(KeyCode::Char('好')), &mut tasks, &mut paused);
     panel.key(key(KeyCode::Enter), &mut tasks, &mut paused);
-    assert_eq!(tasks[1], "first\n好");
+    assert_eq!(tasks[1].text, "first\n好");
     assert!(!panel.key(key(KeyCode::Char('p')), &mut tasks, &mut paused));
     assert!(paused);
     assert!(panel.key(key(KeyCode::Char('p')), &mut tasks, &mut paused));
@@ -169,7 +178,7 @@ fn edit_cancel_reorder_pause_resume_and_remove() {
     paused = true;
     panel.key(key(KeyCode::Delete), &mut tasks, &mut paused);
     assert_eq!(panel.cursor, 0);
-    assert_eq!(tasks[0], "second");
+    assert_eq!(tasks[0].text, "second");
     panel.key(key(KeyCode::Delete), &mut tasks, &mut paused);
     assert!(tasks.is_empty() && !paused);
     panel.key(key(KeyCode::Enter), &mut tasks, &mut paused);
@@ -188,7 +197,12 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
         "Held while open"
     };
     let editing = panel.editor.is_some();
-    let badge = format!("{count} · {state}");
+    let storage = if screen.state.persist_queue {
+        " · saved"
+    } else {
+        ""
+    };
+    let badge = format!("{count} · {state}{storage}");
     let height = if editing {
         15
     } else {
@@ -207,9 +221,23 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
     }
     let width = rect.width - 4;
     let row = |index| Rect::new(rect.x + 2, rect.y + index, width, 1);
-    let model = screen
-        .active_model_id()
-        .unwrap_or_else(|| screen.provider_model.clone());
+    let target = screen
+        .queued
+        .get(panel.cursor)
+        .and_then(|q| q.target.as_ref());
+    let model = target.map_or_else(
+        || {
+            screen
+                .active_model_id()
+                .unwrap_or_else(|| screen.provider_model.clone())
+        },
+        |t| {
+            sanitize_terminal(&format!(
+                "{} · {} · {} · {}",
+                t.model, t.preset, t.permission, t.cwd
+            ))
+        },
+    );
     let model_lines = super::wrap_identifier(&format!("To  {model}"), width as usize, 2);
     let model_rows = model_lines
         .len()
@@ -274,8 +302,13 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
     for (index, task) in screen.queued.iter().enumerate().skip(start).take(shown) {
         let selected = index == panel.cursor;
         let marker = if selected { theme.glyphs.prompt } else { " " };
-        let text = sanitize_terminal(task).replace('\n', " / ");
-        let line = format!("{marker} {}. {text}", index + 1);
+        let text = sanitize_terminal(&task.text).replace('\n', " / ");
+        let status = match task.progress {
+            Progress::Failed => "Failed · ",
+            Progress::Interrupted | Progress::Running => "Interrupted · ",
+            Progress::Pending => "",
+        };
+        let line = format!("{marker} {}. {status}{text}", index + 1);
         let style = if selected {
             theme.selection()
         } else {

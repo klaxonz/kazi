@@ -8,7 +8,7 @@
                                                                                                     
                                                                                                     
                                                                                                     
-                        ██  ▄█▀   kazi  v0.28.0                                                     
+                        ██  ▄█▀   kazi  v0.29.0                                                     
                         ██▄█▀                                                                       
                         ██▀█▄     fix-flaky-test                                                    
                         ██  ▀█▄   /Users/dev/Code/kazi                                              

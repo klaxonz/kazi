@@ -183,7 +183,8 @@ Chat and `run` share the same engine and sessions.
   `Ctrl+J` starts a new line, the editor grows to six text rows, `↑/↓` walks input
   history (or lines inside a multi-line task), and pasting a block keeps it as
   one task.
-- **Review follow-ups before they run.** Click the queue count or use `/queue` to see the target model. The queue waits while this panel is open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders, `Delete` removes and `p` pauses or resumes. `Esc` cancels an edit or closes the panel. Failure or cancellation pauses pending work. Drafts and pending work stay in memory per session until exit. Returning to a session leaves its queue paused.
+- **Review follow-ups before they run.** Click the queue count or use `/queue`. The panel holds the queue while open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders, `Delete` removes and `p` pauses or resumes. `Esc` cancels an edit or closes the panel. When idle, `/queue next` runs just the first item. A failure, failed check or cancellation leaves the item at the front and pauses the queue.
+- **Recover work after a restart.** Drafts and waiting tasks stay in memory by default. `/queue persist on` saves this session's draft, cursor, waiting items and running follow-up locally. Recovery always pauses pending work and puts an interrupted item first. Check the model, preset, permission and working directory in `/queue`. A mismatch pauses execution. Press `t` to use the current settings for the selected item, then `/queue next` or `/queue resume` to continue. `/queue persist off` removes the saved queue and draft. A follow-up enters the shared input history when it starts.
 - **Scrolling up pauses automatic scrolling.** The lower border shows how many new lines arrived. Click that count or press `Ctrl+End` to return to the latest output.
 
 Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` completes
@@ -201,21 +202,21 @@ wheel scrolls lists, long approval requests, and the transcript. Clicking a slas
 Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
-`/clear`, `/compact`,
+`/clear`, `/compact`, `/branch [name]`,
 `/resume` (bare opens the session browser), `/sessions`, `/save`, `/rename <name>`,
 `/provider`, `/model`, `/permission`, `/yolo`, `/allow [clear]`, `/status`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/task [id]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|clear|drop <n>]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
-`/export [path]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
+`/task [id]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
+`/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
 `/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] <pattern>`,
-`/jobs [id|kill <id>]`, `/mcp`, `/skills [name]`, `/instructions`, `/hooks`,
+`/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
 `/exit`.
 Chat saves after each task. If writing fails, click `Unsaved` or use `/save` to retry. `/export notes.md` saves a readable copy before you leave.
-`/undo [n]` restores the files the last n tasks changed; `/rewind [n]` does the
-same AND cuts the conversation back to where the oldest of them began (scoped
-to this session, so it never touches another conversation's tasks);
+`/undo [n]` restores files from the most recent checkpoints **across sessions**.
+`/rewind [n]` restores files and cuts the conversation back to the recorded boundary
+for tasks from the **current session and launch**.
 `/init` scans the repo and
 writes `KAZI.md` conventions; `/rename` repoints autosave
 and keeps the old file. While a task runs, the commands that only read the
@@ -265,9 +266,12 @@ instead of spending a round on a certain rejection.
 **Review mode** is for the tasks you want to see before they land: every write is
 parked, and one modal lists the files with their diffs (`space` toggles a file,
 `a` accepts all, `n` rejects all, `Enter` writes the accepted ones). A rejected
-file is reported to the model as an error with that reason, so it keeps working
-on the rest instead of retrying blindly; accepted files are still checkpointed,
-so `/undo` covers them.
+file is reported to the model as an error. Accepted files are checkpointed for `/undo`.
+If a selected file changed on disk, review pauses and shows the current disk text
+against the proposed result. Press `r` to reread, `o` to explicitly overwrite the
+selected files, or `Esc` to discard the batch. `Enter` cannot approve a conflict.
+There is no automatic merge or Git commit. A final preflight checks all selected
+files, then each file is checked again before writing. Multi-file writes are not atomic.
 
 **Plan mode** is for deciding together before anything lands: the model gathers
 context and proposes (its writes come back as errors that say *plan mode —
@@ -300,10 +304,10 @@ and the model calls `run_command` with `background: true`, getting a job id back
 immediately instead of blocking the round (and timing out). `job_output` polls its
 tail, `job_kill` stops it — including the process tree, so a server spawned through
 `cmd /C` really dies. `/jobs` lists them from the TUI (`/jobs <id>` shows output,
-`/jobs kill <id>` stops one). The sidebar or composer border shows how many are running when space permits. Jobs live as
-long as the session: a provider switch keeps them, and leaving kazi stops what is
-still running. In headless `kazi run` they are stopped when the run ends, and it
-says so.
+`/jobs kill <id>` stops one). `/jobs` also shows how many of the eight live job
+slots are occupied. A timed-out process holds its slot until it exits. Cancelling
+a task, switching models or sessions, and exiting stop the session's jobs.
+Headless `kazi run` stops jobs when the run ends.
 
 Set `agent.feedback_command` (say `cargo clippy --all-targets -- -D warnings`)
 and kazi runs it after every round that changed files, feeding the output back
@@ -466,9 +470,11 @@ configured and whether each one denies or warns.
 Agents fail lucidly on purpose: every error text is fed back to the model (`is_error`),
 which usually corrects its next call — that's how the loop learns.
 
-When several tools are requested in one round, they run **in parallel** (default
-cap 4, `agent.max_parallel_tools`); approval prompts are asked serially first,
-so a denied command never blocks the others from completing.
+Approvals run one at a time before dispatch. In each round, reads can overlap
+(`agent.max_parallel_tools`, default 4), writes and other potentially stateful
+calls run one at a time in request order, and up to two background commands
+can start concurrently. Cancellation distinguishes calls that never started
+from calls interrupted while running. The history keeps results in request order.
 
 ## MCP servers
 
@@ -508,7 +514,14 @@ Both are read-only and unapproved, like every other inspection tool. A server
 that does not implement `resources/*` or `prompts/*` says so instead of
 looking empty — MCP marks both capabilities optional. `/mcp` prints each
 configured server with its transport and the tools it bridged.
-Interactive chat opens while the servers connect and adds the discovered tools before the next task. The composer border shows pending connections when space permits.
+Interactive chat opens while servers connect. `/mcp` shows each server's status
+(connecting, ready, degraded or failed), available tools and last error.
+`/mcp refresh [name]` reloads the catalog. `/mcp reconnect [name]` opens a new
+connection. Omit the name to update all servers. A failed reconnect keeps the
+previous working connection. Active tasks retain their tools until they finish.
+Tool, resource and prompt list notifications trigger a refresh. HTTP receives
+notifications on POST response streams only. Use `/mcp refresh` for changes
+made while an HTTP server was idle.
 
 ## Reliability & bookkeeping
 
@@ -516,6 +529,10 @@ Interactive chat opens while the servers connect and adds the discovered tools b
   (`agent.max_retries`, default 3); a 429's own `Retry-After` hint is honored
   before exponential backoff kicks in, and streams never duplicate an
   already-printed answer.
+  After two consecutive requests exhaust their retries, the provider enters a
+  five-second cooldown shared by the process. Further failures extend the wait
+  up to 60 seconds. Success clears it. Automatic fallback requires explicit
+  opt-in and can switch once per task, only before first-round output or tool use.
 - Token usage of the current task shows in `/status` and in the
   `--output json` report; every `RoundDone` event carries the round's wall
   time and time-to-first-token.
@@ -524,7 +541,10 @@ Interactive chat opens while the servers connect and adds the discovered tools b
   when the context is over budget. `/compact force` summarizes all eligible
   older turns. Both replace those turns only after receiving a summary. A
   failed request or cancellation with `Esc` preserves the conversation.
-  `/context` shows the budget, estimates, and how many summaries are present.
+  `/context` shows the budget source, remaining tokens, estimate, measured
+  prompt usage, calibration, pinned turns, recent trims and summary provenance.
+  After a failed compaction it identifies the retained history. The report counts
+  turns from one. `/pin` takes a zero-based index in the retained messages.
 
 Saved conversations are visible and exportable:
 
@@ -537,13 +557,39 @@ kazi sessions --reindex       # optional local search cache
 kazi export fix-kproxy-delay notes.md
 ```
 
+In chat, `/task [id]` uses the **session's task number**. Choose **View task
+record and patch** to inspect the goal, elapsed time, outcome, approvals,
+checks, history boundary and file changes frozen at completion. `/diff task [epoch]`
+uses the **checkpoint number** shown in that record. `/export task 3 review.md`
+creates a Markdown review file and refuses to overwrite an existing path. Omit
+the path for `task-3.md` or omit the number for the most recent task.
+
+The CLI saves up to 800 task records per session. A record shares a 256 KiB
+text budget across files, with a 4 MiB per-file read limit. Binary and oversized
+changes can have metadata only. After a restart, archived patches remain
+viewable and exportable. Undo from a task record requires its original live
+session and launch.
+
+`/branch [name]` saves the current conversation and opens an independent copy.
+The session browser shows its source and branch time. The new session starts
+without the source's draft, queue, approvals, favorites or task archive.
+
+**Local privacy.** Under the platform's `kazi/sessions` directory, `<name>.state/tasks.json`
+and the optional `<name>.state/queue.json` are plaintext. They can contain prompts,
+commands, paths and source code. `<name>.branch` stores provenance. These files
+are versioned separately from the conversation. Corrupt or unsupported state is
+left untouched on save. Review exports before sharing them.
+
 `--resume <prefix>` accepts any unambiguous name prefix.
 
 Search defaults to literal text. `--regex` matches individual lines, ignoring
 case. The optional `search-v1.index` caches metadata and readable user and
 assistant text in the sessions directory. It may contain sensitive conversation
 text. It excludes tool output and binary parts. Changed files are read directly.
-Rebuild the cache after many changes or remove it to return to scanning files.
+Saving or deleting a session updates its record in an existing valid index.
+The browser reuses unchanged records and formats the selected preview on demand.
+A corrupt or unsupported index falls back to scanning. Move the old index aside
+before rebuilding it with `kazi sessions --reindex`.
 
 ## Safety (read before the first surprise)
 
@@ -575,9 +621,11 @@ Rebuild the cache after many changes or remove it to return to scanning files.
 
 The stable surface for embedders is `kazi::prelude`: `Agent`, `Provider`,
 `Tool`/`ToolCtx`/`ToolRegistry`, `Approver`/`Reviewer`, the message types, `Config`,
-plus the skill and hook types. A MINOR release may add names there but does not
-break them; the TUI internals, the on-disk session/checkpoint formats and
-everything else are free to move (see [docs/VERSIONING.md](docs/VERSIONING.md)).
+plus the skill and hook types. The 0.29 candidate keeps existing prelude names
+and function signatures. Consumers using `ToolOutcome` literals must supply
+`attachments`, and exhaustive `AgentEvent` matches need the new fallback and
+sub-agent variants. See [CHANGELOG.md](CHANGELOG.md) and the
+[versioning rules](docs/VERSIONING.md) for compatibility details.
 
 Everything the CLI does is library API (crate docs: `cargo doc --open`):
 

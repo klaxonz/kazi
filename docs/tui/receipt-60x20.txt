@@ -9,11 +9,11 @@
  │ Check   Failed · cargo test --lib                      │ 
  │                                                        │ 
  │ ❯ Draft a fix for the failed check                     │ 
+ │   View task record and patch                           │ 
  │   Run this task again                                  │ 
  │   Back to conversation                                 │ 
  │ ↑↓ move · Enter select · Esc back                      │ 
  ╰────────────────────────────────────────────────────────╯ 
-                                                            
                                                             
                                                             
                                                             

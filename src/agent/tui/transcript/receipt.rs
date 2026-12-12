@@ -13,7 +13,7 @@ use super::super::overlay::wrap_identifier;
 use super::super::theme::Theme;
 use super::clip_spans;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(in crate::agent::tui) enum TaskStatus {
     Completed,
     Cancelled,
@@ -21,11 +21,11 @@ pub(in crate::agent::tui) enum TaskStatus {
 }
 
 impl TaskStatus {
-    pub(in crate::agent::tui) fn label(&self) -> &'static str {
+    pub(in crate::agent::tui) fn label(&self) -> &str {
         match self {
             Self::Completed => "Task complete",
             Self::Cancelled => "Task cancelled",
-            Self::Failed(failure) => failure.title,
+            Self::Failed(failure) => &failure.title,
         }
     }
 
@@ -43,7 +43,7 @@ pub(in crate::agent::tui) struct FailureActions {
     pub hits: Vec<(u16, u16, ComposerAction)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(in crate::agent::tui) struct TaskCheck {
     pub command: String,
     pub passed: bool,
@@ -59,8 +59,17 @@ impl TaskCheck {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(in crate::agent::tui) struct TaskAudit {
+    pub notes: Vec<String>,
+    pub boundary: Option<(usize, usize)>,
+    pub epoch: Option<u64>,
+    pub queued: bool,
+}
+
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(in crate::agent::tui) struct TaskReceipt {
+    pub audit: TaskAudit,
     /// Session-local task ID, assigned independently of the checkpoint epoch.
     pub id: u64,
     /// Original submission text, kept intact for retry.
@@ -79,7 +88,7 @@ impl TaskReceipt {
             || (self.changes.is_some() && !self.undone)
     }
 
-    pub(in crate::agent::tui) fn outcome(&self) -> &'static str {
+    pub(in crate::agent::tui) fn outcome(&self) -> &str {
         if self.status == TaskStatus::Completed && self.check_failed() {
             "Finished with a failed check"
         } else {
@@ -154,11 +163,11 @@ impl TaskReceipt {
         let status = match &self.status {
             TaskStatus::Completed => None,
             TaskStatus::Cancelled => Some(Span::styled(
-                self.status.label(),
+                self.status.label().to_owned(),
                 Style::default().fg(theme.warn),
             )),
             TaskStatus::Failed(_) => Some(Span::styled(
-                self.status.label(),
+                self.status.label().to_owned(),
                 if expanded {
                     Style::default().fg(theme.err).add_modifier(Modifier::BOLD)
                 } else {
@@ -210,7 +219,7 @@ impl TaskReceipt {
         let failure = failure.filter(|_| latest)?;
         let pad = " ".repeat(indent + 2);
         let available = width.saturating_sub(pad.len()).min(78);
-        for (text, style) in [(&*failure.reason, theme.body()), (failure.hint, dim)] {
+        for (text, style) in [(&*failure.reason, theme.body()), (&*failure.hint, dim)] {
             for row in wrap_identifier(text, available, 2) {
                 out.push(Line::from(vec![
                     Span::raw(pad.clone()),

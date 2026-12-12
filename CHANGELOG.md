@@ -2,8 +2,19 @@
 
 ## [Unreleased]
 
+## [0.29.0] - Unreleased candidate
+
+### Added
+
+- `/task [id]` links each task to its goal, checks, approvals, history boundary and frozen file changes. `/diff task [epoch]` opens a checkpoint patch. `/export task [id] [path]` creates a Markdown review file without overwriting an existing file.
+- Review mode shows an updated diff if a selected file changed on disk. Use `r` to reread, `o` to overwrite the selection explicitly or `Esc` to discard.
+- `/queue persist on` saves follow-ups and drafts for paused recovery. `/queue next` runs one item. Failures, cancelled runs and failed checks return to the front. Changes to the model, preset, permission or working directory require an explicit choice.
+- `/mcp` shows server health and last errors. Refresh or reconnect a single server or all servers. Tool, resource and prompt updates preserve in-flight calls.
+- `/branch [name]` starts an independent conversation. The session browser shows the source and branch time.
+- `/context` reports the budget source, estimated and measured usage, remaining space, pinned turns, trim ranges and the outcome of compaction.
+
 - Sidebar, theme, preview and bell changes stay out of conversation history. Parameter choices appear above the draft. Copy confirmation expires after three seconds.
-- `/queue` supports editing, pausing, reordering and removing follow-ups. Drafts and pending tasks stay with their session in memory. Cancellation pauses the queue.
+- `/queue` supports editing, pausing, reordering and removing follow-ups. Drafts and pending tasks stay with their session in memory by default. Cancellation pauses the queue.
 - Reports open in a scrollable reader. Session writes use a temporary file and replacement. `/save` retries a failed write.
 - Added case-insensitive regex search with `/find --regex` and `sessions --find ... --regex`, an optional `sessions --reindex` cache, and ordered `tool_calls` in JSON task reports.
 - `fetch_url` can return an image or PDF with `attach=true` for compatible providers. The default remains text or metadata.
@@ -24,6 +35,24 @@
 - Tool rows show concise results for reads, searches, commands and edits. Both preview densities fit a fixed row budget. Click a result, use `Enter` in browse mode or press `Ctrl+E` to open the latest result. `/last` opens retained output in a scrollable reader.
 - Routine replies end with the answer. File changes, failed checks, cancellations, and failures add a one-line entry. `/task` opens details for any finished task in the conversation. The pending changes panel shows the action that applies the selected files.
 - `Shift+Tab` advances the reasoning preset while idle. `Shift+↑/↓` switches presets in either direction, and `Ctrl+P` advances the permission mode. Clicking either value in the composer border advances it too. Successful switches update the border without adding transcript entries.
+
+### Changed
+
+- The transcript renders visible entries on demand. Saving or deleting a session updates just its record in the optional index. The browser uses cached text for filtering and formats previews on selection.
+- After two exhausted transient failures, provider requests cool down for 5 to 60 seconds. Opt-in fallback is limited to one switch before any first-round output or tool execution.
+- `agent.max_parallel_tools` limits reads. Stateful calls run in request order. Two background commands may start concurrently and up to eight jobs can be live per session.
+- Existing `kazi::prelude` names and function signatures remain available. `Reviewer::review_current` defaults to the existing `review` method. Conversation files retain their format. The CLI keeps up to 800 task records in a separate, versioned plaintext archive. Queue storage is opt-in. Archived patches can be reviewed after restart, with undo from the task restricted to the original session and launch.
+
+### Fixed
+
+- Cancelling during streaming, review, tool execution or checks releases pending work. Tool results distinguish interrupted calls from calls that never started. Cancelling a task, switching sessions or models, and exiting stop background jobs.
+- Pending follow-ups enter shared input history only when started. Retrying a failed queued task consumes that item once. Damaged or unsupported session data is preserved on save, and externally changed task or queue files are protected from stale saves.
+- Unicode patch matching respects character boundaries. Successive writes take their diff base in execution order. Long session names leave room for a branch suffix.
+
+### Tests
+
+- 498 unit tests and 2 doc-tests. Four opt-in benchmarks cover transcript rendering, session browsing, context reports and provider cooldown. Measurements and reproduction commands are in [the roadmap](docs/roadmap.md#138-性能实测).
+- Six `kazi run --output json` snapshots cover success, failure, cancellation, parallel tools, delegation and fallback. Regression coverage includes attachment replay, save failures, paused recovery, review conflicts, MCP reconnects, branch provenance and approval handling across four terminal widths.
 
 ## [0.28.0] - 2026-11-18
 

@@ -1,6 +1,6 @@
                                                            │
  › Run date /t & time /t                                   │
-   │ 2026/10/22 星期四                                     ▐
+   │ 2026/10/22 星期四                                     │
    │ 16:12:03.44                                           ▐
  › Run powershell -NoProfile -Command "Get-Date -F…  · 0.2s▐
    │ 2026-10-22 星期四 16:12                               ▐

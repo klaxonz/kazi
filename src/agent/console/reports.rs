@@ -103,14 +103,27 @@ pub fn last_tool_text(agent: &Agent, back: usize) -> String {
     format!("{title}\n{text}")
 }
 
-/// `/context`: where the estimated tokens go right now, plus what the
-/// automatic machinery will do next — the numbers a user actually asks about.
-/// `/context`: where the estimated tokens go right now, plus what the
-/// automatic machinery will do next. The history is split into the three
-/// bands the trimmer actually keeps (pinned head, droppable middle, newest
-/// rounds), so "the model forgot" is never a mystery.
+/// `/context`: one auditable answer to "how full is the window, what gets
+/// cut, and why". Estimated and measured prompt sizes, budget provenance and
+/// what is left, the three bands the trimmer keeps (pinned turns, droppable
+/// middle, newest turn), the ledger of what was already dropped, the last
+/// compaction's provenance, and what a summarizer failure retained.
 pub fn context_report(agent: &Agent) -> String {
+    use crate::agent::context::estimate_msg_tokens as weight;
+    use crate::llm::Role;
+
+    /// Absolute transcript numbers are 1-based over every message ever
+    /// pushed (`head_dropped + local index + 1`).
+    fn range(from: usize, to: usize) -> String {
+        match from.cmp(&to) {
+            std::cmp::Ordering::Equal => format!("#{from}"),
+            std::cmp::Ordering::Less => format!("#{from}–#{to}"),
+            std::cmp::Ordering::Greater => "none".to_string(),
+        }
+    }
+
     let h = &agent.history;
+    let budget = agent.max_context_tokens().max(1);
     let sys = h
         .system
         .as_deref()
@@ -123,8 +136,12 @@ pub fn context_report(agent: &Agent) -> String {
         .iter()
         .map(|t| (t.name.len() + t.description.len() + t.parameters.to_string().len()) as u64 / 4)
         .sum();
-    let budget = agent.max_context_tokens().max(1);
-    let total = sys + hist + tools;
+    let calib = agent.token_calib();
+    // the same calibrated number the footer bar and the compaction trigger use
+    let calibrated = agent.calibrated_est_tokens();
+    let percent = calibrated.saturating_mul(100) / budget;
+    let left = budget.saturating_sub(calibrated);
+
     let summary_blocks = h
         .system
         .as_deref()
@@ -138,74 +155,141 @@ pub fn context_report(agent: &Agent) -> String {
         1 => " (1 compaction summary inside)".to_string(),
         n => format!(" ({n} compaction summaries inside)"),
     };
-    // --- the three bands ------------------------------------------------
-    let pinned_turns = h
-        .pinned
-        .iter()
-        .map(|i| {
-            // a pin keeps its whole turn: count from the user message that
-            // opened it
-            let start = h.msgs[..=*i]
-                .iter()
-                .rposition(|m| m.role == crate::llm::Role::User)
-                .unwrap_or(*i);
-            start
-        })
-        .collect::<std::collections::BTreeSet<_>>();
-    let pinned_msgs = pinned_turns.len();
-    let pinned_tokens: u64 = h
-        .msgs
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| pinned_turns.iter().any(|s| *s <= *i))
-        .map(|(_, m)| m.text().chars().count() as u64 / 4 + 32)
-        .sum();
-    // droppable = completed turns before the newest one (what a trim eats)
-    let users: Vec<usize> = h
-        .msgs
-        .iter()
-        .enumerate()
-        .filter(|(_, m)| m.role == crate::llm::Role::User)
-        .map(|(i, _)| i)
-        .collect();
-    let newest_turn = users.last().copied().unwrap_or(0);
-    let droppable_msgs = newest_turn.saturating_sub(pinned_msgs.min(newest_turn));
-    let droppable_tokens = if newest_turn == 0 {
-        0
-    } else {
-        h.msgs[..newest_turn]
+
+    // --- bands ----------------------------------------------------------
+    let mut pinned = Vec::new();
+    let mut turn_start = 0;
+    let mut pins = h.pinned.iter().copied().peekable();
+    for (index, message) in h.msgs.iter().enumerate() {
+        if message.role == Role::User {
+            turn_start = index;
+        }
+        if pins.next_if_eq(&index).is_some() && pinned.last() != Some(&turn_start) {
+            pinned.push(turn_start);
+        }
+    }
+    let pinned_turns = pinned.len();
+    let newest_turn = turn_start;
+    let droppable_msgs = pinned.first().copied().unwrap_or(newest_turn);
+    let droppable_tokens: u64 = h.msgs[..droppable_msgs].iter().map(weight).sum();
+    let newest_tokens: u64 = h.msgs[newest_turn..].iter().map(weight).sum();
+    let mut pinned_tokens = 0;
+    let mut pin_ranges = Vec::new();
+    for start in pinned {
+        let end = h.msgs[start + 1..]
             .iter()
-            .map(|m| m.text().chars().count() as u64 / 4 + 32)
-            .sum()
-    };
+            .position(|m| m.role == Role::User)
+            .map_or(h.msgs_len(), |n| start + 1 + n);
+        pinned_tokens += h.msgs[start..end].iter().map(weight).sum::<u64>();
+        pin_ranges.push(range(h.head_dropped + start + 1, h.head_dropped + end));
+    }
+
+    let stats = agent.context_stats();
     let mut out = format!(
-        "context estimate:\n  system   ~{sys} tokens{summary_note}\n  history  ~{hist} tokens ({} messages)\n  tools    ~{tools} tokens ({} in catalog)\n  total    ~{total} / {budget} token budget ({}%)\n",
+        "context\n  budget     {budget} tokens — {}\n  estimate   ~{calibrated} / {budget} ({percent}%) · ~{left} left{}\n    system   ~{sys} tokens{summary_note}\n    history  ~{hist} tokens ({} messages)\n    tools    ~{tools} tokens ({} in catalog)\n",
+        agent.context_budget_source(),
+        if (calib - 1.0).abs() > f64::EPSILON {
+            format!(" · estimate ×{calib:.2}")
+        } else {
+            String::new()
+        },
         h.msgs_len(),
-        specs.len(),
-        total * 100 / budget
+        specs.len()
     );
     out.push_str(&format!(
-        "\n  bands\n    newest turn   ~{} tokens (never dropped)\n    droppable     ~{droppable_tokens} tokens in {droppable_msgs} message(s) — a trim eats these first\n    pinned        {pinned_msgs} turn(s) ~{pinned_tokens} tokens (never dropped; /pin to manage)\n",
-        hist.saturating_sub(droppable_tokens)
+        "\n  bands\n    newest turn   ~{newest_tokens} tokens (never dropped)\n    droppable     ~{droppable_tokens} tokens in {droppable_msgs} message(s) — a trim eats these first\n    pinned        {pinned_turns} turn(s) ~{pinned_tokens} tokens (never dropped; /pin to manage)\n"
     ));
-    if pinned_msgs == 0 {
-        out.push_str("    (nothing pinned — this long task can lose its oldest instructions)\n");
+    if pinned_turns == 0 {
+        out.push_str("    (nothing pinned — a long task can lose its oldest instructions)\n");
+    } else {
+        out.push_str(&format!(
+            "    pinned ranges {} (absolute, 1-based)\n",
+            pin_ranges.join(", ")
+        ));
+        out.push_str(&format!(
+            "    /pin indexes  {:?} (current history, 0-based)\n",
+            h.pinned
+        ));
+    }
+    if h.head_dropped == 0 {
+        out.push_str(
+            "    dropped       nothing yet — the whole conversation is still in the window\n",
+        );
+    } else {
+        out.push_str(&format!(
+            "    dropped       {} message(s), {} turn(s) from the head ({} trim(s), {} compaction(s))\n",
+            h.head_dropped, stats.dropped_turns, stats.trims, stats.compactions
+        ));
+        if let Some(trim) = &stats.last_trim {
+            out.push_str(&format!(
+                "      last trim   dropped {} ({} message(s), {} turn(s)), kept {}; ~{} → ~{} tokens\n",
+                range(trim.from_msg, trim.to_msg),
+                trim.dropped_msgs,
+                trim.dropped_turns,
+                range(trim.kept_from, trim.kept_to),
+                trim.before_tokens,
+                trim.after_tokens
+            ));
+        }
+    }
+
+    // --- compaction provenance -----------------------------------------
+    if let Some(compaction) = &stats.last_compaction {
+        out.push_str("\n  compaction\n");
+        let planned = range(compaction.planned_from, compaction.planned_to);
+        let kept = range(compaction.kept_from, compaction.kept_to);
+        match &compaction.error {
+                None => out.push_str(&format!(
+                    "    last        `{}` replaced {} ({} message(s)) with {} summary ({} chars); ~{} → ~{} tokens\n",
+                    compaction.model,
+                    planned,
+                    compaction.planned_msgs,
+                    if compaction.structured {
+                        "a structured `FILES:`"
+                    } else {
+                        "an unstructured"
+                    },
+                    compaction.summary_chars,
+                    compaction.tokens_before,
+                    compaction.tokens_after
+                )),
+                Some(error) => {
+                    let kept_note = if compaction.kept_from == compaction.planned_from {
+                        "original history kept intact"
+                    } else {
+                        "only the safety trim removed messages"
+                    };
+                    out.push_str(&format!("    failed      `{}` · {error}\n                planned {planned} · kept {kept} · {kept_note}\n", compaction.model));
+                }
+            }
+        if stats.summarizer_failures > 1 {
+            out.push_str(&format!(
+                "    failures    {} summarizer failure(s) this session\n",
+                stats.summarizer_failures
+            ));
+        }
+    }
+
+    // --- estimate vs. reality ------------------------------------------
+    if let Some(measured) = agent.measured_prompt_tokens() {
+        out.push_str(&format!(
+            "\n  measured   last round billed {measured} prompt tokens; estimate ×{calib:.2} → ~{calibrated} / {budget} ({percent}%, ~{left} left)\n"
+        ));
+    } else {
+        out.push_str(
+            "\n  measured   none yet — the estimate assumes 4 chars ≈ 1 token, tool catalog included\n",
+        );
     }
     out.push_str(&format!(
-        "\n  auto-compact fires at {}% of the budget; over-budget rounds are plain-trimmed oldest-first, /compact replaces the trimmed part with a summary",
-        Agent::compact_threshold_percent()
+        "  policy     auto-compact at {}% of the budget (down to {}%); over-budget rounds plain-trim oldest-first, /compact summarizes instead\n",
+        Agent::compact_threshold_percent(),
+        Agent::compact_target_percent()
     ));
-    // --- estimate vs. reality -------------------------------------------
-    let calib = agent.token_calib();
-    if let Some(measured) = agent.measured_prompt_tokens() {
-        let calibrated = (total as f64 * calib).round() as u64;
+    let current = format!("{}/{}", agent.nick(), agent.provider_model());
+    if let Some((id, tokens, source)) = agent.fallback_budget().filter(|(id, _, _)| id != &current)
+    {
         out.push_str(&format!(
-            "\n  measured: last round billed {measured} prompt tokens; estimate ×{calib:.2} → ~{calibrated} / {budget} ({}%)",
-            calibrated * 100 / budget
-        ));
-    } else if (calib - 1.0).abs() > f64::EPSILON {
-        out.push_str(&format!(
-            "\n  measured: estimate runs ×{calib:.2} of the real count (no fresh round to compare)"
+            "  per model  fallback {id}: {tokens} tokens ({source}) — a switch recomputes the budget\n"
         ));
     }
     out
@@ -337,5 +421,277 @@ mod tests {
         assert_eq!(parse_back("3"), Some(3));
         assert_eq!(parse_back("0"), None);
         assert_eq!(parse_back("nope"), None);
+    }
+
+    /// Minimal agent for report tests: builtin catalog, no scripted rounds.
+    fn report_agent(budget: u64) -> Agent {
+        let provider: std::sync::Arc<dyn crate::llm::Provider> =
+            std::sync::Arc::new(crate::llm::mock::MockProvider::new(vec![]));
+        let ctx = crate::tools::ToolCtx {
+            cwd: std::env::temp_dir(),
+            sandbox_root: None,
+            timeout: std::time::Duration::from_secs(1),
+            output_limit: 1024,
+            allow_commands: vec![],
+            approver: std::sync::Arc::new(crate::tools::AutoApprover),
+            checkpointing: None,
+            todos: None,
+            permission: crate::tools::Permission::default(),
+            subagent: None,
+            staged: None,
+            reviewer: None,
+            jobs: None,
+        };
+        Agent::new(
+            provider,
+            crate::tools::ToolRegistry::builtin(),
+            ctx,
+            Some("sys".into()),
+            4,
+            budget,
+        )
+    }
+
+    #[test]
+    fn context_report_answers_remaining_and_where_the_budget_came_from() {
+        use crate::llm::Message;
+        let mut agent = report_agent(1_000);
+        agent.budget_source = "agent.max_context_tokens".into();
+        agent.history.push(Message::user("filler ".repeat(200)));
+        agent.history.push(Message::assistant("answer"));
+
+        let report = context_report(&agent);
+        assert!(
+            report.contains("budget     1000 tokens — agent.max_context_tokens"),
+            "{report}"
+        );
+        assert!(
+            report.contains(" left\n"),
+            "budget remaining is stated: {report}"
+        );
+        assert!(report.contains("measured   none yet"), "{report}");
+
+        // a measured round rewrites the headline in calibrated tokens
+        agent.measured_prompt = Some(2_500);
+        agent.token_calib = 2.0;
+        let report = context_report(&agent);
+        assert!(
+            report.contains("billed 2500 prompt tokens"),
+            "measured is reported: {report}"
+        );
+        assert!(
+            report.contains("estimate ×2.00"),
+            "the calibration factor is visible: {report}"
+        );
+    }
+
+    #[test]
+    fn context_report_names_what_was_dropped_and_who_summarized() {
+        use crate::agent::{CompactionRecord, TrimRecord};
+        use crate::llm::Message;
+
+        let mut agent = report_agent(1_000);
+        agent.history.head_dropped = 12;
+        agent.history.push(Message::user("newest task"));
+        agent.history.push(Message::assistant("answer"));
+        assert!(agent.history.pin(1), "pin inside the newest turn");
+        agent.context_stats.trims = 2;
+        agent.context_stats.dropped_turns = 3;
+        agent.context_stats.last_trim = Some(TrimRecord {
+            dropped_msgs: 8,
+            dropped_turns: 2,
+            from_msg: 5,
+            to_msg: 12,
+            kept_from: 13,
+            kept_to: 20,
+            before_tokens: 900,
+            after_tokens: 700,
+        });
+        agent.context_stats.compactions = 1;
+        agent.context_stats.last_compaction = Some(CompactionRecord {
+            model: "primary".into(),
+            planned_msgs: 4,
+            planned_from: 1,
+            planned_to: 4,
+            structured: true,
+            summary_chars: 120,
+            kept_from: 5,
+            kept_to: 20,
+            tokens_before: 1_200,
+            tokens_after: 700,
+            error: None,
+        });
+
+        let report = context_report(&agent);
+        for needle in [
+            "12 message(s), 3 turn(s) from the head",
+            "pinned ranges #13–#14",
+            "last trim   dropped #5–#12 (8 message(s), 2 turn(s)), kept #13–#20",
+            "`primary` replaced #1–#4 (4 message(s)) with a structured `FILES:` summary (120 chars)",
+            "pinned        1 turn(s)",
+        ] {
+            assert!(report.contains(needle), "missing {needle:?} in:\n{report}");
+        }
+    }
+
+    #[test]
+    fn context_report_shows_what_a_failed_summarizer_kept() {
+        use crate::agent::CompactionRecord;
+
+        let mut agent = report_agent(1_000);
+        agent.history.head_dropped = 9;
+        agent.context_stats.summarizer_failures = 2;
+        agent.context_stats.last_compaction = Some(CompactionRecord {
+            model: "primary".into(),
+            planned_msgs: 9,
+            planned_from: 1,
+            planned_to: 9,
+            kept_from: 10,
+            kept_to: 14,
+            tokens_before: 1_400,
+            tokens_after: 1_100,
+            error: Some("connection reset".into()),
+            ..Default::default()
+        });
+
+        let report = context_report(&agent);
+        for needle in [
+            "`primary` · connection reset",
+            "planned #1–#9 · kept #10–#14",
+            "only the safety trim removed messages",
+            "2 summarizer failure(s)",
+        ] {
+            assert!(report.contains(needle), "missing {needle:?} in:\n{report}");
+        }
+    }
+
+    #[test]
+    fn a_restored_session_can_drop_the_old_context_ledger() {
+        use crate::agent::TrimRecord;
+
+        let mut agent = report_agent(1_000);
+        agent.history.head_dropped = 5;
+        agent.context_stats.trims = 4;
+        agent.context_stats.last_trim = Some(TrimRecord {
+            dropped_msgs: 5,
+            dropped_turns: 2,
+            from_msg: 1,
+            to_msg: 5,
+            kept_from: 6,
+            kept_to: 9,
+            before_tokens: 900,
+            after_tokens: 600,
+        });
+        assert!(context_report(&agent).contains("last trim"));
+
+        // what a session restore does: swap in a fresh History, then drop the
+        // previous conversation's accounting (the method is crate-visible for
+        // the TUI session loader)
+        agent.history = crate::agent::context::History::new(Some("sys".into()));
+        agent.reset_context_ledger();
+        let report = context_report(&agent);
+        assert!(report.contains("dropped       nothing yet"), "{report}");
+        assert!(!report.contains("last trim"), "{report}");
+    }
+
+    #[test]
+    fn context_report_shows_the_fallback_models_own_budget() {
+        let cfg: crate::config::Config = toml::from_str(
+            r#"
+[agent]
+auto_fallback = true
+fallback = "gateway/auto/backup"
+[providers.gateway]
+type = "openai"
+model = "primary"
+no_auth = true
+[models.backup]
+context_tokens = 24000
+"#,
+        )
+        .unwrap();
+        let agent = Agent::local_cli_with_approver(
+            &cfg,
+            Some("gateway"),
+            Some("primary"),
+            std::sync::Arc::new(crate::tools::AutoApprover),
+            crate::tools::PermissionMode::ReadOnly,
+        )
+        .unwrap();
+        let report = context_report(&agent);
+        assert!(
+            report.contains(&format!(
+                "{} tokens — built-in default",
+                crate::agent::DEFAULT_MAX_CONTEXT_TOKENS
+            )),
+            "the current model's provenance is stated:\n{report}"
+        );
+        assert!(
+            report.contains(
+                "fallback gateway/auto/backup: 24000 tokens (models.\"backup\".context_tokens)"
+            ),
+            "per-model budgets are not shared implicitly:\n{report}"
+        );
+    }
+
+    /// Scaled, reproducible benchmark for the report path: `/context` walks
+    /// the history several times and must stay linear. Run with
+    /// `KAZI_BENCH_CONTEXT_MSGS=1000,10000 cargo test --release --lib benchmark_context_report -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "benchmark; set KAZI_BENCH_CONTEXT_MSGS"]
+    fn benchmark_context_report_scaling() {
+        use crate::llm::Message;
+        use std::time::{Duration, Instant};
+
+        let sizes = std::env::var("KAZI_BENCH_CONTEXT_MSGS")
+            .unwrap_or_else(|_| "100,1000,10000".to_string());
+        for size in sizes
+            .split(',')
+            .filter_map(|size| size.trim().parse::<usize>().ok())
+        {
+            let mut agent = report_agent(200_000);
+            agent.budget_source = "models.\"bench\".context_tokens".into();
+            for i in 0..size {
+                match i % 3 {
+                    0 => agent
+                        .history
+                        .push(Message::user(format!("task {i} {}", "x".repeat(60)))),
+                    1 => agent.history.push(Message::assistant(format!(
+                        "answer {i} {}",
+                        "y".repeat(120)
+                    ))),
+                    _ => agent.history.push(Message::tool_result(
+                        format!("call-{i}"),
+                        format!("tool output {i}"),
+                        false,
+                    )),
+                }
+            }
+            if size > 4 {
+                agent.history.pin(size / 2);
+            }
+            agent.measured_prompt = Some(120_000);
+            agent.token_calib = 1.1;
+
+            let mut samples = Vec::with_capacity(20);
+            for _ in 0..20 {
+                let started = Instant::now();
+                let report = context_report(&agent);
+                std::hint::black_box(report.len());
+                samples.push(started.elapsed());
+            }
+            samples.sort();
+            let median = samples[samples.len() / 2];
+            let best = samples[0];
+            assert!(
+                median < Duration::from_millis(250),
+                "report for {size} messages must stay interactive, took {median:?}"
+            );
+            println!(
+                "context report: {size:>6} messages · min {:.3} ms · median {:.3} ms",
+                best.as_secs_f64() * 1e3,
+                median.as_secs_f64() * 1e3
+            );
+        }
     }
 }

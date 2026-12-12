@@ -104,27 +104,36 @@ pub enum UndoOutcome {
 
 /// The net checkpointed changes captured when one task finished. Text is
 /// frozen with the receipt so a later edit cannot change the diff it shows.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TaskChanges {
     pub epoch: u64,
     pub files: Vec<TaskFileChange>,
+    #[serde(skip)]
     launch: u64,
 }
 
-#[derive(Debug)]
+impl TaskChanges {
+    pub(crate) fn historical(&self) -> bool {
+        self.launch == 0
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct TaskFileChange {
     pub path: PathBuf,
+    #[serde(skip)]
     target: Option<PathBuf>,
+    #[serde(skip)]
     backup: Option<PathBuf>,
     before: FileState,
     after: FileState,
     diff: TaskDiff,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 enum TaskDiff {
     Text(String, String),
-    Metadata(&'static str),
+    Metadata(std::borrow::Cow<'static, str>),
 }
 
 impl TaskFileChange {
@@ -183,11 +192,11 @@ impl TaskFileChange {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum FileState {
     Missing,
     File { len: u64, mode: u32, digest: u64 },
-    Other(&'static str),
+    Other(std::borrow::Cow<'static, str>),
 }
 
 impl FileState {
@@ -502,7 +511,7 @@ fn read_task_file(path: &Path, text_budget: usize) -> io::Result<(FileState, Opt
         } else {
             "non-regular file"
         };
-        return Ok((FileState::Other(kind), None));
+        return Ok((FileState::Other(kind.into()), None));
     }
     #[cfg(unix)]
     let mode = {
@@ -635,6 +644,10 @@ impl Checkpointing {
         self.store.epoch_meta(epoch)
     }
 
+    pub(crate) fn was_undone(&self, epoch: u64) -> bool {
+        self.store.epoch_dir(epoch).join(UNDONE_MARKER).exists()
+    }
+
     /// Capture the epoch just returned by the task runner, while this handle
     /// has no running task and the final file contents are still on disk.
     /// A read-only task or one that reverted its edits has no receipt.
@@ -693,11 +706,11 @@ impl Checkpointing {
             let (after, new) = read_task_file(entry.target(), after_budget)?;
             if before != after {
                 let diff = if entry.receipt_path.is_none() || matches!(after, FileState::Other(_)) {
-                    TaskDiff::Metadata("Checkpoint cannot restore this path type")
+                    TaskDiff::Metadata("Checkpoint cannot restore this path type".into())
                 } else if before.len().max(after.len()) > MAX_DIFF_BYTES {
-                    TaskDiff::Metadata("File exceeds the text diff limit")
+                    TaskDiff::Metadata("File exceeds the text diff limit".into())
                 } else if before.len().saturating_add(after.len()) > text_budget as u64 {
-                    TaskDiff::Metadata("Text diff omitted by the task receipt size limit")
+                    TaskDiff::Metadata("Text diff omitted by the task receipt size limit".into())
                 } else if let Some((old, new)) = old.zip(new) {
                     if old == new {
                         TaskDiff::Text(String::new(), String::new())
@@ -706,7 +719,7 @@ impl Checkpointing {
                         TaskDiff::Text(old, new)
                     }
                 } else {
-                    TaskDiff::Metadata("Binary file")
+                    TaskDiff::Metadata("Binary file".into())
                 };
                 files.push(TaskFileChange {
                     path: entry.path.clone(),
@@ -913,6 +926,37 @@ pub struct StagedChange {
 }
 
 impl StagedChange {
+    /// Missing is distinct from empty. Never refresh an unreadable, binary or
+    /// redirected path into an apparently safe new file.
+    pub(crate) fn disk_text(&self) -> Result<Option<String>, String> {
+        let name = self.path.display();
+        for ancestor in self.path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
+            match std::fs::symlink_metadata(ancestor) {
+                Ok(meta) if meta.is_symlink() => {
+                    return Err(format!("{name} traverses a symbolic link"))
+                }
+                Ok(_) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(format!("cannot check {name}: {e}")),
+            }
+        }
+        match read_task_file(&self.path, MAX_DIFF_BYTES as usize) {
+            Ok((FileState::Missing, _)) => Ok(None),
+            Ok((FileState::File { .. }, Some(text))) => Ok(Some(text)),
+            Ok(_) => Err(format!(
+                "cannot review {name} as UTF-8 text within the file size limit"
+            )),
+            Err(e) => Err(format!("cannot check {name}: {e}")),
+        }
+    }
+
+    pub(crate) fn verify_base(&self) -> Result<(), String> {
+        if self.disk_text()? != self.before {
+            return Err(format!("{} changed during review", self.path.display()));
+        }
+        Ok(())
+    }
+
     /// Displayed path: relative to `cwd` when it lives underneath it.
     pub fn display_path(&self, cwd: &Path) -> String {
         self.path

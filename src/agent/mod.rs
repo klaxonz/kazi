@@ -175,6 +175,60 @@ pub enum AgentEvent {
     },
 }
 
+/// One plain safety trim, kept so `/context` can answer "what was cut".
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TrimRecord {
+    /// Messages dropped by this trim.
+    pub dropped_msgs: usize,
+    /// User turns among them (a turn is what the model actually forgets).
+    pub dropped_turns: usize,
+    /// Absolute transcript numbers (1-based over everything ever pushed):
+    /// the dropped range and the surviving suffix.
+    pub from_msg: usize,
+    pub to_msg: usize,
+    pub kept_from: usize,
+    pub kept_to: usize,
+    pub before_tokens: u64,
+    pub after_tokens: u64,
+}
+
+/// One compaction attempt: what it replaced, which model summarized, whether
+/// the summary was structured, and — on failure — what of the original
+/// history survived.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CompactionRecord {
+    /// Model that produced (or failed to produce) the summary.
+    pub model: String,
+    /// Messages that were supposed to be replaced by the summary.
+    pub planned_msgs: usize,
+    /// Absolute range of those messages.
+    pub planned_from: usize,
+    pub planned_to: usize,
+    /// Whether the summary carried the fixed `FILES:` shape.
+    pub structured: bool,
+    pub summary_chars: usize,
+    /// Surviving absolute range after the attempt and any safety trim.
+    pub kept_from: usize,
+    pub kept_to: usize,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+    /// Summarizer failure text; `None` on success.
+    pub error: Option<String>,
+}
+
+/// Session-lifetime context accounting behind `/context`: how often plain
+/// trimming or compaction ran, what the last of each did, and how many
+/// summarizer failures happened.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ContextStats {
+    pub trims: u32,
+    pub dropped_turns: u64,
+    pub compactions: u32,
+    pub summarizer_failures: u32,
+    pub last_trim: Option<TrimRecord>,
+    pub last_compaction: Option<CompactionRecord>,
+}
+
 pub struct Agent {
     provider: Arc<dyn Provider>,
     fallback_cfg: Option<Arc<crate::config::Config>>,
@@ -183,7 +237,7 @@ pub struct Agent {
     pub ctx: ToolCtx,
     max_rounds: u32,
     max_context_tokens: u64,
-    /// Max tool calls dispatched concurrently within one round; results are
+    /// Max read tools dispatched concurrently within one round. Results are
     /// re-ordered back to call order so wire ids stay consistent.
     max_parallel_tools: usize,
     /// Token usage of the CURRENT task (reset at run_task start).
@@ -229,6 +283,15 @@ pub struct Agent {
     skills: Arc<Vec<skills::Skill>>,
     /// `[[hooks]]` from config: pre_tool can refuse, the rest are advisory.
     hooks: hooks::Hooks,
+    /// Where [`Agent::max_context_tokens`] came from (model entry, `[agent]`,
+    /// or the built-in default) — `/context` must not imply one implicit
+    /// budget serves every model.
+    budget_source: String,
+    /// Provider switches used by the CURRENT task: fallback happens at most
+    /// once per task, so a task cannot ping-pong between endpoints.
+    fallback_switches: u32,
+    /// Trim/compaction bookkeeping for `/context`.
+    context_stats: ContextStats,
 }
 
 impl Agent {
@@ -290,6 +353,11 @@ impl Agent {
             instructions: instructions::Instructions::default(),
             skills: Arc::new(Vec::new()),
             hooks: hooks::Hooks::default(),
+            // direct constructors pass the budget explicitly; the CLI/config
+            // paths overwrite this with the real provenance
+            budget_source: "explicit budget".to_string(),
+            fallback_switches: 0,
+            context_stats: ContextStats::default(),
         }
     }
 
@@ -339,6 +407,24 @@ impl Agent {
 
     pub fn max_rounds(&self) -> u32 {
         self.max_rounds
+    }
+
+    /// Provenance of the context budget: `models."<model>".context_tokens`,
+    /// `agent.max_context_tokens`, or the built-in default.
+    pub fn context_budget_source(&self) -> &str {
+        &self.budget_source
+    }
+
+    /// Trim/compaction accounting (the ledger `/context` prints).
+    pub(crate) fn context_stats(&self) -> &ContextStats {
+        &self.context_stats
+    }
+
+    /// Forget the trim/compaction ledger. Session restore swaps in a fresh
+    /// `History`; the previous conversation's accounting must not carry over
+    /// even if the most recent summarizer failed before dropping any messages.
+    pub(crate) fn reset_context_ledger(&mut self) {
+        self.context_stats = ContextStats::default();
     }
 
     /// Active effort preset (`/effort`, header badge).
@@ -395,6 +481,8 @@ impl Agent {
     /// Drop the conversation but keep the system prompt.
     pub fn reset(&mut self) {
         self.history.reset_msgs();
+        // the ledger describes the dropped conversation, so it starts over too
+        self.reset_context_ledger();
     }
 }
 

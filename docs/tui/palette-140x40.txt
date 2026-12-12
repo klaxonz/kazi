@@ -1,5 +1,5 @@
  ◆ plan 2/4  ▶ patch the assertion                                                                ▰▰▰▱▱▱ │ workspace                      » 
-                      ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 44 matches ╮                      
+                      ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 45 matches ╮                      
  ❯ fix the flaky test │ ❯ █ type to filter commands…                                                                 │                      
                       │──────────────────────────────────────────────────────────────────────────────────────────────│/context.rs     +2 -1 
  ◆ I will look at the │ ❯ /help                   show commands and shortcuts                                        │                      
@@ -30,7 +30,7 @@
                       │   /last [n]               open a recent tool result                                          │                      
                       │   /diff [n|task [epoch]]  review changes by tool or task                                     │                      
                       │   /task [id]              review or rerun a finished task                                    │                      
-                      │   /queue                  show, resume, or edit queued follow-ups                            │                      
+                      │   /queue                  review follow-ups or save them for paused recovery                 │                      
                       │   /auth                   check the active API key source                                    │                      
                       │   /settings               open the settings panel (F2)                                       │                      
                       │   /theme [name]           switch the colour theme (Ctrl+T)                                   │                      
