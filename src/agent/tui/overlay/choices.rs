@@ -229,21 +229,36 @@ impl Picker {
 }
 
 /// Type-to-filter command list (`/` or Ctrl+K).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Palette {
     pub query: String,
     pub cursor: usize,
+    commands: Vec<(String, String)>,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self::new(&[])
+    }
 }
 
 impl Palette {
+    pub fn new(customs: &[crate::agent::custom::CustomCommand]) -> Self {
+        Self {
+            query: String::new(),
+            cursor: 0,
+            commands: console::command_rows_with("/", customs),
+        }
+    }
+
     pub fn rows(&self) -> Vec<(String, String)> {
-        let all = console::command_rows("/");
         if self.query.trim().is_empty() {
-            return all;
+            return self.commands.clone();
         }
         let needle = self.query.trim().trim_start_matches('/');
-        let mut scored: Vec<(i32, (String, String))> = all
-            .into_iter()
+        let mut scored: Vec<_> = self
+            .commands
+            .iter()
             .filter_map(|(cmd, help)| {
                 let hay = cmd.trim_start_matches('/');
                 super::fuzzy_score(needle, hay)
@@ -251,8 +266,11 @@ impl Palette {
                     .map(|s| (s, (cmd, help)))
             })
             .collect();
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1 .0.cmp(&b.1 .0)));
-        scored.into_iter().map(|(_, row)| row).collect()
+        scored.sort_by_key(|(score, (command, _))| (std::cmp::Reverse(*score), *command));
+        scored
+            .into_iter()
+            .map(|(_, (cmd, help))| (cmd.clone(), help.clone()))
+            .collect()
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
@@ -355,7 +373,8 @@ impl Search {
 }
 
 pub(super) fn draw_palette(f: &mut Frame, screen: Rect, theme: Theme, p: &Palette) -> Option<Hit> {
-    let rows = p.rows();
+    let mut rows = p.rows();
+    super::compact_commands(&mut rows, usize::from(screen.width.saturating_sub(4)));
     let badge = format!(
         "{} match{}",
         rows.len(),

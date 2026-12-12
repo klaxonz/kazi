@@ -15,6 +15,7 @@ mod approval;
 mod clipboard;
 mod commands;
 mod composer;
+mod failure;
 mod highlight;
 mod input;
 mod markdown;
@@ -28,6 +29,7 @@ mod session;
 mod settings;
 mod theme;
 mod transcript;
+mod welcome;
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -93,8 +95,6 @@ struct Screen {
     scroll: std::cell::Cell<usize>,
     /// New rows that arrived while the reader was scrolled up.
     new_lines: std::cell::Cell<usize>,
-    /// Geometry of the "N new" pill from the last frame, for click-to-follow.
-    pill_rect: std::cell::Cell<Option<Rect>>,
     /// Entry the transcript search jumped to; highlighted until the next key.
     highlight: std::cell::Cell<Option<usize>>,
     /// When browsing, the keyboard moves through tool cards and task receipts.
@@ -134,6 +134,7 @@ struct Screen {
     /// overwritten request was denied silently with nothing on screen.
     approvals: VecDeque<PendingApproval>,
     approval_draft_focus: bool,
+    approval_viewport: std::cell::Cell<overlay::ApprovalViewport>,
     /// Task the newest `launch_task` started (labels prompts `task #N`).
     current_task: u64,
     /// Cached prompt tokens of the current task's last round.
@@ -239,7 +240,6 @@ impl Screen {
             est_tokens: 0,
             scroll: std::cell::Cell::new(0),
             new_lines: std::cell::Cell::new(0),
-            pill_rect: std::cell::Cell::new(None),
             highlight: std::cell::Cell::new(None),
             browse: std::cell::Cell::new(false),
             focus: std::cell::Cell::new(None),
@@ -265,6 +265,7 @@ impl Screen {
             task_check: None,
             approvals: VecDeque::new(),
             approval_draft_focus: false,
+            approval_viewport: std::cell::Cell::default(),
             current_task: 0,
             cache_read: 0,
             prompt_total: 0,
@@ -443,7 +444,12 @@ impl Screen {
         self.scroll_to_bottom();
     }
 
-    fn show_task_result(&mut self, status: TaskStatus, changes: Option<TaskChanges>) {
+    fn show_task_result(&mut self, mut status: TaskStatus, changes: Option<TaskChanges>) {
+        if let TaskStatus::Failed(failure) = &mut status {
+            failure.model = self
+                .active_model_id()
+                .unwrap_or_else(|| self.provider_model.clone());
+        }
         let elapsed = self
             .started
             .get()
@@ -671,7 +677,9 @@ impl Screen {
         if hit.list.contains(position) {
             let index = hit.first + usize::from(position.y - hit.list.y);
             let hints = self.command_hints();
-            self.fill_command(&hints[index].0);
+            if let Some((row, _)) = hints.get(index) {
+                self.fill_command(row);
+            }
         }
         true
     }
@@ -716,21 +724,20 @@ impl Screen {
         true
     }
 
-    /// Enter/Tab resolution of a half-typed command: the unique match, or the
-    /// row the dropdown is highlighting.
-    fn resolve_command_input(&self) -> Option<String> {
+    fn selected_suggestion(&self) -> Option<String> {
         let token = super::console::pending_command(&self.input.text)?;
-        let rows = super::console::command_rows_with(token, &self.customs);
-        if rows.is_empty() {
-            return None;
-        }
-        let pick = if rows.len() == 1 {
-            0
-        } else {
-            self.cmd_sel.get().min(rows.len() - 1)
+        let rows = self.command_hints();
+        let index = self.cmd_sel.get().min(rows.len().saturating_sub(1));
+        let row = &rows.get(index)?.0;
+        (row.split_whitespace().next()? != token).then(|| row.clone())
+    }
+
+    fn accept_suggestion(&mut self) -> bool {
+        let Some(row) = self.selected_suggestion() else {
+            return false;
         };
-        let name = rows[pick].0.split_whitespace().next()?.to_string();
-        Some(name)
+        self.fill_command(&row);
+        true
     }
 
     /// TAB completion for the first argument of a slash command. Returns a
@@ -838,13 +845,7 @@ impl Screen {
             Overlay::Changeset(c) => {
                 c.move_cursor(delta);
             }
-            Overlay::Help(h) => {
-                // the overlay already carries its extra rows: counting them here
-                // needs no borrow of `self` (which is mutably borrowed above)
-                let max = (overlay::help_lines(self.theme).len() + h.extra.len())
-                    .saturating_sub(body_height as usize);
-                h.scroll = (h.scroll.min(max) as isize + delta * 3).clamp(0, max as isize) as usize;
-            }
+            Overlay::Help(help) => help.scroll_by(delta * 3),
             Overlay::Diff(d) => d.scroll_by(delta * 3, body_height as usize),
             Overlay::Output(view) => view.scroll_rows(delta * 3),
             Overlay::Settings(panel) => panel.move_cursor(delta),
@@ -858,10 +859,11 @@ impl Screen {
 
     /// The help overlay, with the project's commands appended (they live on
     /// disk, so the static table in `overlay` cannot know them).
-    fn help_overlay(&self) -> Overlay {
+    fn help_overlay(&self, shortcuts: bool) -> Overlay {
         Overlay::Help(Help {
-            scroll: 0,
+            shortcuts,
             extra: self.help_extra(),
+            ..Help::default()
         })
     }
 
@@ -878,16 +880,24 @@ impl Screen {
             dim,
         )));
         for c in &self.customs {
-            lines.push(ratatui::text::Line::from(format!(
-                "  {:<22} {}{}",
-                c.usage(),
-                c.description,
-                if super::console::is_builtin_command(&c.name) {
-                    " (shadowed by the built-in)"
-                } else {
-                    ""
-                }
-            )));
+            lines.push(ratatui::text::Line::from(vec![
+                ratatui::text::Span::styled(
+                    format!("  {:<23}  ", c.usage()),
+                    self.theme.key_style(),
+                ),
+                ratatui::text::Span::styled(
+                    format!(
+                        "{}{}",
+                        c.description,
+                        if super::console::is_builtin_command(&c.name) {
+                            " (shadowed by the built-in)"
+                        } else {
+                            ""
+                        }
+                    ),
+                    self.theme.body(),
+                ),
+            ]));
         }
         lines
     }

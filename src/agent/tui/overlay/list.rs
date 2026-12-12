@@ -70,19 +70,31 @@ pub(super) fn draw_filter_bar(
             .fg(theme.accent)
             .add_modifier(Modifier::BOLD),
     )];
+    let caret = if theme.glyphs.prompt == ">" {
+        "_"
+    } else {
+        "█"
+    };
     if query.is_empty() {
-        spans.push(Span::styled("█", Style::default().fg(theme.accent)));
+        spans.push(Span::styled(caret, Style::default().fg(theme.accent)));
         spans.push(Span::styled(
             format!(" {placeholder}"),
             Style::default().fg(theme.faint),
         ));
     } else {
         let max_q = (inner.width as usize).saturating_sub(UnicodeWidthStr::width(label) + 4);
-        spans.push(Span::styled(
-            clip(query, max_q),
-            Style::default().fg(theme.text),
-        ));
-        spans.push(Span::styled("█", Style::default().fg(theme.accent)));
+        let mut used = 0;
+        let start = query
+            .char_indices()
+            .rev()
+            .take_while(|(_, ch)| {
+                used += unicode_width::UnicodeWidthChar::width(*ch).unwrap_or(0);
+                used <= max_q
+            })
+            .last()
+            .map_or(query.len(), |(index, _)| index);
+        spans.push(Span::styled(&query[start..], theme.body()));
+        spans.push(Span::styled(caret, Style::default().fg(theme.accent)));
     }
     let used: usize = spans
         .iter()
@@ -175,7 +187,7 @@ pub(super) fn draw_list(
         width: rect.width.saturating_sub(2),
         height: rect.height.saturating_sub(2),
     };
-    let show_filter = inner.height >= 6 && modal.filter_label.is_some();
+    let show_filter = inner.height >= 4 && modal.filter_label.is_some();
     if show_filter {
         draw_filter_bar(
             f,
@@ -226,10 +238,13 @@ pub(super) fn draw_list(
         ));
     }
     if modal.rows.is_empty() {
-        lines.push(Line::styled(
-            "  (no matches)",
-            Style::default().fg(theme.warn),
-        ));
+        let message = match (modal.title, modal.filter_query.is_empty()) {
+            ("search", true) => "  Type a word or phrase to find messages.",
+            ("sessions", true) => "  No saved sessions yet.",
+            (_, true) => "  No options available.",
+            _ => "  No matches. Try a shorter search.",
+        };
+        lines.push(Line::styled(message, Style::default().fg(theme.dim)));
     }
     f.render_widget(Paragraph::new(lines), list_area);
 
@@ -320,19 +335,17 @@ pub(super) fn draw_list(
             modal.footer
         )
     };
-    let footer_line = Line::styled(
-        format!(" {}", clip(&footer_text, inner.width as usize)),
-        Style::default().fg(theme.dim),
-    );
     if inner.height > 0 {
-        f.render_widget(
-            Paragraph::new(footer_line),
+        super::draw_shortcuts(
+            f,
             Rect {
                 x: inner.x,
                 y: inner.bottom().saturating_sub(1),
                 width: inner.width,
                 height: 1,
             },
+            theme,
+            &footer_text,
         );
     }
     Some(Hit {
@@ -353,7 +366,7 @@ pub(super) fn draw_list(
 /// edge instead, which turned the palette into a staircase: no two
 /// descriptions began in the same place, and the eye had to re-anchor on
 /// every row.
-pub(super) fn name_column(rows: &[(String, String)], width: usize) -> usize {
+pub(in super::super) fn name_column(rows: &[(String, String)], width: usize) -> usize {
     let max_right = rows
         .iter()
         .map(|(_, r)| UnicodeWidthStr::width(r.as_str()))
@@ -383,7 +396,7 @@ fn name_cap(width: usize, max_right: usize) -> usize {
     prose_cap.max(spare).min(max_fit)
 }
 
-pub(super) fn list_row(
+pub(in super::super) fn list_row(
     left: &str,
     right: &str,
     name_w: usize,
@@ -437,9 +450,9 @@ pub(super) fn list_row(
         spans.push(Span::styled(
             left,
             if selected {
-                Style::default()
+                Style::default().add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(theme.text)
+                Style::default().fg(theme.key)
             },
         ));
     }
@@ -472,7 +485,7 @@ pub(super) fn list_row(
 }
 
 /// `(start, shown)` for a list window that keeps `cursor` visible.
-pub(super) fn window(cursor: usize, len: usize, cap: usize) -> (usize, usize) {
+pub(in super::super) fn window(cursor: usize, len: usize, cap: usize) -> (usize, usize) {
     if cap == 0 || len == 0 {
         return (0, 0);
     }

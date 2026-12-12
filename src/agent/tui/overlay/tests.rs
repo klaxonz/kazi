@@ -97,7 +97,8 @@ fn search_and_sessions_keep_selection_valid() {
 #[test]
 fn help_lists_commands_and_keys() {
     let theme = Theme::default();
-    let lines = help_lines(theme);
+    let mut lines = help_lines(theme, false);
+    lines.extend(help_lines(theme, true));
     let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(text.contains("/compact"));
     assert!(text.contains("Ctrl+F"));
@@ -163,6 +164,65 @@ fn tool_output_reader_reaches_the_end_of_a_wide_line() {
 }
 
 #[test]
+fn help_switches_sections_and_scrolls_to_the_last_wrapped_row() {
+    let mut screen = super::super::tests::test_screen();
+    let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    screen.overlay = Some(screen.help_overlay(true));
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    let rows = super::super::tests::frame_rows(&terminal).join("\n");
+    assert!(rows.contains("Tab commands") && rows.contains("Ctrl+J"));
+    let Some(Overlay::Help(help)) = &mut screen.overlay else {
+        unreachable!()
+    };
+    help.switch_page();
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    let Some(Overlay::Help(help)) = &mut screen.overlay else {
+        unreachable!()
+    };
+    help.scroll_by(isize::MAX);
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    let rows = super::super::tests::frame_rows(&terminal).join("\n");
+    assert!(
+        rows.contains("/find") && rows.contains("Tab shortcuts"),
+        "{rows}"
+    );
+}
+
+#[test]
+fn narrow_approval_keeps_decisions_and_scroll_position_visible() {
+    let mut terminal = Terminal::new(TestBackend::new(40, 20)).unwrap();
+    let summary = format!("$ git push --force {}", "test/".repeat(90));
+    terminal
+        .draw(|frame| {
+            let view = ApprovalView {
+                tool: "run_command",
+                summary: &summary,
+                origin: "task",
+                task: 42,
+                queue: 1,
+                reason_mode: false,
+                reason: "",
+                scroll: 1,
+                draft: None,
+            };
+            let height = super::approval_height(frame.area(), &view);
+            draw_approval(frame, Rect::new(0, 0, 40, height), Theme::default(), view);
+        })
+        .unwrap();
+    let rows = super::super::tests::frame_rows(&terminal).join("\n");
+    for label in [
+        "[y] once",
+        "[a] session",
+        "[n] deny",
+        "[r] reason",
+        "PgUp/PgDn scroll 2-",
+        "destructive",
+    ] {
+        assert!(rows.contains(label), "{rows}");
+    }
+}
+
+#[test]
 fn pending_changes_show_the_write_action_at_narrow_widths() {
     use super::{Changeset, ChangesetFile};
 
@@ -182,6 +242,12 @@ fn pending_changes_show_the_write_action_at_narrow_widths() {
     let frame = super::super::tests::frame_rows(&term).join("\n");
     assert!(frame.contains("Pending changes"), "{frame}");
     assert!(frame.contains("Enter apply 1 · Esc cancel"), "{frame}");
+    let hit = screen.overlay_hit.get().unwrap();
+    assert_eq!(hit.shown, 1);
+    assert!(screen.overlay_click(hit.area.as_position()));
+    assert!(
+        matches!(&screen.overlay, Some(Overlay::Changeset(changes)) if changes.files[0].accepted)
+    );
 }
 
 #[test]

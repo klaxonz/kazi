@@ -2,23 +2,23 @@
  ╭ ◆ commands ──────────────────────────────────────────────────── 43 matches ╮ 
  │ ❯ █ type to filter commands…                                               │ 
  │────────────────────────────────────────────────────────────────────────────│ 
- │ ❯ /help                       show this help                               │ 
- │   /undo [n]                   restore files changed by the last n tasks (d…│ 
- │   /rewind [n]                 undo the last n tasks on disk AND in the con…│ 
- │   /init [force]               scan this project and write KAZI.md conventi…│ 
- │   /exit                       save session and leave (Ctrl+C also quits)   │ 
- │   /quit                       alias for /exit                              │ 
- │   /new [name]                 fresh session (optional name); the old one k…│ 
- │   /clear                      forget history; autosave moves to a fresh se…│ 
- │   /compact [force]            summarize old turns away (only over budget; …│ 
- │   /resume <prefix>            load a stored session (bare opens the browse…│ 
- │   /provider <nick|#>          switch provider (bare opens the picker)      │ 
- │   /model [name|back|test]     choose a model, switch back, or test the act…│ 
- │   /yolo [on|off]              toggle command auto-approval                 │ 
-T│   /permission [plan|read-on…  show or set the permission mode              │ 
- │   /plan                       show the model's full todo checklist         │ 
- │   /allow [clear]              show or clear commands approved for this ses…│ 
- │   /context                    show the estimated token distribution        │ 
+ │ ❯ /help                    show commands and shortcuts                     │ 
+ │   /undo [n]                restore files from the last n tasks             │ 
+ │   /rewind [n]              undo n tasks in files and chat                  │ 
+ │   /init [force]            write project guidance to KAZI.md               │ 
+ │   /exit                    save and quit (Ctrl+C)                          │ 
+ │   /quit                    alias for /exit                                 │ 
+ │   /new [name]              start a new session                             │ 
+ │   /clear                   clear chat and start a new session              │ 
+ │   /compact [force]         summarize older turns to free space             │ 
+ │   /resume <prefix>         browse or resume a saved session                │ 
+ │   /provider <nick|#>       choose a provider                               │ 
+ │   /model [name|back|test]  switch models or test the connection            │ 
+ │   /yolo [on|off]           toggle command auto-approval                    │ 
+ │   /permission              cycle or set the permission mode                │ 
+ │   /plan                    see all steps in the current plan               │ 
+ │   /allow [clear]           list or clear session approvals                 │ 
+ │   /context                 see what uses the context window                │ 
  │ ↑/↓ move · Enter fill · Esc cancel                                         │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 

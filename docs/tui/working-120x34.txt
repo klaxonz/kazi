@@ -1,34 +1,34 @@
- ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ ╭ ◆ workspace ───────────────╮
-                                                                                          │ ◆ Changes (1)              │
- ▍ ❯ fix the flaky test in src/agent/context.rs and show me the diff                      │ src/agent/context.r… +2 −1 │
-                                                                                          │                            │
- I will look at the test first, then run it to see the failure.                           │ ◆ Activity                 │
-                                                                                          │ 1 running                  │
-   • read the failing test                                                                │                            │
-   • reproduce it                                                                         │                            │
-   • patch the assertion                                                                  │                            │
- › Read src/agent/context.rs  · 3 lines  · 0.1s                                           │                            │
- ✗ Run cargo test --lib  · 0.8s                                                           │                            │
-   │ error[E0308]: mismatched types                                                       │                            │
-   │   --> src/agent/context.rs:42:9                                                      │                            │
-   │    |                                                                                 │                            │
-   │ … 2 more lines                                                                       │                            │
- › Patch src/agent/context.rs  +2  -1                                                     │                            │
-                                                                                          │                            │
-The failure was a stale let n = binding —                                                 │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │                            │
-                                                                                          │ Ctrl+B hide                │
-                                                                                          ╰────────────────────────────╯
+ ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ │ workspace                   
+                                                                                          │                             
+ ❯ fix the flaky test in src/agent/context.rs and show me the diff                        │ Changes (1)                 
+                                                                                          │ › …/agent/context.rs  +2 -1 
+ ◆ I will look at the test first, then run it to see the failure.                         │                             
+                                                                                          │ Background jobs             
+     • read the failing test                                                              │ ● 1 running   /jobs         
+     • reproduce it                                                                       │                             
+     • patch the assertion                                                                │                             
+ › Read src/agent/context.rs  · 3 lines  · 0.1s                                           │                             
+ ✗ Run cargo test --lib  · 0.8s                                                           │                             
+   │ error[E0308]: mismatched types                                                       │                             
+   │   --> src/agent/context.rs:42:9                                                      │                             
+   │    |                                                                                 │                             
+   │ … 2 more lines                                                                       │                             
+ › Patch src/agent/context.rs  +2  -1                                                     │                             
+                                                                                          │                             
+ ◆ The failure was a stale let n = binding —                                              │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │ Ctrl+B hide sidebar         
 ╭─ D:/tmp · edit · ⠋ Working 0s ──────────────────────────────────── deepseek/deepseek-chat · high · 73.3%  44k / 60k ─╮
-│ ❯                                                                                                                    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│ ❯  Queue a follow-up while kazi works                                                                                │
+╰─ Esc stop · / commands · @ file ─────────────────────────────────────────────────────────── Ctrl+E result · F1 help ─╯

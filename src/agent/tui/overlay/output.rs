@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -15,7 +15,8 @@ pub(in crate::agent::tui) struct OutputView {
     title: String,
     raw: String,
     sanitized: Option<String>,
-    rows: usize,
+    rows: Cell<usize>,
+    wrap: bool,
     columns: usize,
     row: usize,
     column: usize,
@@ -23,11 +24,19 @@ pub(in crate::agent::tui) struct OutputView {
 }
 
 impl OutputView {
+    pub(in crate::agent::tui) fn diagnostic(title: String, raw: String, display: String) -> Self {
+        Self::build(title, raw, Some(sanitize_terminal(&display)), true)
+    }
+
     pub(in crate::agent::tui) fn new(title: String, raw: String) -> Self {
         let sanitized = raw
             .chars()
             .any(|ch| ch.is_control() && ch != '\n')
             .then(|| sanitize_terminal(&raw));
+        Self::build(title, raw, sanitized, false)
+    }
+
+    fn build(title: String, raw: String, sanitized: Option<String>, wrap: bool) -> Self {
         let text = sanitized.as_deref().unwrap_or(&raw);
         let mut rows = 0;
         let mut columns = 0;
@@ -39,8 +48,9 @@ impl OutputView {
             title: sanitize_terminal(&title),
             raw,
             sanitized,
-            rows,
-            columns,
+            rows: Cell::new(rows),
+            wrap,
+            columns: if wrap { 0 } else { columns },
             row: 0,
             column: 0,
             viewport: Cell::new((1, 1)),
@@ -52,7 +62,7 @@ impl OutputView {
     }
 
     pub(in crate::agent::tui) fn scroll_rows(&mut self, delta: isize) {
-        let max = self.rows.saturating_sub(self.viewport.get().1);
+        let max = self.rows.get().saturating_sub(self.viewport.get().1);
         self.row = self.row.min(max).saturating_add_signed(delta).min(max);
     }
 
@@ -67,10 +77,35 @@ impl OutputView {
 }
 
 pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, view: &OutputView) {
-    let height = view.rows.clamp(3, usize::from(u16::MAX) - 3) as u16 + 3;
+    let text = view.sanitized.as_deref().unwrap_or(&view.raw);
+    let max_width = if view.wrap { 92 } else { 140 };
+    let wrapped = view.wrap.then(|| {
+        let width = usize::from(super::modal_width(screen, max_width).saturating_sub(2));
+        let mut lines = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            let style = match index {
+                0 => theme.heading_style(),
+                1 => Style::default().fg(theme.dim),
+                _ => theme.body(),
+            };
+            lines.extend(super::super::transcript::wrap_plain(
+                line,
+                style,
+                width.saturating_sub(4),
+                vec![Span::raw(" ")],
+                vec![Span::raw("    ")],
+            ));
+        }
+        lines
+    });
+    if let Some(lines) = &wrapped {
+        view.rows.set(lines.len());
+    }
+    let rows = view.rows.get();
+    let height = rows.clamp(3, usize::from(u16::MAX) - 3) as u16 + 3;
     let rect = centred(
         screen,
-        140,
+        max_width,
         height.min(screen.height.saturating_sub(2).max(6)),
     );
     let body = Rect::new(
@@ -82,11 +117,11 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, view: &OutputView)
     let width = usize::from(body.width);
     let height = usize::from(body.height);
     view.viewport.set((width, height));
-    let row = view.row.min(view.rows.saturating_sub(height));
+    let row = view.row.min(rows.saturating_sub(height));
     let column = view.column.min(view.columns.saturating_sub(width));
-    let end = (row + height).min(view.rows);
-    let page = format!("{end}/{}", view.rows);
-    let badge = (height < view.rows && width >= page.len() + 20).then_some(page.as_str());
+    let end = (row + height).min(rows);
+    let page = format!("{end}/{rows}");
+    let badge = (height < rows && width >= page.len() + 20).then_some(page.as_str());
     let title_width = width.saturating_sub(badge.map_or(4, |text| text.len() + 6));
     clear_block(f, rect, theme, &clip(&view.title, title_width), badge);
     if body.is_empty() {
@@ -96,32 +131,36 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, view: &OutputView)
         Block::default().style(Style::default().bg(theme.code_bg)),
         body,
     );
-    let lines: Vec<_> = view
-        .sanitized
-        .as_deref()
-        .unwrap_or(&view.raw)
-        .lines()
-        .skip(row)
-        .take(height)
-        .map(|line| Line::raw(visible_columns(line, column, width)))
-        .collect();
+    let lines: Vec<_> = if let Some(lines) = wrapped {
+        lines.into_iter().skip(row).take(height).collect()
+    } else {
+        text.lines()
+            .skip(row)
+            .take(height)
+            .map(|line| Line::raw(visible_columns(line, column, width)))
+            .collect()
+    };
     f.render_widget(
         Paragraph::new(lines).style(Style::default().fg(theme.text)),
         body,
     );
-    let keys = match (view.rows > height, view.columns > width) {
+    let keys = match (rows > height, view.columns > width) {
+        (true, _) if view.wrap => " Esc back · c copy raw · PgUp/PgDn",
+        (false, _) if view.wrap => " Esc back · c copy raw",
         (true, true) => " Esc back · c copy · PgUp/PgDn · Left/Right",
         (true, false) => " Esc back · c copy · PgUp/PgDn",
         (false, true) => " Esc back · c copy · Left/Right",
         (false, false) => " Esc back · c copy",
     };
-    f.render_widget(
-        Paragraph::new(keys).style(Style::default().fg(theme.dim)),
+    super::draw_shortcuts(
+        f,
         Rect {
             y: body.bottom(),
             height: 1,
             ..body
         },
+        theme,
+        keys,
     );
 }
 

@@ -253,7 +253,7 @@ impl SettingsPanel {
 }
 
 const LABEL_X: u16 = 3;
-const VALUE_X: u16 = 16;
+const VALUE_X: u16 = 18;
 const SHORTCUT_WIDTH: u16 = 13;
 const MIN_WIDTH_WITH_SHORTCUTS: u16 = 46;
 
@@ -540,25 +540,17 @@ pub(super) fn draw(
         );
     }
     if inner.height >= 2 && !feedback_replaces_footer {
-        let text = match (
-            panel.menu.is_some(),
-            width >= 37,
-            theme.glyphs.prompt == ">",
-        ) {
-            (false, true, false) => "↑/↓ move · Enter edit · Esc close",
-            (true, true, false) => "↑/↓ move · Enter apply · Esc back",
-            (false, true, true) => "Up/Down move / Enter edit / Esc close",
-            (true, true, true) => "Up/Down move / Enter apply / Esc back",
-            (false, false, _) => "Esc close  Enter edit",
-            (true, false, _) => "Esc back  Enter apply",
+        let text = match (panel.menu.is_some(), width >= 37) {
+            (false, true) => "↑/↓ move · Enter edit · Esc close",
+            (true, true) => "↑/↓ move · Enter apply · Esc back",
+            (false, false) => "Enter edit · Esc close",
+            (true, false) => "Enter apply · Esc back",
         };
-        cell(
+        super::overlay::draw_shortcuts(
             f,
             single_row(inner, usize::from(inner.height - 1)),
-            1,
-            width.saturating_sub(1),
+            theme,
             text,
-            style,
         );
     }
     Some(Hit {

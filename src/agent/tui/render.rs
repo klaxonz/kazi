@@ -1,5 +1,5 @@
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
@@ -7,10 +7,11 @@ use ratatui::widgets::{
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
+use super::composer::{directory_label, ComposerAction as Action};
+use super::overlay;
 use super::theme::{Theme, ThemeName};
 use super::transcript::{self, clip_spans};
 use super::{clip, CommandHit, Screen};
-use super::{markdown, overlay};
 
 impl Screen {
     /// The dim remainder of a unique slash command, drawn after the caret so
@@ -19,9 +20,8 @@ impl Screen {
         if self.busy || self.browse.get() || self.input.cursor != self.input.chars_len() {
             return None;
         }
-        let text = &self.input.text;
-        crate::agent::console::pending_command(text)?;
-        let done = crate::agent::console::command_completion(text)?;
+        let text = crate::agent::console::pending_command(&self.input.text)?;
+        let done = crate::agent::console::command_completion_with(text, &self.customs)?;
         (done.len() > text.len()).then(|| done[text.len()..].to_string())
     }
 
@@ -29,12 +29,18 @@ impl Screen {
         let area = f.area();
         self.input_hit.set(None);
         self.command_hit.set(None);
-        self.pill_rect.set(None);
+        self.overlay_hit.set(None);
+        self.approval_viewport.set(Default::default());
         self.composer_hits.borrow_mut().clear();
+        f.render_widget(
+            Block::default().style(self.theme.body().bg(self.theme.canvas())),
+            area,
+        );
         // A tiny terminal (resize in progress, split pane) cannot fit every
         // band: shrink the optional ones before asking ratatui for areas that
         // would fall outside the buffer.
         if area.width < 12 || area.height < 4 {
+            self.body_area.set(Rect::default());
             return;
         }
         let approval = self.front_approval().map(|pending| overlay::ApprovalView {
@@ -51,7 +57,6 @@ impl Screen {
                 .then_some(self.input.text.as_str()),
         });
         let plan_rows = u16::from(!self.todos.is_empty());
-        let mut pill_rows = u16::from(self.pill_visible() && area.width > 40);
         let files = if self.sidebar && area.width >= 116 && area.height >= 15 {
             self.transcript.touched_files()
         } else {
@@ -65,15 +70,11 @@ impl Screen {
             let draft = self.draft(area.width, bordered_input);
             (draft.height(), Some(draft))
         };
-        while plan_rows + pill_rows + input_rows + 1 > area.height {
-            if pill_rows > 0 {
-                pill_rows = 0;
-            } else if input_rows > min_input_rows {
-                input_rows -= 1;
-            } else {
-                break;
-            }
-        }
+        input_rows = input_rows.min(
+            area.height
+                .saturating_sub(plan_rows + 1)
+                .max(min_input_rows),
+        );
         let [main_area, input] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(input_rows)]).areas(area);
         let show_sidebar = self.sidebar
@@ -93,19 +94,19 @@ impl Screen {
 
         self.draw_plan(f, plan);
         self.draw_body(f, body);
-        if pill_rows > 0 {
-            self.draw_new_pill(f, body);
-        }
         if let Some(draft) = draft.filter(|_| self.overlay.is_none()) {
             self.draw_input(f, input, draft, show_sidebar);
         }
-        if let Some(sb) = sidebar_area {
-            self.draw_sidebar(f, sb, &files);
+        if let Some(sidebar) = sidebar_area {
+            self.draw_sidebar(f, sidebar, &files);
+        }
+        if self.overlay.is_some() || approval.is_some() {
+            self.composer_hits.borrow_mut().clear();
         }
 
         if let Some(approval) = approval {
-            overlay::draw_approval(f, input, self.theme, approval);
-            self.overlay_hit.set(None);
+            self.approval_viewport
+                .set(overlay::draw_approval(f, input, self.theme, approval));
         } else if let Some(ov) = &self.overlay {
             // the modal's inner body is roughly the screen minus its chrome;
             // scroll handlers only need a bound, not an exact rect
@@ -113,194 +114,131 @@ impl Screen {
             let hit = overlay::draw(f, area, self, ov);
             self.overlay_hit.set(hit);
         } else {
-            self.overlay_hit.set(None);
             self.draw_command_hints(f, input);
         }
-    }
-
-    /// The project directory and examples for a new conversation.
-    fn draw_welcome(&self, f: &mut Frame, area: Rect) {
-        if area.height < 3 || area.width < 24 {
-            return;
-        }
-        let theme = self.theme;
-        let lines = vec![
-            Line::styled(
-                concat!("kazi v", env!("CARGO_PKG_VERSION")),
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Line::styled(self.cwd.as_str(), Style::default().fg(theme.dim)),
-            Line::default(),
-            Line::styled(
-                "Try: explain the layout of this project",
-                Style::default().fg(theme.text),
-            ),
-            Line::styled(
-                "     find and fix the failing test",
-                Style::default().fg(theme.text),
-            ),
-        ];
-        f.render_widget(
-            Paragraph::new(lines),
-            Rect {
-                x: area.x + 2,
-                width: area.width - 2,
-                ..area
-            },
-        );
     }
 
     /// File edits and active jobs on wide screens.
     fn draw_sidebar(&self, f: &mut Frame, area: Rect, files: &[transcript::TouchedFile]) {
         let theme = self.theme;
         let block = Block::default()
-            .borders(Borders::ALL)
+            .borders(Borders::LEFT)
             .border_set(theme.border_set())
             .border_style(Style::default().fg(theme.border))
-            .style(Style::default().bg(theme.panel_bg))
-            .title(Span::styled(
-                format!(" {} workspace ", theme.glyphs.diamond),
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ));
+            .style(Style::default().bg(theme.panel_bg));
         let inner = block.inner(area);
         f.render_widget(block, area);
-        if inner.width < 12 || inner.height < 4 {
-            return;
-        }
-        let w = inner.width.saturating_sub(2) as usize;
-        let mut lines: Vec<Line<'static>> = Vec::new();
+        let row = |offset| Rect::new(inner.x, inner.y + offset, inner.width, 1);
+        let width = usize::from(inner.width - 2);
+        let mut hits = self.composer_hits.borrow_mut();
+        let dim = Style::default().fg(theme.dim);
+        let title = theme.heading_style().bg(theme.header_bg);
+        f.render_widget(Paragraph::new(" workspace").style(title), row(0));
+        let mut offset = 2;
 
         if !files.is_empty() {
-            lines.push(Line::from(clip_spans(
-                vec![
-                    Span::raw(" "),
-                    Span::styled(
-                        format!("{} ", theme.glyphs.diamond),
-                        Style::default().fg(theme.accent),
-                    ),
-                    Span::styled(
-                        format!("Changes ({})", files.len()),
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ],
-                inner.width as usize,
-            )));
-            for file in files.iter().take(8) {
-                let badge_w = if file.state == transcript::ToolState::Error {
-                    2
-                } else {
-                    let a = if file.added > 0 {
-                        format!("+{}", file.added).len()
-                    } else {
-                        0
-                    };
-                    let d = if file.removed > 0 {
-                        format!("−{}", file.removed).chars().count()
-                    } else {
-                        0
-                    };
-                    a + d + usize::from(a > 0 && d > 0)
-                };
-                let path_room = w.saturating_sub(badge_w + 1).max(6);
-                let path_shown = clip(&file.path, path_room);
-                let path_w = UnicodeWidthStr::width(path_shown.as_str());
-                let gap = w.saturating_sub(path_w + badge_w).max(1);
-                let mut row = vec![
-                    Span::raw(" "),
-                    Span::styled(path_shown, Style::default().fg(theme.text)),
-                    Span::raw(" ".repeat(gap)),
-                ];
-                if file.state == transcript::ToolState::Error {
-                    row.push(Span::styled(
-                        theme.glyphs.err.to_string(),
+            f.render_widget(
+                Line::styled(
+                    format!(" Changes ({})", files.len()),
+                    dim.add_modifier(Modifier::BOLD),
+                ),
+                row(offset),
+            );
+            offset += 1;
+            let reserved = if self.jobs_running > 0 { 4 } else { 1 };
+            let room = usize::from(inner.height.saturating_sub(offset + reserved));
+            let count = room.saturating_sub(usize::from(files.len() > room));
+            for file in files.iter().take(count) {
+                let mut facts = Vec::new();
+                match file.state {
+                    transcript::ToolState::Error => facts.push(Span::styled(
+                        theme.glyphs.err,
                         Style::default().fg(theme.err),
-                    ));
-                } else {
-                    if file.added > 0 {
-                        row.push(Span::styled(
-                            format!("+{}", file.added),
-                            Style::default().fg(theme.add),
-                        ));
+                    )),
+                    transcript::ToolState::Running => facts.push(Span::styled(
+                        theme.glyphs.play,
+                        Style::default().fg(theme.accent),
+                    )),
+                    transcript::ToolState::Ok => {
+                        if file.added > 0 {
+                            facts.push(Span::styled(
+                                format!(" +{}", file.added),
+                                Style::default().fg(theme.add),
+                            ));
+                        }
                         if file.removed > 0 {
-                            row.push(Span::raw(" "));
+                            facts.push(Span::styled(
+                                format!(" -{}", file.removed),
+                                Style::default().fg(theme.del),
+                            ));
                         }
                     }
-                    if file.removed > 0 {
-                        row.push(Span::styled(
-                            format!("−{}", file.removed),
-                            Style::default().fg(theme.del),
-                        ));
-                    }
                 }
-                lines.push(Line::from(clip_spans(row, inner.width as usize)));
-            }
-            if files.len() > 8 {
-                lines.push(Line::from(vec![
-                    Span::raw(" "),
+                let available = width.saturating_sub(spans_width(&facts) + 2);
+                let path = directory_label(
+                    &file.path,
+                    available.saturating_sub(1),
+                    theme.glyphs.prompt == ">",
+                );
+                let mut line = Line::from(vec![
                     Span::styled(
-                        format!("{} +{} more", theme.glyphs.ellipsis, files.len() - 8),
-                        Style::default().fg(theme.faint),
+                        format!(
+                            " {} ",
+                            if file.result.is_some() {
+                                theme.glyphs.open
+                            } else {
+                                " "
+                            }
+                        ),
+                        Style::default().fg(theme.accent),
                     ),
-                ]));
+                    Span::styled(path.as_str(), theme.body()),
+                    Span::raw(" ".repeat(available.saturating_sub(path.width()))),
+                ]);
+                line.spans.extend(facts);
+                f.render_widget(line, row(offset));
+                if let Some(index) = file.result {
+                    hits.add(row(offset), Action::Result(index));
+                }
+                offset += 1;
             }
+            if files.len() > count {
+                f.render_widget(
+                    Line::styled(format!("   +{} more", files.len() - count), dim),
+                    row(offset),
+                );
+                offset += 1;
+            }
+            offset += 1;
         }
 
         if self.jobs_running > 0 {
-            if !lines.is_empty() {
-                lines.push(Line::default());
-            }
-            lines.push(Line::from(vec![
-                Span::raw(" "),
-                Span::styled(
-                    format!("{} ", theme.glyphs.diamond),
-                    Style::default().fg(theme.accent),
-                ),
-                Span::styled(
-                    "Activity",
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ]));
-            lines.push(Line::from(Span::styled(
-                format!(" {} running", self.jobs_running),
-                Style::default().fg(theme.accent),
-            )));
-        }
-
-        let reserve_hint = inner.height as usize > lines.len() + 1;
-        let body_h = if reserve_hint {
-            inner.height.saturating_sub(1)
-        } else {
-            inner.height
-        };
-        f.render_widget(
-            Paragraph::new(lines.into_iter().take(body_h as usize).collect::<Vec<_>>()),
-            Rect {
-                height: body_h,
-                ..inner
-            },
-        );
-        if reserve_hint {
             f.render_widget(
-                Paragraph::new(Line::from(vec![
-                    Span::raw(" "),
-                    Span::styled("Ctrl+B hide", Style::default().fg(theme.faint)),
-                ])),
-                Rect {
-                    x: inner.x,
-                    y: inner.bottom().saturating_sub(1),
-                    width: inner.width,
-                    height: 1,
-                },
+                Line::styled(" Background jobs", dim.add_modifier(Modifier::BOLD)),
+                row(offset),
             );
+            f.render_widget(
+                Line::from(vec![
+                    Span::styled(
+                        format!(" {} ", theme.glyphs.dot),
+                        Style::default().fg(theme.accent_alt),
+                    ),
+                    Span::styled(format!("{} running", self.jobs_running), theme.body()),
+                    Span::styled("   /jobs", theme.key_style()),
+                ]),
+                row(offset + 1),
+            );
+            hits.add(row(offset + 1), Action::Command("jobs"));
         }
+        let footer = row(inner.height - 1);
+        f.render_widget(
+            Line::from(vec![
+                Span::styled(" Ctrl+B", theme.key_style()),
+                Span::styled(" hide sidebar", dim),
+            ]),
+            footer,
+        );
+        hits.add(footer, Action::ctrl('b'));
     }
 
     /// The plan as a compass, not a map: how far along, and the one step that
@@ -311,11 +249,10 @@ impl Screen {
             return;
         }
         let theme = self.theme;
-        let bar_bg = if theme.name == ThemeName::Mono {
-            Style::default()
-        } else {
-            Style::default().bg(theme.panel_bg)
-        };
+        let bar_bg = Style::default().bg(theme.header_bg);
+        self.composer_hits
+            .borrow_mut()
+            .add(area, Action::Command("plan"));
         f.render_widget(Block::default().style(bar_bg), area);
         let done = self.todos.iter().filter(|(_, s)| s == "completed").count();
         let total = self.todos.len();
@@ -399,7 +336,7 @@ impl Screen {
         let mut stream_rows = if stream.trim().is_empty() {
             Vec::new()
         } else {
-            markdown::render(stream, theme, width as usize)
+            transcript::answer_lines(stream, theme, width as usize)
         };
         if !stream_rows.is_empty() && self.transcript.ends_with_tool() {
             stream_rows.insert(0, Line::default());
@@ -411,23 +348,37 @@ impl Screen {
         // a task that has not spoken yet still gets the welcome.
         if self.transcript.is_empty() && !self.busy {
             drop(cache);
-            self.body_area.set(main);
+            self.body_area.set(area);
             self.hit_owner.borrow_mut().clear();
             self.last_total.set(0);
-            self.draw_welcome(f, main);
+            self.draw_welcome(f, area);
             return;
         }
         let total = static_len + stream_rows.len();
         // a scrolled reader keeps their place as new output arrives
-        let grew = total.saturating_sub(self.last_total.replace(total));
-        if grew > 0 && self.scroll.get() > 0 {
-            self.scroll.set(self.scroll.get() + grew);
+        let previous = self.last_total.replace(total);
+        let grew = total.saturating_sub(previous);
+        if grew > 0 && self.scroll.get() > 0 && previous > 0 {
+            self.scroll.set(self.scroll.get().saturating_add(grew));
             self.new_lines
                 .set(self.new_lines.get().saturating_add(grew));
         }
         let height = main.height as usize;
         let (start, end, off) = scroll_range(total, height, self.scroll.get());
         self.scroll.set(off);
+        if let Some(actions) = cache
+            .failure_actions
+            .as_ref()
+            .filter(|actions| (start..end).contains(&actions.row))
+        {
+            let row = main.y + (actions.row - start) as u16;
+            let mut hits = self.composer_hits.borrow_mut();
+            for &(offset, width, action) in &actions.hits {
+                if !self.busy || matches!(action, Action::FailureDetails(_)) {
+                    hits.add(Rect::new(main.x + offset, row, width, 1), action);
+                }
+            }
+        }
 
         let mut visible: Vec<Line<'static>> = Vec::with_capacity(end.saturating_sub(start));
         let mut owners: Vec<usize> = Vec::with_capacity(end.saturating_sub(start));
@@ -446,6 +397,10 @@ impl Screen {
                 }
                 if focus.is_some() && focus == Some(owner) {
                     line = line.patch_style(focus_style(theme));
+                    if let Some(first) = line.spans.first_mut().filter(|span| span.content == " ") {
+                        *first =
+                            Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.accent));
+                    }
                 }
                 visible.push(line);
                 owners.push(owner);
@@ -461,7 +416,7 @@ impl Screen {
 
         if total > height && height > 0 && bar.width > 0 {
             let mut state = ScrollbarState::new(total.saturating_sub(height)).position(start);
-            let thumb = if theme.name == ThemeName::Mono {
+            let thumb = if theme.glyphs.prompt == ">" {
                 "#"
             } else {
                 "▐"
@@ -472,56 +427,19 @@ impl Screen {
                     .end_symbol(None)
                     .track_symbol(Some(theme.glyphs.vbar))
                     .thumb_symbol(thumb)
-                    .style(Style::default().fg(theme.border)),
+                    .track_style(Style::default().fg(theme.border))
+                    .thumb_style(Style::default().fg(theme.accent)),
                 bar,
                 &mut state,
             );
         }
     }
 
-    /// True while a follow-the-tail pill is worth drawing: the reader is
-    /// scrolled up and rows have arrived since. The events loop also uses
-    /// this to decide whether a click could hit the pill.
-    pub(super) fn pill_visible(&self) -> bool {
-        self.scroll.get() > 0 && self.new_lines.get() > 0 && !self.has_approval()
-    }
-
-    /// A floating "↓ N new" pill on the transcript's last row: the reader can
-    /// stay where they are and still know output is arriving behind them.
-    fn draw_new_pill(&self, f: &mut Frame, body: Rect) {
-        let new = self.new_lines.get();
-        if !self.pill_visible() || body.height < 3 || body.width < 32 {
-            self.pill_rect.set(None);
-            return;
-        }
-        let theme = self.theme;
-        let label = format!(" ↓ {new} new · Ctrl+End ");
-        let w = (UnicodeWidthStr::width(label.as_str()) as u16).min(body.width);
-        let band = body;
-        let x = band.x + band.width.saturating_sub(w + 2).max(1);
-        let rect = Rect {
-            x,
-            y: body.bottom().saturating_sub(1),
-            width: w,
-            height: 1,
-        };
-        self.pill_rect.set(Some(rect));
-        let style = if theme.name == ThemeName::Mono {
-            Style::default().add_modifier(Modifier::REVERSED)
-        } else {
-            Style::default()
-                .fg(Color::Black)
-                .bg(theme.accent)
-                .add_modifier(Modifier::BOLD)
-        };
-        f.render_widget(Paragraph::new(Line::from(Span::styled(label, style))), rect);
-    }
-
     fn draw_command_hints(&self, f: &mut Frame, input: Rect) {
         if self.browse.get() {
             return;
         }
-        let hints = self.command_hints();
+        let mut hints = self.command_hints();
         if hints.is_empty() {
             return;
         }
@@ -534,12 +452,9 @@ impl Screen {
         }
         let theme = self.theme;
         let framed = avail >= 4 && band.width >= 24;
-        let cap = if framed {
-            avail.saturating_sub(2).min(10)
-        } else {
-            avail.min(10)
-        };
-        let shown = hints.len().min(cap);
+        let cap = avail.saturating_sub(if framed { 2 } else { 0 }).min(7);
+        let sel = self.cmd_sel.get().min(hints.len() - 1);
+        let (first, shown) = overlay::window(sel, hints.len(), cap);
         if shown == 0 {
             return;
         }
@@ -560,91 +475,28 @@ impl Screen {
         } else {
             area
         };
-        let sel = self.cmd_sel.get().min(hints.len().saturating_sub(1));
-        let first = if hints.len() > shown {
-            sel.saturating_sub(shown - 1).min(hints.len() - shown)
-        } else {
-            0
-        };
         self.command_hit.set(Some(CommandHit {
             area,
             list: list_area,
             first,
         }));
-        let window = &hints[first..first + shown];
-        let cmd_w = window
+        let width = usize::from(list_area.width);
+        overlay::compact_commands(&mut hints, width);
+        let name_width = overlay::name_column(&hints, width);
+        let lines = hints
             .iter()
-            .map(|(c, _)| UnicodeWidthStr::width(c.as_str()))
-            .max()
-            .unwrap_or(8);
-        let lead_w = 3 + cmd_w + 1;
-        let help_w = (list_area.width as usize).saturating_sub(lead_w);
-
-        let mut lines: Vec<Line> = Vec::with_capacity(shown);
-        for (offset, (cmd, help)) in window.iter().enumerate() {
-            let i = first + offset;
-            let selected = i == sel;
-            let mut spans = vec![
-                Span::styled(
-                    format!(" {} ", if selected { theme.glyphs.prompt } else { " " }),
-                    if selected {
-                        Style::default()
-                            .fg(theme.accent)
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(theme.dim)
-                    },
-                ),
-                Span::styled(
-                    {
-                        let w = UnicodeWidthStr::width(cmd.as_str());
-                        format!("{cmd}{} ", " ".repeat(cmd_w.saturating_sub(w)))
-                    },
-                    if selected {
-                        Style::default().add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(theme.key)
-                    },
-                ),
-                Span::styled(
-                    clip(help, help_w),
-                    if selected {
-                        Style::default()
-                    } else {
-                        Style::default().fg(theme.dim)
-                    },
-                ),
-            ];
-            let used = spans_width(&spans);
-            if used < list_area.width as usize {
-                spans.push(Span::raw(" ".repeat(list_area.width as usize - used)));
-            }
-            let line = Line::from(spans);
-            lines.push(if selected {
-                line.style(theme.selection())
-            } else {
-                line
-            });
-        }
-        let bg = if theme.name == ThemeName::Mono {
-            Style::default()
-        } else {
-            Style::default().bg(theme.header_bg)
-        };
+            .enumerate()
+            .skip(first)
+            .take(shown)
+            .map(|(index, (cmd, help))| {
+                overlay::list_row(cmd, help, name_width, index == sel, width, theme)
+            })
+            .collect::<Vec<_>>();
+        let bg = Style::default().bg(theme.panel_bg);
         f.render_widget(Clear, area);
         if framed {
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .border_set(theme.border_set())
-                .border_style(Style::default().fg(theme.border_active))
-                .style(bg)
-                .title(Span::styled(
-                    " Commands ",
-                    Style::default()
-                        .fg(theme.accent)
-                        .add_modifier(Modifier::BOLD),
-                ));
-            f.render_widget(block, area);
+            let badge = format!("{}/{}", sel + 1, hints.len());
+            overlay::clear_block(f, area, theme, "Commands", Some(&badge));
         } else {
             f.render_widget(Block::default().style(bg), area);
         }
@@ -652,10 +504,6 @@ impl Screen {
     }
 }
 
-/// Browse mode's focus marker. A whole-row reverse video would fight the
-/// turn tints and the diff colours, so focus is a left bar: every row of the
-/// focused entry gets its first two columns swapped, which reads as a cursor
-/// gutter without hiding any foreground colour.
 fn focus_style(theme: Theme) -> Style {
     if theme.name == ThemeName::Mono {
         Style::default().add_modifier(Modifier::REVERSED)

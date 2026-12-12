@@ -372,17 +372,16 @@ fn draw_sessions_with_preview(
     }
 
     if inner.height > 0 {
-        f.render_widget(
-            Paragraph::new(Line::styled(
-                format!(" {}", clip(&modal.footer, inner.width as usize)),
-                Style::default().fg(theme.dim),
-            )),
+        super::draw_shortcuts(
+            f,
             Rect {
                 x: inner.x,
                 y: inner.bottom().saturating_sub(1),
                 width: inner.width,
                 height: 1,
             },
+            theme,
+            &modal.footer,
         );
     }
     Some(Hit {

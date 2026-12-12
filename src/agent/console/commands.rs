@@ -44,31 +44,31 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/help",
         args: "",
-        help: "show this help",
+        help: "show commands and shortcuts",
         arg: ArgKind::No,
     },
     CmdSpec {
         name: "/undo",
         args: "[n]",
-        help: "restore files changed by the last n tasks (default 1)",
+        help: "restore files from the last n tasks",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/rewind",
         args: "[n]",
-        help: "undo the last n tasks on disk AND in the conversation",
+        help: "undo n tasks in files and chat",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/init",
         args: "[force]",
-        help: "scan this project and write KAZI.md conventions",
+        help: "write project guidance to KAZI.md",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/exit",
         args: "",
-        help: "save session and leave (Ctrl+C also quits)",
+        help: "save and quit (Ctrl+C)",
         arg: ArgKind::No,
     },
     CmdSpec {
@@ -80,37 +80,37 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/new",
         args: "[name]",
-        help: "fresh session (optional name); the old one keeps on exit",
+        help: "start a new session",
         arg: ArgKind::Topic,
     },
     CmdSpec {
         name: "/clear",
         args: "",
-        help: "forget history; autosave moves to a fresh session file",
+        help: "clear chat and start a new session",
         arg: ArgKind::No,
     },
     CmdSpec {
         name: "/compact",
         args: "[force]",
-        help: "summarize old turns away (only over budget; force = always)",
+        help: "summarize older turns to free space",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/resume",
         args: "<prefix>",
-        help: "load a stored session (bare opens the browser)",
+        help: "browse or resume a saved session",
         arg: ArgKind::Session,
     },
     CmdSpec {
         name: "/provider",
         args: "<nick|#>",
-        help: "switch provider (bare opens the picker)",
+        help: "choose a provider",
         arg: ArgKind::Provider,
     },
     CmdSpec {
         name: "/model",
         args: "[name|back|test]",
-        help: "choose a model, switch back, or test the active model",
+        help: "switch models or test the connection",
         arg: ArgKind::Model,
     },
     CmdSpec {
@@ -128,25 +128,25 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/plan",
         args: "",
-        help: "show the model's full todo checklist",
+        help: "see all steps in the current plan",
         arg: ArgKind::No,
     },
     CmdSpec {
         name: "/allow",
         args: "[clear]",
-        help: "show or clear commands approved for this session",
+        help: "list or clear session approvals",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/context",
         args: "",
-        help: "show the estimated token distribution",
+        help: "see what uses the context window",
         arg: ArgKind::No,
     },
     CmdSpec {
         name: "/jobs",
         args: "[id|kill <id>]",
-        help: "background jobs: list, show one's output, or stop it",
+        help: "inspect or stop background jobs",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -158,25 +158,25 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/mcp",
         args: "",
-        help: "MCP servers: transport, bridged tools, resources/prompts tooling",
+        help: "inspect MCP connections and tools",
         arg: ArgKind::No,
     },
     CmdSpec {
         name: "/instructions",
         args: "",
-        help: "project files (KAZI.md / AGENTS.md) loaded into the system prompt",
+        help: "list loaded project instructions",
         arg: ArgKind::No,
     },
     CmdSpec {
         name: "/skills",
         args: "[name]",
-        help: "list project skills, or print one's procedure",
+        help: "list skills or read a skill",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/hooks",
         args: "",
-        help: "project hooks (pre_tool / post_tool / post_task) and their policies",
+        help: "inspect project hooks and policies",
         arg: ArgKind::No,
     },
     CmdSpec {
@@ -188,25 +188,25 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/usage",
         args: "[reset]",
-        help: "session-wide token totals (reset clears them)",
+        help: "show or reset session token counts",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/last",
         args: "[n]",
-        help: "view the latest tool result (n = how many back)",
+        help: "open a recent tool result",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/diff",
         args: "[n|task [epoch]]",
-        help: "view a tool diff (n = older) or a completed task's changes",
+        help: "review changes by tool or task",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/task",
         args: "[id]",
-        help: "open a finished task's details and actions (latest by default)",
+        help: "review or rerun a finished task",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -218,7 +218,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/auth",
         args: "",
-        help: "where the current provider's API key comes from",
+        help: "check the active API key source",
         arg: ArgKind::No,
     },
     CmdSpec {
@@ -230,25 +230,25 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/theme",
         args: "[name]",
-        help: "switch the colour theme (dark | light | nord | solarized | mono, Ctrl+T)",
+        help: "switch the colour theme (Ctrl+T)",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/details",
         args: "[on|off]",
-        help: "switch between compact and detailed tool previews (Ctrl+O)",
+        help: "toggle tool preview detail (Ctrl+O)",
         arg: ArgKind::Toggle,
     },
     CmdSpec {
         name: "/sidebar",
         args: "[on|off]",
-        help: "show or hide the workspace sidebar on wide terminals (Ctrl+B)",
+        help: "toggle the wide-screen sidebar (Ctrl+B)",
         arg: ArgKind::Toggle,
     },
     CmdSpec {
         name: "/sessions",
         args: "",
-        help: "browse saved sessions (Enter resumes one)",
+        help: "browse saved sessions (Ctrl+R)",
         arg: ArgKind::No,
     },
     CmdSpec {
@@ -260,13 +260,13 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/copy",
         args: "[all|tool [n]|diff [n]|code [n]]",
-        help: "copy the last answer, a tool output, a diff, a code block, or everything",
+        help: "copy an answer, output, code or diff",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/rename",
         args: "<name>",
-        help: "rename the auto-save target (the old session file is kept)",
+        help: "keep the old session and save under a new name",
         arg: ArgKind::Topic,
     },
     CmdSpec {
@@ -278,19 +278,19 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/effort",
         args: "[fast|balanced|deep]",
-        help: "swap the request preset (temperature, output budget, reasoning effort)",
+        help: "change reasoning preset (Shift+Tab)",
         arg: ArgKind::Preset,
     },
     CmdSpec {
         name: "/cost",
         args: "[reset]",
-        help: "tokens and money for this task and session (needs [usage.prices])",
+        help: "show token usage and configured costs",
         arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/pin",
         args: "[n|off]",
-        help: "keep a message through trimming (bare lists pinned entries)",
+        help: "list or pin messages to keep in context",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -814,7 +814,7 @@ mod tests {
         assert!(!works_while_busy("/rewind"));
         assert_eq!(
             spec_of("/rewind").map(|c| c.help),
-            Some("undo the last n tasks on disk AND in the conversation")
+            Some("undo n tasks in files and chat")
         );
     }
 }

@@ -1,20 +1,20 @@
- ───────── ◆ kazi · sess · deepseek/deepseek-chat ─────────▐
-                                                           ▐
- ▍ ❯ question 0: why does the test fail?                   │
+   The compact() helper drops the pinned tail when the     │
+   budget is tight, so the model loses the instructions it │
+   got at the start.                                       │
                                                            │
- Answer 0.                                                 │
-                                                           │
- The compact() helper drops the pinned tail when the budget│
- is tight, so the model loses the instructions it got at   │
- the start.                                                │
-                                                           │
-   ╭─ rust ─────────────────────────────────────────────── │
-   │ let n = compact(&mut msgs);                           │
-   ╰────────────────────────────────────────────────────── │
- › Run cargo test --lib test_0  · 0.3s                     │
+     ╭─ rust ───────────────────────────────────────────── │
+     │ let n = compact(&mut msgs);                         │
+     ╰──────────────────────────────────────────────────── │
+ › Run cargo test --lib test_7  · 0.3s                     │
    │ test result: ok. 12 passed; 0 failed                  │
                                                            │
+ ❯ question 8: why does the test fail?                     │
                                                            │
-╭─ D:/tmp · edit · Paused ────────────── balanced · 96.6% ─╮
-│ ❯                                                        │
-╰──────────────────────────────────────────────────────────╯
+ ◆ Answer 8.                                               │
+                                                           ▐
+   The compact() helper drops the pinned tail when the     ▐
+   budget is tight, so the model loses the instructions it │
+   got at the start.                                       │
+╭─ D:/tmp · edit ─────────────────────── balanced · 96.6% ─╮
+│ ❯  Ask a follow-up or start a new task                   │
+╰─ / commands · @ file ──────── F1 help · Ctrl+End latest ─╯

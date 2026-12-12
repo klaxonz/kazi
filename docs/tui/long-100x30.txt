@@ -1,30 +1,30 @@
- ───────────────────────────── ◆ kazi · sess · deepseek/deepseek-chat ─────────────────────────────▐
-                                                                                                   ▐
- ▍ ❯ question 0: why does the test fail?                                                           ▐
-                                                                                                   ▐
- Answer 0.                                                                                         ▐
+   The compact() helper drops the pinned tail when the budget is tight, so the model loses the     │
+   instructions it got at the start.                                                               │
                                                                                                    │
- The compact() helper drops the pinned tail when the budget is tight, so the model loses the       │
- instructions it got at the start.                                                                 │
-                                                                                                   │
-   ╭─ rust ─────────────────────────────────────────────────────────────────────────────────────── │
-   │ let n = compact(&mut msgs);                                                                   │
-   ╰────────────────────────────────────────────────────────────────────────────────────────────── │
- › Run cargo test --lib test_0  · 0.3s                                                             │
+     ╭─ rust ───────────────────────────────────────────────────────────────────────────────────── │
+     │ let n = compact(&mut msgs);                                                                 │
+     ╰──────────────────────────────────────────────────────────────────────────────────────────── │
+ › Run cargo test --lib test_6  · 0.3s                                                             │
    │ test result: ok. 12 passed; 0 failed                                                          │
                                                                                                    │
+ ❯ question 7: why does the test fail?                                                             │
                                                                                                    │
- ▍ ❯ question 1: why does the test fail?                                                           │
+ ◆ Answer 7.                                                                                       │
                                                                                                    │
- Answer 1.                                                                                         │
+   The compact() helper drops the pinned tail when the budget is tight, so the model loses the     │
+   instructions it got at the start.                                                               │
                                                                                                    │
- The compact() helper drops the pinned tail when the budget is tight, so the model loses the       │
- instructions it got at the start.                                                                 │
+     ╭─ rust ───────────────────────────────────────────────────────────────────────────────────── │
+     │ let n = compact(&mut msgs);                                                                 ▐
+     ╰──────────────────────────────────────────────────────────────────────────────────────────── ▐
+ › Run cargo test --lib test_7  · 0.3s                                                             ▐
+   │ test result: ok. 12 passed; 0 failed                                                          ▐
+                                                                                                   ▐
+ ❯ question 8: why does the test fail?                                                             ▐
                                                                                                    │
-   ╭─ rust ─────────────────────────────────────────────────────────────────────────────────────── │
-   │ let n = compact(&mut msgs);                                                                   │
-   ╰────────────────────────────────────────────────────────────────────────────────────────────── │
- › Run cargo test --lib test_1  · 0.3s                                                             │
-╭─ D:/tmp · edit · Paused ────────────────── deepseek/deepseek-chat · balanced · 96.6%  58k / 60k ─╮
-│ ❯                                                                                                │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ◆ Answer 8.                                                                                       │
+                                                                                                   │
+   The compact() helper drops the pinned tail when the budget is tight, so the model loses the     │
+╭─ D:/tmp · edit ─────────────────────────── deepseek/deepseek-chat · balanced · 96.6%  58k / 60k ─╮
+│ ❯  Ask a follow-up or start a new task                                                           │
+╰─ / commands · @ file ──────────────────────────────── Ctrl+E result · F1 help · Ctrl+End latest ─╯

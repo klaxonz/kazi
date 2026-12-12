@@ -1,12 +1,12 @@
  ─────────────────────────────────── ◆ kazi · sess · clinepass/deepseek-v4.1-flash ──────────────────────────────────── 
                                                                                                                         
- ▍ ❯ 今 天 是 什 么 日 志                                                                                                      
+ ❯ 今天是什么日志                                                                                                       
                                                                                                                         
  › Run date /t & time /t                                                                                                
-   │ 2026/10/22 星 期 四                                                                                                   
+   │ 2026/10/22 星期四                                                                                                  
    │ 16:12:03.44                                                                                                        
  › Run powershell -NoProfile -Command "Get-Date -Format 'yyyy-MM-dd dddd HH:mm'"  · 0.2s                                
-   │ 2026-10-22 星 期 四  16:12                                                                                            
+   │ 2026-10-22 星期四 16:12                                                                                            
  ✗ Run wmic os get localdatetime  · exit 1                                                                              
    │ 'wmic' is not recognized as an internal or external command                                                        
  › Run chcp 65001 >nul & powershell -NoProfile -Command "$d=Get-Date; $d.ToString('yyyy-MM-dd')"  · 0.2s                
@@ -17,7 +17,7 @@
    │  M src/agent/tui/transcript.rs                                                                                     
    │ ?? docs/tui/DESIGN.md                                                                                              
                                                                                                                         
-今 天 是  2026年 10月 22日 ， 星 期 四 （ 当 前 时 间 约  16:12） 。                                                                      
+ ◆ 今天是 2026年10月22日，星期四（当前时间约 16:12）。                                                                  
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -30,5 +30,5 @@
                                                                                                                         
                                                                                                                         
 ╭─ D:/tmp · yolo · ⠋ Working 0s ─────────────────────── clinepass/deepseek-v4.1-flash · balanced · 20.6%  12.4k / 60k ─╮
-│ ❯                                                                                                                    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│ ❯  Queue a follow-up while kazi works                                                                                │
+╰─ Esc stop · / commands · @ file ─────────────────────────────────────────────────────────── Ctrl+E result · F1 help ─╯

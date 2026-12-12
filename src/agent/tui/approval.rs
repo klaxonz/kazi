@@ -314,30 +314,27 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
     }
     let mut decision: Option<Decision> = None;
     {
+        let viewport = screen.approval_viewport.get();
         // Always answer the OLDEST pending prompt: the queue order is the
         // order the agents asked in, so "y" can only ever approve the command
         // printed on screen.
         let Some(p) = screen.front_approval_mut() else {
             return;
         };
-        match key.code {
-            KeyCode::PageUp => {
-                p.scroll = p.scroll.saturating_sub(8);
-                return;
-            }
-            KeyCode::PageDown => {
-                p.scroll = p.scroll.saturating_add(8);
-                return;
-            }
-            KeyCode::Up => {
-                p.scroll = p.scroll.saturating_sub(1);
-                return;
-            }
-            KeyCode::Down => {
-                p.scroll = p.scroll.saturating_add(1);
-                return;
-            }
-            _ => {}
+        let delta = match key.code {
+            KeyCode::PageUp => Some(-(viewport.page as isize)),
+            KeyCode::PageDown => Some(viewport.page as isize),
+            KeyCode::Up => Some(-1),
+            KeyCode::Down => Some(1),
+            _ => None,
+        };
+        if let Some(delta) = delta {
+            p.scroll = p
+                .scroll
+                .min(viewport.limit)
+                .saturating_add_signed(delta)
+                .min(viewport.limit);
+            return;
         }
         if p.reason_mode {
             match key.code {

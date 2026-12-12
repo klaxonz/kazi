@@ -1,20 +1,20 @@
-  kazi v0.28.0                                              
-  /Users/dev/Code/kazi                                      
-                                                            
-  Try: explain the layout of this project                   
-       find and fix the failing test                        
                                                             
                                                             
+    ██  ▄█▀   kazi  v0.28.0                                 
+    ██▄█▀                                                   
+    ██▀█▄     fix-flaky-test                                
+    ██  ▀█▄   /Users/dev/Code/kazi                          
+                                                            
+    Try a prompt  ─────────────────────────  Tab to fill    
+     ›  Explain the layout of this project                  
+     ›  Review my changes for potential bugs                
+     ›  Show me how to run the tests                        
                                                             
                                                             
-                                                            
-                                                            
-                                                            
-                                                            
-                                                            
+    Ctrl+R Sessions         F2 Settings         F1 Help     
                                                             
                                                             
                                                             
 ╭─ ~/Code/kazi · edit ─────────────────────── high · 6.4% ─╮
-│ ❯                                                        │
-╰──────────────────────────────────────────────────────────╯
+│ ❯  Ask about this project or describe a task             │
+╰─ / commands · @ file ─────────────────── Ctrl+K palette ─╯

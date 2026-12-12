@@ -1,12 +1,12 @@
  ◆ plan 2/4  ▶ patch the assertion                                                           ▰▰▰▱▱▱ 
                                                                                                     
- ▍ ❯ fix the flaky test in src/agent/context.rs and show me the diff                                
+ ❯ fix the flaky test in src/agent/context.rs and show me the diff                                  
                                                                                                     
- I will look at the test first, then run it to see the failure.                                     
+ ◆ I will look at the test first, then run it to see the failure.                                   
                                                                                                     
-   • read the failing test                                                                          
-   • reproduce it                                                                                   
-   • patch the assertion                                                                            
+     • read the failing test                                                                        
+     • reproduce it                                                                                 
+     • patch the assertion                                                                          
  › Read src/agent/context.rs  · 3 lines  · 0.1s                                                     
  ✗ Run cargo test --lib  · 0.8s                                                                     
    │ error[E0308]: mismatched types                                                                 
@@ -15,7 +15,7 @@
    │ … 2 more lines                                                                                 
  › Patch src/agent/context.rs  +2  -1                                                               
                                                                                                     
-The failure was a stale let n = binding —                                                           
+ ◆ The failure was a stale let n = binding —                                                        
                                                                                                     
                                                                                                     
                                                                                                     
@@ -26,5 +26,5 @@ The failure was a stale let n = binding —
                                                                                                     
                                                                                                     
 ╭─ D:/tmp · edit · ⠋ Working 0s · 1 job ──────── deepseek/deepseek-chat · high · 73.3%  44k / 60k ─╮
-│ ❯                                                                                                │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+│ ❯  Queue a follow-up while kazi works                                                            │
+╰─ Esc stop · / commands · @ file ─────────────────────────────────────── Ctrl+E result · F1 help ─╯

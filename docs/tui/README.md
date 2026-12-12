@@ -14,7 +14,11 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 
 | scenario | what it shows |
 |---|---|
-| `idle` | a fresh session: the welcome, said once |
+| `idle` | welcome, editable starter prompts and session shortcuts |
+| `commands` | inline command selection and the action on Enter |
+| `failure` | a provider error with recovery actions |
+| `diagnostic` | the original response in the error reader |
+| `recovered` | a previous error after a successful reply |
 | `working` | plan compass, compact tool rows and live activity on the composer border |
 | `long` | a scrolled transcript, full width |
 | `shell` | a run of shell calls: the content, not the envelope |
@@ -24,10 +28,18 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 | `diff` | the diff reader hugging its content |
 | `settings` | aligned settings and their scope |
 | `receipt` | task details after a failed check |
-| `browse` | browse mode: a focused tool row, the new-output pill |
+| `browse` | a focused tool row and new output in the composer footer |
 
 
 `idle`: [60x20](idle-60x20.txt) · [80x24](idle-80x24.txt) · [100x30](idle-100x30.txt) · [120x34](idle-120x34.txt) · [140x40](idle-140x40.txt) · [160x44](idle-160x44.txt)
+
+`commands`: [60x20](commands-60x20.txt) · [80x24](commands-80x24.txt) · [100x30](commands-100x30.txt) · [120x34](commands-120x34.txt) · [140x40](commands-140x40.txt) · [160x44](commands-160x44.txt)
+
+`failure`: [60x20](failure-60x20.txt) · [80x24](failure-80x24.txt) · [100x30](failure-100x30.txt) · [120x34](failure-120x34.txt) · [140x40](failure-140x40.txt) · [160x44](failure-160x44.txt)
+
+`diagnostic`: [60x20](diagnostic-60x20.txt) · [80x24](diagnostic-80x24.txt) · [100x30](diagnostic-100x30.txt) · [120x34](diagnostic-120x34.txt) · [140x40](diagnostic-140x40.txt) · [160x44](diagnostic-160x44.txt)
+
+`recovered`: [60x20](recovered-60x20.txt) · [80x24](recovered-80x24.txt) · [100x30](recovered-100x30.txt) · [120x34](recovered-120x34.txt) · [140x40](recovered-140x40.txt) · [160x44](recovered-160x44.txt)
 
 `working`: [60x20](working-60x20.txt) · [80x24](working-80x24.txt) · [100x30](working-100x30.txt) · [120x34](working-120x34.txt) · [140x40](working-140x40.txt) · [160x44](working-160x44.txt)
 

@@ -45,37 +45,10 @@ pub fn wrap_plain(
 /// Greedy char wrap that prefers breaking at a space.
 fn wrap_chars(line: &str, width: usize) -> Vec<String> {
     let chars: Vec<char> = line.chars().collect();
-    if chars.is_empty() {
-        return vec![String::new()];
-    }
-    let width = width.max(1);
-    let mut rows = Vec::new();
-    let mut start = 0usize;
-    while start < chars.len() {
-        let remaining = chars.len() - start;
-        if remaining <= width {
-            rows.push(chars[start..].iter().collect());
-            break;
-        }
-        let hard = start + width;
-        let end = (start..hard)
-            .rev()
-            .find(|&i| chars[i] == ' ')
-            .unwrap_or(hard);
-        let end = if end == start { hard } else { end };
-        rows.push(chars[start..end].iter().collect());
-        start = end;
-        while start < chars.len() && chars[start] == ' ' {
-            start += 1;
-        }
-        if start >= chars.len() {
-            break;
-        }
-    }
-    if rows.is_empty() {
-        rows.push(String::new());
-    }
-    rows
+    super::super::wrap_ranges(&chars, width)
+        .into_iter()
+        .map(|(start, end)| chars[start..end].iter().collect())
+        .collect()
 }
 
 pub(super) fn spans_width(spans: &[Span<'static>]) -> usize {

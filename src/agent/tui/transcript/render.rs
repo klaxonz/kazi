@@ -4,6 +4,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::super::markdown;
 use super::super::theme::{Theme, ThemeName};
+use super::receipt::FailureActions;
 use super::text::spans_width;
 use super::{clip_spans, tool, wrap_plain, Entry, Level, Transcript};
 
@@ -32,6 +33,7 @@ pub(crate) struct Rendered {
     pub owner: Vec<usize>,
     /// Row offset of each entry, including receipts with no visible rows.
     pub starts: Vec<usize>,
+    pub(in crate::agent::tui) failure_actions: Option<FailureActions>,
 }
 
 impl Transcript {
@@ -65,34 +67,68 @@ impl Transcript {
         let mut starts: Vec<usize> = Vec::with_capacity(self.entries.len());
         let details = self.details.get();
         let mut after_tool = false;
+        let mut failure_actions = None;
+        let latest = self
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry, Entry::TaskReceipt(_) | Entry::User { .. }));
         for (idx, entry) in self.entries.iter().enumerate() {
             if !entry.is_visible() {
                 starts.push(out.len());
                 continue;
             }
             let is_tool = matches!(entry, Entry::Tool(_));
-            if after_tool && !is_tool {
+            if after_tool && !is_tool && !matches!(entry, Entry::User { .. }) {
                 out.push(Line::default());
                 owner.push(usize::MAX);
             }
             after_tool = is_tool;
             starts.push(out.len());
             let before = out.len();
-            render_entry(entry, theme, width, details, &mut out);
+            if let Some(actions) =
+                render_entry(entry, theme, width, details, &mut out, latest == Some(idx))
+            {
+                failure_actions = Some(actions);
+            }
             owner.extend(std::iter::repeat_n(idx, out.len() - before));
         }
         Rendered {
             lines: out,
             owner,
             starts,
+            failure_actions,
         }
     }
 }
 
-/// Left margin before any transcript content (the rail/corner lives in it).
-const GUTTER: usize = 2;
-/// Padding between a turn's tint and its text.
-const PAD: usize = 2;
+fn margin(width: usize) -> usize {
+    usize::from(width >= 15)
+}
+
+pub(in super::super) fn answer_lines(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
+    let indent = margin(width);
+    let gutter = if width >= 15 { indent + 2 } else { 0 };
+    let mut rows = markdown::render(text, theme, width.saturating_sub(gutter));
+    if gutter > 0 {
+        let mut first = true;
+        for row in &mut rows {
+            if row.width() == 0 {
+                continue;
+            }
+            let prefix = if first {
+                first = false;
+                Span::styled(
+                    format!(" {} ", theme.glyphs.diamond),
+                    Style::default().fg(theme.accent_alt),
+                )
+            } else {
+                Span::raw(" ".repeat(gutter))
+            };
+            row.spans.insert(0, prefix);
+        }
+    }
+    rows
+}
 
 /// Paint a turn's tint as whole rows.
 ///
@@ -101,7 +137,6 @@ const PAD: usize = 2;
 /// (no tint) → one run that carries the tint from the band's left edge past
 /// the text → the turn's own spans on top of it, with their foreground kept.
 fn banded(lines: Vec<Line<'static>>, bg: Color, indent: usize, width: usize) -> Vec<Line<'static>> {
-    let band_w = width.saturating_sub(indent);
     lines
         .into_iter()
         .map(|line| {
@@ -112,22 +147,17 @@ fn banded(lines: Vec<Line<'static>>, bg: Color, indent: usize, width: usize) -> 
             if indent > 0 {
                 spans.push(Span::raw(" ".repeat(indent)));
             }
-            spans.push(Span::styled(String::new(), Style::default().bg(bg)));
             spans.extend(line.spans.into_iter().map(|s| {
                 let style = s.style.bg(bg);
                 Span::styled(s.content, style)
             }));
             spans.push(Span::styled(
-                " ".repeat(band_w.saturating_sub(spans_width(&spans))),
+                " ".repeat(width.saturating_sub(spans_width(&spans))),
                 Style::default().bg(bg),
             ));
             Line::from(spans)
         })
         .collect()
-}
-
-fn wrap_budget(indent: usize, width: usize) -> usize {
-    width.saturating_sub(indent).max(8)
 }
 
 fn render_entry(
@@ -136,84 +166,28 @@ fn render_entry(
     width: usize,
     details: bool,
     out: &mut Vec<Line<'static>>,
-) {
-    // Everything hangs off one margin, so a turn's tint, a tool rail and the
-    // assistant's prose all start on the same column — the transcript reads
-    // as one column of thought, not three competing layouts. The card's
-    // `╭` sits ON the margin (not left of it), so a card's head lines up
-    // with the prose above it.
-    let indent = GUTTER.min(width.saturating_sub(12)).saturating_sub(1);
-    render_entry_at(entry, theme, width, details, indent, out);
-}
-
-fn render_entry_at(
-    entry: &Entry,
-    theme: Theme,
-    width: usize,
-    details: bool,
-    indent: usize,
-    out: &mut Vec<Line<'static>>,
-) {
+    latest: bool,
+) -> Option<FailureActions> {
+    let indent = margin(width);
     let inner = width.saturating_sub(indent);
     match entry {
         Entry::User { text } => {
-            // A user turn is *input*: it gets a quiet tint, a left accent bar
-            // and a prompt corner so it separates cleanly from prose.
             let bg = theme.surface(theme.user, 14);
-            let budget = wrap_budget(indent + PAD, width);
-            let mut rows: Vec<Line<'static>> = Vec::new();
-            let lines: Vec<&str> = text.split('\n').collect();
-            let bar = Span::styled(
-                theme.glyphs.user_bar.to_string(),
-                Style::default().fg(theme.user),
+            let prompt = Style::default().fg(theme.user).add_modifier(Modifier::BOLD);
+            let rows = wrap_plain(
+                text,
+                theme.body(),
+                inner.saturating_sub(1),
+                vec![Span::styled(format!("{} ", theme.glyphs.prompt), prompt)],
+                vec![Span::styled(format!("{} ", theme.glyphs.user_bar), prompt)],
             );
-            for (i, src) in lines.iter().enumerate() {
-                let lead = if i == 0 {
-                    vec![
-                        bar.clone(),
-                        Span::styled(" ", Style::default()),
-                        Span::styled(
-                            theme.glyphs.prompt.to_string(),
-                            Style::default().fg(theme.user).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(" ", Style::default()),
-                    ]
-                } else {
-                    vec![bar.clone(), Span::styled("   ", Style::default())]
-                };
-                let cont = vec![bar.clone(), Span::styled("   ", Style::default())];
-                rows.extend(wrap_plain(
-                    src,
-                    Style::default().fg(theme.text),
-                    budget,
-                    lead,
-                    cont,
-                ));
-            }
-            out.push(Line::from(Span::styled(
-                " ".repeat(indent),
-                Style::default(),
-            )));
+            out.push(Line::default());
             out.extend(banded(rows, bg, indent, width));
-            out.push(Line::from(Span::styled(
-                " ".repeat(indent),
-                Style::default(),
-            )));
+            out.push(Line::default());
         }
-        Entry::Assistant { text } => {
-            let budget = wrap_budget(indent, width);
-            let rendered = markdown::render(text, theme, budget);
-            out.extend(rendered.into_iter().map(|line| {
-                let mut spans = Vec::with_capacity(line.spans.len() + 1);
-                if indent > 0 {
-                    spans.push(Span::raw(" ".repeat(indent)));
-                }
-                spans.extend(line.spans);
-                Line::from(spans)
-            }));
-        }
+        Entry::Assistant { text } => out.extend(answer_lines(text, theme, width)),
         Entry::Tool(card) => tool::render(card, theme, width, details, indent, out),
-        Entry::TaskReceipt(receipt) => receipt.render(theme, width, indent, out),
+        Entry::TaskReceipt(receipt) => return receipt.render(theme, width, indent, out, latest),
         Entry::Notice { level, text } => {
             let (mark, style) = match level {
                 Level::Info => ("·", Style::default().fg(theme.dim)),
@@ -226,13 +200,12 @@ fn render_entry_at(
                 Span::styled(format!("{mark} "), style.add_modifier(Modifier::BOLD)),
             ];
             let cont = vec![Span::raw(" ".repeat(indent + 2))];
-            out.extend(wrap_plain(
-                text,
-                style,
-                wrap_budget(indent + 2, width),
-                prefix,
-                cont,
-            ));
+            let body = if *level == Level::Error {
+                theme.body()
+            } else {
+                style
+            };
+            out.extend(wrap_plain(text, body, width, prefix, cont));
         }
         Entry::Rule { label } => {
             // measure the label in columns, not bytes: a rule whose label has
@@ -256,4 +229,5 @@ fn render_entry_at(
             )));
         }
     }
+    None
 }

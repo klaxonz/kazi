@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Failed chat tasks show a short cause and recovery actions. View the retained provider response in a separate reader, copy the original text with `c`, and reopen earlier errors from `/task [id]`.
+- Redesigned the terminal workspace with coordinated dark and light themes, editable starter prompts, clickable hints, and a sidebar that opens file results. New output stays in the lower border while you scroll.
+- `F1` opens shortcuts, `Tab` switches help pages, and `F2` opens settings. `Ctrl+K` also finds project commands. `Enter` on a partial slash command fills the draft first. A complete command still runs immediately.
+- Wide characters wrap by display column in messages and notices. Streaming answers keep their position when they finish. Long approval requests show the visible line range and support the mouse wheel.
 - Tool rows show concise results for reads, searches, commands and edits. Both preview densities fit a fixed row budget. Click a result, use `Enter` in browse mode or press `Ctrl+E` to open the latest result. `/last` opens retained output in a scrollable reader.
 - Routine replies end with the answer. File changes, failed checks, cancellations, and failures add a one-line entry. `/task` opens details for any finished task in the conversation. The pending changes panel shows the action that applies the selected files.
 - `Shift+Tab` advances the reasoning preset while idle. `Shift+↑/↓` switches presets in either direction, and `Ctrl+P` advances the permission mode. Clicking either value in the composer border advances it too. Successful switches update the border without adding transcript entries.

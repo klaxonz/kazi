@@ -9,7 +9,7 @@
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
@@ -26,11 +26,14 @@ mod sessions;
 #[cfg(test)]
 mod tests;
 
-pub use approval::{approval_height, draw_approval, ApprovalView};
+pub use approval::{approval_height, draw_approval, ApprovalView, ApprovalViewport};
 pub use choices::{fuzzy_score, Palette, Picker, Search};
 pub use diff::{Changeset, ChangesetFile, DiffView};
-pub use help::{help_lines, Help, KEY_BINDINGS};
+pub use help::Help;
+#[cfg(test)]
+pub use help::{help_lines, KEY_BINDINGS};
 pub use list::Hit;
+pub(super) use list::{list_row, name_column, window};
 pub(super) use output::OutputView;
 pub use sessions::Sessions;
 
@@ -89,10 +92,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
             None
         }
         Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s),
-        Overlay::Changeset(c) => {
-            diff::draw_changeset(f, screen, theme, c);
-            None
-        }
+        Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c),
         Overlay::Search(s) => choices::draw_search(f, screen, theme, s),
         Overlay::Settings(panel) => settings::draw(f, screen, ui, panel),
         Overlay::Receipt(panel) => receipt::draw(f, screen, ui, *panel),
@@ -130,21 +130,27 @@ pub(super) fn clear_block(
     // transcript around it.
     f.render_widget(Clear, rect);
     f.render_widget(
-        Block::default().style(Style::default().bg(theme.panel_bg)),
+        Block::default().style(theme.body().bg(theme.panel_bg)),
         rect,
+    );
+    let room = usize::from(rect.width.saturating_sub(6));
+    let badge = badge.filter(|text| !text.is_empty() && text.width() + 14 <= room);
+    let title = clip(
+        title.trim(),
+        room.saturating_sub(badge.map_or(0, |text| text.width() + 3)),
     );
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_set(theme.border_set())
         .border_style(Style::default().fg(theme.border_active))
         .title(Span::styled(
-            format!(" {} {} ", theme.glyphs.diamond, title.trim()),
+            format!(" {} {title} ", theme.glyphs.diamond),
             Style::default()
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ))
         .title_alignment(Alignment::Left);
-    if let Some(badge) = badge.filter(|b| !b.is_empty()) {
+    if let Some(badge) = badge {
         block = block.title(
             Line::from(Span::styled(
                 format!(" {badge} "),
@@ -154,6 +160,68 @@ pub(super) fn clear_block(
         );
     }
     f.render_widget(block, rect);
+}
+
+pub(super) fn draw_shortcuts(frame: &mut Frame, area: Rect, theme: Theme, text: &str) {
+    let ascii = theme.glyphs.prompt == ">";
+    let text = if ascii {
+        text.replace("↑/↓", "Up/Down").replace("↑↓", "Up/Down")
+    } else {
+        text.to_owned()
+    };
+    let mut line = Line::raw(" ");
+    let mut items = text.trim().split(" · ").peekable();
+    let last = text.rsplit(" · ").next().unwrap_or_default();
+    let width = usize::from(area.width);
+    while let Some(item) = items.next() {
+        let reserve = if items.peek().is_some() && last.starts_with("Esc") {
+            last.width() + 3
+        } else {
+            0
+        };
+        let gap = if line.width() > 1 { 3 } else { 0 };
+        if line.width() + item.width() + gap + reserve > width {
+            if item.starts_with("Esc") && line.width() + gap + 3 <= width {
+                line.push_span(Span::styled(
+                    if gap > 0 { "   Esc" } else { "Esc" },
+                    theme.key_style(),
+                ));
+            }
+            continue;
+        }
+        if gap > 0 {
+            line.push_span(Span::styled(
+                if ascii { " | " } else { " · " },
+                Style::default().fg(theme.border),
+            ));
+        }
+        let (key, action) = item.split_once(' ').unwrap_or((item, ""));
+        line.push_span(Span::styled(
+            key,
+            theme.key_style().add_modifier(Modifier::BOLD),
+        ));
+        if !action.is_empty() {
+            line.push_span(Span::styled(
+                format!(" {action}"),
+                Style::default().fg(theme.dim),
+            ));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().bg(theme.header_bg)),
+        area,
+    );
+}
+
+pub(super) fn compact_commands(rows: &mut [(String, String)], width: usize) {
+    let cap = width.saturating_sub(42).clamp(12, 26);
+    for (command, _) in rows {
+        if command.width() > cap {
+            if let Some(end) = command.find(' ') {
+                command.truncate(end);
+            }
+        }
+    }
 }
 
 fn clip(s: &str, n: usize) -> String {

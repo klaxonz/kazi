@@ -61,7 +61,7 @@ pub(super) async fn run_command(
         }
         "help" => {
             if arg.is_empty() {
-                screen.overlay = Some(screen.help_overlay());
+                screen.overlay = Some(screen.help_overlay(false));
             } else {
                 match console::help_for_with(arg, &screen.customs) {
                     Some(text) => screen.show_text(text),
@@ -435,7 +435,10 @@ pub(super) async fn run_command(
                     )
                     .await
                     {
-                        Ok(result) => result.map_err(|error| error.to_string()),
+                        Ok(result) => result.map_err(|error| {
+                            let failure = super::failure::Failure::describe(&error);
+                            format!("{} · {}", failure.title, super::clip(&failure.reason, 96))
+                        }),
                         Err(_) => Err("No response within 5 seconds".into()),
                     };
                     let _ = tx.send(BackgroundEvent::ModelTested { model, result });

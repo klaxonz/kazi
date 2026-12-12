@@ -32,6 +32,21 @@ fn user_and_assistant_render_markdown() {
 }
 
 #[test]
+fn wide_user_text_and_notices_wrap_without_losing_columns() {
+    let mut transcript = Transcript::new();
+    let text = "在窄屏幕上测试很长的中文提示和文件路径";
+    transcript.push_user(text);
+    transcript.push_notice(Level::Warn, text);
+    let rendered = transcript.rendered(Theme::default(), 17);
+    assert!(rendered.lines.iter().all(|line| line.width() <= 17));
+    let visible = text_of(&rendered.lines)
+        .chars()
+        .filter(|ch| text.contains(*ch))
+        .collect::<String>();
+    assert_eq!(visible, text.repeat(2));
+}
+
+#[test]
 fn user_turn_tint_fills_its_rows() {
     let theme = Theme::default();
     let mut t = Transcript::new();
@@ -247,7 +262,7 @@ fn streaming_flushes_into_an_assistant_entry() {
     assert!(t.streaming().is_empty());
     {
         let r = t.rendered(theme, 40);
-        assert_eq!(text_of(&r.lines).trim(), "hello");
+        assert_eq!(text_of(&r.lines).trim(), "◆ hello");
     }
     assert!(!t.flush_streaming());
 }
@@ -329,7 +344,7 @@ fn routine_replies_end_at_the_answer_even_after_a_passing_check() {
         let r = t.rendered(Theme::default(), 48);
         assert_eq!(
             text_of(&r.lines).lines().last().unwrap().trim(),
-            "The two tests share a directory."
+            "◆ The two tests share a directory."
         );
         assert!(!r.owner.contains(&2), "the receipt owns no visible rows");
         assert_eq!(t.last_interactable(), None);
@@ -401,7 +416,9 @@ fn receipt_id_tracks_the_task_when_older_entries_are_trimmed() {
         id: 43,
         goal: "Another task".into(),
         elapsed: Duration::ZERO,
-        status: TaskStatus::Failed,
+        status: TaskStatus::Failed(Box::new(super::super::failure::Failure::describe(
+            &crate::agent::AgentError::RoundsExceeded(5),
+        ))),
         check: None,
         changes: None,
         undone: false,
@@ -593,4 +610,31 @@ fn touched_files_aggregates_diffs_from_tool_cards() {
     assert_eq!(files[0].state, ToolState::Ok);
     assert_eq!(files[1].path, "src/b.rs");
     assert_eq!(files[1].state, ToolState::Error);
+}
+
+#[test]
+fn touched_files_keeps_distinct_paths_with_spaces_and_opens_the_latest_edit() {
+    let mut transcript = Transcript::new();
+    for (id, tool, summary) in [
+        ("first", "write_file", "docs/user guide.md (12B)"),
+        ("second", "edit_file", "docs/user notes (draft).md"),
+        ("third", "apply_patch", "docs/user guide.md (−1/+1 lines)"),
+    ] {
+        transcript.start_tool(id, tool, summary);
+        transcript.finish_tool(
+            id,
+            tool,
+            false,
+            "done",
+            Some("@@ -1 +1 @@\n-old\n+new".into()),
+            5,
+        );
+    }
+    let files = transcript.touched_files();
+    assert_eq!(files.len(), 2);
+    assert_eq!(files[0].path, "docs/user guide.md");
+    assert_eq!((files[0].added, files[0].removed), (2, 2));
+    assert_eq!(files[0].result, Some(2));
+    assert_eq!(files[1].path, "docs/user notes (draft).md");
+    assert_eq!(files[1].result, Some(1));
 }

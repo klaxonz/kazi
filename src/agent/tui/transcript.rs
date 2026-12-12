@@ -26,6 +26,7 @@ use render::CacheKey;
 use text::clip;
 
 pub(super) use receipt::{TaskCheck, TaskReceipt, TaskStatus};
+pub(super) use render::answer_lines;
 pub(crate) use render::Rendered;
 pub(super) use text::clip_spans;
 pub use text::wrap_plain;
@@ -58,6 +59,7 @@ pub struct TouchedFile {
     pub added: usize,
     pub removed: usize,
     pub state: ToolState,
+    pub result: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -496,7 +498,7 @@ impl Transcript {
     /// file-writing/patching tool cards in chronological order of first touch.
     pub fn touched_files(&self) -> Vec<TouchedFile> {
         let mut out: Vec<TouchedFile> = Vec::new();
-        for entry in &self.entries {
+        for (index, entry) in self.entries.iter().enumerate() {
             let Entry::Tool(card) = entry else {
                 continue;
             };
@@ -508,12 +510,13 @@ impl Transcript {
             if !is_edit {
                 continue;
             }
-            let path = card
-                .summary
-                .split_whitespace()
-                .next()
-                .unwrap_or(card.summary.as_str())
-                .trim();
+            let summary = card.summary.trim();
+            let path = match summary.rsplit_once(" (") {
+                Some((path, suffix)) if suffix.ends_with("B)") || suffix.ends_with(" lines)") => {
+                    path
+                }
+                _ => summary,
+            };
             if path.is_empty() {
                 continue;
             }
@@ -522,16 +525,19 @@ impl Transcript {
                 .as_deref()
                 .map(crate::diff::UnifiedDiff::counts)
                 .unwrap_or((0, 0));
+            let result = card.has_result().then_some(index);
             if let Some(existing) = out.iter_mut().find(|f| f.path == path) {
                 existing.added = existing.added.saturating_add(add);
                 existing.removed = existing.removed.saturating_add(del);
                 existing.state = card.state;
+                existing.result = result;
             } else {
                 out.push(TouchedFile {
                     path: path.to_string(),
                     added: add,
                     removed: del,
                     state: card.state,
+                    result,
                 });
             }
         }

@@ -139,9 +139,16 @@ kazi                          # TUI chat (same as `kazi chat`)
 kazi run "fix the flaky test" # one task, non-interactive, exit code 0/1/2
 ```
 
-Chat and `run` share the same engine and sessions. The TUI is a workspace, not
-a log:
+Chat and `run` share the same engine and sessions.
 
+- **Start with a draft.** On the welcome screen, click an example or press
+  `Tab` to cycle through examples. Edit the text and press `Enter` to send it.
+  `Ctrl+R` opens saved sessions, `F2` opens settings, and `F1` shows shortcuts.
+  Press `Tab` inside help to switch between shortcuts and commands.
+- **The lower border shows available actions.** Click a hint or use its
+  keyboard shortcut. When you type a partial command such as `/c`, select a
+  suggestion with `↑` or `↓` and press `Enter` to fill the draft. Press `Enter`
+  again to run it. Fully typed commands run on the first `Enter`.
 - **Answers are rendered.** Markdown is formatted, fenced code is syntax
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
   SQL, HTML, CSS), tables become tables, and long lines wrap by display width.
@@ -154,13 +161,11 @@ a log:
   tool output, and `/diff [n]` opens a patch. In either reader `c` copies and
   `Esc` returns to the conversation.
 - **Session controls sit in the composer's upper border.** The left shows the working directory and permission mode. The right shows the provider and model, reasoning effort or preset, and context usage. Click the directory for its full path or the percentage for a breakdown. Click the mode or effort to advance one step. Effort changes and the model picker are available while idle. An approval replaces the composer. If a draft is in progress, `Tab` moves focus from the draft to the approval.
-- **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. `Ctrl+B` or `/sidebar [on|off]` controls it. The plan stays above the conversation.
-- **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. File changes, failed checks, cancellations, and failures leave a compact entry that also opens the panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
-- **Turns have shape.** A user turn is a quiet tinted card with a `▍ ❯` accent
-  bar; fenced code blocks sit in `code_bg` panels; answers are plain markdown
-  prose; modals dim the conversation behind them rather than wiping the screen
-  blank.
-- **A fresh session shows the project directory and a few example tasks.** `/` opens commands and `F1` opens the key reference.
+- **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. Click a file marked `›` for its latest result or the running job count for `/jobs`. `Ctrl+B` or `/sidebar [on|off]` controls the sidebar. Click the plan above the conversation to see all steps.
+- **Recover from an error.** The failed task shows a short reason, a suggested next step, and actions such as `/model` or `/auth`. `/retry` resends the original task on the active model. Click `Details` to inspect the diagnostic and press `c` to copy the original text retained by the provider client. Starting another task folds the earlier error into one line. Open it again with `/task [id]` and select `View error details`.
+- **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. Click a task result to open the same panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
+- **Follow the conversation.** `❯` marks your message on a tinted background.
+  `◆` marks a reply. Streaming and completed replies share the same layout.
 - **Browse mode.** At idle, `Esc` moves the keyboard from the composer to the transcript and preserves the draft. `j`/`k` move between tools and finished tasks, `g`/`G` jump to the first or newest item, and `Enter` opens the focused item. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
 - **The input stays yours.** Click in the composer to focus it and place the caret.
   `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
@@ -171,12 +176,12 @@ a log:
   `Ctrl+J` starts a new line, the editor grows to six text rows, `↑/↓` walks input
   history (or lines inside a multi-line task), and pasting a block keeps it as
   one task.
-- **The transcript stays usable.** Scrolling up pauses follow-the-tail. Press `Ctrl+End`, click `Paused` in the upper border, or click the floating new-output pill to return.
+- **Scrolling up pauses automatic scrolling.** The lower border shows how many new lines arrived. Click that count or press `Ctrl+End` to return to the latest output.
 
 Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` completes
 commands, their arguments and `@path` (a unique command also shows a dim ghost
-remainder as you type) · `Ctrl+K` fuzzy command palette · `F1`
-help overlay · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
+remainder as you type) · `Ctrl+K` search built-in and project commands · `F1`
+shortcuts · `F2` settings · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
 `Ctrl+R` session browser (`Enter` resumes, `Delete` opens a named confirmation,
 and wide terminals show a preview) · `Ctrl+O` switch tool preview density · `Ctrl+B` toggle
 workspace sidebar · `Ctrl+E` open the latest tool result · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
@@ -184,7 +189,7 @@ word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
 `Ctrl+P` switches to the next permission mode · `Shift+Tab` switches to the next reasoning preset while idle · `Esc` closes an overlay or interrupts a
 running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` quits from anywhere. Approval prompts take `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
-wheel scrolls lists and the transcript. Clicking a slash suggestion fills the composer. Press `Enter` to run it.
+wheel scrolls lists, long approval requests, and the transcript. Clicking a slash suggestion fills the composer. Press `Enter` to run it.
 Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,

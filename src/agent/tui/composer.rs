@@ -1,3 +1,4 @@
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Margin, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -15,12 +16,30 @@ pub(super) enum ComposerAction {
     Directory,
     Command(&'static str),
     Follow,
+    Starter(&'static str),
+    Result(usize),
+    FailureDetails(u64),
+    Key(KeyEvent),
+}
+
+impl ComposerAction {
+    pub(super) fn key(code: KeyCode) -> Self {
+        Self::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    pub(super) fn ctrl(letter: char) -> Self {
+        Self::Key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL))
+    }
 }
 
 #[derive(Default)]
 pub(super) struct ComposerHits(Vec<(Rect, ComposerAction)>);
 
 impl ComposerHits {
+    pub(super) fn add(&mut self, area: Rect, action: ComposerAction) {
+        self.0.push((area, action));
+    }
+
     pub(super) fn at(&self, position: Position) -> Option<ComposerAction> {
         self.0
             .iter()
@@ -128,6 +147,9 @@ impl Screen {
             )
         };
         self.draw_header(f, Rect { height: 1, ..area }, show_sidebar);
+        if draft.bordered {
+            self.draw_hints(f, Rect::new(area.x, area.bottom() - 1, area.width, 1));
+        }
         let prompt = theme.glyphs.prompt;
         let text_offset = usize::from(inset) + 1 + prompt.width();
         let first = draft.caret_row.saturating_sub(usize::from(body.height - 1));
@@ -143,6 +165,22 @@ impl Screen {
             .add_modifier(Modifier::BOLD);
         let mut lines = Vec::with_capacity(usize::from(body.height));
         let mut ghost = self.ghost_completion();
+        if self.input.text.is_empty() && !browse {
+            let hints = if self.busy {
+                [" Queue a follow-up while kazi works", " Add a follow-up"]
+            } else if self.transcript.is_empty() {
+                [
+                    " Ask about this project or describe a task",
+                    " Describe a task",
+                ]
+            } else {
+                [" Ask a follow-up or start a new task", " Ask a follow-up"]
+            };
+            ghost = hints
+                .into_iter()
+                .find(|hint| hint.width() <= draft.budget)
+                .map(str::to_owned);
+        }
         for (index, text) in draft
             .rows
             .iter()
@@ -185,6 +223,101 @@ impl Screen {
             .then_some(verb)
     }
 
+    fn draw_hints(&self, frame: &mut Frame, area: Rect) {
+        use ComposerAction as Action;
+
+        let mut hits = self.composer_hits.borrow_mut();
+        let mut footer = Header {
+            frame,
+            area: area.inner(Margin::new(2, 0)),
+            theme: self.theme,
+            hits: &mut hits,
+            left_started: false,
+            right_started: false,
+        };
+        let key = |code| Action::key(KeyCode::Char(code));
+        let enter = Action::key(KeyCode::Enter);
+        let tab = Action::key(KeyCode::Tab);
+        if self.browse.get() {
+            footer.shortcut("i", "edit", key('i'), false);
+        } else if self.busy && !self.cancelling {
+            footer.shortcut("Esc", "stop", Action::key(KeyCode::Esc), false);
+        }
+        if self.scroll.get() > 0 {
+            let new = self.new_lines.get();
+            let label = if new == 0 {
+                "Ctrl+End latest".to_owned()
+            } else if self.theme.glyphs.prompt == ">" {
+                format!("v {new} new | Ctrl+End")
+            } else {
+                format!("↓ {new} new · Ctrl+End")
+            };
+            let style = if new == 0 {
+                self.theme.key_style()
+            } else {
+                self.theme.selection().add_modifier(Modifier::BOLD)
+            };
+            footer.place(Line::styled(label, style), Some(Action::Follow), true);
+        }
+        if self.browse.get() {
+            if self.focus.get().is_some() {
+                footer.shortcut("Enter", "open", enter, false);
+                if footer.area.width >= 20 {
+                    footer.shortcut("k", "prev", key('k'), false);
+                    footer.shortcut("j", "next", key('j'), false);
+                }
+                footer.shortcut("y", "copy", key('y'), true);
+            } else {
+                footer.shortcut("PgUp", "scroll", Action::key(KeyCode::PageUp), false);
+            }
+            return;
+        }
+        if self.selected_suggestion().is_some() {
+            footer.shortcut("Enter", "fill", enter, false);
+            let action = if self.command_hints().len() > 1 && self.ghost_completion().is_none() {
+                "next"
+            } else {
+                "complete"
+            };
+            footer.shortcut("Tab", action, tab, false);
+        } else if self.blocked_command().is_some() {
+            footer.place(
+                Line::styled("Available when idle", Style::default().fg(self.theme.warn)),
+                None,
+                false,
+            );
+        } else if self.input.text.trim_start().starts_with('/') {
+            footer.shortcut("Enter", "run", enter, false);
+            footer.shortcut("Tab", "complete", tab, false);
+        } else if self.input.text.is_empty() {
+            footer.shortcut("/", "commands", key('/'), false);
+            footer.shortcut("@", "file", key('@'), false);
+        } else {
+            footer.shortcut(
+                "Enter",
+                if self.busy { "queue" } else { "send" },
+                enter,
+                false,
+            );
+            footer.shortcut("Ctrl+J", "newline", Action::ctrl('j'), false);
+            if self.input.text[..self.input.byte_of(self.input.cursor)]
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|token| token.starts_with('@'))
+            {
+                footer.shortcut("Tab", "path", tab, true);
+            }
+        }
+        if self.input.text.is_empty() && !self.transcript.is_empty() {
+            footer.shortcut("F1", "help", Action::key(KeyCode::F(1)), true);
+            if self.transcript.last_tool().is_some() {
+                footer.shortcut("Ctrl+E", "result", Action::ctrl('e'), true);
+            }
+        } else if self.input.text.is_empty() || self.input.text.trim_start().starts_with('/') {
+            footer.shortcut("Ctrl+K", "palette", Action::ctrl('k'), true);
+        }
+    }
+
     fn draw_header(&self, f: &mut Frame, area: Rect, show_sidebar: bool) {
         use ComposerAction as Action;
 
@@ -205,7 +338,10 @@ impl Screen {
             PermissionMode::Edit => theme.text,
             PermissionMode::Yolo => theme.err,
         };
-        let mode = Line::styled(self.mode.as_str(), Style::default().fg(mode_color));
+        let mode = Line::styled(
+            self.mode.as_str(),
+            Style::default().fg(mode_color).add_modifier(Modifier::BOLD),
+        );
         let context = (self.max_context > 0).then(|| {
             let tenths = self.est_tokens.saturating_mul(1000) / self.max_context;
             let (whole, decimal) = (tenths / 10, tenths % 10);
@@ -240,7 +376,10 @@ impl Screen {
         if self.busy {
             let spinner = theme.spinner(self.spinner.get());
             let (label, color) = if self.cancelling {
-                (format!("{spinner} Cancelling…"), theme.warn)
+                (
+                    format!("{spinner} Cancelling{}", theme.glyphs.ellipsis),
+                    theme.warn,
+                )
             } else {
                 let secs = self
                     .started
@@ -274,7 +413,11 @@ impl Screen {
                     Some(Action::Command("queue resume")),
                 )
             } else {
-                (format!("{count} queued"), theme.dim, None)
+                (
+                    format!("{count} queued"),
+                    theme.dim,
+                    Some(Action::Command("queue")),
+                )
             };
             header.status(
                 Line::styled(label, Style::default().fg(color)),
@@ -327,13 +470,6 @@ impl Screen {
             );
         }
 
-        if self.scroll.get() > 0 {
-            header.place(
-                Line::styled("Paused", Style::default().fg(theme.warn)),
-                Some(Action::Follow),
-                false,
-            );
-        }
         if self.jobs_running > 0 && !show_sidebar {
             let suffix = if self.jobs_running == 1 { "" } else { "s" };
             header.place(
@@ -341,7 +477,7 @@ impl Screen {
                     format!("{} job{suffix}", self.jobs_running),
                     Style::default().fg(theme.dim),
                 ),
-                None,
+                Some(Action::Command("jobs")),
                 false,
             );
         }
@@ -363,7 +499,7 @@ impl Screen {
     }
 }
 
-fn directory_label(path: &str, budget: usize, ascii: bool) -> String {
+pub(super) fn directory_label(path: &str, budget: usize, ascii: bool) -> String {
     if path.width() <= budget {
         return path.to_owned();
     }
@@ -419,6 +555,23 @@ struct Header<'a, 'b> {
 }
 
 impl Header<'_, '_> {
+    fn shortcut(
+        &mut self,
+        key: &'static str,
+        label: &'static str,
+        action: ComposerAction,
+        right: bool,
+    ) {
+        self.place(
+            Line::from(vec![
+                Span::styled(key, self.theme.key_style().add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {label}"), Style::default().fg(self.theme.dim)),
+            ]),
+            Some(action),
+            right,
+        );
+    }
+
     fn status(&mut self, line: Line<'_>, action: Option<ComposerAction>, reserved: usize) {
         if line.width() + reserved + 5 <= usize::from(self.area.width) {
             self.place(line, action, false);
@@ -431,7 +584,11 @@ impl Header<'_, '_> {
         } else {
             &mut self.left_started
         };
-        let divider = if *started { " · " } else { " " };
+        let divider = match (*started, self.theme.glyphs.prompt == ">") {
+            (false, _) => " ",
+            (true, true) => " | ",
+            (true, false) => " · ",
+        };
         let width = line.width();
         let occupied = width + divider.width();
         // The padding at the inner end gets overwritten by the next label.
@@ -440,7 +597,7 @@ impl Header<'_, '_> {
             return;
         }
         let occupied = occupied as u16;
-        let divider_span = Span::styled(divider, Style::default().fg(self.theme.dim));
+        let divider_span = Span::styled(divider, Style::default().fg(self.theme.border));
         let (x, text_x) = if right {
             line.spans.insert(0, Span::raw(" "));
             line.spans.push(divider_span);
@@ -457,8 +614,7 @@ impl Header<'_, '_> {
         );
         if let Some(action) = action {
             self.hits
-                .0
-                .push((Rect::new(text_x, self.area.y, width as u16, 1), action));
+                .add(Rect::new(text_x, self.area.y, width as u16, 1), action);
         }
         *started = true;
         self.area.width -= occupied;

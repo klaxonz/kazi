@@ -245,6 +245,9 @@ async fn a_project_command_expands_into_the_task() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, "/review <path>");
     assert!(!screen.help_extra().is_empty());
+    let mut palette = crate::agent::tui::overlay::Palette::new(&screen.customs);
+    palette.query = "review".into();
+    assert_eq!(palette.selected_command().as_deref(), Some("/review"));
 }
 
 #[tokio::test]

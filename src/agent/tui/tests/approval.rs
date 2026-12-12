@@ -51,7 +51,7 @@ fn approval_keys_answer_the_agent() {
             task: 1,
             origin: AskOrigin::Main,
             tool: "run_command".into(),
-            summary: "$ rm -rf build".into(),
+            summary: format!("$ rm -rf build{}", "\n  more".repeat(17)),
             reply: tx,
         },
         reason_mode: false,
@@ -60,10 +60,22 @@ fn approval_keys_answer_the_agent() {
     });
     let key = |code| ratatui::crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
     // long commands scroll instead of being clipped
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| s.draw(frame)).unwrap();
     handle_approval(&mut s, &key(KeyCode::PageDown));
     assert_eq!(s.front_approval().unwrap().scroll, 8);
     handle_approval(&mut s, &key(KeyCode::Up));
     assert_eq!(s.front_approval().unwrap().scroll, 7);
+    let mut narrow = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 16)).unwrap();
+    narrow.draw(|frame| s.draw(frame)).unwrap();
+    handle_approval(&mut s, &key(KeyCode::PageDown));
+    assert_eq!(s.front_approval().unwrap().scroll, 10);
+    for _ in 0..4 {
+        handle_approval(&mut s, &key(KeyCode::PageDown));
+    }
+    assert_eq!(s.front_approval().unwrap().scroll, 15);
+    handle_approval(&mut s, &key(KeyCode::Up));
+    assert_eq!(s.front_approval().unwrap().scroll, 14);
     // `r` opens the reason line; typing + Enter denies with the reason
     handle_approval(&mut s, &key(KeyCode::Char('r')));
     assert!(s.front_approval().unwrap().reason_mode);

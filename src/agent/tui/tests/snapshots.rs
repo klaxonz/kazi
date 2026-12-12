@@ -25,7 +25,31 @@ fn tui_snapshots() {
     std::fs::create_dir_all(dir).unwrap();
     // (name, paint function, one-line description for the index)
     let scenarios: Vec<(&str, Snapshot, &str)> = vec![
-        ("idle", snap_idle, "a fresh session: the welcome, said once"),
+        (
+            "idle",
+            snap_idle,
+            "welcome, editable starter prompts and session shortcuts",
+        ),
+        (
+            "commands",
+            snap_commands,
+            "inline command selection and the action on Enter",
+        ),
+        (
+            "failure",
+            snap_failure,
+            "a provider error with recovery actions",
+        ),
+        (
+            "diagnostic",
+            snap_diagnostic,
+            "the original response in the error reader",
+        ),
+        (
+            "recovered",
+            snap_recovered,
+            "a previous error after a successful reply",
+        ),
         (
             "working",
             snap_working,
@@ -54,7 +78,7 @@ fn tui_snapshots() {
         (
             "browse",
             snap_browse,
-            "browse mode: a focused tool row, the new-output pill",
+            "a focused tool row and new output in the composer footer",
         ),
     ];
     let sizes = [
@@ -120,7 +144,8 @@ fn tui_snapshots() {
 fn snap_browse(s: &mut Screen) {
     snap_long(s);
     s.browse.set(true);
-    s.focus.set(s.transcript.last_tool());
+    let previous = s.transcript.step_focus(s.transcript.last_tool(), -1);
+    s.focus.set(s.transcript.step_focus(previous, -1));
     s.new_lines.set(42);
 }
 
@@ -203,6 +228,49 @@ fn snap_idle(s: &mut Screen) {
     s.model_provider = Some("magpie".into());
     s.provider_model = "auto/deepseek-v4.1-flash".into();
     s.reasoning_effort = Some("high".into());
+}
+
+fn snap_commands(screen: &mut Screen) {
+    snap_idle(screen);
+    screen.input.insert_str("/c");
+    screen.move_command_sel(2);
+}
+
+pub(super) fn snap_failure(screen: &mut Screen) {
+    snap_idle(screen);
+    screen.cwd = "D:/Code/kazi".into();
+    screen.display_cwd = Some("~/kazi".into());
+    screen.provider_model = "clinepass/cline-pass/deepseek-v4.1-flash".into();
+    screen.current_task = 1;
+    screen.begin_task("你好");
+    let body = r#"{"error":{"code":null,"message":"ClinePass is switched off in Magpie, so \"clinepass/cline-pass/deepseek-v4.1-flash\" is not served. Switch it on again in Magpie's Providers to use it.","param":null,"type":"not_found_error"}}"#;
+    let error = crate::llm::LlmError::http(404, body).into();
+    let failure = super::super::failure::Failure::describe(&error);
+    screen.show_task_result(TaskStatus::Failed(Box::new(failure)), None);
+    screen.busy = false;
+    screen.started.set(None);
+}
+
+fn snap_diagnostic(screen: &mut Screen) {
+    snap_failure(screen);
+    screen.open_failure_details(1);
+}
+
+fn snap_recovered(screen: &mut Screen) {
+    snap_failure(screen);
+    screen.provider_model = "remote-magpie/auto/deepseek-v4.1-flash".into();
+    screen.push_notice(
+        super::super::transcript::Level::Success,
+        "Switched to magpie/remote-magpie/auto/deepseek-v4.1-flash",
+    );
+    screen.current_task = 2;
+    screen.begin_task("你好啊");
+    screen
+        .transcript
+        .push_assistant("你好，我在。有什么可以帮你的？");
+    screen.show_task_result(TaskStatus::Completed, None);
+    screen.busy = false;
+    screen.started.set(None);
 }
 
 fn snap_working(s: &mut Screen) {

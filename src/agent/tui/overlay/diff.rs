@@ -6,7 +6,7 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use super::super::theme::Theme;
-use super::{centred, clear_block, clip, wrap_identifier};
+use super::{centred, clear_block, clip, draw_shortcuts, wrap_identifier, Hit};
 
 /// One file in a review-mode changeset: what will be written, and whether the
 /// user has accepted it so far.
@@ -123,7 +123,12 @@ impl DiffView {
 /// Review-mode changeset: a file list on top, the selected file's diff below,
 /// and the accept/deny counts in the footer. Deliberately not a plain list —
 /// the user must be able to READ what is about to be written.
-pub(super) fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Changeset) {
+pub(super) fn draw_changeset(
+    f: &mut Frame,
+    screen: Rect,
+    theme: Theme,
+    cs: &Changeset,
+) -> Option<Hit> {
     let rect = centred(screen, 120, screen.height.saturating_sub(2).max(6));
     let (accepted, _) = cs.tally();
     let title = match cs.epoch {
@@ -144,7 +149,7 @@ pub(super) fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Cha
         height: rect.height.saturating_sub(2),
     };
     if inner.height < 4 || inner.width < 10 {
-        return;
+        return None;
     }
     let list_h = (cs.files.len() as u16).clamp(1, (inner.height / 3).max(1));
     let div_h = u16::from(inner.height >= list_h + 4);
@@ -253,6 +258,16 @@ pub(super) fn draw_changeset(f: &mut Frame, screen: Rect, theme: Theme, cs: &Cha
         ));
     }
     f.render_widget(Paragraph::new(keys), foot_area);
+    Some(Hit {
+        area: list_area,
+        start,
+        shown: cs
+            .files
+            .len()
+            .saturating_sub(start)
+            .min(usize::from(list_area.height)),
+        feedback: None,
+    })
 }
 
 /// Full-screen diff viewer: every hunk row, coloured, with a scrollbar-ish
@@ -340,15 +355,23 @@ pub(super) fn draw_diff(f: &mut Frame, screen: Rect, theme: Theme, view: &DiffVi
         .into_iter()
         .map(|line| Line::styled(format!(" {line}"), Style::default().fg(theme.warn)))
         .collect();
-    let style = if view.confirm_undo {
-        theme.warn
+    if view.confirm_undo {
+        footer.push(Line::styled(
+            clip(keys, inner.width as usize),
+            Style::default().fg(theme.warn),
+        ));
     } else {
-        theme.dim
-    };
-    footer.push(Line::styled(
-        clip(keys, inner.width as usize),
-        Style::default().fg(style),
-    ));
+        draw_shortcuts(
+            f,
+            Rect {
+                y: inner.bottom() - 1,
+                height: 1,
+                ..inner
+            },
+            theme,
+            keys,
+        );
+    }
     f.render_widget(
         Paragraph::new(footer),
         Rect {

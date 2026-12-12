@@ -2,19 +2,19 @@
  ╭ ◆ commands ──────────────────────────────── 43 matches ╮│
  │ ❯ █ type to filter commands…                           ││
  │────────────────────────────────────────────────────────│▐
- │ ❯ /help                    show this help              │▐
- │   /undo [n]                restore files changed by th…│▐
- │   /rewind [n]              undo the last n tasks on di…│▐
- │   /init [force]            scan this project and write…│▐
- │   /exit                    save session and leave (Ctr…│▐
- │   /quit                    alias for /exit             │▐
- │   /new [name]              fresh session (optional nam…│▐
- │   /clear                   forget history; autosave mo…│▐
- │   /compact [force]         summarize old turns away (o…│▐
- │   /resume <prefix>         load a stored session (bare…│▐
- │   /provider <nick|#>       switch provider (bare opens…│▐
- │   /model [name|back|test]  choose a model, switch back…│▐
-T│   /yolo [on|off]           toggle command auto-approval│▐
+ │ ❯ /help           show commands and shortcuts          │▐
+ │   /undo [n]       restore files from the last n tasks  │▐
+ │   /rewind [n]     undo n tasks in files and chat       │▐
+ │   /init [force]   write project guidance to KAZI.md    │▐
+ │   /exit           save and quit (Ctrl+C)               │▐
+ │   /quit           alias for /exit                      │▐
+ │   /new [name]     start a new session                  │▐
+ │   /clear          clear chat and start a new session   │▐
+ │   /compact        summarize older turns to free space  │▐
+ │   /resume         browse or resume a saved session     │▐
+ │   /provider       choose a provider                    │▐
+ │   /model          switch models or test the connection │▐
+ │   /yolo [on|off]  toggle command auto-approval         │▐
  │ ↑/↓ move · Enter fill · Esc cancel                     │ 
  ╰────────────────────────────────────────────────────────╯ 
                                                             

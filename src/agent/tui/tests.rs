@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
+use unicode_width::UnicodeWidthStr;
 
 use super::theme::Theme;
 use super::{Agent, Screen};
@@ -28,8 +29,11 @@ pub(super) fn frame_rows(term: &Terminal<TestBackend>) -> Vec<String> {
     let mut out = Vec::new();
     for y in 0..buffer.area.height {
         let mut row = String::new();
-        for x in 0..buffer.area.width {
-            row.push_str(buffer[(x, y)].symbol());
+        let mut column = 0;
+        while column < buffer.area.width {
+            let symbol = buffer[(column, y)].symbol();
+            row.push_str(symbol);
+            column += symbol.width().max(1) as u16;
         }
         out.push(row);
     }

@@ -1,7 +1,7 @@
                                                                                                                         
- ▍ ❯ Explain why the test sometimes fails                                                                               
+ ❯ Explain why the test sometimes fails                                                                                 
                                                                                                                         
- The fixture shares a mutable directory between tests.                                                                  
+ ◆ The fixture shares a mutable directory between tests.                                                                
  › Check failed                                                                                                         
                                                                                                                         
                                                                                                                         

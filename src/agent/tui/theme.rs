@@ -1,7 +1,6 @@
 //! Colour + glyph palette for the TUI.
 //!
-//! Three bundled themes: `dark` (the default), `light` for bright terminals,
-//! and `mono` which uses no colour at all (everything is text weight/dim).
+//! Five themes, including `mono` for terminals without colour.
 //! `/theme` switches at runtime; `[ui] theme = "light"` picks the startup one.
 //!
 //! Keeping every colour in one place is what makes the UI look intentional:
@@ -226,89 +225,79 @@ impl Theme {
         }
     }
 
-    /// The default theme: a deep "ink" page with a teal accent.
-    ///
-    /// The old palette mixed a Tokyo-Night blue accent with a grey body
-    /// text, which made the *chrome* (rules, borders, hints) as loud as the
-    /// *content* (answers, diffs). This one keeps the chrome deliberately
-    /// quiet — borders near the page colour, body text a soft blue-white —
-    /// and spends its saturation on the few things that must be noticed:
-    /// the brand, the live state, the selection, and the diff.
     fn dark() -> Self {
         Self {
             name: ThemeName::Dark,
             glyphs: UNICODE,
-            text: Color::Rgb(0xe2, 0xe8, 0xf0),
-            dim: Color::Rgb(0x94, 0xa3, 0xb8),
-            faint: Color::Rgb(0x64, 0x74, 0x8b),
-            accent: Color::Rgb(0x2d, 0xd4, 0xbf),
-            accent_alt: Color::Rgb(0x81, 0x8c, 0xf8),
-            border: Color::Rgb(0x28, 0x35, 0x48),
-            border_active: Color::Rgb(0x38, 0xbd, 0xf8),
-            user: Color::Rgb(0x2d, 0xd4, 0xbf),
-            tool: Color::Rgb(0x7d, 0xd3, 0xfc),
-            ok: Color::Rgb(0x4a, 0xde, 0x80),
-            err: Color::Rgb(0xf8, 0x71, 0x71),
-            warn: Color::Rgb(0xfb, 0xbf, 0x24),
-            add: Color::Rgb(0x4a, 0xde, 0x80),
-            del: Color::Rgb(0xf8, 0x71, 0x71),
-            code: Color::Rgb(0x7d, 0xd3, 0xfc),
-            code_bg: Color::Rgb(0x15, 0x1d, 0x28),
-            heading: Color::Rgb(0xc4, 0xb5, 0xfd),
-            link: Color::Rgb(0x38, 0xbd, 0xf8),
-            quote: Color::Rgb(0x64, 0x74, 0x8b),
-            key: Color::Rgb(0xfb, 0xbf, 0x24),
-            sel_bg: Color::Rgb(0x19, 0x38, 0x44),
-            sel_fg: Color::Rgb(0xf0, 0xfd, 0xfa),
-            header_bg: Color::Rgb(0x18, 0x20, 0x2d),
-            panel_bg: Color::Rgb(0x14, 0x1a, 0x24),
-            backdrop_bg: Color::Rgb(0x0b, 0x0f, 0x17),
-            keyword: Color::Rgb(0xc4, 0xb5, 0xfd),
-            ty: Color::Rgb(0x93, 0xc5, 0xfd),
-            func: Color::Rgb(0x7d, 0xd3, 0xfc),
-            string: Color::Rgb(0x86, 0xef, 0xac),
-            comment: Color::Rgb(0x64, 0x74, 0x8b),
-            number: Color::Rgb(0xfc, 0xd3, 0x4d),
-            constant: Color::Rgb(0xfc, 0xd3, 0x4d),
+            text: Color::Rgb(0xec, 0xed, 0xf6),
+            dim: Color::Rgb(0xac, 0xb1, 0xc8),
+            faint: Color::Rgb(0x90, 0x97, 0xb1),
+            accent: Color::Rgb(0xba, 0xa7, 0xff),
+            accent_alt: Color::Rgb(0x74, 0xe0, 0xd3),
+            border: Color::Rgb(0x42, 0x47, 0x60),
+            border_active: Color::Rgb(0x88, 0x7a, 0xcb),
+            user: Color::Rgb(0xba, 0xa7, 0xff),
+            tool: Color::Rgb(0x85, 0xcb, 0xff),
+            ok: Color::Rgb(0x79, 0xe3, 0xa6),
+            err: Color::Rgb(0xff, 0x8c, 0x99),
+            warn: Color::Rgb(0xff, 0xc4, 0x76),
+            add: Color::Rgb(0x79, 0xe3, 0xa6),
+            del: Color::Rgb(0xff, 0x8c, 0x99),
+            code: Color::Rgb(0x91, 0xe1, 0xdb),
+            code_bg: Color::Rgb(0x16, 0x19, 0x26),
+            heading: Color::Rgb(0xce, 0xbe, 0xff),
+            link: Color::Rgb(0x85, 0xcb, 0xff),
+            quote: Color::Rgb(0xac, 0xb1, 0xc8),
+            key: Color::Rgb(0x86, 0xdf, 0xd8),
+            sel_bg: Color::Rgb(0x3d, 0x35, 0x62),
+            sel_fg: Color::Rgb(0xfd, 0xf9, 0xff),
+            header_bg: Color::Rgb(0x23, 0x26, 0x39),
+            panel_bg: Color::Rgb(0x1b, 0x1e, 0x2e),
+            backdrop_bg: Color::Rgb(0x0a, 0x0b, 0x12),
+            keyword: Color::Rgb(0xc5, 0xb2, 0xff),
+            ty: Color::Rgb(0x91, 0xe1, 0xdb),
+            func: Color::Rgb(0x85, 0xcb, 0xff),
+            string: Color::Rgb(0xa4, 0xe2, 0xb2),
+            comment: Color::Rgb(0x90, 0x97, 0xb1),
+            number: Color::Rgb(0xff, 0xc4, 0x76),
+            constant: Color::Rgb(0xff, 0xaf, 0xd8),
         }
     }
 
-    /// The bright-terminal twin of the default theme: the same teal accent,
-    /// darkened just enough to keep the same contrast on paper-white.
     fn light() -> Self {
         Self {
             name: ThemeName::Light,
             glyphs: UNICODE,
-            text: Color::Rgb(0x1f, 0x27, 0x33),
-            dim: Color::Rgb(0x52, 0x60, 0x75),
-            faint: Color::Rgb(0x85, 0x93, 0xa8),
-            accent: Color::Rgb(0x0d, 0x94, 0x88),
-            accent_alt: Color::Rgb(0x63, 0x66, 0xf1),
-            border: Color::Rgb(0xc9, 0xd2, 0xe0),
-            border_active: Color::Rgb(0x0d, 0x94, 0x88),
-            user: Color::Rgb(0x0d, 0x94, 0x88),
-            tool: Color::Rgb(0x02, 0x84, 0xc7),
+            text: Color::Rgb(0x23, 0x24, 0x39),
+            dim: Color::Rgb(0x50, 0x55, 0x70),
+            faint: Color::Rgb(0x63, 0x68, 0x80),
+            accent: Color::Rgb(0x62, 0x40, 0xb9),
+            accent_alt: Color::Rgb(0x00, 0x6d, 0x69),
+            border: Color::Rgb(0xc3, 0xc5, 0xda),
+            border_active: Color::Rgb(0x87, 0x70, 0xc7),
+            user: Color::Rgb(0x62, 0x40, 0xb9),
+            tool: Color::Rgb(0x0b, 0x62, 0x9b),
             ok: Color::Rgb(0x15, 0x80, 0x3d),
             err: Color::Rgb(0xdc, 0x26, 0x26),
             warn: Color::Rgb(0xb4, 0x53, 0x09),
             add: Color::Rgb(0x15, 0x80, 0x3d),
             del: Color::Rgb(0xdc, 0x26, 0x26),
             code: Color::Rgb(0x0e, 0x74, 0x90),
-            code_bg: Color::Rgb(0xf1, 0xf5, 0xf9),
-            heading: Color::Rgb(0x7c, 0x3a, 0xed),
+            code_bg: Color::Rgb(0xed, 0xef, 0xf7),
+            heading: Color::Rgb(0x54, 0x37, 0x99),
             link: Color::Rgb(0x25, 0x63, 0xeb),
             quote: Color::Rgb(0x64, 0x74, 0x8b),
-            key: Color::Rgb(0xb4, 0x53, 0x09),
-            sel_bg: Color::Rgb(0xd6, 0xf5, 0xef),
-            sel_fg: Color::Rgb(0x11, 0x3a, 0x35),
-            header_bg: Color::Rgb(0xee, 0xf2, 0xf7),
-            panel_bg: Color::Rgb(0xf4, 0xf7, 0xfb),
-            backdrop_bg: Color::Rgb(0xe2, 0xe8, 0xf0),
+            key: Color::Rgb(0x00, 0x65, 0x61),
+            sel_bg: Color::Rgb(0xe2, 0xdb, 0xfc),
+            sel_fg: Color::Rgb(0x2e, 0x19, 0x63),
+            header_bg: Color::Rgb(0xe9, 0xe9, 0xf6),
+            panel_bg: Color::Rgb(0xf1, 0xf2, 0xfa),
+            backdrop_bg: Color::Rgb(0xe1, 0xe2, 0xed),
             keyword: Color::Rgb(0x7c, 0x3a, 0xed),
             ty: Color::Rgb(0x25, 0x63, 0xeb),
             func: Color::Rgb(0x02, 0x84, 0xc7),
             string: Color::Rgb(0x15, 0x80, 0x3d),
-            comment: Color::Rgb(0x94, 0xa3, 0xb8),
+            comment: Color::Rgb(0x63, 0x68, 0x80),
             number: Color::Rgb(0xb4, 0x53, 0x09),
             constant: Color::Rgb(0xb4, 0x53, 0x09),
         }
@@ -528,7 +517,7 @@ impl Theme {
     pub fn spinner(self, tick: usize) -> &'static str {
         const BRAILLE: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         const PLAIN: [&str; 4] = ["-", "\\", "|", "/"];
-        if self.name == ThemeName::Mono {
+        if self.glyphs.prompt == ">" {
             PLAIN[tick % PLAIN.len()]
         } else {
             BRAILLE[tick % BRAILLE.len()]
@@ -551,18 +540,19 @@ impl Theme {
         }
     }
 
-    /// A tint of `base` for a band that must read as *behind* the transcript:
-    /// user turns, the welcome deck, the composer's "armed" state. Pulling the
-    /// accent toward the page colour keeps a 10-row tint calm instead of
-    /// shouting, and mono (where every colour is `Reset`) stays weight-only.
-    pub fn surface(self, base: Color, amount: u16) -> Color {
-        if self.name == ThemeName::Mono {
-            return Color::Reset;
+    pub fn canvas(self) -> Color {
+        match self.name {
+            ThemeName::Dark => Color::Rgb(0x10, 0x12, 0x1d),
+            ThemeName::Light => Color::Rgb(0xfc, 0xfc, 0xff),
+            ThemeName::Nord => Color::Rgb(0x20, 0x24, 0x2e),
+            ThemeName::Solarized => Color::Rgb(0xfd, 0xf6, 0xe3),
+            ThemeName::Mono => Color::Reset,
         }
-        let page = match self.name {
-            ThemeName::Light => (0xf1, 0xf5, 0xf9),
-            ThemeName::Solarized => (0xef, 0xe8, 0xd5),
-            _ => (0x10, 0x16, 0x20),
+    }
+
+    pub fn surface(self, base: Color, amount: u16) -> Color {
+        let Color::Rgb(red, green, blue) = self.canvas() else {
+            return Color::Reset;
         };
         match base {
             Color::Rgb(r, g, b) => {
@@ -571,7 +561,7 @@ impl Theme {
                     let p = p as u32;
                     ((c * amount as u32 + p * (100 - amount as u32)) / 100) as u8
                 };
-                Color::Rgb(mix(r, page.0), mix(g, page.1), mix(b, page.2))
+                Color::Rgb(mix(r, red), mix(g, green), mix(b, blue))
             }
             other => other,
         }

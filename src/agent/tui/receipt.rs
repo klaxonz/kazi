@@ -16,6 +16,7 @@ pub(super) struct ReceiptPanel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReceiptAction {
+    Details,
     Changes,
     Undo,
     Retry,
@@ -25,6 +26,7 @@ pub(super) enum ReceiptAction {
 impl ReceiptAction {
     fn label(self) -> &'static str {
         match self {
+            Self::Details => "View error details",
             Self::Changes => "View changes",
             Self::Undo => "Undo task changes…",
             Self::Retry => "Run this task again",
@@ -43,11 +45,15 @@ impl ReceiptAction {
 
 impl ReceiptPanel {
     pub(super) fn actions(receipt: &TaskReceipt) -> &'static [ReceiptAction] {
-        use ReceiptAction::{Changes, Continue, Retry, Undo};
-        if receipt.changes.is_some() {
-            &[Changes, Undo, Retry, Continue]
-        } else {
-            &[Retry, Continue]
+        use ReceiptAction::{Changes, Continue, Details, Retry, Undo};
+        match (
+            receipt.status.failure().is_some(),
+            receipt.changes.is_some(),
+        ) {
+            (true, true) => &[Details, Changes, Undo, Retry, Continue],
+            (true, false) => &[Details, Retry, Continue],
+            (false, true) => &[Changes, Undo, Retry, Continue],
+            (false, false) => &[Retry, Continue],
         }
     }
 
@@ -85,18 +91,28 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
     let status_style = Style::default().fg(match receipt.status {
         TaskStatus::Completed => theme.ok,
         TaskStatus::Cancelled => theme.warn,
-        TaskStatus::Failed => theme.err,
+        TaskStatus::Failed(_) => theme.err,
     });
     let label_width = 9;
-    let mut lines = vec![Line::styled(
-        format!(" {}", receipt.status.label()),
-        status_style.add_modifier(Modifier::BOLD),
-    )];
-    for (label, value, style) in [
+    let failure = receipt.status.failure();
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            format!(" {}", receipt.status.label()),
+            status_style.add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            failure
+                .and_then(|failure| failure.status)
+                .map_or_else(String::new, |code| format!("  HTTP {code}")),
+            muted,
+        ),
+    ])];
+    let reason = failure.map(|failure| ("Reason", failure.reason.clone(), text));
+    for (label, value, style) in reason.into_iter().chain([
         ("Goal", goal, text),
         ("Changes", changes, text),
         ("Check", check, check_style),
-    ] {
+    ]) {
         let wrapped = wrap_identifier(&value, (width as usize).saturating_sub(label_width), 2);
         for (i, line) in wrapped.into_iter().enumerate() {
             let label = if i == 0 { label } else { "" };
@@ -148,7 +164,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
         let marker = if focused { theme.glyphs.prompt } else { " " };
         let unavailable = action.unavailable(receipt, screen.busy);
         let style = if focused {
-            Style::default().fg(theme.sel_fg).bg(theme.sel_bg)
+            theme.selection()
         } else if unavailable.is_some() {
             muted
         } else {
@@ -178,13 +194,15 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
     } else {
         " ↑↓ · Enter · Esc"
     };
-    f.render_widget(
-        Paragraph::new(keys).style(muted),
+    super::overlay::draw_shortcuts(
+        f,
         Rect {
             y: inner.bottom() - 1,
             height: 1,
             ..inner
         },
+        theme,
+        keys,
     );
     Some(Hit {
         area: list,
@@ -195,6 +213,23 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
 }
 
 impl Screen {
+    pub(super) fn open_failure_details(&mut self, id: u64) {
+        let Some(failure) = self
+            .transcript
+            .task_receipt(id)
+            .and_then(|receipt| receipt.status.failure())
+        else {
+            return;
+        };
+        let title = format!("Task {id} · Error details");
+        let view = super::overlay::OutputView::diagnostic(
+            title,
+            failure.details.clone(),
+            failure.diagnostic(),
+        );
+        self.push_overlay(super::overlay::Overlay::Output(view));
+    }
+
     pub(super) fn open_task_receipt(&mut self, id: Option<u64>) {
         let receipt = match id {
             Some(id) => self.transcript.task_receipt(id),

@@ -82,18 +82,6 @@ impl Screen {
     }
 
     pub(super) fn pause_queue_after_model_failure(&mut self) {
-        let model = self
-            .active_model_id()
-            .unwrap_or_else(|| self.provider_model.clone());
-        let back = if self.previous_model.is_some() {
-            " · /model back to switch back"
-        } else {
-            ""
-        };
-        self.push_notice(
-            Level::Warn,
-            format!("First request on {model} failed · /retry resends the prompt{back}"),
-        );
         if !self.queued.is_empty() {
             self.queue_paused = true;
             self.push_notice(
@@ -173,7 +161,7 @@ pub(super) async fn switch_agent(
     if model_changed {
         screen.push_notice(
             Level::Success,
-            format!("Model → {}/{}", agent.nick(), screen.provider_model),
+            format!("Switched to {}/{}", agent.nick(), screen.provider_model),
         );
         if let Some(hint) = agent.auth_hint() {
             screen.push_notice(Level::Warn, hint.to_string());

@@ -1,10 +1,10 @@
  ◆ plan 2/4  ▶ patch the assertion                                       ▰▰▰▱▱▱ 
                                                                                 
- ▍ ❯ fix the flaky test in src/agent/context.rs and show me the diff            
+ ❯ fix the flaky test in src/agent/context.rs and show me the diff              
                                                                                 
- I will look at the test first, then run it to see the failure.                 
+ ◆ I will look at the test first, then run it to see the failure.               
                                                                                 
-   • read the failing test                                                      
+     • read the failing test                                                    
  ╭ ◆ diff · apply_patch src/agent/context.rs ──────────────────────────── 7/7 ╮ 
  │   1 │ @@ -40,7 +40,7 @@                                                    │ 
  │   2 │ -    let n = compact(&mut msgs);                                     │ 
@@ -15,7 +15,7 @@
  │   7 │  continued                                                           │ 
  │ ↑/↓ scroll · PgUp/PgDn · Home/End · c copy · Esc close                     │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
-The failure was a stale let n = binding —                                       
+ ◆ The failure was a stale let n = binding —                                    
                                                                                 
                                                                                 
                                                                                 

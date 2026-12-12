@@ -21,6 +21,7 @@ use super::approval::{handle_approval, PendingApproval};
 use super::clipboard::{copy_entry, copy_text, copy_to_clipboard};
 use super::commands::{run_command, BUSY_TEXT};
 use super::composer::ComposerAction;
+use super::failure::Failure;
 use super::input::accepted_char;
 use super::model_switch::{apply_selection, set_effort, EffortChoice};
 use super::overlay::{self, Overlay, Palette, Search, Sessions};
@@ -360,20 +361,6 @@ pub async fn chat_loop_tui(
     // project commands are discovered once at startup: editing one mid-session
     // is a restart, which keeps the dropdown and the help text consistent
     screen.customs = crate::agent::custom::discover(std::path::Path::new(&screen.cwd));
-    if !screen.customs.is_empty() {
-        let names: Vec<String> = screen
-            .customs
-            .iter()
-            .map(|c| c.name.clone())
-            .filter(|n| !crate::agent::console::is_builtin_command(n))
-            .collect();
-        if !names.is_empty() {
-            screen.push_notice(
-                Level::Info,
-                format!("project commands: {}", names.join(" ")),
-            );
-        }
-    }
     screen.bell = sess.cfg.ui.bell.unwrap_or(false);
     screen.sidebar = sess.cfg.ui.sidebar.unwrap_or(true);
     // A brand-new session gets the welcome panel (drawn by the TUI whenever
@@ -549,7 +536,10 @@ async fn tui_inner(
                                 on_session_save(&sess.session_name, agent);
                                 screen.push_notice(Level::Info, note);
                             }
-                            Some(Err(error)) => screen.push_notice(Level::Error, format!("Compaction failed. Your conversation was preserved. {error}")),
+                        Some(Err(error)) => {
+                            let failure = Failure::describe(&error);
+                            screen.push_notice(Level::Error, format!("Compaction failed · {}. Your conversation was preserved.", failure.title));
+                        }
                             None => screen.push_notice(Level::Info, "Compaction cancelled"),
                         }
                     }
@@ -608,27 +598,22 @@ async fn tui_inner(
                             .transcript
                             .abandon_running("(interrupted before the tool finished)");
                     }
-                    let status = match &res {
+                    let status = match res {
                         Ok(_) => TaskStatus::Completed,
                         Err(crate::agent::AgentError::Cancelled) => TaskStatus::Cancelled,
-                        Err(_) => TaskStatus::Failed,
-                    };
-                    match res {
-                        Err(crate::agent::AgentError::Cancelled) => {}
-                        Err(e) => {
-                            let text = shared_agent
-                                .lock()
-                                .await
-                                .as_ref()
-                                .map(|a| a.error_text(&e))
-                                .unwrap_or_else(|| e.to_string());
-                            screen.push_notice(Level::Error, format!("error: {text}"));
-                            if screen.model_trial && matches!(e, crate::agent::AgentError::Provider(_) | crate::agent::AgentError::VisionUnsupported { .. }) {
+                        Err(error) => {
+                            let mut failure = Failure::describe(&error);
+                            if matches!(error, crate::agent::AgentError::Provider(crate::llm::LlmError::Auth(_))) {
+                                if let Some(agent) = shared_agent.lock().await.as_ref() {
+                                    failure.details = agent.error_text(&error);
+                                }
+                            }
+                            if screen.model_trial && matches!(error, crate::agent::AgentError::Provider(_) | crate::agent::AgentError::VisionUnsupported { .. }) {
                                 screen.pause_queue_after_model_failure();
                             }
+                            TaskStatus::Failed(Box::new(failure))
                         }
-                        Ok(_) => {}
-                    }
+                    };
                     let changes = match changes {
                         Ok(changes) => changes,
                         Err(error) => {
@@ -659,7 +644,7 @@ async fn tui_inner(
                 None => { screen.busy = false; runner = None; current_cancel = None; }
             },
 
-            maybe_ev = events.next() => match maybe_ev {
+            maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| screen.shortcut_event(event))) {
                 Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
                     log_key_event(&key);
                     if key.kind == KeyEventKind::Repeat && matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
@@ -778,12 +763,13 @@ async fn tui_inner(
                                 },
                                 Overlay::Help(h) => match key.code {
                                     KeyCode::Esc | KeyCode::Char('q') => close = true,
-                                    KeyCode::Up => h.scroll = h.scroll.saturating_sub(1),
-                                    KeyCode::Down => h.scroll += 1,
-                                    KeyCode::PageUp => h.scroll = h.scroll.saturating_sub(12),
-                                    KeyCode::PageDown => h.scroll += 12,
+                                    KeyCode::Tab => h.switch_page(),
+                                    KeyCode::Up => h.scroll_by(-1),
+                                    KeyCode::Down => h.scroll_by(1),
+                                    KeyCode::PageUp => h.scroll_by(-page),
+                                    KeyCode::PageDown => h.scroll_by(page),
                                     KeyCode::Home => h.scroll = 0,
-                                    KeyCode::End => h.scroll = usize::MAX / 2,
+                                    KeyCode::End => h.scroll_by(isize::MAX),
                                     _ => {}
                                 },
                                 Overlay::Diff(d) => match key.code {
@@ -928,6 +914,7 @@ async fn tui_inner(
                         }
                         if let Some((id, action)) = receipt_action {
                             match action {
+                                ReceiptAction::Details => screen.open_failure_details(id),
                                 ReceiptAction::Changes | ReceiptAction::Undo => {
                                     if let Some(epoch) = screen.transcript.task_receipt(id)
                                         .and_then(|r| r.changes.as_ref()).map(|changes| changes.epoch)
@@ -1079,6 +1066,10 @@ async fn tui_inner(
                     }
 
                     match (key.code, key.modifiers) {
+                        (KeyCode::F(2), KeyModifiers::NONE) => {
+                            screen.open_settings(sess);
+                            continue;
+                        }
                         (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
                             if key.kind == KeyEventKind::Press {
                                 screen.set_permission(permission, permission.get().cycle());
@@ -1118,9 +1109,12 @@ async fn tui_inner(
                     }
 
                     // 4) the editor
+                    if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::Enter) {
+                        screen.cmd_sel.set(0);
+                    }
                     match key.code {
                         KeyCode::F(1) => {
-                            screen.overlay = Some(screen.help_overlay());
+                            screen.overlay = Some(screen.help_overlay(true));
                         }
                         KeyCode::F(3) => {
                             let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
@@ -1150,7 +1144,7 @@ async fn tui_inner(
                         KeyCode::Char('k')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
-                            screen.overlay = Some(Overlay::Palette(Palette::default()));
+                            screen.overlay = Some(Overlay::Palette(Palette::new(&screen.customs)));
                         }
                         KeyCode::Char('f')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
@@ -1192,10 +1186,8 @@ async fn tui_inner(
                             screen.transcript.clear();
                             screen.scroll_to_bottom();
                         }
+                        KeyCode::Enter if screen.accept_suggestion() => {}
                         KeyCode::Enter if !screen.busy => {
-                            if let Some(complete) = screen.resolve_command_input() {
-                                screen.input.set_text(complete);
-                            }
                             if let Some(text) = screen.input.submit() {
                                 crate::agent::console::remember_input(&text);
                                 if let Some(cmdline) = text.strip_prefix('/') {
@@ -1244,6 +1236,7 @@ async fn tui_inner(
                                 }
                             }
                         }
+                        KeyCode::Tab if screen.can_choose_prompt() => screen.next_prompt(),
                         KeyCode::Tab => {
                             let token = crate::agent::console::pending_command(&screen.input.text);
                             if token.is_some() {
@@ -1362,6 +1355,14 @@ async fn tui_inner(
                 }
                 Some(Ok(CtEvent::Mouse(me))) => {
                     if screen.has_approval() {
+                        let direction = match me.kind {
+                            MouseEventKind::ScrollUp => Some(KeyCode::Up),
+                            MouseEventKind::ScrollDown => Some(KeyCode::Down),
+                            _ => None,
+                        };
+                        if let Some(code) = direction {
+                            handle_approval(screen, &ratatui::crossterm::event::KeyEvent::new(code, KeyModifiers::NONE));
+                        }
                         continue;
                     }
                     let position = Position::new(me.column, me.row);
@@ -1389,6 +1390,9 @@ async fn tui_inner(
                             }
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
+                            if screen.click_command_hint(position) || screen.click_input(position) {
+                                continue;
+                            }
                             let action = screen.composer_hits.borrow().at(position);
                             if let Some(action) = action {
                                 match action {
@@ -1396,17 +1400,20 @@ async fn tui_inner(
                                         screen.open_tool_output("Working directory".into(), screen.cwd.clone());
                                     }
                                     ComposerAction::Follow => screen.scroll_to_bottom(),
+                                    ComposerAction::Starter(text) => screen.input.set_text(text.into()),
+                                    ComposerAction::Result(index) => screen.open_transcript_entry(index),
+                                    ComposerAction::FailureDetails(id) => screen.open_failure_details(id),
+                                    ComposerAction::Key(_) => {}
                                     ComposerAction::Command(command) => {
-                                        run_command(command, screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
+                                        if let Some(task) = run_command(command, screen, &shared_agent, sess, session_allows, permission, bg_tx).await {
+                                            screen.focus_input();
+                                            if let Some((handle, cancel)) = launch_task(screen, &shared_agent, &tx, task).await {
+                                                runner = Some(handle);
+                                                current_cancel = Some(cancel);
+                                            }
+                                        }
                                     }
                                 }
-                                continue;
-                            }
-                            if screen.click_command_hint(position) || screen.click_input(position) {
-                                continue;
-                            }
-                            if screen.pill_rect.get().is_some_and(|pill| pill.contains(position)) {
-                                screen.scroll_to_bottom();
                                 continue;
                             }
                             let area = screen.body_area.get();
@@ -1482,6 +1489,27 @@ async fn tui_inner(
         on_session_save(&sess.session_name, agent);
     }
     Ok(returned)
+}
+
+impl Screen {
+    pub(super) fn shortcut_event(&self, event: CtEvent) -> CtEvent {
+        if let CtEvent::Mouse(mouse) = &event {
+            let position = Position::new(mouse.column, mouse.row);
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && self.overlay.is_none()
+                && !self.has_approval()
+                && !self
+                    .command_hit
+                    .get()
+                    .is_some_and(|hit| hit.area.contains(position))
+            {
+                if let Some(ComposerAction::Key(key)) = self.composer_hits.borrow().at(position) {
+                    return CtEvent::Key(key);
+                }
+            }
+        }
+        event
+    }
 }
 
 pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&AtomicBool>) {
@@ -1561,7 +1589,7 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
         K::PageDown => screen.scroll_down(10),
         K::Home => screen.scroll_to_top(),
         K::End => screen.scroll_to_bottom(),
-        K::F(1) => screen.overlay = Some(screen.help_overlay()),
+        K::F(1) => screen.overlay = Some(screen.help_overlay(true)),
         K::F(3) => {
             let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
                 -1

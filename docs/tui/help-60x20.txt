@@ -1,20 +1,20 @@
  ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
                                                            │
- ╭ ◆ help ────────────────── PgUp/PgDn scroll · Esc close ╮│
- │ ◆ commands                                             │▐
- │  /help                      show this help             │▐
- │  /undo [n]                 restore files changed by the│▐
- │                            last n tasks (default 1)    │▐
- │  /rewind [n]               undo the last n tasks on    │▐
- │                            disk AND in the conversation│▐
- │  /init [force]             scan this project and write │▐
- │                            KAZI.md conventions         │▐
- │  /exit                     save session and leave      │▐
- │                            (Ctrl+C also quits)         │▐
- │  /quit                      alias for /exit            │▐
- │  /new [name]               fresh session (optional     │▐
- │                            name); the old one keeps on │▐
-T│                            exit                        │▐
+ ╭ ◆ help · commands ────────────────────────────── 13/76 ╮│
+ │  /help                    show commands and shortcuts  │▐
+ │  /undo [n]                restore files from the last n│▐
+ │                           tasks                        │▐
+ │  /rewind [n]              undo n tasks in files and    │▐
+ │                           chat                         │▐
+ │  /init [force]            write project guidance to    │▐
+ │                           KAZI.md                      │▐
+ │  /exit                    save and quit (Ctrl+C)       │▐
+ │  /quit                    alias for /exit              │▐
+ │  /new [name]              start a new session          │▐
+ │  /clear                   clear chat and start a new   │▐
+ │                           session                      │▐
+ │  /compact [force]         summarize older turns to free│▐
+ │ Tab shortcuts · PgUp/PgDn scroll · Esc close           │▐
  ╰────────────────────────────────────────────────────────╯ 
                                                             
                                                             

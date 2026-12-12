@@ -1,11 +1,12 @@
+use std::cell::Cell;
+
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use unicode_width::UnicodeWidthStr;
 
 use super::super::theme::Theme;
+use super::super::wrap_ranges;
 use super::{centred, clear_block};
 use crate::agent::console;
 
@@ -15,6 +16,12 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Ctrl+J", "insert a newline"),
     ("/", "show slash command suggestions"),
     ("Ctrl+K", "open the command palette"),
+    ("Tab on welcome", "fill or cycle through example tasks"),
+    (
+        "Enter on /...",
+        "fill the suggested command before running it",
+    ),
+    ("@path", "attach a file to the task"),
     ("Tab", "complete a command, argument, or @path"),
     ("Ctrl+Z / Ctrl+Y", "undo / redo the input"),
     ("Ctrl+← / Ctrl+→", "move by word"),
@@ -27,8 +34,8 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Ctrl+R", "browse saved sessions"),
     ("Ctrl+T", "cycle the colour theme"),
     ("Ctrl+E", "open the latest tool result"),
-    ("F1", "open this help"),
-    ("/settings", "open settings"),
+    ("F1", "open keyboard shortcuts"),
+    ("F2", "open settings"),
     ("F3 / Shift+F3", "next / previous transcript search hit"),
     ("Ctrl+P", "switch to the next permission mode"),
     ("Shift+Tab", "next reasoning preset while idle"),
@@ -56,7 +63,10 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
         "browse: open the focused result or task details / type",
     ),
     ("Ctrl+C", "quit and save the session"),
-    ("y / a / n", "approval: once / always this command / deny"),
+    (
+        "y / a / n",
+        "approval: once / same command this session / deny",
+    ),
     ("r", "approval: deny and type a reason for the model"),
 ];
 
@@ -64,31 +74,84 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Default)]
 pub struct Help {
     pub scroll: usize,
+    pub shortcuts: bool,
+    pub limit: Cell<usize>,
     /// Project-specific commands appended by the caller (they come from disk,
     /// not from the static table this module owns).
     pub extra: Vec<Line<'static>>,
 }
 
+impl Help {
+    pub fn scroll_by(&mut self, delta: isize) {
+        let limit = self.limit.get();
+        self.scroll = self
+            .scroll
+            .min(limit)
+            .saturating_add_signed(delta)
+            .min(limit);
+    }
+
+    pub fn switch_page(&mut self) {
+        self.shortcuts = !self.shortcuts;
+        self.scroll = 0;
+    }
+}
+
 pub(super) fn draw_help(f: &mut Frame, screen: Rect, theme: Theme, help: &Help) {
     let rect = centred(screen, 100, screen.height.saturating_sub(4).max(8));
-    clear_block(f, rect, theme, "help", Some("PgUp/PgDn scroll · Esc close"));
+    let (title, keys) = if help.shortcuts {
+        (
+            "help · shortcuts",
+            "Tab commands · PgUp/PgDn scroll · Esc close",
+        )
+    } else {
+        (
+            "help · commands",
+            "Tab shortcuts · PgUp/PgDn scroll · Esc close",
+        )
+    };
     let inner = Rect {
         x: rect.x + 1,
         y: rect.y + 1,
         width: rect.width.saturating_sub(2),
-        height: rect.height.saturating_sub(2),
+        height: rect.height.saturating_sub(3),
     };
-    let mut body = help_lines(theme);
-    body.extend(help.extra.iter().cloned());
+    let mut body = help_lines(theme, help.shortcuts);
+    if !help.shortcuts {
+        body.extend(help.extra.iter().cloned());
+    }
     // Wrap here rather than in `Paragraph`: a wrapped description must hang
     // under its own column (a continuation starting at the border reads as a
     // different command), and the scroll bound has to count real rows —
     // otherwise the last screenful is unreachable.
     let body = wrap_help(body, inner.width as usize);
     let max = body.len().saturating_sub(inner.height as usize);
+    help.limit.set(max);
     let off = help.scroll.min(max);
-    let visible: Vec<Line<'static>> = body.into_iter().skip(off).collect();
+    let end = (off + usize::from(inner.height)).min(body.len());
+    clear_block(
+        f,
+        rect,
+        theme,
+        title,
+        Some(&format!("{end}/{}", body.len())),
+    );
+    let visible: Vec<Line<'static>> = body
+        .into_iter()
+        .skip(off)
+        .take(usize::from(inner.height))
+        .collect();
     f.render_widget(Paragraph::new(visible), inner);
+    super::draw_shortcuts(
+        f,
+        Rect {
+            y: inner.bottom(),
+            height: 1,
+            ..inner
+        },
+        theme,
+        keys,
+    );
 }
 
 /// Wrap help rows to `width` columns with a hanging indent, so a long command
@@ -102,99 +165,62 @@ fn wrap_help(rows: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
     }
     let mut out: Vec<Line<'static>> = Vec::with_capacity(rows.len());
     for row in rows {
-        let total: usize = row
-            .spans
-            .iter()
-            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-            .sum();
-        if total <= width || row.spans.is_empty() {
+        if row.width() <= width || row.spans.len() != 2 {
             out.push(row);
             continue;
         }
-        // The first span is the name column (already padded); the rest is
-        // prose. Keep at least a dozen columns for the prose.
-        let indent = UnicodeWidthStr::width(row.spans[0].content.as_ref())
-            .min(width.saturating_sub(12))
-            .max(2);
-        let head = row.spans[0].content.trim_end().to_string();
-        let mut words: Vec<(String, Style)> = Vec::new();
-        let mut word = String::new();
-        let mut style = Style::default();
-        for span in row.spans.iter().skip(1) {
-            for ch in span.content.chars() {
-                if ch.is_whitespace() {
-                    if !word.is_empty() {
-                        words.push((std::mem::take(&mut word), style));
-                    }
-                } else {
-                    if word.is_empty() {
-                        style = span.style;
-                    }
-                    word.push(ch);
-                }
+        let head = &row.spans[0];
+        let description = &row.spans[1];
+        let stacked = head.width() + 16 > width;
+        let indent = if stacked {
+            4.min(width - 1)
+        } else {
+            head.width()
+        };
+        if stacked {
+            let chars = head.content.trim_end().chars().collect::<Vec<_>>();
+            for (start, end) in wrap_ranges(&chars, width) {
+                out.push(Line::styled(
+                    chars[start..end].iter().collect::<String>(),
+                    head.style,
+                ));
             }
         }
-        if !word.is_empty() {
-            words.push((word, style));
+        let chars = description.content.chars().collect::<Vec<_>>();
+        for (start, end) in wrap_ranges(&chars, width - indent) {
+            let prefix = if start == 0 && !stacked {
+                head.clone()
+            } else {
+                Span::raw(" ".repeat(indent))
+            };
+            out.push(Line::from(vec![
+                prefix,
+                Span::styled(
+                    chars[start..end].iter().collect::<String>(),
+                    description.style,
+                ),
+            ]));
         }
-        let mut cur: Vec<Span<'static>> =
-            vec![Span::styled(format!("{head:<indent$}"), row.spans[0].style)];
-        let mut used = indent;
-        for (word, style) in words {
-            let w = UnicodeWidthStr::width(word.as_str());
-            if used > indent && used + 1 + w > width {
-                out.push(Line::from(std::mem::take(&mut cur)));
-                cur.push(Span::raw(" ".repeat(indent)));
-                used = indent;
-            }
-            if used > indent {
-                cur.push(Span::raw(" "));
-                used += 1;
-            }
-            cur.push(Span::styled(word, style));
-            used += w;
-        }
-        out.push(Line::from(cur));
     }
     out
 }
 
-/// Everything the help overlay prints (commands + key bindings + notes).
-pub fn help_lines(theme: Theme) -> Vec<Line<'static>> {
-    let mut out: Vec<Line<'static>> = Vec::new();
-    out.push(Line::styled(
-        format!(" {} commands", theme.glyphs.diamond),
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    ));
-    for (cmd, help) in console::command_rows("/") {
-        out.push(Line::from(vec![
-            Span::styled(format!("  {cmd:<26}"), Style::default().fg(theme.key)),
-            Span::styled(format!(" {help}"), Style::default().fg(theme.text)),
-        ]));
+pub fn help_lines(theme: Theme, shortcuts: bool) -> Vec<Line<'static>> {
+    let row = |key: &str, what: &str, width: usize| {
+        Line::from(vec![
+            Span::styled(format!("  {key:<width$}  "), theme.key_style()),
+            Span::styled(what.to_owned(), theme.body()),
+        ])
+    };
+    if shortcuts {
+        KEY_BINDINGS
+            .iter()
+            .map(|(key, what)| row(key, what, 16))
+            .collect()
+    } else {
+        console::command_rows("/")
+            .iter()
+            .map(|(command, what)| row(command, what, 23))
+            .collect()
     }
-    out.push(Line::default());
-    out.push(Line::styled(
-        format!(" {} keys", theme.glyphs.diamond),
-        Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD),
-    ));
-    for (key, what) in super::KEY_BINDINGS {
-        out.push(Line::from(vec![
-            Span::styled(format!("  {key:<14}"), Style::default().fg(theme.key)),
-            Span::styled(format!(" {what}"), Style::default().fg(theme.text)),
-        ]));
-    }
-    out.push(Line::default());
-    out.push(Line::styled(
-        "  @path attaches a file's contents · Ctrl+P or /permission controls what runs unattended",
-        Style::default().fg(theme.dim),
-    ));
-    out.push(Line::styled(
-        "  Esc closes this help · PgUp/PgDn scroll",
-        Style::default().fg(theme.dim),
-    ));
-    out
 }
