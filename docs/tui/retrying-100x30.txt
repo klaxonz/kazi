@@ -1,0 +1,30 @@
+                                                                                                    
+ ❯ Explain the failing test                                                                         
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+╭─ ~/Code/kazi · edit · ⠋ Rate limited · Retry 2/3 in 8s ──────────────────────────── high · 6.4% ─╮
+│ ❯  Queue a follow-up while kazi works                                                            │
+╰─ Esc stop · / commands · @ file ─────────────────────────────────────────────────────── F1 help ─╯

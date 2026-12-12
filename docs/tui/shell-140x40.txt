@@ -35,6 +35,6 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-╭─ D:/tmp · yolo · ⠋ Working 0s ─────────────────────────────────────────── clinepass/deepseek-v4.1-flash · balanced · 20.6%  12.4k / 60k ─╮
+╭─ D:/tmp · yolo · ⠋ Generating 0s ──────────────────────────────────────── clinepass/deepseek-v4.1-flash · balanced · 20.6%  12.4k / 60k ─╮
 │ ❯  Queue a follow-up while kazi works                                                                                                    │
 ╰─ Esc stop · / commands · @ file ─────────────────────────────────────────────────────────────────────────────── Ctrl+E result · F1 help ─╯

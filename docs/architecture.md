@@ -96,11 +96,12 @@ Ollama 复用前者;`RetryProvider` 直接转发。`/provider`、`/model` 和首
 2. 端点实时返回的模型 id
 3. `llm::default_models(kind)` 的内置回退清单
 
-取候选的入口是 `console::model_catalog()`(带 ~3s 超时,任何一个来源失败都
-静默退化,离线也能用)。TUI 把列表画成输入框上方的浮层(`tui.rs::draw_picker`,
-方向键移动 + 输入即时过滤 + Enter 选中);`/model <provider>/<model>` 是直接形
-式。候选与参数解析分别是 `Picker`(纯逻辑,可单测)、`console::model_choices_static()`
-/ `console::resolve_model_arg()` / `cli::resolve_pick()`。
+TUI 先通过 `console::model_choices_static()` 打开列表，再由 `console::all_model_choices()`
+并发获取各提供商的目录。`Picker` 用完整模型标识保留当前选择。目录只提供候选名。
+`model_switch.rs` 记录当前进程中每个模型最近的请求或测试结果。用户按 `F5` 时，
+`Agent::probe_provider` 只发送 `ping`，测试不占用任务历史。迟到的测试结果不能覆盖
+更新的请求结果。`agent.fallback` 指定优先候选，`Enter` 只切换模型，`Ctrl+R`
+核对选择器和失败任务编号后才重发原任务。
 
 ## 3. 流式输出
 
@@ -307,9 +308,12 @@ AgentEvent ──► Transcript (Entry: User/Assistant/Tool/Notice/Rule)
 - `failure.rs` 从任务错误中提取原因和可用操作。`TaskStatus::Failed` 将错误与任务
   绑定，完整诊断留在任务详情里。渲染时记录操作行和每个按钮的列范围，滚动后只给
   当前可见的操作注册鼠标事件。后续任务开始时，前一条错误收成单行。
+- `Screen` 记录本轮是否已经输出文本或启动工具。部分完成的任务先打开详情供用户判断
+  是否重跑。失败时后续队列暂停。`RetryProvider` 用任务内的 `watch` 通道报告退避
+  截止时间，输入框上沿随时钟刷新。重试状态独立于回复流和 CLI 事件。
 
 布局和色板详见[终端界面设计](tui/DESIGN.md)。[渲染快照](tui/README.md)覆盖
-15 个场景和 6 种终端尺寸（60×20 至 160×44）。设置 `KAZI_TUI_SNAPSHOT=1` 后
+18 个场景和 6 种终端尺寸（60×20 至 160×44）。设置 `KAZI_TUI_SNAPSHOT=1` 后
 运行 `cargo test tui_snapshots` 可重新生成，普通测试不会写入快照。
 
 ### 事件里的工具信息

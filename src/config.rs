@@ -132,6 +132,7 @@ pub struct AgentCfg {
     pub max_parallel_tools: Option<usize>,
     /// Provider retries for rate limits / 5xx / network errors (default 3).
     pub max_retries: Option<u32>,
+    pub fallback: Option<String>,
     /// Startup permission mode: "read-only" | "review" | "edit" (default) | "yolo".
     pub permission_mode: Option<String>,
     /// Check to run after a round that changed files (e.g.

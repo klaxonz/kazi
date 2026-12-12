@@ -1,0 +1,20 @@
+                                                            
+ ❯ 你好                                                     
+                                                            
+ ✗ Model unavailable · HTTP 404                             
+ ╭ ◆ Select model ───────────────────────── Retry task #1 ╮ 
+ │ filter: █ search provider or model…                    │ 
+ │────────────────────────────────────────────────────────│ 
+ │   magpie/cl…deepseek-v4.1-flash  current · Unavailable │ 
+ │ ❯ magpie/au…deepseek-v4.1-flash  backup · Ready        │ 
+ │   local/qwen3                    Ready                 │ 
+ │   Browse all models                                    │ 
+ │                                                        │ 
+ │────────────────────────────────────────────────────────│ 
+ │ magpie/auto/deepseek-v4.1-flash                        │ 
+ │ Ctrl+R switch & retry · Enter select · F5 test · Esc   │ 
+ ╰────────────────────────────────────────────────────────╯ 
+                                                            
+                                                            
+                                                            
+                                                            

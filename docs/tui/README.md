@@ -17,6 +17,9 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 | `idle` | welcome, editable starter prompts and session shortcuts |
 | `commands` | inline command selection and the action on Enter |
 | `failure` | a provider error with recovery actions |
+| `models` | model availability and a selected backup after a failure |
+| `interrupted` | review before repeating a task that made progress |
+| `retrying` | a rate limit and countdown before the next attempt |
 | `diagnostic` | the original response in the error reader |
 | `recovered` | a previous error after a successful reply |
 | `working` | plan compass, compact tool rows and live activity on the composer border |
@@ -36,6 +39,12 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 `commands`: [60x20](commands-60x20.txt) · [80x24](commands-80x24.txt) · [100x30](commands-100x30.txt) · [120x34](commands-120x34.txt) · [140x40](commands-140x40.txt) · [160x44](commands-160x44.txt)
 
 `failure`: [60x20](failure-60x20.txt) · [80x24](failure-80x24.txt) · [100x30](failure-100x30.txt) · [120x34](failure-120x34.txt) · [140x40](failure-140x40.txt) · [160x44](failure-160x44.txt)
+
+`models`: [60x20](models-60x20.txt) · [80x24](models-80x24.txt) · [100x30](models-100x30.txt) · [120x34](models-120x34.txt) · [140x40](models-140x40.txt) · [160x44](models-160x44.txt)
+
+`interrupted`: [60x20](interrupted-60x20.txt) · [80x24](interrupted-80x24.txt) · [100x30](interrupted-100x30.txt) · [120x34](interrupted-120x34.txt) · [140x40](interrupted-140x40.txt) · [160x44](interrupted-160x44.txt)
+
+`retrying`: [60x20](retrying-60x20.txt) · [80x24](retrying-80x24.txt) · [100x30](retrying-100x30.txt) · [120x34](retrying-120x34.txt) · [140x40](retrying-140x40.txt) · [160x44](retrying-160x44.txt)
 
 `diagnostic`: [60x20](diagnostic-60x20.txt) · [80x24](diagnostic-80x24.txt) · [100x30](diagnostic-100x30.txt) · [120x34](diagnostic-120x34.txt) · [140x40](diagnostic-140x40.txt) · [160x44](diagnostic-160x44.txt)
 

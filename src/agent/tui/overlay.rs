@@ -78,7 +78,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
     dim_backdrop(f, screen, theme);
     match overlay {
         Overlay::Palette(p) => choices::draw_palette(f, screen, theme, p),
-        Overlay::Picker(p) => choices::draw_picker(f, screen, theme, p),
+        Overlay::Picker(p) => choices::draw_picker(f, screen, ui, p),
         Overlay::Help(h) => {
             help::draw_help(f, screen, theme, h);
             None
@@ -163,6 +163,29 @@ pub(super) fn clear_block(
 }
 
 pub(super) fn draw_shortcuts(frame: &mut Frame, area: Rect, theme: Theme, text: &str) {
+    let line = shortcut_line(area, theme, text, |_, _| {});
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().bg(theme.header_bg)),
+        area,
+    );
+}
+
+fn shortcut_at(area: Rect, theme: Theme, text: &str, column: u16) -> Option<String> {
+    let mut found = None;
+    shortcut_line(area, theme, text, |range, key| {
+        if range.contains(&usize::from(column.saturating_sub(area.x))) {
+            found = Some(key.to_owned());
+        }
+    });
+    found
+}
+
+fn shortcut_line(
+    area: Rect,
+    theme: Theme,
+    text: &str,
+    mut record: impl FnMut(std::ops::Range<usize>, &str),
+) -> Line<'static> {
     let ascii = theme.glyphs.prompt == ">";
     let text = if ascii {
         text.replace("↑/↓", "Up/Down").replace("↑↓", "Up/Down")
@@ -182,6 +205,8 @@ pub(super) fn draw_shortcuts(frame: &mut Frame, area: Rect, theme: Theme, text: 
         let gap = if line.width() > 1 { 3 } else { 0 };
         if line.width() + item.width() + gap + reserve > width {
             if item.starts_with("Esc") && line.width() + gap + 3 <= width {
+                let start = line.width() + gap;
+                record(start..start + 3, "Esc");
                 line.push_span(Span::styled(
                     if gap > 0 { "   Esc" } else { "Esc" },
                     theme.key_style(),
@@ -196,8 +221,9 @@ pub(super) fn draw_shortcuts(frame: &mut Frame, area: Rect, theme: Theme, text: 
             ));
         }
         let (key, action) = item.split_once(' ').unwrap_or((item, ""));
+        record(line.width()..line.width() + item.width(), key);
         line.push_span(Span::styled(
-            key,
+            key.to_owned(),
             theme.key_style().add_modifier(Modifier::BOLD),
         ));
         if !action.is_empty() {
@@ -207,10 +233,7 @@ pub(super) fn draw_shortcuts(frame: &mut Frame, area: Rect, theme: Theme, text: 
             ));
         }
     }
-    frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(theme.header_bg)),
-        area,
-    );
+    line
 }
 
 pub(super) fn compact_commands(rows: &mut [(String, String)], width: usize) {

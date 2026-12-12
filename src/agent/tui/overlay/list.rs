@@ -19,6 +19,7 @@ pub struct Hit {
     pub start: usize,
     pub shown: usize,
     pub(in super::super) feedback: Option<Rect>,
+    pub(in super::super) footer: Rect,
 }
 
 pub(super) struct ListModal<'a> {
@@ -335,18 +336,14 @@ pub(super) fn draw_list(
             modal.footer
         )
     };
+    let footer = Rect::new(
+        inner.x,
+        inner.bottom().saturating_sub(1),
+        inner.width,
+        inner.height.min(1),
+    );
     if inner.height > 0 {
-        super::draw_shortcuts(
-            f,
-            Rect {
-                x: inner.x,
-                y: inner.bottom().saturating_sub(1),
-                width: inner.width,
-                height: 1,
-            },
-            theme,
-            &footer_text,
-        );
+        super::draw_shortcuts(f, footer, theme, &footer_text);
     }
     Some(Hit {
         area: Rect {
@@ -356,6 +353,11 @@ pub(super) fn draw_list(
         start,
         shown,
         feedback,
+        footer: if show_filter || modal.filter_query.is_empty() {
+            footer
+        } else {
+            Rect::default()
+        },
     })
 }
 
@@ -464,8 +466,14 @@ pub(in super::super) fn list_row(
             used += gap;
             let right_style = if selected {
                 Style::default()
-            } else if right.ends_with("current") {
+            } else if right.ends_with("Ready") || right.ends_with("current") {
                 Style::default().fg(theme.ok)
+            } else if right.ends_with("Unavailable") || right.ends_with("Failed") {
+                Style::default().fg(theme.err)
+            } else if right.ends_with("Rate limited") {
+                Style::default().fg(theme.warn)
+            } else if right.ends_with("Testing") {
+                Style::default().fg(theme.accent)
             } else {
                 Style::default().fg(theme.dim)
             };

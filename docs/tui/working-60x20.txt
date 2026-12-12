@@ -15,6 +15,6 @@
  › Patch src/agent/context.rs  +2  -1                      ▐
                                                            ▐
  ◆ The failure was a stale let n = binding —               ▐
-╭─ D:/tmp · edit · ⠋ Working 0s · 1 job ──── high · 73.3% ─╮
+╭─ D:/tmp · edit · ⠋ Generating 0s · 1 job ─ high · 73.3% ─╮
 │ ❯  Queue a follow-up while kazi works                    │
 ╰─ Esc stop · / commands · @ file ─────────────── F1 help ─╯

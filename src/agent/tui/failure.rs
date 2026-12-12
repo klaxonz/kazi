@@ -1,7 +1,7 @@
 use crate::agent::AgentError;
 use crate::llm::LlmError;
 
-use super::theme::sanitize_terminal;
+use super::{theme::sanitize_terminal, ModelState};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Failure {
@@ -12,6 +12,8 @@ pub(super) struct Failure {
     pub command: Option<(&'static str, &'static str)>,
     pub model: String,
     pub details: String,
+    pub partial: bool,
+    pub model_state: Option<ModelState>,
 }
 
 const MODEL: Option<(&str, &str)> = Some(("model", "Switch model"));
@@ -32,6 +34,8 @@ impl Failure {
             status: None,
             model: String::new(),
             details: String::new(),
+            partial: false,
+            model_state: None,
         }
     }
 
@@ -58,6 +62,13 @@ impl Failure {
             ),
             AgentError::Cancelled => Self::new("Task cancelled", "", "", None),
         };
+        if matches!(error, AgentError::Provider(_)) && failure.can_switch() {
+            failure.model_state = Some(match failure.status {
+                Some(401..=404) => ModelState::Unavailable,
+                Some(429) => ModelState::Limited,
+                _ => ModelState::Failed,
+            });
+        }
         failure.details = match error {
             AgentError::Provider(LlmError::Api { body, .. }) if !body.trim().is_empty() => {
                 body.clone()
@@ -65,6 +76,28 @@ impl Failure {
             _ => error.to_string(),
         };
         failure
+    }
+
+    pub fn can_switch(&self) -> bool {
+        matches!(self.command, MODEL | AUTH)
+    }
+
+    pub fn test_summary(&self) -> String {
+        let reason = super::clip(&self.reason, 96);
+        let message = if reason.is_empty() {
+            self.title.to_owned()
+        } else if reason
+            .to_ascii_lowercase()
+            .starts_with(&self.title.to_ascii_lowercase())
+        {
+            reason
+        } else {
+            format!("{} · {reason}", self.title)
+        };
+        match self.status {
+            Some(status) => format!("HTTP {status} · {message}"),
+            None => message,
+        }
     }
 
     pub fn diagnostic(&self) -> String {
@@ -336,6 +369,16 @@ mod tests {
             assert_eq!(failure.command.unwrap().0, command);
             assert!(!failure.reason.contains(['{', '<']));
         }
+    }
+
+    #[test]
+    fn model_test_summary_has_one_cause_and_the_status() {
+        let error = LlmError::http(404, "Model unavailable for this account.");
+        let failure = Failure::describe(&error.into());
+        assert_eq!(
+            failure.test_summary(),
+            "HTTP 404 · Model unavailable for this account."
+        );
     }
 
     #[test]

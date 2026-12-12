@@ -1,9 +1,36 @@
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc::UnboundedSender, Mutex};
 
 use super::commands::BUSY_TEXT;
-use super::overlay::Overlay;
+use super::failure::Failure;
+use super::overlay::{Overlay, Picker};
+use super::runtime::BackgroundEvent;
 use super::transcript::Level;
 use super::{Agent, Screen, SessionState};
+use crate::config::Config;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ModelState {
+    #[default]
+    Unchecked,
+    Testing(u64),
+    Ready,
+    Unavailable,
+    Limited,
+    Failed,
+}
+
+impl ModelState {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Unchecked => "Unchecked",
+            Self::Testing(_) => "Testing",
+            Self::Ready => "Ready",
+            Self::Unavailable => "Unavailable",
+            Self::Limited => "Rate limited",
+            Self::Failed => "Failed",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct SwitchError {
@@ -70,18 +97,183 @@ impl Screen {
             .map(|nick| format!("{nick}/{}", self.provider_model))
     }
 
+    pub(super) fn model_state(&self, model: &str) -> ModelState {
+        self.model_states.get(model).copied().unwrap_or_default()
+    }
+
     pub(super) fn remember_model_success(&mut self) {
+        if let Some(model) = self.active_model_id() {
+            self.remember_ready(model);
+        }
+    }
+
+    fn remember_ready(&mut self, id: String) {
         const RECENT_LIMIT: usize = 6;
-        if let Some(id) = self.active_model_id() {
-            if self.recent_models.first() != Some(&id) {
-                self.recent_models.retain(|recent| recent != &id);
-                self.recent_models.insert(0, id);
-                self.recent_models.truncate(RECENT_LIMIT);
+        self.model_states.insert(id.clone(), ModelState::Ready);
+        if self.recent_models.first() != Some(&id) {
+            self.recent_models.retain(|recent| recent != &id);
+            self.recent_models.insert(0, id);
+            self.recent_models.truncate(RECENT_LIMIT);
+        }
+    }
+
+    pub(super) fn recovery_task(&self) -> Option<u64> {
+        let receipt = self.transcript.last_task_receipt()?;
+        let failure = receipt.status.failure()?;
+        (!self.busy
+            && receipt.id == self.current_task
+            && !receipt.review_before_retry()
+            && failure.can_switch())
+        .then_some(receipt.id)
+    }
+
+    pub(super) fn model_picker(&self, id: u64, cfg: &Config, rows: Vec<String>) -> Picker {
+        let current = self.active_model_id();
+        let fallback = cfg.agent.fallback.as_deref().map(str::trim).filter(|id| {
+            id.split_once('/').is_some_and(|(nick, model)| {
+                cfg.providers.contains_key(nick) && !model.trim().is_empty()
+            })
+        });
+        let mut recent = self.recent_models.clone();
+        if let Some(fallback) = fallback {
+            recent.retain(|model| model != fallback);
+            recent.insert(0, fallback.to_owned());
+        }
+        let mut picker = Picker::models(id, rows, current.as_deref(), &recent);
+        let recovery = self.recovery_task();
+        let suggestion = recovery.and_then(|_| {
+            recent.iter().find(|model| {
+                Some(model.as_str()) != current.as_deref()
+                    && matches!(
+                        self.model_state(model),
+                        ModelState::Ready | ModelState::Unchecked
+                    )
+            })
+        });
+        picker.configure_models(fallback, recovery, suggestion.map(String::as_str));
+        picker
+    }
+
+    pub(super) async fn test_model(
+        &mut self,
+        model: String,
+        slot: &Mutex<Option<Agent>>,
+        cfg: &Config,
+        tx: &UnboundedSender<BackgroundEvent>,
+    ) {
+        if self.busy || matches!(self.model_state(&model), ModelState::Testing(_)) {
+            return;
+        }
+        let picker_id = match &mut self.overlay {
+            Some(Overlay::Picker(picker)) => {
+                picker.clear_error();
+                picker.model_id()
+            }
+            _ => None,
+        };
+        let test = self.next_model_event_id();
+        self.model_states
+            .insert(model.clone(), ModelState::Testing(test));
+        if picker_id.is_none() {
+            self.push_notice(Level::Info, format!("Testing {model}…"));
+        }
+        let current = self
+            .active_model_id()
+            .unwrap_or_else(|| self.provider_model.clone());
+        let active = if model == current {
+            slot.lock()
+                .await
+                .as_ref()
+                .map(|agent| agent.provider().clone())
+        } else {
+            None
+        };
+        let cfg = cfg.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let provider = active.map_or_else(|| candidate_provider(&cfg, &model), Ok);
+            let result = match provider {
+                Ok(provider) => match tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    Agent::probe_provider(provider),
+                )
+                .await
+                {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(error)) => {
+                        let failure = Failure::describe(&error);
+                        Err((
+                            failure.model_state.unwrap_or(ModelState::Failed),
+                            SwitchError {
+                                summary: failure.test_summary(),
+                                details: super::theme::sanitize_terminal(&failure.details),
+                            },
+                        ))
+                    }
+                    Err(_) => Err((
+                        ModelState::Failed,
+                        SwitchError {
+                            summary: "No response within 5 seconds".into(),
+                            details:
+                                "The connection test timed out. Try again or choose another model."
+                                    .into(),
+                        },
+                    )),
+                },
+                Err(error) => Err((
+                    ModelState::Unavailable,
+                    SwitchError {
+                        summary: "Could not start the test. Check provider settings.".into(),
+                        details: error.to_string(),
+                    },
+                )),
+            };
+            let _ = tx.send(BackgroundEvent::ModelTested {
+                test,
+                picker_id,
+                model,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn finish_model_test(
+        &mut self,
+        test: u64,
+        picker_id: Option<u64>,
+        model: String,
+        result: Result<(), (ModelState, SwitchError)>,
+    ) {
+        if self.model_state(&model) != ModelState::Testing(test) {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                self.remember_ready(model.clone());
+                if picker_id.is_none() {
+                    self.push_notice(
+                        Level::Success,
+                        format!("{model} responded to the connection test"),
+                    );
+                }
+            }
+            Err((state, error)) => {
+                self.model_states.insert(model.clone(), state);
+                if picker_id.is_none() {
+                    self.push_notice(
+                        Level::Error,
+                        format!("{model} connection test failed: {}", error.summary),
+                    );
+                } else if let Some(Overlay::Picker(picker)) = self.overlay.as_mut() {
+                    if picker.model_id() == picker_id && picker.selected_model() == Some(&model) {
+                        picker.show_error(error);
+                    }
+                }
             }
         }
     }
 
-    pub(super) fn pause_queue_after_model_failure(&mut self) {
+    pub(super) fn pause_queue_after_failure(&mut self) {
         if !self.queued.is_empty() {
             self.queue_paused = true;
             self.push_notice(
@@ -92,6 +284,18 @@ impl Screen {
     }
 }
 
+fn candidate_provider(
+    cfg: &Config,
+    id: &str,
+) -> anyhow::Result<std::sync::Arc<dyn crate::llm::Provider>> {
+    let (nick, model) = id
+        .split_once('/')
+        .ok_or_else(|| anyhow::anyhow!("Missing provider"))?;
+    let mut settings = cfg.settings_for_nick(nick)?;
+    settings.model = model.to_owned();
+    Ok(crate::llm::build_provider(&settings)?)
+}
+
 /// Pickers and direct commands commit locally through the same path.
 pub(super) async fn apply_selection(
     screen: &mut Screen,
@@ -99,7 +303,23 @@ pub(super) async fn apply_selection(
     sess: &mut SessionState,
     picker_id: Option<u64>,
     chosen: String,
-) {
+    retry: Option<u64>,
+) -> Option<String> {
+    let task = if let Some(id) = retry {
+        let Some(Overlay::Picker(picker)) = screen.overlay.as_ref() else {
+            return None;
+        };
+        if screen.recovery_task() != Some(id)
+            || picker.recovery() != Some(id)
+            || picker.model_id() != picker_id
+            || picker.selected_model() != Some(&chosen)
+        {
+            return None;
+        }
+        Some(screen.transcript.task_receipt(id)?.goal.clone())
+    } else {
+        None
+    };
     let (provider, model) = if picker_id.is_some() {
         let (provider, model) =
             split_model_choice(&sess.cfg, screen.model_provider.as_deref(), &chosen);
@@ -108,7 +328,15 @@ pub(super) async fn apply_selection(
         (Some(chosen), None)
     };
     match switch_agent(screen, slot, sess, provider, model).await {
-        Ok(()) => screen.close_overlay(),
+        Ok(()) => {
+            screen.close_overlay();
+            if task.is_some() {
+                screen.overlay = None;
+                screen.overlay_parents.clear();
+                screen.focus_input();
+            }
+            task
+        }
         Err(error) => {
             if let Some(Overlay::Picker(picker)) = screen.overlay.as_mut() {
                 picker.show_error(SwitchError {
@@ -116,6 +344,7 @@ pub(super) async fn apply_selection(
                     details: error.to_string(),
                 });
             }
+            None
         }
     }
 }
@@ -146,7 +375,6 @@ pub(super) async fn switch_agent(
             .model_provider
             .take()
             .map(|nick| (nick, std::mem::take(&mut screen.provider_model)));
-        screen.model_trial = true;
     }
     screen.model_provider = Some(agent.nick().to_string());
     screen.provider_model = model_name;
@@ -237,10 +465,120 @@ pub(super) fn split_model_choice(
 
 #[cfg(test)]
 mod tests {
-    use super::{split_model_choice, split_provider_desc, switch_agent};
+    use super::{
+        split_model_choice, split_provider_desc, switch_agent, BackgroundEvent, ModelState,
+        SwitchError,
+    };
     use crate::agent::tui::tests::{stub_agent, test_screen};
     use crate::agent::tui::SessionState;
     use tokio::sync::Mutex;
+
+    #[tokio::test]
+    async fn candidate_test_sends_only_a_ping_and_keeps_the_active_agent() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if socket.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((key, value)) = line.split_once(':') {
+                    if key.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut request = vec![0; length];
+            socket.read_exact(&mut request).await.unwrap();
+            let body = r#"{"choices":[{"message":{"role":"assistant","content":"pong"}}]}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            serde_json::from_slice::<serde_json::Value>(&request).unwrap()
+        });
+        let cfg = toml::from_str(&format!(
+            "[providers.backup]\ntype = 'openai'\nbase_url = 'http://{address}'\nno_auth = true"
+        ))
+        .unwrap();
+        let mut screen = test_screen();
+        screen.model_provider = Some("primary".into());
+        screen.provider_model = "original".into();
+        let mut agent = stub_agent();
+        agent
+            .history
+            .push(crate::llm::Message::user("private conversation"));
+        let slot = Mutex::new(Some(agent));
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let candidate = "backup/route/another";
+        screen
+            .test_model(candidate.into(), &slot, &cfg, &sender)
+            .await;
+        assert!(matches!(
+            screen.model_state(candidate),
+            ModelState::Testing(_)
+        ));
+        screen
+            .test_model(candidate.into(), &slot, &cfg, &sender)
+            .await;
+        let Some(BackgroundEvent::ModelTested {
+            test,
+            picker_id,
+            model,
+            result,
+        }) = receiver.recv().await
+        else {
+            panic!("expected a connection test")
+        };
+        assert!(result.is_ok(), "{result:?}");
+        screen.finish_model_test(test, picker_id, model, result);
+        let request = server.await.unwrap();
+        assert_eq!(request["model"], "route/another");
+        assert_eq!(
+            request["messages"],
+            serde_json::json!([{"role": "user", "content": "ping"}])
+        );
+        assert!(request.get("tools").is_none());
+        assert_eq!(screen.model_state(candidate), ModelState::Ready);
+        assert_eq!(screen.recent_models, [candidate]);
+        assert_eq!(
+            screen.active_model_id().as_deref(),
+            Some("primary/original")
+        );
+        assert_eq!(slot.lock().await.as_ref().unwrap().history.msgs.len(), 1);
+        assert_eq!(screen.model_event_id, 1);
+    }
+
+    #[test]
+    fn older_test_cannot_overwrite_a_real_reply() {
+        let mut screen = test_screen();
+        screen.model_provider = Some("provider".into());
+        let id = screen.active_model_id().unwrap();
+        screen
+            .model_states
+            .insert(id.clone(), ModelState::Testing(2));
+        screen.remember_model_success();
+        screen.finish_model_test(
+            2,
+            None,
+            id.clone(),
+            Err((
+                ModelState::Failed,
+                SwitchError {
+                    summary: "late failure".into(),
+                    details: String::new(),
+                },
+            )),
+        );
+        assert_eq!(screen.model_state(&id), ModelState::Ready);
+        assert!(screen.transcript.is_empty());
+    }
 
     #[test]
     fn provider_desc_splits_into_model_and_endpoint() {
@@ -310,7 +648,7 @@ mod tests {
         agent.history.push(crate::llm::Message::user("keep this"));
         let slot = Mutex::new(Some(agent));
         let mut sess = SessionState {
-            cfg: toml::from_str("[providers.gateway]\ntype = 'openai'\nbase_url = 'http://127.0.0.1:1'\nno_auth = true\nmodel = 'before'").unwrap(),
+            cfg: toml::from_str("[providers.gateway]\ntype = 'openai'\nbase_url = 'http://127.0.0.1:1'\nno_auth = true\nmodel = 'before'\nvision = false").unwrap(),
             provider: Some("gateway".into()),
             model: Some("before".into()),
             session_name: "session".into(),
@@ -329,6 +667,7 @@ mod tests {
         let agent = slot.lock().await;
         let agent = agent.as_ref().unwrap();
         assert_eq!(agent.provider().model_hint(), "after");
+        assert_eq!(agent.vision, Some(false));
         assert_eq!(agent.history.msgs[0].text(), "keep this");
         assert_eq!(screen.previous_model.unwrap().1, "before");
     }

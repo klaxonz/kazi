@@ -17,6 +17,7 @@ pub(super) struct ReceiptPanel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ReceiptAction {
     Details,
+    FixCheck,
     Changes,
     Undo,
     Retry,
@@ -27,6 +28,7 @@ impl ReceiptAction {
     fn label(self) -> &'static str {
         match self {
             Self::Details => "View error details",
+            Self::FixCheck => "Draft a fix for the failed check",
             Self::Changes => "View changes",
             Self::Undo => "Undo task changes…",
             Self::Retry => "Run this task again",
@@ -34,10 +36,18 @@ impl ReceiptAction {
         }
     }
 
-    pub(super) fn unavailable(self, receipt: &TaskReceipt, busy: bool) -> Option<&'static str> {
+    pub(super) fn unavailable(
+        self,
+        receipt: &TaskReceipt,
+        screen: &Screen,
+    ) -> Option<&'static str> {
         match self {
             Self::Undo if receipt.undone => Some("Already undone"),
-            Self::Undo | Self::Retry if busy => Some("Available when work finishes"),
+            Self::FixCheck if !screen.input.text.is_empty() => Some("Draft in use"),
+            Self::FixCheck if receipt.undone => Some("Changes undone"),
+            Self::Undo | Self::Retry | Self::FixCheck if screen.busy => {
+                Some("Available when work finishes")
+            }
             _ => None,
         }
     }
@@ -45,14 +55,21 @@ impl ReceiptAction {
 
 impl ReceiptPanel {
     pub(super) fn actions(receipt: &TaskReceipt) -> &'static [ReceiptAction] {
-        use ReceiptAction::{Changes, Continue, Details, Retry, Undo};
+        use ReceiptAction::{Changes, Continue, Details, FixCheck, Retry, Undo};
         match (
             receipt.status.failure().is_some(),
             receipt.changes.is_some(),
         ) {
             (true, true) => &[Details, Changes, Undo, Retry, Continue],
             (true, false) => &[Details, Retry, Continue],
+            (false, true) if receipt.status == TaskStatus::Completed && receipt.check_failed() => {
+                &[Changes, FixCheck, Undo, Retry, Continue]
+            }
+            (false, false) if receipt.status == TaskStatus::Completed && receipt.check_failed() => {
+                &[FixCheck, Retry, Continue]
+            }
             (false, true) => &[Changes, Undo, Retry, Continue],
+            (false, false) if receipt.review_before_retry() => &[Continue, Retry],
             (false, false) => &[Retry, Continue],
         }
     }
@@ -89,6 +106,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
         None => ("No configured check ran".to_string(), muted),
     };
     let status_style = Style::default().fg(match receipt.status {
+        TaskStatus::Completed if receipt.check_failed() => theme.warn,
         TaskStatus::Completed => theme.ok,
         TaskStatus::Cancelled => theme.warn,
         TaskStatus::Failed(_) => theme.err,
@@ -97,7 +115,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
     let failure = receipt.status.failure();
     let mut lines = vec![Line::from(vec![
         Span::styled(
-            format!(" {}", receipt.status.label()),
+            format!(" {}", receipt.outcome()),
             status_style.add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -122,7 +140,14 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
             ]));
         }
     }
-    lines.push(Line::default());
+    if receipt.review_before_retry() {
+        lines.push(Line::styled(
+            " Running again may repeat earlier actions.",
+            Style::default().fg(theme.warn),
+        ));
+    } else {
+        lines.push(Line::default());
+    }
     let rect = centred(area, 78, (lines.len() + actions.len() + 3) as u16);
     let title = format!("Task {} details", receipt.id);
     let elapsed = format!("{:.1}s", receipt.elapsed.as_secs_f64());
@@ -162,7 +187,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
     {
         let focused = offset == selected;
         let marker = if focused { theme.glyphs.prompt } else { " " };
-        let unavailable = action.unavailable(receipt, screen.busy);
+        let unavailable = action.unavailable(receipt, screen);
         let style = if focused {
             theme.selection()
         } else if unavailable.is_some() {
@@ -184,10 +209,7 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
             },
         );
     }
-    let keys = if actions[selected]
-        .unavailable(receipt, screen.busy)
-        .is_some()
-    {
+    let keys = if actions[selected].unavailable(receipt, screen).is_some() {
         " ↑↓ move · Esc back"
     } else if inner.width >= 37 {
         " ↑↓ move · Enter select · Esc back"
@@ -209,10 +231,29 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
         start,
         shown: action_height as usize,
         feedback: None,
+        footer: Rect::default(),
     })
 }
 
 impl Screen {
+    pub(super) fn draft_check_fix(&mut self, id: u64) {
+        let Some(receipt) = self.transcript.task_receipt(id) else {
+            return;
+        };
+        if ReceiptAction::FixCheck.unavailable(receipt, self).is_some() {
+            return;
+        }
+        let Some(check) = receipt.check.as_ref().filter(|check| !check.passed) else {
+            return;
+        };
+        let command = super::theme::sanitize_terminal(&check.command);
+        self.input.set_text(format!(
+            "Investigate why `{command}` failed, fix the cause, then rerun the check and report the result."
+        ));
+        self.close_overlay();
+        self.focus_input();
+    }
+
     pub(super) fn open_failure_details(&mut self, id: u64) {
         let Some(failure) = self
             .transcript

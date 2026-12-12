@@ -1,0 +1,20 @@
+                                                            
+ ❯ Check the test results                                   
+                                                            
+ ◆ The test runner reported two failures in                 
+ ✗ Response interrupted                                     
+   The stream ended before the reply was complete.          
+   Review any partial output before retrying.               
+   /model Switch model   /task Review work   › Details      
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+╭─ ~/Code/kazi · edit ─────────────────────── high · 6.4% ─╮
+│ ❯  Ask a follow-up or start a new task                   │
+╰─ / commands · @ file ────────────────────────── F1 help ─╯

@@ -79,6 +79,7 @@ theme = "dark"                   # dark | light | nord | solarized | mono (Ctrl+
 
 [agent]
 # preset = "deep"                # fast | balanced | deep (the TUI's /effort writes this line)
+# fallback = "ollama/qwen3:14b"  # suggest this backup in /model after a failure
 # max_usd_per_task = 1.00        # stop between rounds once the task costs more
 
 # Per-model facts kazi cannot guess. The window overrides the 60k global
@@ -162,7 +163,9 @@ Chat and `run` share the same engine and sessions.
   `Esc` returns to the conversation.
 - **Session controls sit in the composer's upper border.** The left shows the working directory and permission mode. The right shows the provider and model, reasoning effort or preset, and context usage. Click the directory for its full path or the percentage for a breakdown. Click the mode or effort to advance one step. Effort changes and the model picker are available while idle. An approval replaces the composer. If a draft is in progress, `Tab` moves focus from the draft to the approval.
 - **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. Click a file marked `›` for its latest result or the running job count for `/jobs`. `Ctrl+B` or `/sidebar [on|off]` controls the sidebar. Click the plan above the conversation to see all steps.
-- **Recover from an error.** The failed task shows a short reason, a suggested next step, and actions such as `/model` or `/auth`. `/retry` resends the original task on the active model. Click `Details` to inspect the diagnostic and press `c` to copy the original text retained by the provider client. Starting another task folds the earlier error into one line. Open it again with `/task [id]` and select `View error details`.
+- **Recover from an error.** Open `/model` after a failed request. `Enter` only selects the model. When the picker shows `Retry task #N`, `Ctrl+R` selects the highlighted model and resends that task with the conversation. `/retry` uses the current model. If the failed task already produced text or ran tools, review it in `/task` before choosing whether to run it again. Your draft stays intact.
+- **Inspect the cause.** Click `Details` to inspect a diagnostic and press `c` to copy the original response retained by the provider client. Starting another task folds the earlier error into one line. Reopen it with `/task [id]` and select `View error details`.
+- **Track progress.** The composer shows when kazi is waiting for a response, generating text, using tools or waiting to retry. `/usage` includes first-round time to first token when measured. If a configured check fails, open the result and choose `Draft a fix for the failed check`. Review the draft and press `Enter` to send it.
 - **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. Click a task result to open the same panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
 - **Follow the conversation.** `❯` marks your message on a tinted background.
   `◆` marks a reply. Streaming and completed replies share the same layout.
@@ -171,7 +174,7 @@ Chat and `run` share the same engine and sessions.
   `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
   word, `Ctrl+Delete`/`Ctrl+Backspace` delete one. `Enter` while the agent is
   busy *queues* the follow-up (the upper border shows `N queued` when it fits) and runs it
-  when work finishes. A failed first request after a model change pauses the
+  when work finishes. A failed task pauses the
   queue. Click Resume queue or use `/queue resume` to send the follow-ups with the active model.
   `Ctrl+J` starts a new line, the editor grows to six text rows, `↑/↓` walks input
   history (or lines inside a multi-line task), and pasting a block keeps it as
@@ -218,7 +221,9 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 `xclip`, `xsel`) and fall back to the terminal's OSC 52 escape over SSH (or with
 `KAZI_OSC52=1`), so a remote session can copy without extra tooling.
 
-- **Switch models with `/model`.** Use `Tab` to browse the full catalog or type to search it. `Enter` makes the selection active immediately. `/model <provider>/<model>` does the same from the composer, and `/provider` opens a provider-only picker. `/model test` sends an explicit connection test with a five-second deadline. If the first request on a new model fails, `/model back` restores the previous model and `/retry` resends the original prompt.
+- **Switch models with `/model`.** `Tab` switches between recent models and the full catalog. Typing searches the entire catalog. Press `Enter` to select a model or use `/model <provider>/<model>` directly. `/model back` restores the previous model. `/provider` opens a provider-only picker.
+- **Test before switching.** `F5` in the picker sends `ping` to the highlighted model with no history or tools. `/model test` checks the active model. Tests have a five-second deadline and may incur provider charges. `F2` expands diagnostics for a failed test. `Ready` means a request or test succeeded during this run. Catalog discovery alone leaves models `Unchecked`.
+- **Choose a backup.** Set `fallback = "provider/model"` under `[agent]` to pin a configured provider's model in the picker. After a failed request, kazi suggests this backup or a recently successful model. Switching providers and resending a task always require an explicit action.
 - Slash commands complete as you type: the dropdown highlights the matching
   rows and `Tab`/`Enter` accept them (also `@path` for file attachments, and
   an ambiguous prefix such as `/co` lists its candidates).

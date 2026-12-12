@@ -318,6 +318,63 @@ impl Screen {
         }
     }
 
+    fn activity_label(&self, width: usize) -> String {
+        if self.cancelling {
+            return format!("Cancelling{}", self.theme.glyphs.ellipsis);
+        }
+        if let Some(wait) = self.retry_wait.as_ref().and_then(|state| *state.borrow()) {
+            let seconds = wait
+                .until
+                .saturating_duration_since(tokio::time::Instant::now())
+                .as_millis()
+                .div_ceil(1000);
+            let reason = if wait.rate_limited {
+                "Rate limited"
+            } else {
+                "Request failed"
+            };
+            let countdown = format!("Retry {}/{} in {seconds}s", wait.attempt, wait.limit);
+            let full = format!("{reason} · {countdown}");
+            return if full.width() <= width {
+                full
+            } else {
+                countdown
+            };
+        }
+        let secs = self
+            .started
+            .get()
+            .map_or(0, |started| started.elapsed().as_secs());
+        let activity = if self.compaction.is_some() || self.auto_compacting {
+            "Compacting"
+        } else if self.active_tools.len() > 1 {
+            return format!("{} tools running {secs}s", self.active_tools.len());
+        } else if let Some(name) = self.active_tools.values().next() {
+            match name.as_str() {
+                "read_file" | "list_dir" => "Reading",
+                "search_files" | "glob" => "Searching",
+                "run_command" => "Running command",
+                "write_file" | "apply_patch" | "delete_file" | "move_file" => "Editing",
+                "fetch_url" => "Fetching",
+                "delegate" => "Delegating",
+                _ => "Running tool",
+            }
+        } else if !self.transcript.streaming().is_empty() {
+            "Generating"
+        } else {
+            "Waiting for reply"
+        };
+        let full = format!("{activity} {secs}s");
+        if full.width() > width {
+            format!(
+                "{} {secs}s",
+                activity.split_whitespace().next().unwrap_or_default()
+            )
+        } else {
+            full
+        }
+    }
+
     fn draw_header(&self, f: &mut Frame, area: Rect, show_sidebar: bool) {
         use ComposerAction as Action;
 
@@ -375,22 +432,17 @@ impl Screen {
 
         if self.busy {
             let spinner = theme.spinner(self.spinner.get());
-            let (label, color) = if self.cancelling {
-                (
-                    format!("{spinner} Cancelling{}", theme.glyphs.ellipsis),
-                    theme.warn,
-                )
+            let available = usize::from(header.area.width).saturating_sub(context_width + 7);
+            let label = format!("{spinner} {}", self.activity_label(available));
+            let color = if self.cancelling
+                || self
+                    .retry_wait
+                    .as_ref()
+                    .is_some_and(|state| state.borrow().is_some())
+            {
+                theme.warn
             } else {
-                let secs = self
-                    .started
-                    .get()
-                    .map_or(0, |started| started.elapsed().as_secs());
-                let activity = if self.compaction.is_some() {
-                    "Compacting"
-                } else {
-                    "Working"
-                };
-                (format!("{spinner} {activity} {secs}s"), theme.accent)
+                theme.accent
             };
             header.status(
                 Line::styled(label, Style::default().fg(color)),

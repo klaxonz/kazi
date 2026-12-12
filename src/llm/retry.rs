@@ -21,6 +21,18 @@ use super::{LlmError, LlmRequest, LlmResponse, Provider, StreamEvent};
 const BASE_DELAY: Duration = Duration::from_millis(800);
 const MAX_DELAY: Duration = Duration::from_secs(30);
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RetryWait {
+    pub attempt: u32,
+    pub limit: u32,
+    pub until: tokio::time::Instant,
+    pub rate_limited: bool,
+}
+
+tokio::task_local! {
+    pub(crate) static RETRY_STATUS: tokio::sync::watch::Sender<Option<RetryWait>>;
+}
+
 pub struct RetryProvider {
     inner: Arc<dyn Provider>,
     max_retries: u32,
@@ -123,7 +135,16 @@ impl Provider for RetryProvider {
                         && attempt < self.max_retries
                     {
                         attempt += 1;
-                        tokio::time::sleep(Self::delay(attempt - 1, e.wait_hint_ms())).await;
+                        let wait = RetryWait {
+                            attempt,
+                            limit: self.max_retries,
+                            until: tokio::time::Instant::now()
+                                + Self::delay(attempt - 1, e.wait_hint_ms()),
+                            rate_limited: matches!(e, LlmError::RateLimited { .. }),
+                        };
+                        let _ = RETRY_STATUS.try_with(|status| status.send_replace(Some(wait)));
+                        tokio::time::sleep_until(wait.until).await;
+                        let _ = RETRY_STATUS.try_with(|status| status.send_replace(None));
                         continue;
                     }
                     return Err(e);
@@ -340,10 +361,21 @@ mod tests {
         let p: Arc<dyn Provider> =
             Arc::new(RetryProvider::new(inner.clone() as Arc<dyn Provider>, 3));
         let (tx, mut rx) = mpsc::channel(16);
-        let resp = p
-            .complete_stream(req(), tx)
-            .await
-            .expect("pre-delta retry recovers");
+        let (status, mut observer) = tokio::sync::watch::channel::<Option<RetryWait>>(None);
+        let progress = async {
+            observer.changed().await.unwrap();
+            let wait = observer.borrow_and_update().unwrap();
+            assert_eq!((wait.attempt, wait.limit), (1, 3));
+            assert!(wait.rate_limited);
+            assert_eq!(wait.until - tokio::time::Instant::now(), BASE_DELAY);
+            observer.changed().await.unwrap();
+            assert!(observer.borrow().is_none());
+        };
+        let (result, ()) = tokio::join!(
+            RETRY_STATUS.scope(status, p.complete_stream(req(), tx)),
+            progress
+        );
+        let resp = result.expect("pre-delta retry recovers");
         assert_eq!(resp.content.as_deref(), Some("ok"));
         let mut got = String::new();
         while let Some(StreamEvent::TextDelta(t)) = rx.recv().await {

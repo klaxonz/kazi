@@ -392,6 +392,7 @@ fn draw_sessions_with_preview(
         start,
         shown,
         feedback,
+        footer: Rect::default(),
     })
 }
 

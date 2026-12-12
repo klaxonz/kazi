@@ -95,7 +95,7 @@ fn queue_report_lists_and_drops_follow_ups() {
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
         screen.queued.push_back("first task".into());
         screen.queued.push_back("second task".into());
-        screen.pause_queue_after_model_failure();
+        screen.pause_queue_after_failure();
 
         run_command(
             "queue",
@@ -413,6 +413,7 @@ async fn tui_commands_cover_the_shared_command_set() {
         sess.session_name, "demo",
         "session switched for later saves"
     );
+    assert!(screen.last_task.is_none());
     let text = screen_text(&screen);
     assert!(text.contains("new session -> demo"), "new view:\n{text}");
 
@@ -759,4 +760,98 @@ fn retry_returns_the_last_task() {
         .await;
         assert_eq!(follow.as_deref(), Some("fix the test"));
     });
+}
+
+#[tokio::test]
+async fn retry_reviews_partial_work_and_keeps_the_draft() {
+    let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
+    let mut screen = test_screen();
+    super::snapshots::snap_interrupted(&mut screen);
+    screen.input.set_text("my draft".into());
+    let mut session = SessionState {
+        cfg: Default::default(),
+        provider: None,
+        model: None,
+        session_name: "retry".into(),
+        config_file: None,
+        jobs: None,
+    };
+    let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let follow = run_command(
+        "retry",
+        &mut screen,
+        &slot,
+        &mut session,
+        &SessionAllows::default(),
+        &crate::tools::Permission::default(),
+        &sender,
+    )
+    .await;
+    assert!(follow.is_none());
+    assert!(matches!(screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 4));
+    assert_eq!(screen.input.text, "my draft");
+}
+
+#[tokio::test]
+async fn switch_and_retry_uses_the_failed_goal_only_after_a_successful_switch() {
+    use super::super::model_switch::apply_selection;
+    let slot = tokio::sync::Mutex::new(Some(stub_agent()));
+    let mut screen = test_screen();
+    super::snapshots::snap_models(&mut screen);
+    screen.input.set_text("draft".into());
+    screen.queued.push_back("follow-up".into());
+    screen.queue_paused = true;
+    let previous = screen.provider_model.clone();
+    let mut session = SessionState {
+        cfg: toml::from_str(
+            "[providers.magpie]\ntype = 'openai'\nbase_url = 'http://127.0.0.1:1'\nno_auth = true",
+        )
+        .unwrap(),
+        provider: Some("magpie".into()),
+        model: Some(previous.clone()),
+        session_name: "retry".into(),
+        config_file: None,
+        jobs: None,
+    };
+    let chosen = "magpie/auto/deepseek-v4.1-flash";
+    let stale = apply_selection(
+        &mut screen,
+        &slot,
+        &mut session,
+        Some(1),
+        chosen.into(),
+        Some(2),
+    )
+    .await;
+    assert!(stale.is_none());
+    assert_eq!(screen.provider_model, previous);
+    let cfg = std::mem::take(&mut session.cfg);
+    let failed = apply_selection(
+        &mut screen,
+        &slot,
+        &mut session,
+        Some(1),
+        chosen.into(),
+        Some(1),
+    )
+    .await;
+    assert!(failed.is_none());
+    assert!(matches!(screen.overlay, Some(Overlay::Picker(_))));
+    assert_eq!(screen.provider_model, previous);
+    session.cfg = cfg;
+    let task = apply_selection(
+        &mut screen,
+        &slot,
+        &mut session,
+        Some(1),
+        chosen.into(),
+        Some(1),
+    )
+    .await;
+    assert_eq!(task.as_deref(), Some("你好"));
+    assert_eq!(screen.active_model_id().as_deref(), Some(chosen));
+    assert!(screen.overlay.is_none());
+    assert_eq!(screen.input.text, "draft");
+    assert!(screen.queue_paused);
+    assert_eq!(screen.queued[0], "follow-up");
 }

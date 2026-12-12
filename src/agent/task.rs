@@ -579,7 +579,7 @@ impl Agent {
                     }
                     _ => closed = true,
                 },
-                r = &mut fut => break r?,
+                r = &mut fut => break r,
                 // cancellation: poll the flag twice a second while streaming;
                 // dropping `fut` cancels the in-flight HTTP response
                 _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {
@@ -592,7 +592,7 @@ impl Agent {
                 // Sender vanished with the future still pending: stop waiting
                 // on the channel and let the future drive us to a verdict.
                 tokio::select! {
-                    r = &mut fut => break r?,
+                    r = &mut fut => break r,
                     _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
                         // retry channel reading — defensive, should not happen
                     }
@@ -600,14 +600,14 @@ impl Agent {
             }
         };
         // Drain late events so nothing arrives after the final response.
-        while let Some(StreamEvent::TextDelta(t)) = rx.recv().await {
+        while let Ok(StreamEvent::TextDelta(t)) = rx.try_recv() {
             if ttft.is_none() {
                 ttft = Some(started.elapsed());
             }
             on_event(AgentEvent::TextDelta { text: t });
         }
         Ok((
-            resp,
+            resp?,
             RoundTiming {
                 latency_ms: started.elapsed().as_millis() as u64,
                 ttft_ms: ttft.map(|d| d.as_millis() as u64),

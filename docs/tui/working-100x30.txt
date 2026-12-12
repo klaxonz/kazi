@@ -25,6 +25,6 @@
                                                                                                     
                                                                                                     
                                                                                                     
-╭─ D:/tmp · edit · ⠋ Working 0s · 1 job ──────── deepseek/deepseek-chat · high · 73.3%  44k / 60k ─╮
+╭─ D:/tmp · edit · ⠋ Generating 0s · 1 job ───── deepseek/deepseek-chat · high · 73.3%  44k / 60k ─╮
 │ ❯  Queue a follow-up while kazi works                                                            │
 ╰─ Esc stop · / commands · @ file ─────────────────────────────────────── Ctrl+E result · F1 help ─╯

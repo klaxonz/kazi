@@ -42,7 +42,7 @@ use crate::tools::PermissionMode;
 use approval::PendingApproval;
 use composer::{ComposerHits, InputHit};
 use input::{wrap_ranges, Input};
-use model_switch::{split_provider_desc, SwitchError};
+use model_switch::{split_provider_desc, ModelState, SwitchError};
 use overlay::{Help, Overlay};
 use receipt::ReceiptPanel;
 use theme::{Theme, ThemeName};
@@ -176,9 +176,14 @@ struct Screen {
     model_provider: Option<String>,
     /// Verified provider/model IDs, most recently used first.
     recent_models: Vec<String>,
+    model_states: BTreeMap<String, ModelState>,
+    task_progress: bool,
+    retry_wait: Option<tokio::sync::watch::Receiver<Option<crate::llm::retry::RetryWait>>>,
+    active_tools: BTreeMap<String, String>,
+    auto_compacting: bool,
+    first_token_ms: Option<u64>,
     model_event_id: u64,
     previous_model: Option<(String, String)>,
-    model_trial: bool,
     /// Clickable list area of the open overlay (mouse hit-testing).
     overlay_hit: std::cell::Cell<Option<overlay::Hit>>,
     /// Approximate inner height of the open modal (scroll bounds).
@@ -285,9 +290,14 @@ impl Screen {
             overlay_parents: Vec::new(),
             model_provider: None,
             recent_models: Vec::new(),
+            model_states: BTreeMap::new(),
+            task_progress: false,
+            retry_wait: None,
+            active_tools: BTreeMap::new(),
+            auto_compacting: false,
+            first_token_ms: None,
             model_event_id: 0,
             previous_model: None,
-            model_trial: false,
             overlay_hit: std::cell::Cell::new(None),
             overlay_body: std::cell::Cell::new(20),
             cmd_sel: std::cell::Cell::new(0),
@@ -314,7 +324,10 @@ impl Screen {
     /// Render one agent event into the screen state.
     fn consume(&mut self, ev: AgentEvent) {
         match ev {
-            AgentEvent::TextDelta { text } => self.transcript.append_delta(&text),
+            AgentEvent::TextDelta { text } => {
+                self.task_progress |= !text.is_empty();
+                self.transcript.append_delta(&text);
+            }
             AgentEvent::ChangesetPending { files } => {
                 self.flush_streaming();
                 let shown = files
@@ -332,6 +345,8 @@ impl Screen {
                 );
             }
             AgentEvent::ToolStart { id, name, summary } => {
+                self.task_progress = true;
+                self.active_tools.insert(id.clone(), name.clone());
                 self.flush_streaming();
                 self.transcript.start_tool(id, name, summary);
             }
@@ -344,6 +359,7 @@ impl Screen {
                 elapsed_ms,
                 ..
             } => {
+                self.active_tools.remove(&id);
                 self.transcript
                     .finish_tool(&id, &name, is_error, output, diff, elapsed_ms);
             }
@@ -388,9 +404,11 @@ impl Screen {
                 );
             }
             AgentEvent::AutoCompactStarted => {
+                self.auto_compacting = true;
                 self.push_notice(Level::Info, "auto-compacting the context …")
             }
             AgentEvent::AutoCompactDone { note, est_tokens } => {
+                self.auto_compacting = false;
                 self.est_tokens = est_tokens;
                 self.push_notice(Level::Info, format!("{note} (est. {est_tokens} tokens)"));
             }
@@ -400,8 +418,13 @@ impl Screen {
                 est_tokens,
                 cost_usd,
                 latency_ms,
-                ttft_ms: _,
+                ttft_ms,
             } => {
+                self.task_progress = true;
+                if round == 1 {
+                    self.first_token_ms = ttft_ms;
+                    self.remember_model_success();
+                }
                 self.rounds = round;
                 self.tokens_in = usage.input_tokens.unwrap_or(0);
                 self.tokens_out = usage.output_tokens.unwrap_or(0);
@@ -435,6 +458,10 @@ impl Screen {
         self.flush_streaming();
         self.transcript.push_user(task);
         self.last_task = Some(task.to_string());
+        self.task_progress = false;
+        self.auto_compacting = false;
+        self.active_tools.clear();
+        self.first_token_ms = None;
         self.task_check = None;
         self.busy = true;
         self.cancelling = false;
@@ -449,6 +476,11 @@ impl Screen {
             failure.model = self
                 .active_model_id()
                 .unwrap_or_else(|| self.provider_model.clone());
+            failure.partial = self.task_progress || changes.is_some() || self.task_check.is_some();
+            if let Some(state) = failure.model_state {
+                self.model_states.insert(failure.model.clone(), state);
+            }
+            self.pause_queue_after_failure();
         }
         let elapsed = self
             .started
@@ -571,6 +603,9 @@ impl Screen {
         }
         if let Some(toks) = self.last_toks {
             out.push_str(&format!("\n  speed:    last finished task ≈ {toks} tok/s"));
+        }
+        if let Some(ms) = self.first_token_ms {
+            out.push_str(&format!("\n  first token: {ms} ms (first round)"));
         }
         if self.busy {
             out.push_str(&format!(

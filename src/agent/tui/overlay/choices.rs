@@ -1,10 +1,11 @@
-use ratatui::layout::Rect;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Position, Rect};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use super::super::theme::Theme;
 use super::super::transcript::SearchHit;
-use super::super::SwitchError;
+use super::super::{Screen, SwitchError};
 use super::list::{draw_list, ListFeedback, ListModal};
 use super::Hit;
 use crate::agent::console;
@@ -24,6 +25,8 @@ struct ModelPicker {
     recent_count: usize,
     browsing: bool,
     loading: bool,
+    fallback: Option<String>,
+    recovery: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -40,7 +43,7 @@ pub struct Picker {
     filter: String,
     pub cursor: usize,
     current: Option<String>,
-    model: Option<ModelPicker>,
+    model: Option<Box<ModelPicker>>,
     failure: Option<PickerFailure>,
 }
 
@@ -77,13 +80,115 @@ impl Picker {
         catalog.retain(|id| !all.contains(id));
         all.append(&mut catalog);
         let mut picker = Self::new("select model", all, current);
-        picker.model = Some(ModelPicker {
+        picker.model = Some(Box::new(ModelPicker {
             id,
             recent_count,
             browsing: false,
             loading: true,
-        });
+            fallback: None,
+            recovery: None,
+        }));
         picker
+    }
+
+    pub(in super::super) fn configure_models(
+        &mut self,
+        fallback: Option<&str>,
+        recovery: Option<u64>,
+        suggestion: Option<&str>,
+    ) {
+        if let Some(model) = self.model.as_mut() {
+            model.fallback = fallback.map(str::to_owned);
+            model.recovery = recovery;
+            if let Some(index) = self
+                .all
+                .iter()
+                .position(|row| Some(row.as_str()) == suggestion)
+            {
+                self.cursor = index;
+            } else if recovery.is_some() || model.recent_count <= 1 {
+                self.toggle_catalog();
+            }
+        }
+    }
+
+    pub(in super::super) fn selected_model(&self) -> Option<&str> {
+        self.model.as_ref()?;
+        match self.rows().get(self.cursor)? {
+            PickerRow::Choice(index) => Some(&self.all[*index]),
+            _ => None,
+        }
+    }
+
+    pub(in super::super) fn recovery(&self) -> Option<u64> {
+        self.model.as_ref()?.recovery
+    }
+
+    pub(in super::super) fn clear_error(&mut self) {
+        self.failure = None;
+    }
+
+    fn footer(&self, width: u16) -> String {
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.detail_scroll.is_some())
+        {
+            return "F2 hide details · PgUp/PgDn scroll · Esc back".into();
+        }
+        let mut hints = Vec::new();
+        if self.failure.is_some() {
+            hints.push("F2 details");
+        }
+        if let Some(model) = self.model.as_ref() {
+            if let Some(chosen) = self.selected_model() {
+                if model.recovery.is_some() {
+                    hints.push(if self.current.as_deref() == Some(chosen) {
+                        "Ctrl+R retry"
+                    } else {
+                        "Ctrl+R switch & retry"
+                    });
+                }
+                hints.push("Enter select");
+                hints.push("F5 test");
+            } else if self.rows().get(self.cursor).is_some() {
+                hints.push("Enter open");
+            }
+            if self.filter.trim().is_empty() {
+                hints.push(if model.browsing {
+                    "Tab recent"
+                } else {
+                    "Tab all"
+                });
+            }
+        } else {
+            hints.extend(["↑/↓ move", "Enter select"]);
+        }
+        hints.push(if width < 68 { "Esc" } else { "Esc close" });
+        hints.join(" · ")
+    }
+
+    pub(in super::super) fn shortcut(
+        &self,
+        hit: Hit,
+        position: Position,
+        theme: Theme,
+    ) -> Option<KeyEvent> {
+        if !hit.footer.contains(position) {
+            return None;
+        }
+        let footer = self.footer(hit.footer.width);
+        let key = super::shortcut_at(hit.footer, theme, &footer, position.x)?;
+        let code = match key.as_str() {
+            "Ctrl+R" => return Some(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)),
+            "F5" => KeyCode::F(5),
+            "F2" => KeyCode::F(2),
+            "Tab" => KeyCode::Tab,
+            "Enter" => KeyCode::Enter,
+            "Esc" => KeyCode::Esc,
+            _ => return None,
+        };
+        Some(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
     pub(in super::super) fn model_id(&self) -> Option<u64> {
@@ -400,7 +505,8 @@ pub(super) fn draw_palette(f: &mut Frame, screen: Rect, theme: Theme, p: &Palett
     )
 }
 
-pub(super) fn draw_picker(f: &mut Frame, screen: Rect, theme: Theme, p: &Picker) -> Option<Hit> {
+pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) -> Option<Hit> {
+    let theme = ui.theme;
     let model = p.model.as_ref();
     let rows: Vec<(String, String)> = p
         .rows()
@@ -408,35 +514,49 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, theme: Theme, p: &Picker)
         .map(|row| match *row {
             PickerRow::Choice(i) => {
                 let id = &p.all[i];
-                let status = if Some(id.as_str()) == p.current.as_deref() {
-                    "current"
+                let current = Some(id.as_str()) == p.current.as_deref();
+                let status = if let Some(model) = model {
+                    let state = ui.model_state(id).label();
+                    if current {
+                        format!("current · {state}")
+                    } else if model.fallback.as_ref() == Some(id) {
+                        format!("backup · {state}")
+                    } else {
+                        state.to_owned()
+                    }
+                } else if current {
+                    "current".into()
                 } else {
-                    ""
+                    String::new()
                 };
-                (id.clone(), status.to_string())
+                (id.clone(), status)
             }
             PickerRow::BrowseAll => ("Browse all models".into(), String::new()),
             PickerRow::BackToRecent => ("Back to recent models".into(), String::new()),
         })
         .collect();
-    let (title, placeholder, badge, mut footer) = if let Some(model) = model {
+    let (title, placeholder, badge) = if let Some(model) = model {
         let searching = !p.filter.trim().is_empty();
-        let (title, navigation) = if searching {
-            ("search models", "")
+        let title = if searching {
+            "Search models"
         } else if model.browsing {
-            ("all models", "Tab recent · ")
+            "All models"
         } else {
-            (p.title.as_str(), "Tab all models · ")
+            "Select model"
         };
         (
             title,
-            "type to search all models…",
-            if model.loading {
-                "discovering…".into()
+            "search provider or model…",
+            if let Some(id) = model.recovery {
+                format!("Retry task #{id}")
+            } else if model.loading {
+                "Discovering…".into()
             } else {
-                String::new()
+                format!(
+                    "{} models",
+                    if searching { rows.len() } else { p.all.len() }
+                )
             },
-            format!("{navigation}↑/↓ move · Enter select · Esc close"),
         )
     } else {
         (
@@ -447,17 +567,9 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, theme: Theme, p: &Picker)
                 rows.len(),
                 if rows.len() == 1 { "" } else { "s" }
             ),
-            "↑/↓ move · Enter select · Esc cancel".to_string(),
         )
     };
     let failure = p.failure.as_ref();
-    if let Some(failure) = failure {
-        footer = if failure.detail_scroll.is_some() {
-            "F2 hide details · PgUp/PgDn scroll · Enter select · Esc close".into()
-        } else {
-            format!("F2 details · {footer}")
-        };
-    }
     // Keep the border width steady as the filter changes.
     let longest = p
         .all
@@ -465,11 +577,15 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, theme: Theme, p: &Picker)
         .map(|id| UnicodeWidthStr::width(id.as_str()))
         .max()
         .unwrap_or(0);
-    let right_w = if p.current.is_some() {
+    let right_w = if model.is_some() {
+        "current · Unavailable".width()
+    } else if p.current.is_some() {
         "current".len() + 2
     } else {
         0
     };
+    let max_width = (longest + right_w + 6).clamp(96, 160) as u16;
+    let inner = super::modal_width(screen, max_width).saturating_sub(2);
     draw_list(
         f,
         screen,
@@ -482,8 +598,8 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, theme: Theme, p: &Picker)
             filter_query: &p.filter,
             filter_placeholder: placeholder,
             badge,
-            footer,
-            max_width: (longest + right_w + 6).clamp(96, 160) as u16,
+            footer: p.footer(inner),
+            max_width,
             expand_clipped: true,
             failure: failure.map(|failure| ListFeedback {
                 summary: &failure.error.summary,

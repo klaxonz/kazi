@@ -73,11 +73,25 @@ pub(in crate::agent::tui) struct TaskReceipt {
 }
 
 impl TaskReceipt {
+    pub(in crate::agent::tui) fn review_before_retry(&self) -> bool {
+        self.status == TaskStatus::Cancelled
+            || self.status.failure().is_some_and(|failure| failure.partial)
+            || (self.changes.is_some() && !self.undone)
+    }
+
+    pub(in crate::agent::tui) fn outcome(&self) -> &'static str {
+        if self.status == TaskStatus::Completed && self.check_failed() {
+            "Finished with a failed check"
+        } else {
+            self.status.label()
+        }
+    }
+
     pub(super) fn show_inline(&self) -> bool {
         self.status != TaskStatus::Completed || self.changes.is_some() || self.check_failed()
     }
 
-    fn check_failed(&self) -> bool {
+    pub(in crate::agent::tui) fn check_failed(&self) -> bool {
         self.check.as_ref().is_some_and(|check| !check.passed)
     }
 
@@ -98,7 +112,7 @@ impl TaskReceipt {
     pub(super) fn plain(&self) -> String {
         let mut text = format!(
             "{} · {}\n{}\n{}",
-            self.status.label(),
+            self.outcome(),
             self.elapsed_label(),
             self.goal,
             self.changes_label(),
@@ -221,7 +235,12 @@ impl TaskReceipt {
         };
         let mut line = Line::raw(pad);
         let details = format!("{} Details", theme.glyphs.open);
-        let commands = [failure.command, Some(("retry", "Resend"))];
+        let retry = if self.review_before_retry() {
+            ("task", "Review work")
+        } else {
+            ("retry", "Resend")
+        };
+        let commands = [failure.command, Some(retry)];
         let full_width = commands
             .iter()
             .flatten()

@@ -86,6 +86,46 @@ fn agent_with_ctx(script: Vec<LlmResponse>, ctx: ToolCtx) -> Agent {
 }
 
 #[tokio::test]
+async fn partial_stream_is_delivered_even_when_the_request_fails_immediately() {
+    use crate::llm::{LlmError, LlmRequest, StreamEvent};
+    struct Interrupted;
+    #[async_trait::async_trait]
+    impl Provider for Interrupted {
+        fn describe(&self) -> String {
+            "interrupted".into()
+        }
+        async fn complete(&self, _req: LlmRequest) -> Result<LlmResponse, LlmError> {
+            unreachable!()
+        }
+        async fn complete_stream(
+            &self,
+            _req: LlmRequest,
+            tx: tokio::sync::mpsc::Sender<StreamEvent>,
+        ) -> Result<LlmResponse, LlmError> {
+            tx.try_send(StreamEvent::TextDelta("partial response".into()))
+                .unwrap();
+            Err(LlmError::Stream("connection closed".into()))
+        }
+    }
+    let mut agent = agent_with(vec![]);
+    agent.provider = Arc::new(Interrupted);
+    let mut response = String::new();
+    let result = agent
+        .run_task("hello", |event| {
+            if let AgentEvent::TextDelta { text } = event {
+                response.push_str(&text);
+            }
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(AgentError::Provider(LlmError::Stream(_)))
+    ));
+    assert_eq!(response, "partial response");
+    assert_eq!(agent.history_msgs_len(), 0);
+}
+
+#[tokio::test]
 async fn plain_answer_round() {
     let mut a = agent_with(vec![LlmResponse {
         content: Some("hi there".into()),

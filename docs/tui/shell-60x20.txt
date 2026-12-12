@@ -15,6 +15,6 @@
    │ ?? docs/tui/DESIGN.md                                 ▐
                                                            ▐
  ◆ 今天是 2026年10月22日，星期四（当前时间约 16:12）。     ▐
-╭─ D:/tmp · yolo · ⠋ Working 0s ──────── balanced · 20.6% ─╮
+╭─ D:/tmp · yolo · ⠋ Generating 0s ───── balanced · 20.6% ─╮
 │ ❯  Queue a follow-up while kazi works                    │
 ╰─ Esc stop · / commands · @ file ─────────────── F1 help ─╯

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- The model picker shows connection results for this run. `F5` tests the highlighted model without sending conversation history. After a failed request, `Ctrl+R` switches and retries. Set `agent.fallback` to suggest a backup.
+- Failed tasks pause queued messages. A partial reply or tool call sends retries through task review first. Failed checks offer an editable repair prompt.
+- The composer shows live activity and retry countdowns. `/usage` shows first-round time to first token. The last streamed text survives an abrupt provider error.
 - Failed chat tasks show a short cause and recovery actions. View the retained provider response in a separate reader, copy the original text with `c`, and reopen earlier errors from `/task [id]`.
 - Redesigned the terminal workspace with coordinated dark and light themes, editable starter prompts, clickable hints, and a sidebar that opens file results. New output stays in the lower border while you scroll.
 - `F1` opens shortcuts, `Tab` switches help pages, and `F2` opens settings. `Ctrl+K` also finds project commands. `Enter` on a partial slash command fills the draft first. A complete command still runs immediately.

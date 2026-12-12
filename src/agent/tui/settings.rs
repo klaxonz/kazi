@@ -558,6 +558,7 @@ pub(super) fn draw(
         start: range.start,
         shown: range.len(),
         feedback: None,
+        footer: Rect::default(),
     })
 }
 

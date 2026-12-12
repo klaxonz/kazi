@@ -44,6 +44,16 @@ pub(super) async fn run_command(
     let arg = cmdline.split_once(' ').map(|(_, b)| b.trim()).unwrap_or("");
     let verb_key = verb.to_ascii_lowercase();
 
+    if screen.busy
+        && matches!(
+            verb_key.as_str(),
+            "model" | "provider" | "retry" | "compact"
+        )
+    {
+        screen.push_notice(Level::Warn, BUSY_TEXT);
+        return None;
+    }
+
     if let Some(usage) = console::no_arg_violation(&verb_key, arg) {
         screen.show_text(usage);
         return None;
@@ -289,6 +299,7 @@ pub(super) async fn run_command(
             screen.session_name = name;
             drop(guard);
             screen.transcript.clear();
+            screen.last_task = None;
             screen.transcript.push_rule(format!("session {note}"));
             screen.scroll_to_bottom();
         }
@@ -398,13 +409,9 @@ pub(super) async fn run_command(
                     current_nick.as_deref(),
                     Some(&current_model),
                 );
-                let current = screen.active_model_id();
-                screen.overlay = Some(Overlay::Picker(Picker::models(
-                    picker_id,
-                    rows,
-                    current.as_deref(),
-                    &screen.recent_models,
-                )));
+                screen.overlay = Some(Overlay::Picker(
+                    screen.model_picker(picker_id, &sess.cfg, rows),
+                ));
                 let cfg = sess.cfg.clone();
                 let tx = bg_tx.clone();
                 tokio::spawn(async move {
@@ -417,32 +424,10 @@ pub(super) async fn run_command(
                     let _ = tx.send(BackgroundEvent::Choices { picker_id, rows });
                 });
             } else if arg == "test" {
-                let probe = slot
-                    .lock()
-                    .await
-                    .as_ref()
-                    .expect("an idle session owns its agent")
-                    .connection_probe();
                 let model = screen
                     .active_model_id()
                     .unwrap_or_else(|| screen.provider_model.clone());
-                screen.push_notice(Level::Info, format!("Testing {model}…"));
-                let tx = bg_tx.clone();
-                tokio::spawn(async move {
-                    let result = match tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        probe,
-                    )
-                    .await
-                    {
-                        Ok(result) => result.map_err(|error| {
-                            let failure = super::failure::Failure::describe(&error);
-                            format!("{} · {}", failure.title, super::clip(&failure.reason, 96))
-                        }),
-                        Err(_) => Err("No response within 5 seconds".into()),
-                    };
-                    let _ = tx.send(BackgroundEvent::ModelTested { model, result });
-                });
+                screen.test_model(model, slot, &sess.cfg, bg_tx).await;
             } else {
                 let choice = if arg == "back" {
                     screen
@@ -695,6 +680,9 @@ pub(super) async fn run_command(
                 screen.total_out = 0;
                 screen.total_cache = 0;
                 screen.total_prompt = 0;
+                screen.last_cache_pct = None;
+                screen.last_toks = None;
+                screen.first_token_ms = None;
                 screen.tasks_done = 0;
                 screen.push_notice(
                     Level::Info,
@@ -1040,6 +1028,17 @@ pub(super) async fn run_command(
             }
         }
         "retry" => {
+            if screen
+                .transcript
+                .last_task_receipt()
+                .is_some_and(|receipt| receipt.review_before_retry())
+            {
+                screen.open_task_receipt(None);
+                return None;
+            }
+            if screen.last_task.is_none() {
+                screen.push_notice(Level::Info, "No task to retry in this conversation");
+            }
             return screen.last_task.clone();
         }
         other => {

@@ -23,7 +23,7 @@ use super::commands::{run_command, BUSY_TEXT};
 use super::composer::ComposerAction;
 use super::failure::Failure;
 use super::input::accepted_char;
-use super::model_switch::{apply_selection, set_effort, EffortChoice};
+use super::model_switch::{apply_selection, set_effort, EffortChoice, ModelState, SwitchError};
 use super::overlay::{self, Overlay, Palette, Search, Sessions};
 use super::preferences::Preference;
 use super::receipt::{ReceiptAction, ReceiptPanel};
@@ -43,8 +43,10 @@ use crate::tools::{Approver, PermissionMode};
 /// work.
 pub(super) enum BackgroundEvent {
     ModelTested {
+        test: u64,
+        picker_id: Option<u64>,
         model: String,
-        result: Result<(), String>,
+        result: Result<(), (ModelState, SwitchError)>,
     },
     Compacted(Option<Result<String, crate::agent::AgentError>>),
     McpServer {
@@ -145,15 +147,16 @@ async fn launch_task(
     }
     let slot2 = slot.clone();
     let tx2 = tx.clone();
+    let (retry_tx, retry_rx) = tokio::sync::watch::channel(None);
+    screen.retry_wait = Some(retry_rx);
     let handle = tokio::spawn(async move {
         let mut owned = owned;
         let checkpoint = owned.ctx.checkpointing.clone();
         let before = checkpoint.as_ref().and_then(|cp| cp.current_epoch());
-        let out = owned
-            .run_task_with_images(&expanded, images, |ev| {
-                let _ = tx2.send(Pump::Ev(ev));
-            })
-            .await;
+        let task = owned.run_task_with_images(&expanded, images, |ev| {
+            let _ = tx2.send(Pump::Ev(ev));
+        });
+        let out = crate::llm::retry::RETRY_STATUS.scope(retry_tx, task).await;
         let changes = match checkpoint
             .and_then(|cp| cp.current_epoch())
             .filter(|epoch| Some(*epoch) != before)
@@ -519,10 +522,9 @@ async fn tui_inner(
 
             Some(done) = background.recv() => {
                 match done {
-                    BackgroundEvent::ModelTested { model, result } => match result {
-                        Ok(()) => screen.push_notice(Level::Success, format!("{model} responded to the connection test")),
-                        Err(error) => screen.push_notice(Level::Error, format!("{model} connection test failed: {error}")),
-                    },
+                    BackgroundEvent::ModelTested { test, picker_id, model, result } => {
+                        screen.finish_model_test(test, picker_id, model, result);
+                    }
                     BackgroundEvent::Compacted(result) => {
                         screen.compaction = None;
                         screen.busy = false;
@@ -584,13 +586,7 @@ async fn tui_inner(
             }
 
             maybe = rx.recv(), if runner.is_some() => match maybe {
-                Some(Pump::Ev(ev)) => {
-                    if matches!(&ev, AgentEvent::RoundDone { round: 1, .. }) {
-                        screen.model_trial = false;
-                        screen.remember_model_success();
-                    }
-                    screen.consume(ev);
-                }
+                Some(Pump::Ev(ev)) => screen.consume(ev),
                 Some(Pump::Done { result: res, changes }) => {
                     screen.flush_streaming();
                     if res.is_err() {
@@ -608,9 +604,6 @@ async fn tui_inner(
                                     failure.details = agent.error_text(&error);
                                 }
                             }
-                            if screen.model_trial && matches!(error, crate::agent::AgentError::Provider(_) | crate::agent::AgentError::VisionUnsupported { .. }) {
-                                screen.pause_queue_after_model_failure();
-                            }
                             TaskStatus::Failed(Box::new(failure))
                         }
                     };
@@ -622,6 +615,7 @@ async fn tui_inner(
                         }
                     };
                     screen.show_task_result(status, changes);
+                    screen.retry_wait = None;
                     screen.finish_task_usage();
                     screen.busy = false;
                     screen.started.set(None);
@@ -680,6 +674,7 @@ async fn tui_inner(
                     if screen.overlay.is_some() {
                         let mut close = false;
                         let mut accept = None;
+                        let mut test_model = None;
                         let mut jump: Option<usize> = None;
                         let mut resume: Option<String> = None;
                         let mut copy_text: Option<String> = None;
@@ -706,9 +701,7 @@ async fn tui_inner(
                                             KeyCode::End => panel.cursor = actions.len() - 1,
                                             KeyCode::Enter => {
                                                 let action = actions[panel.cursor.min(actions.len() - 1)];
-                                                if action.unavailable(receipt, screen.busy).is_none() {
-                                                    receipt_action = Some((panel.id, action));
-                                                }
+                                                receipt_action = Some((panel.id, action));
                                             }
                                             _ => {}
                                         }
@@ -750,10 +743,21 @@ async fn tui_inner(
                                     KeyCode::F(2) => {
                                         p.toggle_details();
                                     }
+                                    KeyCode::F(5) if key.kind == KeyEventKind::Press => {
+                                        test_model = p.selected_model().map(str::to_owned);
+                                    }
+                                    KeyCode::Char('r') if key.modifiers == KeyModifiers::CONTROL && key.kind == KeyEventKind::Press => {
+                                        if let (Some(id), Some(chosen)) = (p.recovery(), p.selected_model()) {
+                                            accept = Some((p.model_id(), chosen.to_owned(), Some(id)));
+                                        }
+                                    }
+                                    KeyCode::Esc if p.scroll_details(0) => {
+                                        p.toggle_details();
+                                    }
                                     KeyCode::Esc => close = true,
                                     KeyCode::Backspace => p.pop_filter(),
                                     KeyCode::Enter => {
-                                        accept = p.activate().map(|chosen| (p.model_id(), chosen));
+                                        accept = p.activate().map(|chosen| (p.model_id(), chosen, None));
                                     }
                                     code => {
                                         if let Some(ch) = accepted_char(&code, key.modifiers) {
@@ -912,9 +916,12 @@ async fn tui_inner(
                                 }
                             }
                         }
-                        if let Some((id, action)) = receipt_action {
+                        if let Some((id, action)) = receipt_action.filter(|(id, action)| {
+                            screen.transcript.task_receipt(*id).is_some_and(|receipt| action.unavailable(receipt, screen).is_none())
+                        }) {
                             match action {
                                 ReceiptAction::Details => screen.open_failure_details(id),
+                                ReceiptAction::FixCheck => screen.draft_check_fix(id),
                                 ReceiptAction::Changes | ReceiptAction::Undo => {
                                     if let Some(epoch) = screen.transcript.task_receipt(id)
                                         .and_then(|r| r.changes.as_ref()).map(|changes| changes.epoch)
@@ -986,8 +993,16 @@ async fn tui_inner(
                         if close {
                             screen.close_overlay();
                         }
-                        if let Some((picker_id, chosen)) = accept {
-                            apply_selection(screen, &shared_agent, sess, picker_id, chosen).await;
+                        if let Some(model) = test_model {
+                            screen.test_model(model, &shared_agent, &sess.cfg, bg_tx).await;
+                        }
+                        if let Some((picker_id, chosen, retry)) = accept {
+                            if let Some(task) = apply_selection(screen, &shared_agent, sess, picker_id, chosen, retry).await {
+                                if let Some((handle, cancel)) = launch_task(screen, &shared_agent, &tx, task).await {
+                                    runner = Some(handle);
+                                    current_cancel = Some(cancel);
+                                }
+                            }
                         }
                         if let Some((hits, pos)) = search_snapshot {
                             screen.remember_search(hits, pos);
@@ -1184,6 +1199,9 @@ async fn tui_inner(
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
                             screen.transcript.clear();
+                            if !screen.busy {
+                                screen.last_task = None;
+                            }
                             screen.scroll_to_bottom();
                         }
                         KeyCode::Enter if screen.accept_suggestion() => {}
@@ -1495,6 +1513,15 @@ impl Screen {
     pub(super) fn shortcut_event(&self, event: CtEvent) -> CtEvent {
         if let CtEvent::Mouse(mouse) = &event {
             let position = Position::new(mouse.column, mouse.row);
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !self.has_approval() {
+                if let (Some(Overlay::Picker(picker)), Some(hit)) =
+                    (&self.overlay, self.overlay_hit.get())
+                {
+                    if let Some(key) = picker.shortcut(hit, position, self.theme) {
+                        return CtEvent::Key(key);
+                    }
+                }
+            }
             if mouse.kind == MouseEventKind::Down(MouseButton::Left)
                 && self.overlay.is_none()
                 && !self.has_approval()

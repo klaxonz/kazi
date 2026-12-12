@@ -1,0 +1,44 @@
+                                                                                                                                                                
+ ❯ 你好                                                                                                                                                         
+                                                                                                                                                                
+ ✗ Model unavailable · HTTP 404                                                                                                                                 
+   ClinePass is disabled in Magpie.                                                                                                                             
+   Enable it under Providers or choose another model.                                                                                                           
+   /model Switch model   /retry Resend   › Details                                                                                                              
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                ╭ ◆ Select model ─────────────────────────────────────────────────────────────── Retry task #1 ╮                                
+                                │ filter: █ search provider or model…                                                          │                                
+                                │──────────────────────────────────────────────────────────────────────────────────────────────│                                
+                                │   magpie/clinepass/cline-pass/deepseek-v4.1-flash  current · Unavailable                     │                                
+                                │ ❯ magpie/auto/deepseek-v4.1-flash                  backup · Ready                            │                                
+                                │   local/qwen3                                      Ready                                     │                                
+                                │   Browse all models                                                                          │                                
+                                │                                                                                              │                                
+                                │ Ctrl+R switch & retry · Enter select · F5 test · Tab all · Esc close                         │                                
+                                ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                

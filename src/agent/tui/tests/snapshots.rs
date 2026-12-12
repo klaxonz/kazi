@@ -41,6 +41,21 @@ fn tui_snapshots() {
             "a provider error with recovery actions",
         ),
         (
+            "models",
+            snap_models,
+            "model availability and a selected backup after a failure",
+        ),
+        (
+            "interrupted",
+            snap_interrupted,
+            "review before repeating a task that made progress",
+        ),
+        (
+            "retrying",
+            snap_retrying,
+            "a rate limit and countdown before the next attempt",
+        ),
+        (
             "diagnostic",
             snap_diagnostic,
             "the original response in the error reader",
@@ -199,7 +214,7 @@ fn snap_settings(s: &mut Screen) {
     )));
 }
 
-fn snap_receipt(s: &mut Screen) {
+pub(super) fn snap_receipt(s: &mut Screen) {
     s.transcript
         .push_user("Explain why the test sometimes fails");
     s.transcript
@@ -254,6 +269,52 @@ pub(super) fn snap_failure(screen: &mut Screen) {
 fn snap_diagnostic(screen: &mut Screen) {
     snap_failure(screen);
     screen.open_failure_details(1);
+}
+
+pub(super) fn snap_models(screen: &mut Screen) {
+    use super::super::model_switch::ModelState;
+    snap_failure(screen);
+    let cfg = toml::from_str(
+        "[agent]\nfallback = 'magpie/auto/deepseek-v4.1-flash'\n[providers.magpie]\ntype = 'openai'",
+    ).unwrap();
+    screen.recent_models = vec![
+        "magpie/auto/deepseek-v4.1-flash".into(),
+        "local/qwen3".into(),
+    ];
+    for model in &screen.recent_models {
+        screen.model_states.insert(model.clone(), ModelState::Ready);
+    }
+    let mut picker = screen.model_picker(1, &cfg, vec!["magpie/auto/other".into()]);
+    picker.merge_models(1, vec![]);
+    screen.overlay = Some(Overlay::Picker(picker));
+}
+
+pub(super) fn snap_interrupted(screen: &mut Screen) {
+    snap_idle(screen);
+    screen.current_task = 4;
+    screen.begin_task("Check the test results");
+    screen.consume(crate::agent::AgentEvent::TextDelta {
+        text: "The test runner reported two failures in".into(),
+    });
+    screen.flush_streaming();
+    let error = crate::llm::LlmError::Stream("connection closed".into()).into();
+    let failure = super::super::failure::Failure::describe(&error);
+    screen.show_task_result(TaskStatus::Failed(Box::new(failure)), None);
+    screen.busy = false;
+    screen.started.set(None);
+}
+
+fn snap_retrying(screen: &mut Screen) {
+    snap_idle(screen);
+    screen.begin_task("Explain the failing test");
+    let wait = crate::llm::retry::RetryWait {
+        attempt: 2,
+        limit: 3,
+        until: tokio::time::Instant::now() + std::time::Duration::from_secs(8),
+        rate_limited: true,
+    };
+    let (_, receiver) = tokio::sync::watch::channel(Some(wait));
+    screen.retry_wait = Some(receiver);
 }
 
 fn snap_recovered(screen: &mut Screen) {

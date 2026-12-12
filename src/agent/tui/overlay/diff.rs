@@ -267,6 +267,7 @@ pub(super) fn draw_changeset(
             .saturating_sub(start)
             .min(usize::from(list_area.height)),
         feedback: None,
+        footer: Rect::default(),
     })
 }
 

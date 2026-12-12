@@ -354,7 +354,7 @@ fn composer_border_links_match_their_drawn_fields() {
     );
     s.input.insert_str("fix the test");
     s.busy = true;
-    assert_eq!(action_at(&s, "Working"), None);
+    assert_eq!(action_at(&s, "Waiting for reply"), None);
     assert_eq!(action_at(&s, "stub-provider"), None);
     assert_eq!(action_at(&s, "balanced"), None);
     s.busy = false;
@@ -377,7 +377,7 @@ fn busy_status_shows_spinner_and_elapsed() {
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     let rows = frame_rows(&term);
-    assert!(rows[21].contains("Working 0s"), "{rows:?}");
+    assert!(rows[21].contains("Waiting for reply 0s"), "{rows:?}");
     assert!(rows[22].contains("Queue a follow-up"), "{rows:?}");
     assert!(rows[23].contains("Esc stop"), "{rows:?}");
     assert!(rows[23].starts_with('╰'), "{rows:?}");
@@ -415,6 +415,179 @@ fn click_label(terminal: &Terminal<TestBackend>, label: &str) -> Event {
         row: row as u16,
         modifiers: KeyModifiers::NONE,
     })
+}
+
+#[test]
+fn recovery_picker_shows_tested_status_and_clickable_actions() {
+    for width in [60, 80, 120] {
+        let mut screen = test_screen();
+        super::snapshots::snap_models(&mut screen);
+        let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        let view = frame_rows(&terminal).join("\n");
+        for label in [
+            "current · Unavailable",
+            "backup · Ready",
+            "Retry task #1",
+            "switch & retry",
+        ] {
+            assert!(view.contains(label), "{view}");
+        }
+        for (label, code, modifiers) in [
+            ("switch & retry", KeyCode::Char('r'), KeyModifiers::CONTROL),
+            ("F5 test", KeyCode::F(5), KeyModifiers::NONE),
+            ("Enter select", KeyCode::Enter, KeyModifiers::NONE),
+        ] {
+            let event = screen.shortcut_event(click_label(&terminal, label));
+            assert_eq!(event, Event::Key(KeyEvent::new(code, modifiers)), "{view}");
+        }
+        let Some(Overlay::Picker(picker)) = &mut screen.overlay else {
+            panic!()
+        };
+        assert_eq!(
+            picker.selected_model(),
+            Some("magpie/auto/deepseek-v4.1-flash")
+        );
+        picker.toggle_catalog();
+        picker.paste_filter("other");
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        let filtered = frame_rows(&terminal).join("\n");
+        assert!(filtered.contains("Unchecked"), "{filtered}");
+    }
+}
+
+#[test]
+fn check_failure_offers_an_editable_fix_and_preserves_existing_drafts() {
+    let mut screen = test_screen();
+    super::snapshots::snap_receipt(&mut screen);
+    let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    let rows = frame_rows(&terminal).join("\n");
+    assert!(!rows.contains("Task complete"), "{rows}");
+    assert!(rows.contains("Finished with a failed check"), "{rows}");
+    assert!(rows.contains("Draft a fix"), "{rows}");
+    screen.input.set_text("keep me".into());
+    screen.draft_check_fix(3);
+    assert_eq!(screen.input.text, "keep me");
+    assert!(screen.overlay.is_some());
+    screen.input.clear();
+    screen.draft_check_fix(3);
+    assert!(screen.input.text.contains("cargo test --lib"));
+    assert!(!screen.busy && screen.overlay.is_none());
+}
+
+#[test]
+fn partial_tasks_offer_review_instead_of_an_immediate_resend() {
+    let mut screen = test_screen();
+    screen.queued.push_back("next".into());
+    super::snapshots::snap_interrupted(&mut screen);
+    assert!(screen.queue_paused);
+    assert_eq!(screen.recovery_task(), None);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    let rows = frame_rows(&terminal).join("\n");
+    assert!(
+        rows.contains("/task Review work") && !rows.contains("/retry"),
+        "{rows}"
+    );
+    screen.open_task_receipt(None);
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    assert!(frame_rows(&terminal)
+        .join("\n")
+        .contains("may repeat earlier actions"));
+}
+
+#[test]
+fn failed_tool_round_requires_review_even_without_a_checkpoint() {
+    let mut screen = test_screen();
+    screen.current_task = 7;
+    screen.begin_task("test");
+    screen.consume(AgentEvent::ToolStart {
+        id: "run".into(),
+        name: "run_command".into(),
+        summary: "cargo test".into(),
+    });
+    let error = crate::llm::LlmError::http(503, "temporarily unavailable").into();
+    let failure = super::super::failure::Failure::describe(&error);
+    screen.show_task_result(TaskStatus::Failed(Box::new(failure)), None);
+    screen.busy = false;
+    assert!(screen
+        .transcript
+        .last_task_receipt()
+        .unwrap()
+        .review_before_retry());
+    assert_eq!(screen.recovery_task(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_countdown_tracks_the_wait_and_clears_on_resume() {
+    let mut screen = test_screen();
+    screen.begin_task("test");
+    let wait = crate::llm::retry::RetryWait {
+        attempt: 1,
+        limit: 3,
+        rate_limited: true,
+        until: tokio::time::Instant::now() + std::time::Duration::from_millis(2400),
+    };
+    let (sender, receiver) = tokio::sync::watch::channel(Some(wait));
+    screen.retry_wait = Some(receiver);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    assert!(frame_rows(&terminal)[21].contains("Rate limited · Retry 1/3 in 3s"));
+    tokio::time::advance(std::time::Duration::from_millis(1700)).await;
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    assert!(frame_rows(&terminal)[21].contains("Retry 1/3 in 1s"));
+    sender.send(None).unwrap();
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    assert!(frame_rows(&terminal)[21].contains("Waiting for reply"));
+}
+
+#[test]
+fn activity_tracks_parallel_tools_and_the_first_response() {
+    let mut screen = test_screen();
+    screen.begin_task("read and test");
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    let mut header = |state: &super::Screen| {
+        terminal.draw(|frame| state.draw(frame)).unwrap();
+        frame_rows(&terminal)[21].clone()
+    };
+    assert!(header(&screen).contains("Waiting for reply"));
+    screen.consume(AgentEvent::TextDelta {
+        text: "Checking".into(),
+    });
+    assert!(header(&screen).contains("Generating"));
+    screen.consume(AgentEvent::RoundDone {
+        round: 1,
+        usage: Default::default(),
+        est_tokens: 45,
+        cost_usd: None,
+        latency_ms: 808,
+        ttft_ms: Some(125),
+    });
+    assert!(screen.usage_report().contains("first token: 125 ms"));
+    for name in ["read_file", "run_command"] {
+        screen.consume(AgentEvent::ToolStart {
+            id: name.into(),
+            name: name.into(),
+            summary: "testing".into(),
+        });
+    }
+    assert!(header(&screen).contains("2 tools running"));
+    for (name, next) in [
+        ("read_file", "Running command"),
+        ("run_command", "Waiting for reply"),
+    ] {
+        screen.consume(AgentEvent::ToolEnd {
+            id: name.into(),
+            name: name.into(),
+            is_error: false,
+            preview: String::new(),
+            output: String::new(),
+            diff: None,
+            elapsed_ms: 18,
+        });
+        assert!(header(&screen).contains(next));
+    }
 }
 
 #[test]

@@ -94,6 +94,7 @@ pub(super) async fn resume_session(
     screen.session_name = name;
     screen.est_tokens = a.history.estimate_tokens();
     screen.transcript.clear();
+    screen.last_task = None;
     replay_history(screen, a);
     drop(guard);
     screen.push_notice(Level::Success, text);

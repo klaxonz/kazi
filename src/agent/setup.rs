@@ -1,4 +1,3 @@
-use std::future::Future;
 use std::sync::Arc;
 
 use crate::llm::{LlmRequest, Message, Provider};
@@ -249,7 +248,7 @@ impl Agent {
         agent.preset = cfg.active_preset().0;
         agent.max_usd_per_task = cfg.agent.max_usd_per_task;
         agent.price = cfg.price_for(&agent.provider_model()).cloned();
-        agent.vision = cfg.providers.get(&agent.nick).and_then(|e| e.vision);
+        agent.vision = cfg.providers.get(&nick).and_then(|e| e.vision);
         agent.instructions = instructions;
         agent.skills = skills;
         agent.hooks = hooks::Hooks::from_cfg(cfg);
@@ -325,21 +324,16 @@ impl Agent {
     /// Diagnose provider reachability and model validity by sending a non-streaming
     /// request with no tools. Leaves history and usage untouched.
     pub async fn probe(&mut self) -> Result<(), AgentError> {
-        self.connection_probe().await
+        Self::probe_provider(self.provider.clone()).await
     }
 
-    pub(crate) fn connection_probe(
-        &self,
-    ) -> impl Future<Output = Result<(), AgentError>> + Send + 'static {
-        let provider = self.provider.clone();
-        async move {
-            let req = LlmRequest {
-                messages: vec![Message::user("ping")],
-                tools: vec![],
-            };
-            provider.complete(req).await?;
-            Ok(())
-        }
+    pub(super) async fn probe_provider(provider: Arc<dyn Provider>) -> Result<(), AgentError> {
+        let req = LlmRequest {
+            messages: vec![Message::user("ping")],
+            tools: vec![],
+        };
+        provider.complete(req).await?;
+        Ok(())
     }
 }
 
