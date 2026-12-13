@@ -23,6 +23,7 @@ mod model_switch;
 mod model_usage;
 mod overlay;
 mod preferences;
+mod reader;
 mod receipt;
 mod render;
 mod runtime;
@@ -48,7 +49,7 @@ use model_switch::{split_provider_desc, ModelState, SwitchError};
 use overlay::{Help, Overlay};
 use receipt::ReceiptPanel;
 use theme::{Theme, ThemeName};
-use transcript::{Level, SearchHit, TaskCheck, TaskReceipt, TaskStatus, Transcript};
+use transcript::{Level, TaskCheck, TaskReceipt, TaskStatus, Transcript};
 
 pub use approval::{
     next_ask_id, next_task_id, ApprovalAsk, AskOrigin, ChangesetAsk, SessionAllows, TuiApprover,
@@ -70,16 +71,44 @@ struct ArgumentMenu {
     choices: Vec<String>,
 }
 
-/// A scrolled reader's place: an entry and the row within its block. Absolute
-/// row numbers are deliberately absent — the layout above the viewport may not
-/// be measured, and the anchor must survive a resize or a theme change.
+/// Split a source line at display-column boundaries. Both the inline preview
+/// and the full reader keep spaces and continuation bytes exactly as written.
+fn source_rows(line: &str, width: usize) -> impl Iterator<Item = &str> {
+    let mut rest = Some(line);
+    std::iter::from_fn(move || {
+        let line = rest.take()?;
+        if line.len() > width {
+            let mut used = 0;
+            for (byte, ch) in line.char_indices() {
+                let columns = ch.width().unwrap_or(0);
+                if used > 0 && used + columns > width {
+                    rest = Some(&line[byte..]);
+                    return Some(&line[..byte]);
+                }
+                used += columns;
+            }
+        }
+        Some(line)
+    })
+}
+
+/// A paused viewport follows one entry, including its virtual streaming slot.
+/// Remember the previous layout to map reflow and avoid recounting a flush.
 #[derive(Clone, Copy)]
 struct ReadingPosition {
     entry: usize,
     offset: usize,
+    rows: usize,
+    width: u16,
+    ascii: bool,
+    details: bool,
+    streaming: bool,
+    stream_rows: usize,
+    stream_bytes: usize,
     entries: usize,
     appended: usize,
-    stream_bytes: usize,
+    height: usize,
+    thumb: usize,
 }
 
 /// Everything needed to render one screenful.
@@ -116,8 +145,8 @@ struct Screen {
     total_prompt: u64,
     tasks_done: u32,
     est_tokens: u64,
-    /// Transcript scroll: lines above the bottom (0 = follow the tail).
-    scroll: std::cell::Cell<usize>,
+    /// Apply input against the actual layout of the next frame, once.
+    pending_scroll: std::cell::Cell<isize>,
     /// New rows that arrived while the reader was scrolled up.
     new_lines: std::cell::Cell<usize>,
     /// Entry the transcript search jumped to; highlighted until the next key.
@@ -126,9 +155,9 @@ struct Screen {
     /// The composer keeps the draft and caret until focus returns.
     browse: std::cell::Cell<bool>,
     focus: std::cell::Cell<Option<usize>>,
-    /// Hits of the last transcript search, so `F3` repeats it.
-    search_hits: std::cell::RefCell<Vec<SearchHit>>,
-    search_pos: std::cell::Cell<usize>,
+    /// Retained while a nested reader searches its own document.
+    search: overlay::Search,
+    group_headers: std::cell::RefCell<Vec<usize>>,
     /// Rows of the last frame's conversation area, for click hit-testing.
     body_area: std::cell::Cell<Rect>,
     /// Composer geometry of the last frame, for click-to-caret.
@@ -279,13 +308,13 @@ impl Screen {
             total_prompt: 0,
             tasks_done: 0,
             est_tokens: 0,
-            scroll: std::cell::Cell::new(0),
+            pending_scroll: Default::default(),
             new_lines: std::cell::Cell::new(0),
             highlight: std::cell::Cell::new(None),
             browse: std::cell::Cell::new(false),
             focus: std::cell::Cell::new(None),
-            search_hits: std::cell::RefCell::new(Vec::new()),
-            search_pos: std::cell::Cell::new(0),
+            search: Default::default(),
+            group_headers: Default::default(),
             body_area: std::cell::Cell::new(Rect::new(0, 0, 0, 0)),
             input_hit: std::cell::Cell::new(None),
             composer_hits: std::cell::RefCell::default(),
@@ -652,30 +681,16 @@ impl Screen {
     }
 
     fn open_tool_output(&mut self, title: String, output: String) {
-        self.overlay = Some(Overlay::Output(overlay::OutputView::new(title, output)));
+        self.open_reader(Overlay::Output(overlay::OutputView::new(title, output)));
     }
 
     fn report(&mut self, title: &str, text: String) {
-        self.overlay = Some(Overlay::Output(overlay::OutputView::report(title, text)));
-    }
-
-    fn open_transcript_entry(&mut self, index: usize) {
-        if let Some(receipt) = self.transcript.task_receipt_at(index) {
-            self.open_task_receipt(Some(receipt.id));
-        } else if let Some(card) = self.transcript.tool_at(index) {
-            let label = transcript::tool_label(&card.name);
-            let title = format!("{label} {}", card.summary);
-            if let Some(diff) = &card.diff {
-                self.overlay = Some(Overlay::Diff(overlay::DiffView::new(title, diff.clone())));
-            } else {
-                self.open_tool_output(title, card.output.clone());
-            }
-        }
+        self.open_reader(Overlay::Output(overlay::OutputView::report(title, text)));
     }
 
     fn open_task_diff(&mut self, epoch: Option<u64>) {
         let Some(receipt) = self.transcript.task_receipt_for_epoch(epoch) else {
-            self.push_notice(Level::Info, "No recorded task changes to review here");
+            self.flash("No recorded task changes to review here");
             return;
         };
         let changes = receipt
@@ -684,18 +699,13 @@ impl Screen {
             .expect("receipt has recorded changes");
         let mut diff = String::new();
         for file in &changes.files {
-            let shown = file.path.strip_prefix(&self.cwd).unwrap_or(&file.path);
-            diff.push_str(&format!("  {}\n", shown.display()));
-        }
-        for file in &changes.files {
-            diff.push('\n');
             diff.push_str(&file.unified_diff());
             if !diff.ends_with('\n') {
                 diff.push('\n');
             }
         }
         let allow_undo = !self.busy && self.transcript.can_undo_task_result(changes.epoch);
-        self.overlay = Some(Overlay::Diff(overlay::DiffView::for_task(
+        self.open_reader(Overlay::Diff(overlay::DiffView::for_task(
             receipt.id,
             changes.epoch,
             diff,
@@ -790,136 +800,74 @@ impl Screen {
         u.cache_hit_percent()
     }
 
-    fn reading_position(&self, entry: usize, offset: usize) -> ReadingPosition {
-        ReadingPosition {
-            entry,
-            offset,
-            entries: self.transcript.entries_len(),
-            appended: self.transcript.appended(),
-            stream_bytes: self.transcript.streaming().len(),
-        }
-    }
-
-    /// Scroll up `n` rows. The anchor moves with the content, so only entries
-    /// that are scrolled through are ever measured or rendered.
     fn scroll_up(&self, n: usize) {
-        if n == 0 {
-            return;
-        }
-        self.new_lines.set(0);
-        let width = self.body_width.get().max(20);
-        let height = self.body_area.get().height as usize;
-        if height == 0 {
-            self.scroll.set(self.scroll.get().saturating_add(n));
-            return;
-        }
-        let anchor = match self.reading.get() {
-            Some(pos) => self.transcript.shift_anchor(
-                self.theme,
-                width,
-                (pos.entry, pos.offset),
-                -(n as isize),
-            ),
-            None if self.scroll.get() == 0 => Some(self.transcript.anchor_from_bottom(
-                self.theme,
-                width,
-                height.saturating_add(n),
-            )),
-            None => Some(self.transcript.anchor_from_bottom(
-                self.theme,
-                width,
-                self.scroll.get().saturating_add(height + n),
-            )),
-        };
-        if let Some((entry, offset)) = anchor {
-            let rows = self.transcript.entry_rows(self.theme, width, entry).max(1);
-            self.reading
-                .set(Some(self.reading_position(entry, offset.min(rows - 1))));
-            self.scroll.set(self.scroll.get().saturating_add(n));
-        }
+        self.pending_scroll.set(
+            self.pending_scroll
+                .get()
+                .saturating_sub(n.min(isize::MAX as usize) as isize),
+        );
     }
 
     fn scroll_down(&self, n: usize) {
-        if n == 0 {
-            return;
-        }
-        let width = self.body_width.get().max(20);
-        let height = self.body_area.get().height as usize;
-        if height == 0 {
-            self.scroll.set(self.scroll.get().saturating_sub(n));
-            return;
-        }
-        let anchor = match self.reading.get() {
-            Some(pos) => Some((pos.entry, pos.offset)),
-            None if self.scroll.get() > 0 => Some(self.transcript.anchor_from_bottom(
-                self.theme,
-                width,
-                self.scroll.get().saturating_add(height),
-            )),
-            None => None,
-        };
-        let Some((entry, offset)) = anchor else {
-            return;
-        };
-        match self
-            .transcript
-            .shift_anchor(self.theme, width, (entry, offset), n as isize)
-        {
-            Some((entry, offset)) => {
-                let rows = self.transcript.entry_rows(self.theme, width, entry).max(1);
-                self.reading
-                    .set(Some(self.reading_position(entry, offset.min(rows - 1))));
-                self.scroll.set(self.scroll.get().saturating_sub(n));
-            }
-            None => self.scroll_to_bottom(),
-        }
+        self.pending_scroll.set(
+            self.pending_scroll
+                .get()
+                .saturating_add(n.min(isize::MAX as usize) as isize),
+        );
+    }
+
+    fn page_rows(&self) -> usize {
+        // One line of overlap keeps a sentence legible across a page turn.
+        usize::from(self.body_area.get().height.saturating_sub(1).max(1))
     }
 
     fn scroll_to_bottom(&self) {
-        self.scroll.set(0);
+        self.pending_scroll.set(0);
         self.new_lines.set(0);
         self.reading.set(None);
     }
 
     fn scroll_to_top(&self) {
-        self.scroll.set(usize::MAX);
-        self.reading
-            .set((self.transcript.entries_len() > 0).then(|| self.reading_position(0, 0)));
+        self.scroll_to_entry(0);
     }
 
-    /// Remember a completed search so `F3` / `Shift+F3` can walk it again.
-    fn remember_search(&self, hits: Vec<SearchHit>, pos: usize) {
-        self.search_pos.set(pos);
-        *self.search_hits.borrow_mut() = hits;
-    }
-
-    /// Entry of the next (`delta > 0`) or previous hit, wrapping around.
-    fn step_search(&self, delta: isize) -> Option<usize> {
-        let hits = self.search_hits.borrow();
-        if hits.is_empty() {
-            return None;
-        }
-        let len = hits.len() as isize;
-        let cur = (self.search_pos.get().min(hits.len() - 1)) as isize;
-        let next = (cur + delta).rem_euclid(len) as usize;
-        self.search_pos.set(next);
-        Some(hits[next].entry)
-    }
-
-    /// Put the viewport at the top of one transcript entry (search jump).
     fn scroll_to_entry(&self, entry: usize) {
+        self.position_entry(entry, 0);
+    }
+
+    fn position_entry(&self, entry: usize, screen_row: usize) {
         let entries = self.transcript.entries_len();
-        if entries == 0 {
-            return;
-        }
-        let entry = entry.min(entries - 1);
-        let width = self.body_width.get().max(20);
-        self.reading.set(Some(self.reading_position(entry, 0)));
-        self.scroll.set(
+        let width = self.body_width.get().max(10);
+        let entry = self.transcript.visible_owner(entry.min(entries));
+        // Apply the requested row before the next frame clamps to the last
+        // full page. Applying it afterwards would overshoot near the tail.
+        let (entry, offset) =
             self.transcript
-                .rows_above_estimate(self.theme, width, entry)
-                .max(1),
-        );
+                .shift_anchor(self.theme, width, (entry, 0), -(screen_row as isize));
+        let prior = self
+            .reading
+            .get()
+            .filter(|p| p.width == width && p.details == self.transcript.details());
+        self.pending_scroll.set(0);
+        self.reading.set(Some(ReadingPosition {
+            entry,
+            offset,
+            rows: if offset == 0 {
+                1
+            } else {
+                self.transcript.entry_rows(self.theme, width, entry).max(1)
+            },
+            width,
+            ascii: self.theme.glyphs.prompt == ">",
+            details: self.transcript.details(),
+            streaming: entry == entries,
+            stream_rows: self.transcript.live_rows(self.theme, width).len(),
+            stream_bytes: self.transcript.streaming().len(),
+            entries,
+            appended: self.transcript.appended(),
+            height: prior.map_or(0, |p| p.height),
+            thumb: prior.map_or(0, |p| p.thumb),
+        }));
     }
 
     /// Completion rows for the inline `/` dropdown.
@@ -1118,10 +1066,7 @@ impl Screen {
             Overlay::Sessions(s) => s.select(idx),
             Overlay::Queue(panel) => panel.select(idx),
             Overlay::Search(s) => s.cursor = idx,
-            Overlay::Changeset(c) => {
-                c.cursor = idx;
-                c.scroll = 0;
-            }
+            Overlay::Changeset(c) => c.cursor = idx,
             Overlay::Settings(panel) => panel.select(idx),
             Overlay::Receipt(panel) => panel.cursor = idx,
             Overlay::Help(_) | Overlay::Diff(_) | Overlay::Output(_) => return false,
@@ -1131,7 +1076,7 @@ impl Screen {
 
     /// Mouse wheel while a modal is open: lists move their cursor, the long
     /// viewers scroll. The transcript behind the overlay stays put.
-    fn overlay_scroll(&mut self, delta: isize, body_height: u16, position: Position) {
+    fn overlay_scroll(&mut self, delta: isize, position: Position) {
         let Some(ov) = self.overlay.as_mut() else {
             return;
         };
@@ -1156,11 +1101,13 @@ impl Screen {
                 c.move_cursor(delta);
             }
             Overlay::Help(help) => help.scroll_by(delta * 3),
-            Overlay::Diff(d) => d.scroll_by(delta * 3, body_height as usize),
+            Overlay::Diff(d) => d.reader.scroll_rows(delta * 3),
             Overlay::Output(view) => view.scroll_rows(delta * 3),
             Overlay::Settings(panel) => panel.move_cursor(delta),
             Overlay::Receipt(panel) => {
-                if let Some(receipt) = self.transcript.task_receipt(panel.id) {
+                if panel.reader.over_body(position) {
+                    panel.reader.scroll_rows(delta * 3);
+                } else if let Some(receipt) = self.transcript.task_receipt(panel.id) {
                     panel.move_cursor(delta, ReceiptPanel::actions(receipt).len());
                 }
             }

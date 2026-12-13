@@ -9,6 +9,7 @@ use super::{Agent, Screen};
 
 mod approval;
 mod commands;
+mod reader;
 mod screen;
 mod snapshots;
 

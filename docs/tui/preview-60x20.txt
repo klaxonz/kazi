@@ -1,0 +1,20 @@
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+ ╭ ◆ session preview · gateway-retry ──── match 1/1 · 5/5 ╮ 
+ │ you                                                    │ 
+ │ Check the gateway timeout                              │ 
+ │                                                        │ 
+ │ kazi                                                   │ 
+ │ The backup model answered after 320 ms.                │ 
+ │ Enter resume · Ctrl+F find · c copy · Esc back         │ 
+ ╰────────────────────────────────────────────────────────╯ 
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            

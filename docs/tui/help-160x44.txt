@@ -7,15 +7,15 @@
      • read the failing test  │  /init [force]            write project guidance to KAZI.md                                      │running   /jobs               
      • reproduce it           │  /exit                    save and quit (Ctrl+C)                                                 │                              
      • patch the assertion    │  /quit                    alias for /exit                                                        │                              
- › Read src/agent/context.rs  │  /new [name]              start a new session                                                    │                              
- ✗ Run cargo test --lib  · 0.8│  /clear                   clear chat and start a new session                                     │                              
-   │ error[E0308]: mismatched │  /compact [force]         summarize older turns to free space                                    │                              
-   │   --> src/agent/context.r│  /resume <prefix>         browse or resume a saved session                                       │                              
-   │    |                     │  /provider <nick|#>       choose a provider                                                      │                              
-   │ … 2 more lines           │  /model [name|action]     switch, test or save models · /help model                              │                              
- › Patch src/agent/context.rs │  /yolo [on|off]           toggle command auto-approval                                           │                              
+ ▸ 3 tools  · 2 ok  · 1 failed│  /new [name]              start a new session                                                    │                              
+   ✗ Run cargo test --lib  · f│  /clear                   clear chat and start a new session                                     │                              
+                              │  /compact [force]         summarize older turns to free space                                    │                              
+ ◆ The failure was a stale let│  /resume <prefix>         browse or resume a saved session                                       │                              
+                              │  /provider <nick|#>       choose a provider                                                      │                              
+                              │  /model [name|action]     switch, test or save models · /help model                              │                              
+                              │  /yolo [on|off]           toggle command auto-approval                                           │                              
                               │  /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode                 │                              
- ◆ The failure was a stale let│  /plan                    see all steps in the current plan                                      │                              
+                              │  /plan                    see all steps in the current plan                                      │                              
                               │  /allow [clear]           list or clear session approvals                                        │                              
                               │  /context                 see what uses the context window                                       │                              
                               │  /jobs [id|kill <id>]     inspect or stop background jobs                                        │                              

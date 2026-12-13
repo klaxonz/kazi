@@ -49,8 +49,8 @@ impl Screen {
         let with_mark = area.height >= 12 && width >= 38 && !ascii;
         let identity_rows = if with_mark { 4 } else { 2 };
         let shortcuts = area.height >= 6 && width >= 41 && !self.browse.get();
-        let prompts = self.can_choose_prompt();
-        let height = identity_rows + 6 * u16::from(prompts) + 2 * u16::from(shortcuts);
+        let height =
+            identity_rows + 6 * u16::from(self.can_choose_prompt()) + 2 * u16::from(shortcuts);
         let left = area.x + (area.width - width) / 2;
         let top = area.y + (area.height - height) / 2;
         let row = |offset| Rect::new(left, top + offset, width, 1);
@@ -109,7 +109,7 @@ impl Screen {
             frame.render_widget(Line::styled(self.session_name.as_str(), dim), label(2));
         }
 
-        if prompts {
+        if self.can_choose_prompt() {
             let selected = self.starter_index();
             let hint = if selected.is_some() {
                 " next"

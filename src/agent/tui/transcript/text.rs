@@ -90,13 +90,3 @@ pub(in super::super) fn clip_spans(spans: Vec<Span<'static>>, width: usize) -> V
     }
     out
 }
-
-pub(super) fn clip(s: &str, n: usize) -> String {
-    let s = s.trim();
-    if s.chars().count() <= n {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(n.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}

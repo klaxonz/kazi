@@ -1,6 +1,6 @@
 # kazi TUI snapshots
 
-Real frames from `Screen::draw`, captured at six terminal sizes (60x20 up to 160x44) because every layout bug in this UI is a narrow-terminal bug.
+Real frames from `Screen::draw`, captured at six terminal sizes (60x20 up to 160x44). Separate 270x72 tests cover wide transcripts, mouse input and full-screen source reading.
 
 The visual language and the rules behind it: [DESIGN.md](DESIGN.md).
 
@@ -33,7 +33,13 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 | `help` | the help overlay, hanging-indented wrap |
 | `approval` | the approval prompt with its risk note |
 | `palette` | the Ctrl+K command palette |
-| `diff` | the diff reader hugging its content |
+| `diff` | a multi-file patch with wrapped lines and hunk headers |
+| `reading` | Chinese prose, nested lists, links and a responsive table |
+| `reader` | a matching line in a fenced code block |
+| `groups` | eight calls with failure, cancellation, denial and skipped work |
+| `expanded` | individual calls with one result expanded in place |
+| `parallel` | concurrent calls still running |
+| `preview` | a saved session opened at a search result |
 | `conflict` | reviewing external edits before an explicit overwrite |
 | `settings` | aligned settings and their scope |
 | `receipt` | task details after a failed check |
@@ -79,6 +85,18 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 `palette`: [60x20](palette-60x20.txt) · [80x24](palette-80x24.txt) · [100x30](palette-100x30.txt) · [120x34](palette-120x34.txt) · [140x40](palette-140x40.txt) · [160x44](palette-160x44.txt)
 
 `diff`: [60x20](diff-60x20.txt) · [80x24](diff-80x24.txt) · [100x30](diff-100x30.txt) · [120x34](diff-120x34.txt) · [140x40](diff-140x40.txt) · [160x44](diff-160x44.txt)
+
+`reading`: [60x20](reading-60x20.txt) · [80x24](reading-80x24.txt) · [100x30](reading-100x30.txt) · [120x34](reading-120x34.txt) · [140x40](reading-140x40.txt) · [160x44](reading-160x44.txt)
+
+`reader`: [60x20](reader-60x20.txt) · [80x24](reader-80x24.txt) · [100x30](reader-100x30.txt) · [120x34](reader-120x34.txt) · [140x40](reader-140x40.txt) · [160x44](reader-160x44.txt)
+
+`groups`: [60x20](groups-60x20.txt) · [80x24](groups-80x24.txt) · [100x30](groups-100x30.txt) · [120x34](groups-120x34.txt) · [140x40](groups-140x40.txt) · [160x44](groups-160x44.txt)
+
+`expanded`: [60x20](expanded-60x20.txt) · [80x24](expanded-80x24.txt) · [100x30](expanded-100x30.txt) · [120x34](expanded-120x34.txt) · [140x40](expanded-140x40.txt) · [160x44](expanded-160x44.txt)
+
+`parallel`: [60x20](parallel-60x20.txt) · [80x24](parallel-80x24.txt) · [100x30](parallel-100x30.txt) · [120x34](parallel-120x34.txt) · [140x40](parallel-140x40.txt) · [160x44](parallel-160x44.txt)
+
+`preview`: [60x20](preview-60x20.txt) · [80x24](preview-80x24.txt) · [100x30](preview-100x30.txt) · [120x34](preview-120x34.txt) · [140x40](preview-140x40.txt) · [160x44](preview-160x44.txt)
 
 `conflict`: [60x20](conflict-60x20.txt) · [80x24](conflict-80x24.txt) · [100x30](conflict-100x30.txt) · [120x34](conflict-120x34.txt) · [140x40](conflict-140x40.txt) · [160x44](conflict-160x44.txt)
 

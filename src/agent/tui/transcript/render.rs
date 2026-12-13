@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-#[cfg(test)]
 use std::cell::Ref;
 
 use ratatui::style::{Color, Modifier, Style};
@@ -9,9 +8,9 @@ use unicode_width::UnicodeWidthStr;
 
 use super::super::markdown;
 use super::super::theme::{Theme, ThemeName};
-use super::receipt::FailureActions;
+use super::receipt::RowActions;
 use super::text::spans_width;
-use super::{clip_spans, tool, wrap_plain, Entry, Level, Transcript};
+use super::{clip_spans, tool, wrap_plain, Entry, Level, ToolOutcome, ToolView, Transcript};
 
 /// Key for the full materialisation cache (`Transcript::rendered`).
 #[cfg(test)]
@@ -59,8 +58,8 @@ pub(super) struct Slot {
     stamp: u64,
     latest: bool,
     body: Option<usize>,
-    /// Failed-receipt actions: row within the body plus its clickable hits.
-    failure: Option<FailureActions>,
+    /// Actions on a row within the body, before viewport clipping.
+    actions: Option<RowActions>,
 }
 
 impl Slot {
@@ -69,7 +68,7 @@ impl Slot {
             stamp: 0,
             latest: false,
             body: None,
-            failure: None,
+            actions: None,
         }
     }
 }
@@ -79,8 +78,10 @@ pub(super) struct Layout {
     /// Theme of the rows currently cached (colours only; heights survive).
     theme: ThemeName,
     slots: Vec<Slot>,
-    measured_rows: usize,
-    measured: usize,
+    // The scrollbar uses one stable scale per layout revision. Measuring
+    // another page must never change the size of the document.
+    prefix: Vec<usize>,
+    prefix_rev: Option<u64>,
 }
 
 impl Layout {
@@ -89,19 +90,18 @@ impl Layout {
             key,
             theme,
             slots: Vec::new(),
-            measured_rows: 0,
-            measured: 0,
+            prefix: Vec::new(),
+            prefix_rev: None,
         }
     }
+}
 
-    /// Average measured body height, used only for the scrollbar's estimate of
-    /// entries above the viewport.
-    fn average(&self) -> usize {
-        self.measured_rows
-            .checked_div(self.measured)
-            .unwrap_or(4)
-            .max(1)
-    }
+pub(super) struct LiveRows {
+    width: u16,
+    theme: ThemeName,
+    ascii: bool,
+    gap: bool,
+    rows: Vec<Line<'static>>,
 }
 
 struct CachedLines {
@@ -137,13 +137,16 @@ impl LineCache {
 /// entry after a run of tools owns the blank separator as row 0).
 pub(in crate::agent::tui) type Anchor = (usize, usize);
 
-/// Visible rows plus the anchor they start at. Failure actions carry a row
+/// Visible rows with their owners. Actions carry a row
 /// relative to `lines`, so callers never do absolute row arithmetic.
 pub(in crate::agent::tui) struct Viewport {
     pub(in crate::agent::tui) lines: Vec<Line<'static>>,
     pub(in crate::agent::tui) owner: Vec<usize>,
-    pub(in crate::agent::tui) failure_actions: Option<FailureActions>,
-    pub(in crate::agent::tui) top: Anchor,
+    pub(in crate::agent::tui) actions: Vec<RowActions>,
+    /// Visible row indices where a tool group's summary row was drawn. A
+    /// click on one of these toggles the group; the rows below it open the
+    /// individual cards.
+    pub(in crate::agent::tui) group_headers: Vec<usize>,
 }
 
 impl Transcript {
@@ -174,6 +177,38 @@ impl Transcript {
         })
     }
 
+    pub(in crate::agent::tui) fn live_rows(
+        &self,
+        theme: Theme,
+        width: u16,
+    ) -> Ref<'_, [Line<'static>]> {
+        let ascii = theme.glyphs.prompt == ">";
+        let gap = !self.streaming.is_empty() && self.ends_with_tool();
+        if self.live.borrow().as_ref().is_none_or(|cached| {
+            (cached.width, cached.theme, cached.ascii, cached.gap)
+                != (width, theme.name, ascii, gap)
+        }) {
+            let mut rows = if self.streaming.trim().is_empty() {
+                Vec::new()
+            } else {
+                answer_lines(&self.streaming, theme, width as usize)
+            };
+            if gap && !rows.is_empty() {
+                rows.insert(0, Line::default());
+            }
+            *self.live.borrow_mut() = Some(LiveRows {
+                width,
+                theme: theme.name,
+                ascii,
+                gap,
+                rows,
+            });
+        }
+        Ref::map(self.live.borrow(), |cache| {
+            cache.as_ref().unwrap().rows.as_slice()
+        })
+    }
+
     /// Block rows (separator plus body) of one entry, measured on first use.
     pub(in crate::agent::tui) fn entry_rows(
         &self,
@@ -185,7 +220,7 @@ impl Transcript {
         let Some(layout) = guard.as_mut() else {
             return 0;
         };
-        if entry >= self.entries.len() || !self.entries[entry].is_visible() {
+        if !self.entry_visible(entry) {
             return 0;
         }
         let (gap, body) = self.measure_block(layout, theme, width, entry);
@@ -212,7 +247,7 @@ impl Transcript {
         let mut index = self.entries.len();
         while index > 0 {
             index -= 1;
-            if !self.entries[index].is_visible() {
+            if !self.entry_visible(index) {
                 continue;
             }
             let (gap, body) = self.measure_block(layout, theme, width, index);
@@ -229,85 +264,85 @@ impl Transcript {
         (0, 0)
     }
 
-    /// Move an anchor by `delta` rows (`> 0` toward newer content). `None`
-    /// means the move ran past the end, i.e. the tail is in view again.
-    /// Entries crossed are measured exactly; only what is scrolled through is
-    /// ever rendered.
+    /// The live reply immediately follows the last completed entry. Carry
+    /// unused movement across that boundary in either direction.
     pub(in crate::agent::tui) fn shift_anchor(
         &self,
         theme: Theme,
         width: u16,
-        anchor: Anchor,
+        (mut entry, mut row): Anchor,
         delta: isize,
-    ) -> Option<Anchor> {
-        if delta == 0 || self.entries.is_empty() {
-            return (delta == 0).then_some(anchor);
-        }
-        let mut guard = self.with_layout(theme, width);
-        let layout = guard.as_mut()?;
-        let mut index = anchor.0.min(self.entries.len().saturating_sub(1));
-        let mut row = anchor.1;
-        if delta > 0 {
-            let mut remaining = delta.unsigned_abs();
-            loop {
-                if index >= self.entries.len() {
-                    return None;
-                }
-                let (gap, body) = self.measure_block(layout, theme, width, index);
-                let block = gap + body;
-                if block == 0 {
-                    index += 1;
-                    row = 0;
-                    continue;
-                }
-                let block = block.max(1);
-                if row + remaining < block {
-                    return Some((index, row + remaining));
-                }
-                remaining -= block - row;
-                index += 1;
-                row = 0;
-            }
-        }
+    ) -> Anchor {
         let mut remaining = delta.unsigned_abs();
-        loop {
-            if remaining <= row {
-                return Some((index, row - remaining));
+        if delta < 0 {
+            while remaining > row {
+                remaining -= row;
+                let Some(previous) = self.previous_visible(entry) else {
+                    return (entry, 0);
+                };
+                entry = previous;
+                row = self.entry_rows(theme, width, entry);
             }
-            remaining -= row;
-            // step to the previous visible entry
-            loop {
-                if index == 0 {
-                    return Some((0, 0));
-                }
-                index -= 1;
-                if self.entries[index].is_visible() {
-                    break;
-                }
-            }
-            let (gap, body) = self.measure_block(layout, theme, width, index);
-            let block = gap + body;
-            if block == 0 {
-                row = 0;
-                continue;
-            }
-            row = block;
+            return (entry, row - remaining);
         }
+        while entry < self.entries.len() {
+            let rows = self.entry_rows(theme, width, entry);
+            let available = rows.saturating_sub(row);
+            if remaining < available {
+                break;
+            }
+            remaining -= available;
+            entry += 1;
+            row = 0;
+        }
+        (entry, row.saturating_add(remaining))
     }
 
-    /// Rows above an entry, estimated from the average measured height. Only
-    /// the scrollbar uses this; positioning never depends on it.
-    pub(in crate::agent::tui) fn rows_above_estimate(
+    /// Map anchors onto a stable track without laying out unseen history.
+    /// Heights known on first paint are exact. Off-screen blocks use a fixed
+    /// weight until content or wrapping changes. Hidden cards occupy no space.
+    pub(in crate::agent::tui) fn scroll_coordinates(
         &self,
         theme: Theme,
         width: u16,
-        entry: usize,
-    ) -> usize {
+        top: Anchor,
+        tail: Anchor,
+    ) -> (usize, usize) {
         let mut guard = self.with_layout(theme, width);
-        let Some(layout) = guard.as_mut() else {
-            return 0;
+        let layout = guard.as_mut().unwrap();
+        if layout.prefix_rev != Some(self.rev.get()) {
+            layout.prefix.clear();
+            layout.prefix.push(0);
+            let mut total = 0;
+            let latest = self.latest_index();
+            let columns = usize::from(width).saturating_sub(3).max(1);
+            for (i, slot) in layout.slots.iter().enumerate() {
+                if self.entry_visible(i) {
+                    let height = slot
+                        .body
+                        .filter(|_| {
+                            slot.stamp == self.stamps[i] && slot.latest == (latest == Some(i))
+                        })
+                        .unwrap_or_else(|| match &self.entries[i] {
+                            Entry::User { text } => 2 + text.len().div_ceil(columns),
+                            Entry::Assistant { text } => text.len().div_ceil(columns).max(1),
+                            _ => 1,
+                        });
+                    total += height + usize::from(self.gap_before(i));
+                }
+                layout.prefix.push(total);
+            }
+            layout.prefix_rev = Some(self.rev.get());
+        }
+        let coordinate = |(i, row): Anchor| {
+            let start = layout.prefix[i];
+            if row == 0 || i == self.entries.len() {
+                return start + row;
+            }
+            let actual = layout.slots[i].body.unwrap_or(0) + usize::from(self.gap_before(i));
+            start + row.saturating_mul(layout.prefix[i + 1] - start) / actual.max(1)
         };
-        entry.saturating_mul(layout.average())
+        (coordinate(top), coordinate(tail))
     }
 
     /// Rows of the frozen transcript starting at `top`, laid out exactly like
@@ -322,8 +357,8 @@ impl Transcript {
         let mut out = Viewport {
             lines: Vec::new(),
             owner: Vec::new(),
-            failure_actions: None,
-            top,
+            actions: Vec::new(),
+            group_headers: Vec::new(),
         };
         if rows == 0 || self.entries.is_empty() {
             return out;
@@ -333,10 +368,10 @@ impl Transcript {
         let Some(layout) = guard.as_mut() else {
             return out;
         };
-        let mut index = top.0.min(self.entries.len().saturating_sub(1));
+        let mut index = top.0;
         let mut row = top.1;
         while index < self.entries.len() && out.lines.len() < rows {
-            if !self.entries[index].is_visible() {
+            if !self.entry_visible(index) {
                 index += 1;
                 row = 0;
                 continue;
@@ -362,13 +397,8 @@ impl Transcript {
                     .get(&index)
                     .is_none_or(|cached| cached.stamp != stamp || cached.latest != latest);
                 if missing {
-                    let (lines, _) = entry_lines(
-                        &self.entries[index],
-                        theme,
-                        usize::from(width),
-                        details,
-                        latest,
-                    );
+                    let (lines, _) =
+                        self.entry_lines(index, theme, usize::from(width), details, latest);
                     self.note_render();
                     let epoch = cache.epoch.wrapping_add(1);
                     cache.epoch = epoch;
@@ -389,18 +419,14 @@ impl Transcript {
                     }
                 }
             }
-            if out.failure_actions.is_none() {
-                if let Some(actions) = &layout.slots[index].failure {
-                    let absolute = gap + actions.row;
-                    if absolute >= row {
-                        let view_row = out.lines.len() + (absolute - row);
-                        if view_row < rows {
-                            out.failure_actions = Some(FailureActions {
-                                row: view_row,
-                                hits: actions.hits.clone(),
-                            });
-                        }
-                    }
+            let base = out.lines.len();
+            if let Some(actions) = &layout.slots[index].actions {
+                let absolute = gap + actions.row;
+                if absolute >= row && base + (absolute - row) < rows {
+                    out.actions.push(RowActions {
+                        row: base + (absolute - row),
+                        hits: actions.hits.clone(),
+                    });
                 }
             }
             {
@@ -421,6 +447,12 @@ impl Transcript {
                         out.lines.push(line.clone());
                         out.owner.push(index);
                     }
+                }
+            }
+            if self.is_group_header(index) && gap >= row {
+                let head = base + (gap - row);
+                if head < rows {
+                    out.group_headers.push(head);
                 }
             }
             row = 0;
@@ -444,11 +476,10 @@ impl Transcript {
             let layout = guard.as_mut().expect("layout just created");
             if layout.key != key {
                 layout.key = key;
-                layout.measured_rows = 0;
-                layout.measured = 0;
+                layout.prefix_rev = None;
                 for slot in &mut layout.slots {
                     slot.body = None;
-                    slot.failure = None;
+                    slot.actions = None;
                 }
                 self.lines.borrow_mut().clear();
             }
@@ -480,12 +511,8 @@ impl Transcript {
             slot.body.is_none() || slot.stamp != self.stamps[index] || slot.latest != latest_flag
         };
         if fresh {
-            if let Some(body) = layout.slots[index].body.take() {
-                layout.measured_rows = layout.measured_rows.saturating_sub(body);
-                layout.measured = layout.measured.saturating_sub(1);
-            }
-            let (lines, failure) = entry_lines(
-                &self.entries[index],
+            let (lines, actions) = self.entry_lines(
+                index,
                 theme,
                 usize::from(width),
                 self.details.get(),
@@ -498,10 +525,8 @@ impl Transcript {
                 slot.stamp = stamp;
                 slot.latest = latest_flag;
                 slot.body = Some(lines.len());
-                slot.failure = failure;
+                slot.actions = actions;
             }
-            layout.measured_rows += lines.len();
-            layout.measured += 1;
             self.store_lines(layout, theme.name, index, stamp, latest_flag, lines);
         }
         let body = layout.slots[index].body.unwrap_or(0);
@@ -570,18 +595,24 @@ impl Transcript {
 
     /// A prose entry after a run of tool cards starts with one blank row. The
     /// blank belongs to the entry's block so anchors never point between rows.
-    fn gap_before(&self, index: usize) -> bool {
-        let entry = &self.entries[index];
-        if !entry.is_visible() || matches!(entry, Entry::Tool(_) | Entry::User { .. }) {
-            return false;
-        }
-        for previous in (0..index).rev() {
-            let entry = &self.entries[previous];
-            if entry.is_visible() {
-                return matches!(entry, Entry::Tool(_));
+    fn previous_visible(&self, index: usize) -> Option<usize> {
+        let mut previous = index;
+        while previous > 0 {
+            previous -= 1;
+            if self.entry_visible(previous) {
+                return Some(previous);
             }
         }
-        false
+        None
+    }
+
+    fn gap_before(&self, index: usize) -> bool {
+        let entry = &self.entries[index];
+        if !self.entry_visible(index) || matches!(entry, Entry::Tool(_) | Entry::User { .. }) {
+            return false;
+        }
+        self.previous_visible(index)
+            .is_some_and(|previous| matches!(self.entries[previous], Entry::Tool(_)))
     }
 
     #[cfg(test)]
@@ -598,7 +629,7 @@ impl Transcript {
         let mut after_tool = false;
         let latest = self.latest_index();
         for (idx, entry) in self.entries.iter().enumerate() {
-            if !entry.is_visible() {
+            if !self.entry_visible(idx) {
                 starts.push(out.len());
                 continue;
             }
@@ -610,7 +641,7 @@ impl Transcript {
             after_tool = is_tool;
             starts.push(out.len());
             let before = out.len();
-            let (lines, _failure) = entry_lines(entry, theme, width, details, latest == Some(idx));
+            let (lines, _) = self.entry_lines(idx, theme, width, details, latest == Some(idx));
             out.extend(lines);
             owner.extend(std::iter::repeat_n(idx, out.len() - before));
         }
@@ -626,7 +657,7 @@ fn margin(width: usize) -> usize {
     usize::from(width >= 15)
 }
 
-pub(in super::super) fn answer_lines(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
+fn answer_lines(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
     let indent = margin(width);
     let gutter = if width >= 15 { indent + 2 } else { 0 };
     let mut rows = markdown::render(text, theme, width.saturating_sub(gutter));
@@ -682,87 +713,119 @@ fn banded(lines: Vec<Line<'static>>, bg: Color, indent: usize, width: usize) -> 
 }
 
 /// Render one entry's rows (without the separator that may precede it).
-/// `FailureActions::row` is relative to the returned rows.
-fn entry_lines(
-    entry: &Entry,
-    theme: Theme,
-    width: usize,
-    details: bool,
-    latest: bool,
-) -> (Vec<Line<'static>>, Option<FailureActions>) {
-    let mut out = Vec::new();
-    let failure = render_entry(entry, theme, width, details, &mut out, latest);
-    (out, failure)
-}
-
-fn render_entry(
-    entry: &Entry,
-    theme: Theme,
-    width: usize,
-    details: bool,
-    out: &mut Vec<Line<'static>>,
-    latest: bool,
-) -> Option<FailureActions> {
-    let indent = margin(width);
-    let inner = width.saturating_sub(indent);
-    match entry {
-        Entry::User { text } => {
-            let bg = theme.surface(theme.user, 14);
-            let prompt = Style::default().fg(theme.user).add_modifier(Modifier::BOLD);
-            let rows = wrap_plain(
-                text,
-                theme.body(),
-                inner.saturating_sub(1),
-                vec![Span::styled(format!("{} ", theme.glyphs.prompt), prompt)],
-                vec![Span::styled(format!("{} ", theme.glyphs.user_bar), prompt)],
-            );
-            out.push(Line::default());
-            out.extend(banded(rows, bg, indent, width));
-            out.push(Line::default());
-        }
-        Entry::Assistant { text } => out.extend(answer_lines(text, theme, width)),
-        Entry::Tool(card) => tool::render(card, theme, width, details, indent, out),
-        Entry::TaskReceipt(receipt) => return receipt.render(theme, width, indent, out, latest),
-        Entry::Notice { level, text } => {
-            let (mark, style) = match level {
-                Level::Info => ("·", Style::default().fg(theme.dim)),
-                Level::Success => (theme.glyphs.ok, Style::default().fg(theme.ok)),
-                Level::Warn => (theme.glyphs.warn_tri, Style::default().fg(theme.warn)),
-                Level::Error => (theme.glyphs.err, Style::default().fg(theme.err)),
-            };
-            let prefix = vec![
-                Span::raw(" ".repeat(indent)),
-                Span::styled(format!("{mark} "), style.add_modifier(Modifier::BOLD)),
-            ];
-            let cont = vec![Span::raw(" ".repeat(indent + 2))];
-            let body = if *level == Level::Error {
-                theme.body()
-            } else {
-                style
-            };
-            out.extend(wrap_plain(text, body, width, prefix, cont));
-        }
-        Entry::Rule { label } => {
-            // measure the label in columns, not bytes: a rule whose label has
-            // a `·` or an em dash used to overflow the row and wrap
-            let label_text = format!(" {} {label} ", theme.glyphs.diamond);
-            let room = inner.saturating_sub(UnicodeWidthStr::width(label_text.as_str()));
-            let side = room / 2;
-            let bar_style = Style::default().fg(theme.border);
-            out.push(Line::from(clip_spans(
-                vec![
-                    Span::raw(" ".repeat(indent)),
-                    Span::styled(theme.glyphs.hbar.repeat(side), bar_style),
-                    Span::styled(
-                        format!(" {} ", theme.glyphs.diamond),
-                        Style::default().fg(theme.accent),
-                    ),
-                    Span::styled(format!("{label} "), Style::default().fg(theme.dim)),
-                    Span::styled(theme.glyphs.hbar.repeat(room - side), bar_style),
-                ],
-                width,
-            )));
-        }
+/// `RowActions::row` is relative to the returned rows.
+impl Transcript {
+    fn entry_lines(
+        &self,
+        index: usize,
+        theme: Theme,
+        width: usize,
+        details: bool,
+        latest: bool,
+    ) -> (Vec<Line<'static>>, Option<RowActions>) {
+        let mut out = Vec::new();
+        let actions = self.render_entry(index, theme, width, details, &mut out, latest);
+        (out, actions)
     }
-    None
+
+    fn render_entry(
+        &self,
+        index: usize,
+        theme: Theme,
+        width: usize,
+        details: bool,
+        out: &mut Vec<Line<'static>>,
+        latest: bool,
+    ) -> Option<RowActions> {
+        let entry = &self.entries[index];
+        let indent = margin(width);
+        let inner = width.saturating_sub(indent);
+        match entry {
+            Entry::User { text } => {
+                let bg = theme.surface(theme.user, 14);
+                let prompt = Style::default().fg(theme.user).add_modifier(Modifier::BOLD);
+                let rows = wrap_plain(
+                    text,
+                    theme.body(),
+                    inner.saturating_sub(1),
+                    vec![Span::styled(format!("{} ", theme.glyphs.prompt), prompt)],
+                    vec![Span::styled(format!("{} ", theme.glyphs.user_bar), prompt)],
+                );
+                out.push(Line::default());
+                out.extend(banded(rows, bg, indent, width));
+                out.push(Line::default());
+            }
+            Entry::Assistant { text } => out.extend(answer_lines(text, theme, width)),
+            Entry::Tool(card) => {
+                let card_indent = indent + 2 * usize::from(self.group_start(index).is_some());
+                match self.tool_view(index) {
+                    ToolView::Hidden => return None,
+                    ToolView::Card => tool::render(card, theme, width, details, card_indent, out),
+                    ToolView::GroupHead { folded } => {
+                        if let Some(summary) = self.group_summary(index) {
+                            tool::render_group_head(&summary, theme, width, indent, folded, out);
+                        }
+                        if folded {
+                            if !ToolOutcome::of(card).is_failure() {
+                                return None;
+                            }
+                            tool::render_group_failure(card, theme, width, indent, out);
+                        } else {
+                            tool::render(card, theme, width, details, card_indent, out);
+                        }
+                    }
+                    ToolView::GroupFailure => {
+                        tool::render_group_failure(card, theme, width, indent, out)
+                    }
+                }
+                if card.expanded {
+                    return tool::render_expanded(card, index, theme, width, card_indent, out);
+                }
+            }
+            Entry::TaskReceipt(receipt) => {
+                return receipt.render(theme, width, indent, out, latest)
+            }
+            Entry::Notice { level, text } => {
+                let (mark, style) = match level {
+                    Level::Info => ("·", Style::default().fg(theme.dim)),
+                    Level::Success => (theme.glyphs.ok, Style::default().fg(theme.ok)),
+                    Level::Warn => (theme.glyphs.warn_tri, Style::default().fg(theme.warn)),
+                    Level::Error => (theme.glyphs.err, Style::default().fg(theme.err)),
+                };
+                let prefix = vec![
+                    Span::raw(" ".repeat(indent)),
+                    Span::styled(format!("{mark} "), style.add_modifier(Modifier::BOLD)),
+                ];
+                let cont = vec![Span::raw(" ".repeat(indent + 2))];
+                let body = if *level == Level::Error {
+                    theme.body()
+                } else {
+                    style
+                };
+                out.extend(wrap_plain(text, body, width, prefix, cont));
+            }
+            Entry::Rule { label } => {
+                // measure the label in columns, not bytes: a rule whose label has
+                // a `·` or an em dash used to overflow the row and wrap
+                let label_text = format!(" {} {label} ", theme.glyphs.diamond);
+                let room = inner.saturating_sub(UnicodeWidthStr::width(label_text.as_str()));
+                let side = room / 2;
+                let bar_style = Style::default().fg(theme.border);
+                out.push(Line::from(clip_spans(
+                    vec![
+                        Span::raw(" ".repeat(indent)),
+                        Span::styled(theme.glyphs.hbar.repeat(side), bar_style),
+                        Span::styled(
+                            format!(" {} ", theme.glyphs.diamond),
+                            Style::default().fg(theme.accent),
+                        ),
+                        Span::styled(format!("{label} "), Style::default().fg(theme.dim)),
+                        Span::styled(theme.glyphs.hbar.repeat(room - side), bar_style),
+                    ],
+                    width,
+                )));
+            }
+        }
+        None
+    }
 }

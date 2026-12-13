@@ -1,13 +1,13 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Margin, Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::render::short_model;
-use super::theme::{Theme, ThemeName};
+use super::theme::Theme;
 use super::Screen;
 use crate::tools::PermissionMode;
 
@@ -243,7 +243,7 @@ impl Screen {
         } else if self.busy && !self.cancelling {
             footer.shortcut("Esc", "stop", Action::key(KeyCode::Esc), false);
         }
-        if self.scroll.get() > 0 {
+        if self.reading.get().is_some() {
             let new = self.new_lines.get();
             let label = if new == 0 {
                 "Ctrl+End latest".to_owned()
@@ -276,8 +276,25 @@ impl Screen {
             }
         }
         if self.browse.get() {
-            if self.focus.get().is_some() {
-                footer.shortcut("Enter", "open", enter, false);
+            if let Some(index) = self.focus.get() {
+                let preview = self
+                    .transcript
+                    .tool_at(index)
+                    .is_some_and(|card| card.diff.is_none());
+                let label = if matches!(
+                    self.transcript.tool_view(index),
+                    super::transcript::ToolView::GroupHead { folded: true }
+                ) {
+                    "expand"
+                } else if preview {
+                    "preview"
+                } else {
+                    "open"
+                };
+                footer.shortcut("Enter", label, enter, false);
+                if preview {
+                    footer.shortcut("e", "full", key('e'), true);
+                }
                 if footer.area.width >= 20 {
                     footer.shortcut("k", "prev", key('k'), false);
                     footer.shortcut("j", "next", key('j'), false);
@@ -327,7 +344,7 @@ impl Screen {
             }
         }
         if self.input.text.is_empty() && !self.transcript.is_empty() {
-            if !self.busy && self.scroll.get() == 0 {
+            if !self.busy && self.reading.get().is_none() {
                 footer.shortcut("F1", "help", Action::key(KeyCode::F(1)), true);
             }
             if self.transcript.last_tool().is_some() {
@@ -612,7 +629,7 @@ fn compact_tokens(tokens: u64) -> String {
 }
 
 fn panel_style(theme: Theme) -> Style {
-    if theme.name == ThemeName::Mono {
+    if theme.canvas() == Color::Reset {
         Style::default()
     } else {
         Style::default().bg(theme.panel_bg)

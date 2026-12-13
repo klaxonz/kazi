@@ -293,7 +293,7 @@ async fn review_refreshes_external_edits_and_archives_the_approved_diff() {
     assert!(matches!(after.overlay, Some(Overlay::Receipt(_))));
     after.open_task_diff(Some(epoch));
     assert!(
-        matches!(&after.overlay, Some(Overlay::Diff(d)) if d.undo_epoch.is_none() && d.diff.contains("-hand edit"))
+        matches!(&after.overlay, Some(Overlay::Diff(d)) if d.undo_epoch.is_none() && d.reader.raw().contains("-hand edit"))
     );
     let export = root.join("review file.md");
     assert!(export_task(&after, &format!("task 999 {}", export.display())).contains("#999"));

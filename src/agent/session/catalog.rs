@@ -229,6 +229,16 @@ impl Query {
         self.0.is_match(text)
     }
 
+    pub(crate) fn ranges<'a>(
+        &'a self,
+        text: &'a str,
+    ) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+        self.0
+            .find_iter(text)
+            .map(|hit| hit.range())
+            .filter(|range| !range.is_empty())
+    }
+
     pub(crate) fn snippet(&self, line: &str, width: usize) -> Option<String> {
         let found = self.0.find(line)?;
         let start = line[..found.start()]

@@ -108,7 +108,37 @@ fn tui_snapshots() {
             "the approval prompt with its risk note",
         ),
         ("palette", snap_palette, "the Ctrl+K command palette"),
-        ("diff", snap_diff, "the diff reader hugging its content"),
+        (
+            "diff",
+            snap_diff,
+            "a multi-file patch with wrapped lines and hunk headers",
+        ),
+        (
+            "reading",
+            snap_reading,
+            "Chinese prose, nested lists, links and a responsive table",
+        ),
+        (
+            "reader",
+            snap_reader,
+            "a matching line in a fenced code block",
+        ),
+        (
+            "groups",
+            snap_groups,
+            "eight calls with failure, cancellation, denial and skipped work",
+        ),
+        (
+            "expanded",
+            snap_expanded,
+            "individual calls with one result expanded in place",
+        ),
+        ("parallel", snap_parallel, "concurrent calls still running"),
+        (
+            "preview",
+            snap_preview,
+            "a saved session opened at a search result",
+        ),
         (
             "conflict",
             snap_conflict,
@@ -137,8 +167,8 @@ fn tui_snapshots() {
     let mut index = String::from(
         "# kazi TUI snapshots\n\n\
          Real frames from `Screen::draw`, captured at six terminal sizes \
-         (60x20 up to 160x44) because every layout bug in this UI is a \
-         narrow-terminal bug.\n\n\
+         (60x20 up to 160x44). Separate 270x72 tests cover wide transcripts, \
+         mouse input and full-screen source reading.\n\n\
          The visual language and the rules behind it: \
          [DESIGN.md](DESIGN.md).\n\n\
          Regenerate with:\n\n\
@@ -205,8 +235,89 @@ fn snap_diff(s: &mut Screen) {
     snap_working(s);
     s.overlay = Some(Overlay::Diff(overlay::DiffView::new(
         "apply_patch src/agent/context.rs",
-        "@@ -40,7 +40,7 @@\n-    let n = compact(&mut msgs);\n+    compact(&mut msgs);\n+    let n = msgs.len();\n@@ -52,3 +52,2 @@\n-    // stale\n continued",
+        "--- a/context.rs\n+++ b/context.rs\n@@ -40,7 +40,7 @@\n-    let n = compact(&mut msgs);\n+    compact(&mut msgs);\n+    let n = msgs.len();\n--- a/tests.rs\n+++ b/tests.rs\n@@ -52,3 +52,2 @@\n-    // stale\n+    assert_eq!(messages.last().unwrap().text(), \"保留最后一条消息，避免在调整窗口宽度时跳到别处\");",
     )));
+}
+
+fn snap_reading(s: &mut Screen) {
+    s.transcript.push_assistant("# 阅读长回答\n先确认最早的失败位置，再查看相关文件。正文会随窗口宽度重新换行。Keep the original task in view while reading the next step.\n## 验证步骤\n- 查看 [测试报告](https://example.org/reports/terminal/reading/2026/long-answer)\n  - 逐个检查混合中文与 English 的长行，确认续行和列表正文对齐。\n> 折叠工具后仍可搜索输出。\n\n| 场景 | 位置 | 预期结果 |\n|---|---|---|\n| 切换主题 | src/agent/tui/transcript/render.rs | 仍显示同一条消息及其附近的正文 |\n| 返回 | 代码块 | 保留原始草稿 |\n\n```rust\nlet answer = conversation.last();\n```");
+}
+
+fn snap_reader(s: &mut Screen) {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    s.transcript.push_assistant("### Reading position\n```rust\nfn current_row(rows: &[Row], offset: usize) -> usize {\n    rows.partition_point(|row| row.start <= offset).saturating_sub(1)\n}\n```");
+    s.search.query = "offset".into();
+    s.open_transcript_entry(0);
+    s.reader_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+    s.reader_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
+}
+
+fn snap_parallel(s: &mut Screen) {
+    s.transcript
+        .push_user("Check the failing build and review the patch");
+    for (i, (name, summary)) in [
+        ("read_file", "src/lib.rs"),
+        ("read_file", "src/main.rs"),
+        ("run_command", "cargo check"),
+        ("edit_file", "src/lib.rs"),
+        ("run_command", "cargo test"),
+        ("run_command", "cargo fmt"),
+        ("read_file", "build.log"),
+        ("run_command", "cargo doc"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        s.consume(super::super::AgentEvent::ToolStart {
+            id: i.to_string(),
+            name: name.to_string(),
+            summary: summary.to_string(),
+        });
+    }
+    s.busy = true;
+}
+
+fn snap_groups(s: &mut Screen) {
+    snap_parallel(s);
+    for (i, result) in [
+        "pub fn build() {}",
+        "fn main() {}",
+        "error: missing target",
+        "updated",
+        "ok",
+        "the user declined to run this command",
+        "cancelled",
+        "not started",
+    ]
+    .iter()
+    .enumerate()
+    .rev()
+    {
+        let id = i.to_string();
+        let name = s.active_tools.remove(&id).unwrap();
+        s.transcript.finish_tool(
+            &id,
+            &name,
+            matches!(i, 2 | 5..=7),
+            *result,
+            (i == 3).then(|| "@@ -1 +1 @@\n-old\n+new".into()),
+            42,
+        );
+    }
+    s.busy = false;
+}
+
+fn snap_expanded(s: &mut Screen) {
+    snap_groups(s);
+    s.toggle_tools(1);
+    s.transcript.toggle_output(1);
+}
+
+fn snap_preview(s: &mut Screen) {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut browser = overlay::Sessions::sample();
+    browser.handle_browser_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
+    s.overlay = Some(Overlay::Sessions(browser));
 }
 
 /// The help overlay ("/" and F1): the densest text screen in the app.
@@ -566,5 +677,5 @@ fn snap_long(s: &mut Screen) {
         );
     }
     s.est_tokens = 58_000;
-    s.scroll.set(20);
+    s.scroll_up(20);
 }

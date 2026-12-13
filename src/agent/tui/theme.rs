@@ -490,7 +490,11 @@ impl Theme {
     pub fn diff_row_style(self, line: &str) -> Style {
         let base = self.diff_style(line);
         if self.name == ThemeName::Mono {
-            return base;
+            return match line.as_bytes().first() {
+                Some(b'+') => base.add_modifier(Modifier::BOLD),
+                Some(b'-') => base.add_modifier(Modifier::DIM),
+                _ => base,
+            };
         }
         if line.starts_with("@@") {
             base.bg(self.surface(self.accent, 10))
@@ -540,7 +544,17 @@ impl Theme {
         }
     }
 
+    /// Leave the base layer continuous with the terminal's padding. Light
+    /// palettes need an explicit paper color for their dark foregrounds.
     pub fn canvas(self) -> Color {
+        match self.name {
+            ThemeName::Light | ThemeName::Solarized => self.palette_base(),
+            ThemeName::Dark | ThemeName::Nord | ThemeName::Mono => Color::Reset,
+        }
+    }
+
+    // The terminal's default background has no RGB value we can blend with.
+    fn palette_base(self) -> Color {
         match self.name {
             ThemeName::Dark => Color::Rgb(0x10, 0x12, 0x1d),
             ThemeName::Light => Color::Rgb(0xfc, 0xfc, 0xff),
@@ -551,7 +565,7 @@ impl Theme {
     }
 
     pub fn surface(self, base: Color, amount: u16) -> Color {
-        let Color::Rgb(red, green, blue) = self.canvas() else {
+        let Color::Rgb(red, green, blue) = self.palette_base() else {
             return Color::Reset;
         };
         match base {
@@ -577,6 +591,21 @@ pub fn ascii_requested() -> bool {
 /// answers) so a stray ANSI colour can never corrupt the screen. Tabs become
 /// four spaces; newlines survive.
 pub(crate) fn sanitize_terminal(text: &str) -> String {
+    strip_controls(text, "    ")
+}
+
+pub(super) fn clipboard_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if text
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t' | '\r'))
+    {
+        strip_controls(text, "\t").into()
+    } else {
+        text.into()
+    }
+}
+
+fn strip_controls(text: &str, tab: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -610,7 +639,7 @@ pub(crate) fn sanitize_terminal(text: &str) -> String {
                 _ => {}
             }
         } else if c == '\t' {
-            out.push_str("    ");
+            out.push_str(tab);
         } else if c == '\n' {
             out.push('\n');
         } else if c.is_control() {

@@ -11,7 +11,9 @@ use super::super::theme::{sanitize_terminal, Theme};
 use super::list::{
     draw_filter_bar, draw_list, list_row, name_column, window, ListFeedback, ListModal,
 };
-use super::{centred, clear_block, clip, modal_width, wrap_identifier, Hit};
+use super::{
+    centred, clear_block, clip, modal_width, wrap_identifier, Hit, OutputView, ReaderKind,
+};
 use crate::agent::session;
 
 /// Saved-session browser (`Ctrl+R`, bare `/resume`).
@@ -34,9 +36,7 @@ pub struct Sessions {
     favorites: BTreeSet<String>,
     branches: BTreeMap<String, session::BranchInfo>,
     favorites_only: bool,
-    expanded: bool,
-    offset: usize,
-    scroll_limit: std::cell::Cell<usize>,
+    pub(in crate::agent::tui) expanded: Option<Box<OutputView>>,
 }
 
 impl Sessions {
@@ -117,8 +117,8 @@ impl Sessions {
     fn footer(&self) -> &'static str {
         if self.confirm_delete.is_some() {
             "Enter delete · Esc cancel"
-        } else if self.expanded {
-            "↑/↓ scroll · Enter resume · Esc back"
+        } else if let Some(reader) = &self.expanded {
+            reader.shortcuts()
         } else if self.loading.is_some() {
             "Esc close"
         } else if self.favorites_only {
@@ -129,11 +129,18 @@ impl Sessions {
     }
 
     pub fn shortcut(&self, hit: Hit, position: Position, theme: Theme) -> Option<KeyEvent> {
-        if !hit.footer.contains(position) {
+        if !hit.footer.contains(position)
+            || self
+                .expanded
+                .as_ref()
+                .is_some_and(|reader| reader.editing())
+        {
             return None;
         }
         let key = super::shortcut_at(hit.footer, theme, self.footer(), position.x)?;
         let code = match key.as_str() {
+            "Ctrl+F" => return Some(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)),
+            "c" => KeyCode::Char('c'),
             "F2" => KeyCode::F(2),
             "F3" => KeyCode::F(3),
             "Tab" => KeyCode::Tab,
@@ -270,29 +277,50 @@ impl Sessions {
         if self.confirm_delete.is_some() {
             return self.handle_delete_key(key);
         }
+        if self.expanded.is_some() {
+            if key.code == KeyCode::Esc {
+                self.expanded = None;
+            }
+            return key.code != KeyCode::Enter;
+        }
         match key.code {
             KeyCode::F(2) if key.kind == KeyEventKind::Press => self.toggle_favorite(),
             KeyCode::F(3) if key.kind == KeyEventKind::Press && !self.preview.is_empty() => {
-                self.expanded = !self.expanded;
-                self.offset = 0;
+                let Some(row) = self.selected() else {
+                    return true;
+                };
+                // The side pane is intentionally a short digest. The full reader
+                // must include matches outside that tail, without its clipping.
+                let mut text = String::new();
+                if let Some(turns) = self.turns.get(&row.name) {
+                    for (role, content) in turns {
+                        let label = match role {
+                            crate::llm::Role::User => "you",
+                            crate::llm::Role::Assistant => "kazi",
+                            _ => continue,
+                        };
+                        if !text.is_empty() {
+                            text.push_str("\n\n");
+                        }
+                        text.push_str(label);
+                        text.push('\n');
+                        text.push_str(content);
+                    }
+                }
+                if text.is_empty() {
+                    text.clone_from(&self.preview);
+                }
+                let mut reader = OutputView::document(
+                    format!("session preview · {}", row.name),
+                    text,
+                    ReaderKind::Session,
+                );
+                let _ = reader.search(&self.filter);
+                self.expanded = Some(Box::new(reader));
             }
-            KeyCode::Tab if !self.expanded && key.kind == KeyEventKind::Press => {
+            KeyCode::Tab if key.kind == KeyEventKind::Press => {
                 self.favorites_only = !self.favorites_only;
                 self.select(0);
-            }
-            KeyCode::Esc if self.expanded => self.expanded = false,
-            KeyCode::Enter => return false,
-            code if self.expanded => {
-                let last = self.scroll_limit.get();
-                self.offset = match code {
-                    KeyCode::Up => self.offset.saturating_sub(1),
-                    KeyCode::Down => (self.offset + 1).min(last),
-                    KeyCode::PageUp => self.offset.saturating_sub(6),
-                    KeyCode::PageDown => (self.offset + 6).min(last),
-                    KeyCode::Home => 0,
-                    KeyCode::End => last,
-                    _ => self.offset,
-                };
             }
             _ => return self.handle_delete_key(key),
         }
@@ -300,7 +328,7 @@ impl Sessions {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if self.confirm_delete.is_none() && !self.expanded {
+        if self.confirm_delete.is_none() && self.expanded.is_none() {
             self.filter
                 .push_str(&sanitize_terminal(text).replace(['\n', '\r'], " "));
             self.filter_changed();
@@ -347,10 +375,7 @@ impl Sessions {
         }
         self.preview_for = name;
         self.preview = sanitize_terminal(&preview);
-        self.offset = 0;
-        if self.preview.is_empty() {
-            self.expanded = false;
-        }
+        self.expanded = None;
     }
 
     fn matching_rows(&self) -> impl Iterator<Item = &session::SessionSummary> {
@@ -361,11 +386,8 @@ impl Sessions {
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
-        if self.expanded {
-            self.offset = self
-                .offset
-                .saturating_add_signed(delta)
-                .min(self.scroll_limit.get());
+        if let Some(reader) = &mut self.expanded {
+            reader.scroll_rows(delta * 3);
             return;
         }
         let last = self.matching_rows().count().saturating_sub(1);
@@ -396,7 +418,7 @@ impl Sessions {
     }
 
     pub fn show_error(&mut self, error: String) {
-        self.expanded = false;
+        self.expanded = None;
         self.feedback = Some(sanitize_terminal(&error));
     }
 
@@ -538,38 +560,8 @@ pub(super) fn draw_sessions(
     theme: Theme,
     s: &Sessions,
 ) -> Option<Hit> {
-    if s.expanded {
-        let rect = centred(screen, 92, screen.height.saturating_sub(2));
-        clear_block(f, rect, theme, "session preview", None);
-        let body = Rect::new(
-            rect.x + 2,
-            rect.y + 1,
-            rect.width.saturating_sub(4),
-            rect.height.saturating_sub(3),
-        );
-        let lines: Vec<_> = s
-            .preview
-            .lines()
-            .flat_map(|line| {
-                if line.is_empty() {
-                    vec![String::new()]
-                } else {
-                    wrap_identifier(line, usize::from(body.width).max(1), 6)
-                }
-            })
-            .collect();
-        s.scroll_limit
-            .set(lines.len().saturating_sub(body.height as usize));
-        let start = s.offset.min(s.scroll_limit.get());
-        let text = lines
-            .iter()
-            .skip(start)
-            .take(body.height as usize)
-            .map(|line| Line::raw(line.as_str()))
-            .collect::<Vec<_>>();
-        f.render_widget(Paragraph::new(text).style(theme.body()), body);
-        let footer = Rect::new(body.x, body.bottom(), body.width, 1);
-        super::draw_shortcuts(f, footer, theme, s.footer());
+    if let Some(reader) = &s.expanded {
+        let (_, footer) = reader.draw(f, screen, theme, 0, s.footer(), None);
         return Some(Hit {
             area: Rect::default(),
             start: 0,

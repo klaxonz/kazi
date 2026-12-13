@@ -10,8 +10,8 @@
 //! Layout is windowed: each entry's height is measured once per revision and
 //! cached, while styled rows are rendered only for the entries in the visible
 //! window (plus a small slack) and dropped when the window moves away. A new
-//! turn therefore costs one entry, not the whole history. Streamed assistant
-//! text stays outside this cache and is rendered by the caller each frame.
+//! turn therefore costs one entry, not the whole history. The live reply has
+//! its own layout, reused between deltas while the reader scrolls.
 
 use std::cell::{Cell, RefCell};
 
@@ -27,10 +27,9 @@ mod tool;
 #[cfg(test)]
 use render::CacheKey;
 use render::{Layout, LineCache};
-use text::clip;
 
 pub(super) use receipt::{TaskAudit, TaskCheck, TaskReceipt, TaskStatus};
-pub(super) use render::answer_lines;
+pub(super) use render::Anchor;
 #[cfg(test)]
 pub(crate) use render::Rendered;
 pub(super) use text::clip_spans;
@@ -76,12 +75,107 @@ pub struct ToolCard {
     pub output: String,
     pub diff: Option<String>,
     pub elapsed_ms: u64,
+    /// Whether the run of consecutive cards starting here is folded. Ignored
+    /// for a lone card, so a single tool keeps its own row.
+    folded: bool,
+    /// Show this call's wrapped output in place of its compact summary excerpt.
+    expanded: bool,
 }
 
 impl ToolCard {
     pub(super) fn has_result(&self) -> bool {
         self.state != ToolState::Running && (self.diff.is_some() || !self.output.trim().is_empty())
     }
+}
+
+/// What a finished (or still running) tool row actually reported. `ToolState`
+/// only records error-or-not; denial, cancellation and "not started" come back
+/// as error cards with a distinctive result text, and the group summary must
+/// keep those apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolOutcome {
+    Running,
+    Done,
+    Failed,
+    Denied,
+    Cancelled,
+    NotStarted,
+}
+
+impl ToolOutcome {
+    fn of(card: &ToolCard) -> Self {
+        if card.state == ToolState::Running {
+            return Self::Running;
+        }
+        if card.state == ToolState::Ok {
+            return Self::Done;
+        }
+        // Only the engine's result prefix carries a verdict. A command's
+        // stderr can mention cancellation or denial for unrelated reasons.
+        let text = card.output.trim_start();
+        if text.starts_with("not started") {
+            Self::NotStarted
+        } else if text.starts_with("the user declined") || text.starts_with("rejected by the user")
+        {
+            Self::Denied
+        } else if text.starts_with("cancelled")
+            || text.starts_with("(interrupted before the tool finished)")
+        {
+            Self::Cancelled
+        } else {
+            Self::Failed
+        }
+    }
+
+    fn is_failure(self) -> bool {
+        matches!(
+            self,
+            Self::Failed | Self::Denied | Self::Cancelled | Self::NotStarted
+        )
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Done => "ok",
+            Self::Failed => "failed",
+            Self::Denied => "denied",
+            Self::Cancelled => "cancelled",
+            Self::NotStarted => "not started",
+        }
+    }
+}
+
+/// How one entry in a run of consecutive tool cards is drawn. Collapsing is a
+/// view over the entries: every card keeps its own index, so `tool_at`,
+/// `diff_card`, `tool_output`, `touched_files` and search keep pointing at the
+/// individual call even when the group is folded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolView {
+    /// A lone card, or one card inside an opened group.
+    Card,
+    /// The first card of a group. Folded, it renders one summary row; opened,
+    /// the same row heads the individual cards below it.
+    GroupHead { folded: bool },
+    /// An actionable one-line row for a failure inside a folded group.
+    GroupFailure,
+    /// A card folded away behind its group header.
+    Hidden,
+}
+
+/// Counts and totals for the summary row of one tool group.
+#[derive(Debug, Default)]
+pub(super) struct GroupSummary<'a> {
+    pub total: usize,
+    pub running: usize,
+    pub done: usize,
+    pub failed: usize,
+    pub files: usize,
+    pub elapsed_ms: u64,
+    /// Newest still-running call, as `(tool name, summary)`.
+    pub current: Option<(&'a str, &'a str)>,
+    /// Running calls other than `current`.
+    pub parallel: usize,
 }
 
 #[derive(Debug)]
@@ -106,14 +200,6 @@ impl Entry {
         match self {
             Self::TaskReceipt(receipt) => receipt.show_inline(),
             _ => true,
-        }
-    }
-
-    fn is_interactable(&self) -> bool {
-        match self {
-            Self::Tool(card) => card.has_result(),
-            Self::TaskReceipt(receipt) => receipt.show_inline(),
-            _ => false,
         }
     }
 
@@ -143,12 +229,36 @@ impl Entry {
 /// One search hit in the transcript.
 #[derive(Debug, Clone)]
 pub struct SearchHit {
+    /// Monotonic entry number, including any evicted prefix. The live
+    /// answer owns the next number before and after it is committed.
     pub entry: usize,
     pub preview: String,
 }
 
+/// Path a file-changing card touched, with the size/line suffix removed.
+fn edited_path(card: &ToolCard) -> Option<&str> {
+    let is_edit = card.diff.is_some()
+        || matches!(
+            card.name.as_str(),
+            "write_file" | "edit_file" | "apply_patch"
+        );
+    if !is_edit {
+        return None;
+    }
+    let summary = card.summary.trim();
+    let path = match summary.rsplit_once(" (") {
+        Some((path, suffix)) if suffix.ends_with("B)") || suffix.ends_with(" lines)") => path,
+        _ => summary,
+    };
+    (!path.is_empty()).then_some(path)
+}
+
 pub struct Transcript {
     entries: Vec<Entry>,
+    /// For each tool entry, the index where its consecutive run starts. Every
+    /// member carries the same value, so a run is found without scanning the
+    /// whole group while the viewport moves through it.
+    run_starts: Vec<usize>,
     // Older and resumed receipts are addressable via /task without adding
     // synthetic rows to the replayed conversation.
     archived: std::collections::VecDeque<TaskReceipt>,
@@ -159,6 +269,8 @@ pub struct Transcript {
     appended: usize,
     /// Assistant text currently being streamed (not yet an entry).
     streaming: String,
+    live: RefCell<Option<render::LiveRows>>,
+    last_flush: Option<usize>,
     rev: Cell<u64>,
     details: Cell<bool>,
     /// Full materialisation cache for `rendered` (tests, one-shot copies).
@@ -180,11 +292,14 @@ impl Default for Transcript {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            run_starts: Vec::new(),
             archived: Default::default(),
             stamps: Vec::new(),
             next_stamp: 0,
             appended: 0,
             streaming: String::new(),
+            live: RefCell::default(),
+            last_flush: None,
             rev: Cell::new(0),
             details: Cell::new(false),
             #[cfg(test)]
@@ -280,7 +395,20 @@ impl Transcript {
     fn push_entry(&mut self, entry: Entry) {
         self.appended = self.appended.saturating_add(1);
         let newest = matches!(entry, Entry::User { .. } | Entry::TaskReceipt(_));
+        let run_start = if matches!(&entry, Entry::Tool(_)) {
+            match self.entries.last() {
+                Some(Entry::Tool(_)) => self
+                    .run_starts
+                    .last()
+                    .copied()
+                    .unwrap_or(self.entries.len()),
+                _ => self.entries.len(),
+            }
+        } else {
+            self.entries.len()
+        };
         self.entries.push(entry);
+        self.run_starts.push(run_start);
         let stamp = self.alloc_stamp();
         self.stamps.push(stamp);
         if newest {
@@ -291,6 +419,21 @@ impl Transcript {
             let excess = self.entries.len() - MAX_ENTRIES;
             self.archive_entries(excess);
             self.stamps.drain(0..excess);
+            self.run_starts.drain(0..excess);
+            // Run starts are absolute indices. After a trim the surviving
+            // cards may belong to a run whose head fell off, so re-anchor
+            // each surviving run once; the bounded history keeps this cheap.
+            let mut run = 0usize;
+            for index in 0..self.entries.len() {
+                if matches!(self.entries[index], Entry::Tool(_)) {
+                    if index == 0 || !matches!(self.entries[index - 1], Entry::Tool(_)) {
+                        run = index;
+                    }
+                    self.run_starts[index] = run;
+                } else {
+                    self.run_starts[index] = index;
+                }
+            }
             self.invalidate_layout();
         }
         self.bump();
@@ -345,7 +488,9 @@ impl Transcript {
 
     pub(super) fn clear_view(&mut self) {
         self.archive_entries(self.entries.len());
+        self.live.get_mut().take();
         self.stamps.clear();
+        self.run_starts.clear();
         self.streaming.clear();
         self.invalidate_layout();
         self.bump();
@@ -437,7 +582,7 @@ impl Transcript {
                 card.output.clear();
                 card.diff = None;
                 card.elapsed_ms = 0;
-                self.stamps[idx] = self.alloc_stamp();
+                self.touch_tool_run(idx);
                 self.bump();
                 return;
             }
@@ -450,7 +595,11 @@ impl Transcript {
             output: String::new(),
             diff: None,
             elapsed_ms: 0,
+            folded: true,
+            expanded: false,
         }));
+        // The previous single card may now be the group header.
+        self.touch_tool_run(self.entries.len() - 1);
     }
 
     /// A tool call finished: fill in its card (match by id, else by the most
@@ -480,7 +629,7 @@ impl Transcript {
                 card.output = output.into();
                 card.diff = diff;
                 card.elapsed_ms = elapsed_ms;
-                self.stamps[idx] = self.alloc_stamp();
+                self.touch_tool_run(idx);
                 self.bump();
                 return;
             }
@@ -498,19 +647,198 @@ impl Transcript {
             output: output.into(),
             diff,
             elapsed_ms,
+            folded: true,
+            expanded: false,
         }));
+        self.touch_tool_run(self.entries.len() - 1);
     }
 
+    /// The pending card for this call id. A finished card is never reused: a
+    /// provider may repeat ids across tasks, and merging those would rewrite
+    /// history from an earlier turn.
     fn tool_index(&self, id: &str) -> Option<usize> {
-        self.entries
-            .iter()
-            .rposition(|e| matches!(e, Entry::Tool(c) if c.id == id))
+        self.entries.iter().rposition(
+            |e| matches!(e, Entry::Tool(c) if c.id == id && c.state == ToolState::Running),
+        )
     }
 
     pub(super) fn tool_at(&self, index: usize) -> Option<&ToolCard> {
         match self.entries.get(index)? {
             Entry::Tool(card) if card.has_result() => Some(card),
             _ => None,
+        }
+    }
+
+    pub(super) fn toggle_output(&mut self, index: usize) -> bool {
+        let Some(Entry::Tool(card)) = self.entries.get_mut(index) else {
+            return false;
+        };
+        if card.diff.is_some() || !card.has_result() {
+            return false;
+        }
+        card.expanded = !card.expanded;
+        self.stamps[index] = self.alloc_stamp();
+        self.bump();
+        true
+    }
+
+    /// Index where the consecutive tool run around `index` starts.
+    fn run_start(&self, index: usize) -> Option<usize> {
+        if !matches!(self.entries.get(index), Some(Entry::Tool(_))) {
+            return None;
+        }
+        Some(self.run_starts.get(index).copied().unwrap_or(index))
+    }
+
+    /// The addressable group around `index`, if it has at least two cards.
+    fn group_start(&self, index: usize) -> Option<usize> {
+        let start = self.run_start(index)?;
+        let multi = start < index || matches!(self.entries.get(index + 1), Some(Entry::Tool(_)));
+        multi.then_some(start)
+    }
+
+    /// The addressable group around `index`, as `(start, len)`. Only headers
+    /// need the length, so only they walk the rest of the run.
+    fn group_bounds(&self, index: usize) -> Option<(usize, usize)> {
+        let start = self.group_start(index)?;
+        let mut end = start + 1;
+        while matches!(self.entries.get(end), Some(Entry::Tool(_))) {
+            end += 1;
+        }
+        Some((start, end - start))
+    }
+
+    fn is_group_folded(&self, start: usize) -> bool {
+        matches!(&self.entries[start], Entry::Tool(card) if card.folded)
+    }
+
+    /// A completion changes its own rows and the group summary only.
+    fn touch_tool_run(&mut self, index: usize) {
+        let head = self.run_starts[index];
+        self.stamps[head] = self.alloc_stamp();
+        if head != index {
+            self.stamps[index] = self.alloc_stamp();
+        }
+    }
+
+    /// How one entry is currently drawn. Kept on `Transcript` because the
+    /// answer depends on the neighbouring cards, not only on the entry.
+    pub(super) fn tool_view(&self, index: usize) -> ToolView {
+        let Some(start) = self.group_start(index) else {
+            return ToolView::Card;
+        };
+        let folded = self.is_group_folded(start);
+        if index == start {
+            return ToolView::GroupHead { folded };
+        }
+        if folded {
+            match self.entries.get(index) {
+                Some(Entry::Tool(card)) if ToolOutcome::of(card).is_failure() => {
+                    ToolView::GroupFailure
+                }
+                _ => ToolView::Hidden,
+            }
+        } else {
+            ToolView::Card
+        }
+    }
+
+    /// Whether this entry owns any row right now. A folded card behind its
+    /// header does not; a folded failure keeps one actionable row.
+    pub(in crate::agent::tui) fn entry_visible(&self, index: usize) -> bool {
+        let Some(entry) = self.entries.get(index) else {
+            return false;
+        };
+        if !entry.is_visible() {
+            return false;
+        }
+        match entry {
+            Entry::Tool(_) => !matches!(self.tool_view(index), ToolView::Hidden),
+            _ => true,
+        }
+    }
+
+    /// Fold or unfold the group `index` belongs to. `false` means this is not
+    /// one of at least two consecutive tool rows, so there is nothing to fold.
+    pub fn toggle_group(&mut self, index: usize) -> bool {
+        let Some((start, len)) = self.group_bounds(index) else {
+            return false;
+        };
+        if let Entry::Tool(card) = &mut self.entries[start] {
+            card.folded = !card.folded;
+        } else {
+            return false;
+        }
+        // Folding changes which members own rows; touch each card so the
+        // visible ones remeasure without dropping the whole layout.
+        for member in start..start + len {
+            if let Entry::Tool(card) = &mut self.entries[member] {
+                card.expanded = false;
+            }
+            self.stamps[member] = self.alloc_stamp();
+        }
+        self.bump();
+        true
+    }
+
+    /// Where a row for `index` actually appears: a card folded behind its
+    /// group reports that group's header; everything else reports itself.
+    pub fn visible_owner(&self, index: usize) -> usize {
+        if index >= self.entries.len() || self.entry_visible(index) {
+            return index;
+        }
+        self.group_start(index).unwrap_or(index)
+    }
+
+    /// Whether `index` is the first card of a foldable group.
+    pub fn is_group_header(&self, index: usize) -> bool {
+        self.group_start(index).is_some_and(|start| start == index)
+    }
+
+    /// Counts for the summary row of the group containing `start`.
+    pub(super) fn group_summary(&self, start: usize) -> Option<GroupSummary<'_>> {
+        let (start, len) = self.group_bounds(start)?;
+        let mut summary = GroupSummary::default();
+        let mut files: Vec<&str> = Vec::new();
+        for index in start..start + len {
+            let Entry::Tool(card) = &self.entries[index] else {
+                continue;
+            };
+            summary.total += 1;
+            summary.elapsed_ms = summary.elapsed_ms.saturating_add(card.elapsed_ms);
+            let outcome = ToolOutcome::of(card);
+            match outcome {
+                ToolOutcome::Running => {
+                    summary.running += 1;
+                    summary.current = Some((&card.name, &card.summary));
+                }
+                ToolOutcome::Done => summary.done += 1,
+                _ => summary.failed += 1,
+            }
+            // Only a successful edit is a file change; a denied or cancelled
+            // write never touched the workspace.
+            if outcome == ToolOutcome::Done {
+                if let Some(path) = edited_path(card) {
+                    if !files.contains(&path) {
+                        files.push(path);
+                    }
+                }
+            }
+        }
+        summary.parallel = summary.running.saturating_sub(1);
+        summary.files = files.len();
+        Some(summary)
+    }
+
+    pub(super) fn is_interactable_at(&self, index: usize) -> bool {
+        match self.entries.get(index) {
+            Some(Entry::Tool(card)) => match self.tool_view(index) {
+                ToolView::Card => card.has_result(),
+                ToolView::GroupHead { .. } | ToolView::GroupFailure => true,
+                ToolView::Hidden => false,
+            },
+            Some(Entry::TaskReceipt(receipt)) => receipt.show_inline(),
+            _ => false,
         }
     }
 
@@ -528,7 +856,7 @@ impl Transcript {
                 _ => false,
             };
             if changed {
-                self.stamps[index] = self.alloc_stamp();
+                self.touch_tool_run(index);
                 touched = true;
             }
         }
@@ -539,6 +867,7 @@ impl Transcript {
 
     pub fn append_delta(&mut self, text: &str) {
         self.streaming.push_str(text);
+        self.live.get_mut().take();
     }
 
     pub fn streaming(&self) -> &str {
@@ -547,19 +876,27 @@ impl Transcript {
 
     /// Move streamed text into a permanent Assistant entry.
     pub fn flush_streaming(&mut self) -> bool {
+        self.live.get_mut().take();
         if self.streaming.trim().is_empty() {
             self.streaming.clear();
             return false;
         }
         let text = std::mem::take(&mut self.streaming);
+        self.last_flush = Some(self.appended);
         self.push_assistant(text);
         true
     }
 
+    pub(super) fn flushed_since(&self, appended: usize) -> Option<usize> {
+        self.last_flush.filter(|&id| id >= appended)
+    }
+
     pub fn clear(&mut self) {
+        self.live.get_mut().take();
         self.entries.clear();
         self.archived.clear();
         self.stamps.clear();
+        self.run_starts.clear();
         self.streaming.clear();
         self.invalidate_layout();
         self.bump();
@@ -582,23 +919,18 @@ impl Transcript {
 
     /// Index of the newest tool card or task receipt for transcript browsing.
     pub(super) fn last_interactable(&self) -> Option<usize> {
-        self.entries.iter().rposition(Entry::is_interactable)
+        (0..self.entries.len()).rfind(|&index| self.is_interactable_at(index))
     }
 
-    /// Step to the next (`delta > 0`) or previous tool card or task receipt.
+    /// Step to the next (`delta > 0`) or previous tool card, group header or
+    /// task receipt. Cards folded behind a header are skipped, but the header
+    /// itself stays reachable.
     pub fn step_focus(&self, from: Option<usize>, delta: isize) -> Option<usize> {
         if delta > 0 {
             let start = from.map_or(0, |index| index.saturating_add(1));
-            self.entries
-                .get(start..)?
-                .iter()
-                .position(Entry::is_interactable)
-                .map(|offset| start + offset)
+            (start..self.entries.len()).find(|&index| self.is_interactable_at(index))
         } else if delta < 0 {
-            self.entries
-                .get(..from.unwrap_or(self.entries.len()))?
-                .iter()
-                .rposition(Entry::is_interactable)
+            (0..from.unwrap_or(self.entries.len())).rfind(|&index| self.is_interactable_at(index))
         } else {
             None
         }
@@ -627,10 +959,10 @@ impl Transcript {
     /// that follows a run of tools gets one blank row, exactly like a frozen
     /// assistant entry does.
     pub fn ends_with_tool(&self) -> bool {
-        matches!(
-            self.entries.iter().rev().find(|entry| entry.is_visible()),
-            Some(Entry::Tool(_))
-        )
+        match (0..self.entries.len()).rfind(|&index| self.entry_visible(index)) {
+            Some(index) => matches!(self.entries[index], Entry::Tool(_)),
+            None => false,
+        }
     }
 
     /// Aggregate modified files and their net `+added`/`-removed` counts from
@@ -641,24 +973,9 @@ impl Transcript {
             let Entry::Tool(card) = entry else {
                 continue;
             };
-            let is_edit = card.diff.is_some()
-                || matches!(
-                    card.name.as_str(),
-                    "write_file" | "edit_file" | "apply_patch"
-                );
-            if !is_edit {
+            let Some(path) = edited_path(card) else {
                 continue;
-            }
-            let summary = card.summary.trim();
-            let path = match summary.rsplit_once(" (") {
-                Some((path, suffix)) if suffix.ends_with("B)") || suffix.ends_with(" lines)") => {
-                    path
-                }
-                _ => summary,
             };
-            if path.is_empty() {
-                continue;
-            }
             let (add, del) = card
                 .diff
                 .as_deref()
@@ -726,43 +1043,40 @@ impl Transcript {
 
     /// Plain text of one entry, for right-click copy / actions.
     pub fn entry_text(&self, idx: usize) -> Option<String> {
-        self.entries.get(idx).map(Entry::plain)
+        self.entries
+            .get(idx)
+            .map(Entry::plain)
+            .or_else(|| self.assistant_at(idx).map(str::to_owned))
     }
 
-    /// The `back`-th newest fenced code block across assistant answers (for
-    /// `/copy code [n]`). The language label is not part of the copied text.
+    pub(super) fn assistant_at(&self, index: usize) -> Option<&str> {
+        match self.entries.get(index) {
+            Some(Entry::Assistant { text }) => Some(text),
+            None if index == self.entries.len() && !self.streaming.is_empty() => {
+                Some(&self.streaming)
+            }
+            _ => None,
+        }
+    }
+
+    /// Use the same fence boundaries as the rendered answer and code reader.
     pub fn code_block(&self, back: usize) -> Option<String> {
-        if back == 0 {
-            return None;
-        }
-        let mut seen = 0usize;
-        for entry in self.entries.iter().rev() {
-            let Entry::Assistant { text } = entry else {
-                continue;
-            };
-            let mut blocks = Vec::new();
-            let mut current: Option<String> = None;
-            for line in text.lines() {
-                let trimmed = line.trim_start();
-                if trimmed.starts_with("```") {
-                    if current.is_some() {
-                        blocks.push(current.take().unwrap_or_default());
-                    } else {
-                        current = Some(String::new());
-                    }
-                } else if let Some(block) = current.as_mut() {
-                    block.push_str(line);
-                    block.push('\n');
-                }
-            }
-            for block in blocks.iter().rev() {
-                seen += 1;
-                if seen == back {
-                    return Some(block.trim_end().to_string());
-                }
-            }
-        }
-        None
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match entry {
+                Entry::Assistant { text } => Some(text),
+                _ => None,
+            })
+            .flat_map(|text| super::markdown::fenced_blocks(text).into_iter().rev())
+            .nth(back.checked_sub(1)?)
+            .map(|(_, code)| super::theme::clipboard_text(code).into_owned())
+    }
+
+    pub(super) fn resolve_hit(&self, hit: &SearchHit) -> Option<usize> {
+        let index = hit.entry.checked_sub(self.appended - self.entries.len())?;
+        (index < self.entries.len() || (index == self.entries.len() && !self.streaming.is_empty()))
+            .then_some(index)
     }
 
     /// Case-insensitive transcript search; one hit per matching entry.
@@ -771,32 +1085,46 @@ impl Transcript {
         if needle.is_empty() {
             return Vec::new();
         }
-        let lower = needle.to_lowercase();
+        let Ok(query) = crate::agent::session::catalog::Query::new(needle, false) else {
+            return Vec::new();
+        };
+        // Match the whole entry first. Most messages miss, and walking every
+        // line of large tool logs on each keypress is expensive.
+        let preview = |text: &str| {
+            let hit = query.ranges(text).next()?;
+            let start = text[..hit.start].rfind('\n').map_or(0, |i| i + 1);
+            let end = text[hit.end..]
+                .find('\n')
+                .map_or(text.len(), |i| hit.end + i);
+            query.snippet(text[start..end].trim(), 100)
+        };
         let mut hits = Vec::new();
+        let base = self.appended - self.entries.len();
         for (i, entry) in self.entries.iter().enumerate() {
             if !entry.is_visible() {
                 continue;
             }
-            let plain = entry.plain();
-            if !plain.to_lowercase().contains(&lower) {
-                continue;
+            let found = match entry {
+                Entry::User { text } | Entry::Assistant { text } | Entry::Notice { text, .. } => {
+                    preview(text)
+                }
+                Entry::Rule { label } => preview(label),
+                Entry::Tool(card) => preview(&card.output)
+                    .or_else(|| card.diff.as_deref().and_then(preview))
+                    .or_else(|| preview(&format!("{} {}", card.name, card.summary))),
+                Entry::TaskReceipt(receipt) => preview(&receipt.plain()),
+            };
+            if let Some(text) = found {
+                hits.push(SearchHit {
+                    entry: base + i,
+                    preview: super::theme::sanitize_terminal(&text),
+                });
             }
-            let preview = plain
-                .lines()
-                .find(|l| l.to_lowercase().contains(&lower))
-                .unwrap_or("")
-                .trim();
-            hits.push(SearchHit {
-                entry: i,
-                preview: clip(preview, 100),
-            });
         }
-        if self.streaming.to_lowercase().contains(&lower) {
-            // the streaming answer is not an entry; point at the last entry
-            let entry = self.entries.len().saturating_sub(1);
+        if let Some(text) = preview(&self.streaming) {
             hits.push(SearchHit {
-                entry,
-                preview: clip(self.streaming.trim(), 100),
+                entry: self.appended,
+                preview: super::theme::sanitize_terminal(&text),
             });
         }
         hits

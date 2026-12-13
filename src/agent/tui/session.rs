@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::commands::BUSY_TEXT;
 use super::transcript::{Level, TaskReceipt};
-use super::{first_lines, Agent, Screen};
+use super::{Agent, Screen};
 
 #[cfg(test)]
 use super::transcript::{TaskCheck, TaskStatus};
@@ -75,10 +75,10 @@ impl Screen {
         self.queue_paused = !self.queued.is_empty();
         self.arguments = None;
         self.feedback = None;
-        self.search_hits.borrow_mut().clear();
+        self.search = Default::default();
         self.highlight.set(None);
         self.focus_input();
-        self.reading.set(None);
+        self.scroll_to_bottom();
     }
 }
 
@@ -112,36 +112,39 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
     screen
         .transcript
         .push_rule(format!("{} · {range}", screen.session_name));
+    // The replay limit applies to messages. Clipping their text here would
+    // make matches past the preview impossible to open in the reader.
     for m in &msgs[start..] {
         match m.role {
-            crate::llm::Role::User => screen.transcript.push_user(first_lines(m.text(), 30)),
+            crate::llm::Role::User => screen.transcript.push_user(m.text()),
             crate::llm::Role::Assistant => {
-                let text = m.text().trim();
-                if !text.is_empty() {
-                    screen.transcript.push_assistant(first_lines(text, 60));
+                if !m.text().trim().is_empty() {
+                    screen.transcript.push_assistant(m.text());
                 }
-                for tc in &m.tool_calls {
-                    screen.transcript.push_notice(
-                        Level::Info,
-                        format!("→ {} {}", tc.name, crate::tools::call_summary(tc)),
+                for call in &m.tool_calls {
+                    screen.transcript.start_tool(
+                        &call.id,
+                        &call.name,
+                        crate::tools::call_summary(call),
                     );
                 }
             }
-            crate::llm::Role::Tool => screen.transcript.push_notice(
-                if m.is_error {
-                    Level::Error
-                } else {
-                    Level::Info
-                },
-                format!(
-                    "{} {}",
-                    if m.is_error { "tool failed:" } else { "tool:" },
-                    first_lines(m.text(), 6)
-                ),
+            // At the start of a partial replay the invocation can be outside
+            // the window. The result is still readable under a generic label.
+            crate::llm::Role::Tool => screen.transcript.finish_tool(
+                m.tool_call_id.as_deref().unwrap_or_default(),
+                "tool",
+                m.is_error,
+                m.text(),
+                None,
+                0,
             ),
             crate::llm::Role::System => {}
         }
     }
+    screen
+        .transcript
+        .abandon_running("No result recorded in this session");
 }
 
 pub(super) async fn resume_session(
@@ -403,6 +406,41 @@ mod tests {
     }
 
     #[test]
+    fn replay_keeps_searchable_output_beyond_previews_and_call_order() {
+        use crate::llm::{Message, ToolCall};
+        let mut agent = stub_agent();
+        let mut screen = test_screen();
+        let calls = ["a", "b"]
+            .into_iter()
+            .map(|id| ToolCall {
+                id: id.into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({"path": id}),
+            })
+            .collect();
+        agent
+            .history
+            .push(Message::assistant_with_calls(None, calls));
+        agent.history.push(Message::tool_result(
+            "b",
+            format!("{}output end", "content\n".repeat(100)),
+            false,
+        ));
+        agent
+            .history
+            .push(Message::tool_result("a", "first result", false));
+        agent.history.push(Message::assistant(format!(
+            "{}answer end",
+            "row\n".repeat(80)
+        )));
+        replay_history(&mut screen, &agent);
+        assert_eq!(screen.transcript.tool_at(1).unwrap().output, "first result");
+        assert_eq!(screen.transcript.visible_owner(2), 1);
+        assert_eq!(screen.transcript.search("output end")[0].entry, 2);
+        assert_eq!(screen.transcript.search("answer end")[0].entry, 3);
+    }
+
+    #[test]
     fn switching_sessions_restores_only_its_own_draft_and_pauses_pending_tasks() {
         let mut screen = test_screen();
         screen.queued.push_back("review".into());
@@ -465,7 +503,7 @@ mod tests {
         let slot = Arc::new(tokio::sync::Mutex::new(Some(agent)));
         let mut screen = test_screen();
         screen.transcript.push_user("my active conversation");
-        screen.scroll.set(9);
+        screen.scroll_to_entry(0);
         screen.new_lines.set(4);
         screen.est_tokens = 37;
         let transcript = screen_text(&screen);
@@ -489,7 +527,7 @@ mod tests {
         assert_eq!(sess.session_name, "sess");
         assert_eq!(screen.session_name, "sess");
         assert_eq!(screen_text(&screen), transcript);
-        assert_eq!(screen.scroll.get(), 9);
+        assert_eq!(screen.reading.get().unwrap().entry, 0);
         assert_eq!(screen.new_lines.get(), 4);
         assert_eq!(screen.est_tokens, 37);
     }

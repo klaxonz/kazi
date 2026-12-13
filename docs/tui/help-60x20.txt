@@ -1,20 +1,20 @@
  ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
-                                                           │
- ╭ ◆ help · commands ────────────────────────────── 13/82 ╮│
- │  /help                    show commands and shortcuts  │▐
- │  /undo [n]                restore files from the last n│▐
- │                           tasks                        │▐
- │  /rewind [n]              undo n tasks in files and    │▐
- │                           chat                         │▐
- │  /init [force]            write project guidance to    │▐
- │                           KAZI.md                      │▐
- │  /exit                    save and quit (Ctrl+C)       │▐
- │  /quit                    alias for /exit              │▐
- │  /new [name]              start a new session          │▐
- │  /clear                   clear chat and start a new   │▐
- │                           session                      │▐
- │  /compact [force]         summarize older turns to free│▐
- │ Tab shortcuts · PgUp/PgDn scroll · Esc close           │▐
+                                                            
+ ╭ ◆ help · commands ────────────────────────────── 13/82 ╮ 
+ │  /help                    show commands and shortcuts  │ 
+ │  /undo [n]                restore files from the last n│ 
+ │                           tasks                        │ 
+ │  /rewind [n]              undo n tasks in files and    │ 
+ │                           chat                         │ 
+ │  /init [force]            write project guidance to    │ 
+ │                           KAZI.md                      │ 
+ │  /exit                    save and quit (Ctrl+C)       │ 
+ │  /quit                    alias for /exit              │ 
+ │  /new [name]              start a new session          │ 
+ │  /clear                   clear chat and start a new   │ 
+ │                           session                      │ 
+ │  /compact [force]         summarize older turns to free│ 
+ │ Tab shortcuts · PgUp/PgDn scroll · Esc close           │ 
  ╰────────────────────────────────────────────────────────╯ 
                                                             
                                                             

@@ -38,7 +38,7 @@ impl TaskStatus {
     }
 }
 
-pub(in crate::agent::tui) struct FailureActions {
+pub(in crate::agent::tui) struct RowActions {
     pub row: usize,
     pub hits: Vec<(u16, u16, ComposerAction)>,
 }
@@ -151,7 +151,7 @@ impl TaskReceipt {
         indent: usize,
         out: &mut Vec<Line<'static>>,
         latest: bool,
-    ) -> Option<FailureActions> {
+    ) -> Option<RowActions> {
         let dim = Style::default().fg(theme.dim);
         let separator = if theme.glyphs.prompt == ">" {
             " | "
@@ -237,8 +237,8 @@ impl TaskReceipt {
         available: usize,
         pad: String,
         out: &mut Vec<Line<'static>>,
-    ) -> FailureActions {
-        let mut actions = FailureActions {
+    ) -> RowActions {
+        let mut actions = RowActions {
             row: out.len(),
             hits: Vec::new(),
         };

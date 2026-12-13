@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use ratatui::text::Line;
+use unicode_width::UnicodeWidthStr;
 
 use super::super::theme::Theme;
 use super::{Level, TaskCheck, TaskReceipt, TaskStatus, ToolState, Transcript, MAX_ENTRIES};
@@ -47,6 +48,18 @@ fn wide_user_text_and_notices_wrap_without_losing_columns() {
 }
 
 #[test]
+fn wide_user_messages_and_notices_use_the_remaining_columns() {
+    let mut t = Transcript::new();
+    let text = "文".repeat(120);
+    t.push_user(&text);
+    t.push_notice(Level::Warn, &text);
+    let rendered = t.rendered(Theme::default(), 269);
+    let visible = text_of(&rendered.lines);
+    assert_eq!(visible.matches(&text).count(), 2);
+    assert!(rendered.lines.iter().all(|line| line.width() <= 269));
+}
+
+#[test]
 fn user_turn_tint_fills_its_rows() {
     let theme = Theme::default();
     let mut t = Transcript::new();
@@ -85,6 +98,7 @@ fn tool_card_matches_start_and_end_by_id() {
     t.start_tool("b", "search_files", "needle");
     t.finish_tool("a", "read_file", false, "1: fn main() {}", None, 12);
     t.finish_tool("b", "search_files", true, "no matches", None, 3);
+    assert!(t.toggle_group(0));
     let r = t.rendered(theme, 80);
     let text = text_of(&r.lines);
     assert!(text.contains("Read src/main.rs"), "got: {text}");
@@ -143,6 +157,49 @@ fn command_previews_never_reach_the_tail_of_large_output() {
 }
 
 #[test]
+fn fetch_results_preview_inline_after_expansion() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    for (id, body) in [
+        ("a", r#"{"id":50864336,"title":"first item"}"#),
+        ("b", r#"{"id":50864337,"title":"second item"}"#),
+    ] {
+        t.start_tool(id, "fetch_url", format!("https://example.test/{id}.json"));
+        t.finish_tool(id, "fetch_url", false, body, None, 10);
+    }
+    let folded = text_of(&t.rendered(theme, 100).lines);
+    assert!(!folded.contains("50864336"), "{folded}");
+    assert!(t.toggle_group(0));
+    let expanded = text_of(&t.rendered(theme, 100).lines);
+    assert!(expanded.contains("50864336"), "{expanded}");
+    assert!(expanded.contains("50864337"), "{expanded}");
+}
+
+#[test]
+fn inline_wrap_respects_display_width_controls_and_the_exact_last_row() {
+    let mut t = Transcript::new();
+    let raw = format!("\x1b[32m{}\x1b[0m\r\n\tend", "界".repeat(70));
+    t.start_tool("a", "fetch_url", "feed");
+    t.finish_tool("a", "fetch_url", false, raw.clone(), None, 1);
+    assert!(t.toggle_output(0));
+    for (width, more) in [(25, false), (24, true), (160, false)] {
+        let rows = t.rendered(Theme::default(), width);
+        let text = text_of(&rows.lines);
+        assert!(rows
+            .lines
+            .iter()
+            .all(|row| row.width() <= usize::from(width)));
+        assert_eq!(text.contains("Full output"), more, "{text}");
+        assert!(!text.contains("[32m"));
+        if !more {
+            assert_eq!(text.matches('界').count(), 70);
+            assert!(text.contains("    end"));
+        }
+    }
+    assert_eq!(t.tool_output(1).unwrap(), raw);
+}
+
+#[test]
 fn folded_rows_show_content_not_the_envelope() {
     let theme = Theme::default();
     let mut t = Transcript::new();
@@ -189,22 +246,43 @@ fn a_failed_command_keeps_its_code_and_stderr() {
 }
 
 #[test]
-fn consecutive_tool_rows_stack_and_prose_gets_the_blank() {
+fn consecutive_tool_rows_fold_and_expand_into_stacked_cards() {
     let theme = Theme::default();
     let mut t = Transcript::new();
     for i in 0..3 {
         t.start_tool(format!("t{i}"), "run_command", format!("cmd {i}"));
         t.finish_tool(&format!("t{i}"), "run_command", false, "ok", None, 5);
     }
-    let rows = t.rendered(theme, 80).lines.len();
-    assert_eq!(rows, 6, "three rows of head+output, no blanks");
+    let folded = text_of(&t.rendered(theme, 80).lines);
+    assert_eq!(
+        folded.lines().count(),
+        1,
+        "three completed tools are one group row: {folded}"
+    );
+    assert!(
+        folded.contains("3 tools") && folded.contains("3 ok"),
+        "{folded}"
+    );
+    assert!(!folded.contains("Run cmd 0"), "{folded}");
+
+    assert!(t.toggle_group(0));
+    let text = text_of(&t.rendered(theme, 80).lines);
+    assert_eq!(
+        text.lines().count(),
+        7,
+        "header + head/output per card: {text}"
+    );
+    for i in 0..3 {
+        assert_eq!(text.matches(&format!("Run cmd {i}")).count(), 1, "{text}");
+    }
+
     t.push_assistant("done");
     let r = t.rendered(theme, 80);
     let text = text_of(&r.lines);
     assert!(text.ends_with("done"), "{text}");
     // the blank belongs to the prose that follows the run, not to each row
-    assert_eq!(r.lines.len(), 8, "{text}");
-    assert!(r.lines[6].spans.is_empty(), "blank separator: {text}");
+    assert_eq!(r.lines.len(), 9, "{text}");
+    assert!(r.lines[7].spans.is_empty(), "blank separator: {text}");
 }
 
 #[test]
@@ -240,8 +318,12 @@ fn file_and_search_tools_report_the_result_without_dumping_a_listing() {
         None,
         1,
     );
+    let folded = text_of(&t.rendered(theme, 80).lines);
+    assert_eq!(folded.lines().count(), 1, "{folded}");
+    assert!(folded.contains("4 tools"), "{folded}");
+    assert!(t.toggle_group(0));
     let text = text_of(&t.rendered(theme, 80).lines);
-    assert_eq!(text.lines().count(), 4, "{text}");
+    assert_eq!(text.lines().count(), 5, "{text}");
     assert!(text.contains("Read a.txt  · 2 lines"), "{text}");
     assert!(text.contains("Search phrase  · no matches"), "{text}");
     assert!(text.contains("Find files *.rs  · 2 paths"), "{text}");
@@ -615,6 +697,331 @@ fn touched_files_aggregates_diffs_from_tool_cards() {
     assert_eq!(files[0].state, ToolState::Ok);
     assert_eq!(files[1].path, "src/b.rs");
     assert_eq!(files[1].state, ToolState::Error);
+}
+
+fn prose_width(line: &Line<'static>) -> usize {
+    let mut total = 0;
+    let mut used = 0;
+    for span in &line.spans {
+        total += UnicodeWidthStr::width(span.content.as_ref());
+        if !span.content.trim().is_empty() {
+            used = total;
+        }
+    }
+    used
+}
+
+#[test]
+fn user_and_notice_wrap_at_word_boundaries_as_the_terminal_resizes() {
+    let mut t = Transcript::new();
+    let text = "long words ".repeat(40);
+    t.push_user(&text);
+    t.push_notice(Level::Info, &text);
+    for width in [80, 150, 270, 60] {
+        let r = t.rendered(Theme::default(), width);
+        let limit = usize::from(width);
+        let widths: Vec<_> = r.lines.iter().map(prose_width).collect();
+        assert!(widths.iter().all(|&used| used <= limit), "{widths:?}");
+        assert!(
+            widths.iter().filter(|&&used| used >= limit - 7).count() >= 2,
+            "{widths:?}"
+        );
+        let visible = text_of(&r.lines);
+        assert_eq!(visible.matches("long").count(), 80);
+        assert_eq!(visible.matches("words").count(), 80);
+    }
+}
+
+#[test]
+fn eight_consecutive_tools_fold_into_one_task_group() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    t.push_user("inspect the repo");
+    for i in 0..6 {
+        let id = format!("r{i}");
+        t.start_tool(&id, "read_file", format!("src/f{i}.rs"));
+        t.finish_tool(&id, "read_file", false, "1: fn f() {}", None, 100);
+    }
+    t.start_tool("write", "write_file", "src/x.rs (10B)");
+    t.finish_tool(
+        "write",
+        "write_file",
+        false,
+        "wrote",
+        Some("@@ -1 +1 @@\n-old\n+new".into()),
+        100,
+    );
+    t.start_tool("fail", "run_command", "cargo test");
+    t.finish_tool(
+        "fail",
+        "run_command",
+        true,
+        "exit code: 1\n--- stdout ---\n\n--- stderr ---\nboom\n--- end (5 ms) ---",
+        None,
+        5,
+    );
+
+    let r = t.rendered(theme, 100);
+    let text = text_of(&r.lines);
+    assert_eq!(text.matches("8 tools").count(), 1, "{text}");
+    assert!(text.contains("7 ok"), "{text}");
+    assert!(text.contains("1 failed"), "{text}");
+    assert!(text.contains("1 file"), "{text}");
+    assert!(text.contains("705ms"), "{text}");
+    assert!(text.contains("Enter expand"), "{text}");
+    assert!(text.contains("Run cargo test"), "{text}");
+    assert!(text.contains("detail"), "{text}");
+    assert_eq!(
+        r.lines.len(),
+        5,
+        "user block + summary + one failure row: {text}"
+    );
+
+    // Seven cards are folded away, yet each keeps its own index, output and
+    // search hit; the folded rows all resolve to the group header.
+    assert_eq!(
+        t.tool_at(4).map(|card| card.summary.as_str()),
+        Some("src/f3.rs")
+    );
+    assert_eq!(t.search("src/f3.rs")[0].entry, 4);
+    assert_eq!(t.visible_owner(4), 1);
+    assert_eq!(t.tool_output(6).as_deref(), Some("1: fn f() {}"));
+    assert_eq!(t.touched_files()[0].path, "src/x.rs");
+}
+
+#[test]
+fn parallel_tools_keep_launch_order_and_indices_when_folded() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    t.start_tool("a", "read_file", "a.txt");
+    t.start_tool("b", "search_files", "needle");
+    t.start_tool("c", "glob", "*.rs");
+    // finish out of launch order
+    t.finish_tool("c", "glob", false, "one.rs", None, 30);
+    t.finish_tool("a", "read_file", false, "1: one", None, 10);
+    t.finish_tool(
+        "b",
+        "search_files",
+        false,
+        "no matches for `needle` under .",
+        None,
+        20,
+    );
+
+    let folded = text_of(&t.rendered(theme, 80).lines);
+    assert_eq!(folded.lines().count(), 1, "{folded}");
+    assert!(
+        folded.contains("3 tools") && folded.contains("3 ok"),
+        "{folded}"
+    );
+    assert!(!folded.contains("a.txt"), "{folded}");
+    assert_eq!(t.visible_owner(1), 0);
+    assert_eq!(t.visible_owner(2), 0);
+    assert_eq!(t.tool_at(2).map(|card| card.id.as_str()), Some("c"));
+    assert_eq!(t.search("needle")[0].entry, 1);
+
+    assert!(t.toggle_group(0));
+    let expanded = text_of(&t.rendered(theme, 80).lines);
+    let a = expanded.find("Read a.txt").unwrap();
+    let b = expanded.find("Search needle").unwrap();
+    let c = expanded.find("Find files *.rs").unwrap();
+    assert!(a < b && b < c, "{expanded}");
+    assert!(expanded.contains("Enter preview"), "{expanded}");
+}
+
+#[test]
+fn folded_group_keeps_failed_denied_cancelled_and_not_started_explicit() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    t.start_tool("ok", "read_file", "keep.rs");
+    t.finish_tool("ok", "read_file", false, "1: x", None, 1);
+    t.start_tool("denied", "run_command", "rm -rf build");
+    t.finish_tool(
+        "denied",
+        "run_command",
+        true,
+        "the user declined to run this command. Do not retry it; acknowledge and propose a different approach.",
+        None,
+        2,
+    );
+    t.start_tool("cancelled", "apply_patch", "src/x.rs");
+    t.finish_tool(
+        "cancelled",
+        "apply_patch",
+        true,
+        "cancelled while running: the task was interrupted, so this call has no result",
+        None,
+        3,
+    );
+    t.start_tool("skipped", "write_file", "src/y.rs");
+    t.finish_tool(
+        "skipped",
+        "write_file",
+        true,
+        "not started: the task was interrupted before this call began, so it had no effect",
+        None,
+        0,
+    );
+    t.start_tool("failed", "run_command", "cargo build");
+    t.finish_tool(
+        "failed",
+        "run_command",
+        true,
+        "exit code: 101\n--- stdout ---\n\n--- stderr ---\nboom\n--- end (4 ms) ---",
+        None,
+        4,
+    );
+
+    let r = t.rendered(theme, 90);
+    let text = text_of(&r.lines);
+    assert_eq!(r.lines.len(), 5, "summary + four failure rows: {text}");
+    assert!(text.contains("5 tools"), "{text}");
+    assert!(text.contains("1 ok"), "{text}");
+    for state in ["denied", "cancelled", "not started", "failed"] {
+        assert!(text.contains(state), "missing {state}: {text}");
+    }
+    assert!(text.contains("Run rm -rf build"), "{text}");
+    assert!(text.contains("Patch src/x.rs"), "{text}");
+    assert!(text.contains("Write src/y.rs"), "{text}");
+    assert!(text.contains("Run cargo build"), "{text}");
+    assert_eq!(text.matches("detail").count(), 4, "{text}");
+
+    // Every terminal state stays addressable even though the header folds
+    // the remaining cards away.
+    for index in 1..=4 {
+        assert_eq!(t.visible_owner(index), index, "row {index}: {text}");
+        assert!(t.tool_at(index).is_some(), "card {index}");
+    }
+    assert_eq!(t.visible_owner(0), 0);
+    assert!(t.search("declined")[0].entry == 1);
+}
+
+#[test]
+fn a_lone_tool_keeps_its_own_card_and_has_no_group() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    t.start_tool("a", "read_file", "src/main.rs");
+    t.finish_tool("a", "read_file", false, "1: fn main() {}", None, 12);
+    let text = text_of(&t.rendered(theme, 80).lines);
+    assert!(text.contains("Read src/main.rs"), "{text}");
+    assert!(!text.contains("Enter expand"));
+    assert!(!t.toggle_group(0));
+    assert_eq!(t.visible_owner(0), 0);
+}
+
+#[test]
+fn a_running_group_names_the_current_tool_and_parallel_count() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    t.start_tool("a", "read_file", "a.rs");
+    t.start_tool("b", "search_files", "needle");
+    t.start_tool("c", "run_command", "cargo test");
+    let text = text_of(&t.rendered(theme, 100).lines);
+    assert!(text.contains("3 tools"), "{text}");
+    assert!(text.contains("running Run cargo test"), "{text}");
+    assert!(text.contains("+2 parallel"), "{text}");
+    assert!(text.contains("Enter expand"), "{text}");
+    assert!(!text.contains(" ok"), "no call finished yet: {text}");
+    t.start_tool("c", "run_command", "long command ".repeat(40));
+    let narrow = text_of(&t.rendered(theme, 59).lines);
+    assert!(
+        narrow.contains("running Run") && narrow.contains("+2 parallel"),
+        "{narrow}"
+    );
+    t.finish_tool(
+        "c",
+        "run_command",
+        true,
+        "exit code: 1\n--- stderr ---\ntest cancelled before it started",
+        None,
+        18,
+    );
+    assert!(text_of(&t.rendered(theme, 59).lines).contains("failed"));
+}
+
+#[test]
+fn prose_splits_tool_runs_into_separate_groups() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    for i in 0..2 {
+        let id = format!("a{i}");
+        t.start_tool(&id, "read_file", format!("a{i}.rs"));
+        t.finish_tool(&id, "read_file", false, "1: x", None, 5);
+    }
+    t.push_assistant("first round done");
+    for i in 0..2 {
+        let id = format!("b{i}");
+        t.start_tool(&id, "read_file", format!("b{i}.rs"));
+        t.finish_tool(&id, "read_file", false, "1: y", None, 5);
+    }
+    let text = text_of(&t.rendered(theme, 90).lines);
+    assert_eq!(text.matches("2 tools").count(), 2, "{text}");
+    assert!(t.toggle_group(0));
+    let text = text_of(&t.rendered(theme, 90).lines);
+    assert_eq!(text.matches("2 tools").count(), 2, "{text}");
+    assert!(text.contains("Read a0.rs"), "{text}");
+    assert!(
+        !text.contains("Read b0.rs"),
+        "the second group stays folded: {text}"
+    );
+}
+
+#[test]
+fn a_sixty_column_group_summary_keeps_count_counts_file_and_duration() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    for i in 0..6 {
+        let id = format!("r{i}");
+        t.start_tool(&id, "read_file", format!("src/f{i}.rs"));
+        t.finish_tool(&id, "read_file", false, "1: fn f() {}", None, 100);
+    }
+    t.start_tool("write", "write_file", "src/x.rs (10B)");
+    t.finish_tool(
+        "write",
+        "write_file",
+        false,
+        "wrote",
+        Some("@@ -1 +1 @@\n-old\n+new".into()),
+        100,
+    );
+    t.start_tool("fail", "run_command", "cargo test");
+    t.finish_tool("fail", "run_command", true, "boom", None, 5);
+
+    let r = t.rendered(theme, 60);
+    let head = r
+        .lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .find(|line| line.contains("tools"))
+        .expect("group summary");
+    for fact in ["8 tools", "7 ok", "1 failed", "1 file", "705ms"] {
+        assert!(head.contains(fact), "missing {fact}: {head}");
+    }
+    assert!(UnicodeWidthStr::width(head.as_str()) <= 60, "{head}");
+}
+
+#[test]
+fn a_reused_tool_id_does_not_rewrite_a_finished_card_from_an_earlier_task() {
+    let mut t = Transcript::new();
+    t.push_user("task one");
+    t.start_tool("call_1", "read_file", "old.rs");
+    t.finish_tool("call_1", "read_file", false, "old body", None, 1);
+    t.push_user("task two");
+    t.start_tool("call_1", "read_file", "new.rs");
+    assert_eq!(
+        t.tool_at(1).map(|card| card.summary.as_str()),
+        Some("old.rs"),
+        "the earlier call is not turned back into a running card"
+    );
+    t.finish_tool("call_1", "read_file", false, "new body", None, 2);
+    assert_eq!(t.tool_output(1).as_deref(), Some("new body"));
+    assert_eq!(t.tool_output(2).as_deref(), Some("old body"));
+    assert_eq!(t.len(), 4, "two tasks keep two cards");
 }
 
 #[test]

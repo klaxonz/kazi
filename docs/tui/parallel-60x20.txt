@@ -1,0 +1,20 @@
+                                                            
+ ❯ Check the failing build and review the patch             
+                                                            
+ ▸ 8 tools  · running Run cargo doc  +7 parallel            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+╭─ D:/tmp · edit · ⠋ 8 tools running 0s ─── balanced · 0% ─╮
+│ ❯  Queue a follow-up                                     │
+╰─ Esc stop ───────────────────────────────────────────────╯

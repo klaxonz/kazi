@@ -12,18 +12,18 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-                               ╭ ◆ Task 3 details ──────────────────────────────────────────────────── 2.4s ╮                               
-                               │ Finished with a failed check                                               │                               
-                               │ Goal    Explain why the test sometimes fails                               │                               
-                               │ Changes No recorded file changes                                           │                               
-                               │ Check   Failed · cargo test --lib                                          │                               
-                               │                                                                            │                               
-                               │ ❯ Draft a fix for the failed check                                         │                               
-                               │   View task record and patch                                               │                               
-                               │   Run this task again                                                      │                               
-                               │   Back to conversation                                                     │                               
-                               │ ↑↓ move · Enter select · Esc back                                          │                               
-                               ╰────────────────────────────────────────────────────────────────────────────╯                               
+                  ╭ ◆ Task 3 details ───────────────────────────────────────────────────────────────────────────────────╮                   
+                  │ Finished with a failed check · 2.4s                                                                 │                   
+                  │ Goal     Explain why the test sometimes fails                                                       │                   
+                  │ Changes  No recorded file changes                                                                   │                   
+                  │ Check    Failed · cargo test --lib                                                                  │                   
+                  │ ❯ Draft a fix for the failed check                                                                  │                   
+                  │   View task record and patch                                                                        │                   
+                  │   Run this task again                                                                               │                   
+                  │   Back to conversation                                                                              │                   
+                  │ ↑↓ move · Enter select · Ctrl+F find · c copy · Esc back                                            │                   
+                  ╰─────────────────────────────────────────────────────────────────────────────────────────────────────╯                   
+                                                                                                                                            
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             

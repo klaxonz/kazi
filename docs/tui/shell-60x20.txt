@@ -1,20 +1,20 @@
-                                                           │
- › Run date /t & time /t                                   │
-   │ 2026/10/22 星期四                                     │
-   │ 16:12:03.44                                           ▐
- › Run powershell -NoProfile -Command "Get-Date -F…  · 0.2s▐
-   │ 2026-10-22 星期四 16:12                               ▐
- ✗ Run wmic os get localdatetime  · exit 1                 ▐
-   │ 'wmic' is not recognized as an internal or external c…▐
- › Run chcp 65001 >nul & powershell -NoProfile -Co…  · 0.2s▐
-   │ Active code page: 65001                               ▐
-   │ 2026-10-22                                            ▐
- › Run git status --short                                  ▐
-   │  M src/agent/tui.rs                                   ▐
-   │  M src/agent/tui/transcript.rs                        ▐
-   │ ?? docs/tui/DESIGN.md                                 ▐
-                                                           ▐
- ◆ 今天是 2026年10月22日，星期四（当前时间约 16:12）。     ▐
+ ───── ◆ kazi · sess · clinepass/deepseek-v4.1-flash ────── 
+                                                            
+ ❯ 今天是什么日志                                           
+                                                            
+ ▸ 5 tools  · 4 ok  · 1 failed  · 616ms  · Enter expand     
+   ✗ Run wmic os get localdatetime  · failed  › detail      
+                                                            
+ ◆ 今天是 2026年10月22日，星期四（当前时间约 16:12）。      
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
 ╭─ D:/tmp · yolo · ⠋ Generating 0s ───── balanced · 20.6% ─╮
 │ ❯  Queue a follow-up                                     │
 ╰─ Esc stop ─────────────────────────────── Ctrl+E result ─╯

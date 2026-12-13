@@ -9,14 +9,14 @@
  │ {                                                                          │ 
  │   "error": {                                                               │ 
  │     "code": null,                                                          │ 
- │     "message": "ClinePass is switched off in Magpie, so                    │ 
- │    \"clinepass/cline-pass/deepseek-v4.1-flash\" is not served. Switch it   │ 
- │    on again in Magpie's Providers to use it.",                             │ 
+ │     "message": "ClinePass is switched off in Magpie, so \"clinepass/cline-p│ 
+ │ ass/deepseek-v4.1-flash\" is not served. Switch it on again in Magpie's Pro│ 
+ │ viders to use it.",                                                        │ 
  │     "param": null,                                                         │ 
  │     "type": "not_found_error"                                              │ 
  │   }                                                                        │ 
  │ }                                                                          │ 
- │ Esc back · c copy raw                                                      │ 
+ │ c copy raw · Ctrl+F find · F3 next · PgUp/PgDn · Esc back                  │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 
                                                                                 

@@ -24,13 +24,13 @@ use super::composer::ComposerAction;
 use super::failure::Failure;
 use super::input::accepted_char;
 use super::model_switch::{apply_selection, set_effort, EffortChoice, ModelState, SwitchError};
-use super::overlay::{self, Overlay, Palette, Search, Sessions};
+use super::overlay::{self, Overlay, Palette, Sessions};
 use super::preferences::Preference;
 use super::receipt::{ReceiptAction, ReceiptPanel};
 use super::session::{replay_history, resume_session};
 use super::settings::{Setting, SettingsAction};
 use super::theme;
-use super::transcript::{Level, SearchHit, TaskStatus};
+use super::transcript::{Level, TaskStatus};
 use super::{
     Agent, AgentEvent, ApprovalAsk, ChangesetAsk, Screen, SessionAllows, SessionState, TuiApprover,
     TuiReviewer,
@@ -794,9 +794,6 @@ async fn tui_inner(
                     if key.kind == KeyEventKind::Repeat && matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                         continue;
                     }
-                    // a search highlight is a "look here" marker: it lasts
-                    // until the next keystroke
-                    screen.highlight.set(None);
 
                     // Ctrl+C always means "get me out" — even mid-approval or
                     // with a modal open (the agent is cancelled on the way out).
@@ -822,17 +819,28 @@ async fn tui_inner(
 
                     // 2) an open overlay owns the keyboard
                     if screen.overlay.is_some() {
+                        if screen.reader_key(key) {continue;}
+                        if screen.overlay.as_mut().and_then(Overlay::reader_mut).is_some() && key.modifiers == KeyModifiers::CONTROL {
+                            let preference = match key.code {
+                                KeyCode::Char('t') => Some(Preference::Theme(screen.theme.name.cycle())),
+                                KeyCode::Char('o') => Some(Preference::ToolOutput(!screen.transcript.details())),
+                                KeyCode::Char('b') => Some(Preference::Sidebar(!screen.sidebar)),
+                                _ => None,
+                            };
+                            if let Some(preference) = preference {
+                                if key.kind == KeyEventKind::Press {screen.set_preference(sess, preference);}
+                                continue;
+                            }
+                        }
                         let mut close = false;
                         let mut accept = None;
                         let mut test_model = None;
                         let mut model_setting = None;
-                        let mut jump: Option<usize> = None;
                         let mut resume: Option<String> = None;
-                        let mut copy_text: Option<String> = None;
+                        let mut companion = None;
                         let mut undo_epoch = None;
                         let mut setting = SettingsAction::None;
                         let mut receipt_action = None;
-                        let mut search_snapshot: Option<(Vec<SearchHit>, usize)> = None;
                         let mut changeset_done: Option<(Vec<overlay::ChangesetFile>, bool)> = None;
                         let queue_target = matches!(screen.overlay, Some(Overlay::Queue(_))).then(|| screen.target());
                         let body_h = screen.overlay_body.get() as usize;
@@ -856,9 +864,7 @@ async fn tui_inner(
                                     }
                                 }
                                 Overlay::Receipt(panel) => {
-                                    if key.code == KeyCode::Esc {
-                                        close = true;
-                                    } else if let Some(receipt) = screen.transcript.task_receipt(panel.id) {
+                                    if let Some(receipt) = screen.transcript.task_receipt(panel.id) {
                                         let actions = ReceiptPanel::actions(receipt);
                                         match key.code {
                                             KeyCode::Up => panel.move_cursor(-1, actions.len()),
@@ -957,33 +963,10 @@ async fn tui_inner(
                                     KeyCode::Esc | KeyCode::Char('n' | 'N') if d.confirm_undo => {
                                         d.confirm_undo = false;
                                     }
-                                    KeyCode::Esc | KeyCode::Char('q') => close = true,
-                                    KeyCode::Up => d.scroll_by(-1, body_h),
-                                    KeyCode::Down => d.scroll_by(1, body_h),
-                                    KeyCode::PageUp => d.scroll_by(-12, body_h),
-                                    KeyCode::PageDown => d.scroll_by(12, body_h),
-                                    KeyCode::Home => d.scroll = 0,
-                                    KeyCode::End => d.scroll = d.max_scroll(body_h),
-                                    KeyCode::Char('c') | KeyCode::Char('C') => {
-                                        copy_text = Some(d.diff.clone());
-                                    }
+                                    KeyCode::Char('o') if !d.confirm_undo => companion = d.output.clone(),
                                     _ => {}
                                 },
-                                Overlay::Output(view) => match key.code {
-                                    KeyCode::Esc | KeyCode::Char('q') => close = true,
-                                    KeyCode::Up => view.scroll_rows(-1),
-                                    KeyCode::Down => view.scroll_rows(1),
-                                    KeyCode::PageUp => view.scroll_page(-1),
-                                    KeyCode::PageDown => view.scroll_page(1),
-                                    KeyCode::Home => view.scroll_rows(isize::MIN),
-                                    KeyCode::End => view.scroll_rows(isize::MAX),
-                                    KeyCode::Left => view.scroll_columns(-8),
-                                    KeyCode::Right => view.scroll_columns(8),
-                                    KeyCode::Char('c' | 'C') => {
-                                        copy_text = Some(view.raw().to_owned());
-                                    }
-                                    _ => {}
-                                },
+                                Overlay::Output(_) => {}
                                 Overlay::Sessions(s) => {
                                     if !s.handle_browser_key(key) {
                                         match key.code {
@@ -1008,8 +991,8 @@ async fn tui_inner(
                                 Overlay::Changeset(c) => match key.code {
                                     KeyCode::Up => c.move_cursor(-1),
                                     KeyCode::Down => c.move_cursor(1),
-                                    KeyCode::PageUp => c.scroll = c.scroll.saturating_sub(12),
-                                    KeyCode::PageDown => c.scroll += 12,
+                                    KeyCode::PageUp => c.page(-1),
+                                    KeyCode::PageDown => c.page(1),
                                     KeyCode::Char(' ') => c.toggle(),
                                     KeyCode::Char('a') | KeyCode::Char('A') => c.accept_all(),
                                     KeyCode::Char('n') | KeyCode::Char('N') => c.reject_all(),
@@ -1034,32 +1017,10 @@ async fn tui_inner(
                                     }
                                     _ => {}
                                 },
-                                Overlay::Search(s) => {
-                                    match key.code {
-                                        KeyCode::Up => s.move_cursor(-1),
-                                        KeyCode::Down => s.move_cursor(1),
-                                        KeyCode::Esc => close = true,
-                                        KeyCode::Backspace => s.pop(),
-                                        KeyCode::Enter => {
-                                            jump = s.hits.get(s.cursor).map(|h| h.entry);
-                                            search_snapshot = Some((s.hits.clone(), s.cursor));
-                                            close = true;
-                                        }
-                                        code => {
-                                            if let Some(ch) = accepted_char(&code, key.modifiers) {
-                                                s.push(ch);
-                                            }
-                                        }
-                                    }
-                                    if !close {
-                                        s.hits = screen.transcript.search(&s.query);
-                                        if s.cursor >= s.hits.len() {
-                                            s.cursor = s.hits.len().saturating_sub(1);
-                                        }
-                                    }
-                                }
+                                Overlay::Search(_) => screen.search_key(key),
                             }
                         }
+                        if let Some((title, output)) = companion {screen.open_tool_output(title, output);}
                         match setting {
                             SettingsAction::None => {}
                             SettingsAction::Close => close = true,
@@ -1105,7 +1066,7 @@ async fn tui_inner(
                                 ReceiptAction::Audit => {
                                     if let Some(receipt) = screen.transcript.task_receipt(id) {
                                         let text = super::session::task_markdown(receipt);
-                                        screen.push_overlay(Overlay::Output(overlay::OutputView::report(&format!("Task {id} · /export task {id} [path]"), text)));
+                                        screen.report(&format!("Task {id} · /export task {id} [path]"), text);
                                     }
                                 }
                                 ReceiptAction::FixCheck => screen.draft_check_fix(id),
@@ -1113,11 +1074,9 @@ async fn tui_inner(
                                     if let Some(epoch) = screen.transcript.task_receipt(id)
                                         .and_then(|r| r.changes.as_ref()).map(|changes| changes.epoch)
                                     {
-                                        let parent = screen.overlay.take();
                                         screen.open_task_diff(Some(epoch));
                                         if let Some(Overlay::Diff(diff)) = &mut screen.overlay {
                                             diff.confirm_undo = action == ReceiptAction::Undo && diff.undo_epoch.is_some();
-                                            screen.overlay_parents.extend(parent);
                                         }
                                     }
                                 }
@@ -1151,6 +1110,11 @@ async fn tui_inner(
                             match result {
                                 Ok(outcome) if outcome.failed.is_empty() => {
                                     screen.transcript.mark_task_undone(epoch);
+                                    if let Some(Overlay::Receipt(panel)) = screen.overlay_parents.last_mut() {
+                                        if let Some(receipt) = screen.transcript.task_receipt(panel.id) {
+                                            panel.refresh(receipt);
+                                        }
+                                    }
                                     screen.state.dirty = true;
                                     if let Err(error) = screen.save_state() { screen.saved(Err(error)); }
                                     let task = screen.transcript.task_receipt_for_epoch(Some(epoch))
@@ -1170,9 +1134,6 @@ async fn tui_inner(
                                 }
                             }
                         }
-                        if let Some(text) = copy_text {
-                            super::clipboard::copy_text(screen, &text);
-                        }
                         if close {
                             screen.close_overlay();
                         }
@@ -1189,9 +1150,6 @@ async fn tui_inner(
                                     current_cancel = Some(cancel);
                                 }
                             }
-                        }
-                        if let Some((hits, pos)) = search_snapshot {
-                            screen.remember_search(hits, pos);
                         }
                         if let Some((files, cancelled)) = changeset_done {
                             // hand the per-file verdict back to the agent task
@@ -1218,10 +1176,6 @@ async fn tui_inner(
                                 let _ = reply.send(crate::tools::ReviewOutcome { files: verdicts, note });
                             }
                         }
-                        if let Some(entry) = jump {
-                            screen.scroll_to_entry(entry);
-                            screen.highlight.set(Some(entry));
-                        }
                         if let Some(prefix) = resume {
                             let result = if screen.busy {
                                 Err(BUSY_TEXT.to_string())
@@ -1243,6 +1197,16 @@ async fn tui_inner(
                         continue;
                     }
 
+                    if key.code == KeyCode::Char('e') && key.modifiers == KeyModifiers::CONTROL
+                        || key.code == KeyCode::Enter && (screen.browse.get() || screen.input.text.is_empty()) {
+                        if let Some(index) = screen.selected_hit() {
+                            screen.open_transcript_entry(index);
+                            continue;
+                        }
+                    }
+                    if !(key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('t' | 'o' | 'b' | 'f'))) {
+                        screen.highlight.set(None);
+                    }
                     match (key.code, key.modifiers) {
                         (KeyCode::F(2), KeyModifiers::NONE) => {
                             screen.open_settings(sess);
@@ -1301,20 +1265,7 @@ async fn tui_inner(
                         KeyCode::F(1) => {
                             screen.overlay = Some(screen.help_overlay(true));
                         }
-                        KeyCode::F(3) => {
-                            let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
-                                -1
-                            } else {
-                                1
-                            };
-                            match screen.step_search(delta) {
-                                Some(entry) => {
-                                    screen.scroll_to_entry(entry);
-                                    screen.highlight.set(Some(entry));
-                                }
-                                None => screen.overlay = Some(Overlay::Search(Search::default())),
-                            }
-                        }
+                        KeyCode::F(3) => screen.repeat_search(key.modifiers.contains(KeyModifiers::SHIFT)),
                         KeyCode::Esc => {
                             handle_work_area_escape(screen, current_cancel.as_deref());
                         }
@@ -1331,7 +1282,7 @@ async fn tui_inner(
                         KeyCode::Char('f')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
-                            screen.overlay = Some(Overlay::Search(Search::default()));
+                            screen.open_search();
                         }
                         KeyCode::Char('r')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
@@ -1517,8 +1468,8 @@ async fn tui_inner(
                                 screen.input.history_next();
                             }
                         }
-                        KeyCode::PageUp => screen.scroll_up(10),
-                        KeyCode::PageDown => screen.scroll_down(10),
+                        KeyCode::PageUp => screen.scroll_up(screen.page_rows()),
+                        KeyCode::PageDown => screen.scroll_down(screen.page_rows()),
                         KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
                             match c {
                                 'a' => screen.input.home(),
@@ -1550,10 +1501,9 @@ async fn tui_inner(
                     }
                     let position = Position::new(me.column, me.row);
                     if screen.overlay.is_some() {
-                        let body = screen.overlay_body.get();
                         match me.kind {
-                            MouseEventKind::ScrollUp => screen.overlay_scroll(-1, body, position),
-                            MouseEventKind::ScrollDown => screen.overlay_scroll(1, body, position),
+                            MouseEventKind::ScrollUp => screen.overlay_scroll(-1, position),
+                            MouseEventKind::ScrollDown => screen.overlay_scroll(1, position),
                             MouseEventKind::Down(MouseButton::Left) => {
                                 screen.overlay_click(position);
                             }
@@ -1580,7 +1530,7 @@ async fn tui_inner(
                             if let Some(action) = action {
                                 match action {
                                     ComposerAction::Directory => {
-                                        screen.open_tool_output("Working directory".into(), screen.cwd.clone());
+                                        screen.report("Working directory", screen.cwd.clone());
                                     }
                                     ComposerAction::Follow => screen.scroll_to_bottom(),
                                     ComposerAction::Starter(text) => screen.input.set_text(text.into()),
@@ -1599,14 +1549,7 @@ async fn tui_inner(
                                 }
                                 continue;
                             }
-                            let area = screen.body_area.get();
-                            if area.contains(position) {
-                                let row = usize::from(me.row - area.y);
-                                let owner = screen.hit_owner.borrow().get(row).copied();
-                                if let Some(idx) = owner.filter(|idx| *idx != usize::MAX) {
-                                    screen.open_transcript_entry(idx);
-                                }
-                            }
+                            screen.click_transcript(position, me.modifiers);
                         }
                         MouseEventKind::Down(MouseButton::Right) => {
                             let area = screen.body_area.get();
@@ -1626,7 +1569,16 @@ async fn tui_inner(
                     if screen.approval_draft_focus {
                         screen.input.insert_str(&text);
                     } else if !screen.has_approval() {
+                        if let Some(reader) = screen.overlay.as_mut().and_then(Overlay::reader_mut) {
+                            reader.paste(&text);
+                            continue;
+                        }
                         match &mut screen.overlay {
+                            Some(Overlay::Search(search)) => {
+                                search.query.push_str(&theme::sanitize_terminal(&text).replace('\n', " "));
+                                search.cursor = 0;
+                                search.refresh(&screen.transcript);
+                            }
                             Some(Overlay::Picker(p)) => p.paste_filter(&text),
                             Some(Overlay::Sessions(browser)) => browser.paste(&text),
                             Some(Overlay::Queue(panel)) => {
@@ -1713,6 +1665,27 @@ impl Screen {
         });
     }
 
+    /// A row owner also covers wrapped text, separators and trailing blanks.
+    /// Only actionable cards should take focus on a plain left click.
+    pub(super) fn click_transcript(&mut self, position: Position, modifiers: KeyModifiers) {
+        let area = self.body_area.get();
+        if !area.contains(position) {
+            return;
+        }
+        let row = usize::from(position.y - area.y);
+        let owner = self.hit_owner.borrow().get(row).copied();
+        let Some(index) = owner.filter(|&i| i != usize::MAX) else {
+            return;
+        };
+        if self.group_headers.borrow().contains(&row) {
+            self.toggle_tools(index);
+        } else if modifiers.contains(KeyModifiers::CONTROL) {
+            self.open_transcript_entry(index);
+        } else if self.transcript.is_interactable_at(index) {
+            self.activate_result(index);
+        }
+    }
+
     pub(super) fn shortcut_event(&self, event: CtEvent) -> CtEvent {
         if let CtEvent::Mouse(mouse) = &event {
             let position = Position::new(mouse.column, mouse.row);
@@ -1766,8 +1739,17 @@ pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&Atomi
         }
     } else {
         screen.browse.set(true);
-        screen.focus.set(screen.transcript.last_interactable());
-        screen.scroll_to_bottom();
+        let focus = if screen.reading.get().is_some() {
+            screen
+                .hit_owner
+                .borrow()
+                .iter()
+                .copied()
+                .find(|&i| screen.transcript.is_interactable_at(i))
+        } else {
+            screen.transcript.last_interactable()
+        };
+        screen.focus.set(focus);
     }
 }
 
@@ -1782,9 +1764,20 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
         }
         K::Enter if !ctrl => {
             if let Some(index) = focus {
+                screen.activate_entry(index);
+            }
+        }
+        K::Char(' ') if !ctrl => {
+            if let Some(index) = focus {
+                screen.toggle_tools(index);
+            }
+        }
+        K::Char('e') => {
+            if let Some(index) = focus {
                 screen.open_transcript_entry(index);
             }
         }
+        K::Char('f') if ctrl => screen.open_search(),
         K::Char('i') if !ctrl => {
             screen.focus_input();
         }
@@ -1826,24 +1819,12 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
                 _ => screen.flash("No answer to copy yet"),
             }
         }
-        K::PageUp => screen.scroll_up(10),
-        K::PageDown => screen.scroll_down(10),
+        K::PageUp => screen.scroll_up(screen.page_rows()),
+        K::PageDown => screen.scroll_down(screen.page_rows()),
         K::Home => screen.scroll_to_top(),
         K::End => screen.scroll_to_bottom(),
         K::F(1) => screen.overlay = Some(screen.help_overlay(true)),
-        K::F(3) => {
-            let delta = if key.modifiers.contains(KeyModifiers::SHIFT) {
-                -1
-            } else {
-                1
-            };
-            if let Some(entry) = screen.step_search(delta) {
-                screen.scroll_to_entry(entry);
-                screen.highlight.set(Some(entry));
-            } else {
-                screen.overlay = Some(Overlay::Search(Search::default()));
-            }
-        }
+        K::F(3) => screen.repeat_search(key.modifiers.contains(KeyModifiers::SHIFT)),
         K::Char('c') if ctrl => screen.quit = true,
         _ => {}
     }

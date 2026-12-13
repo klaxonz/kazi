@@ -7,15 +7,15 @@
      • rea│  /init [force]            write project guidance to KAZI.md                                      │s         
      • rep│  /exit                    save and quit (Ctrl+C)                                                 │          
      • pat│  /quit                    alias for /exit                                                        │          
- › Read sr│  /new [name]              start a new session                                                    │          
- ✗ Run car│  /clear                   clear chat and start a new session                                     │          
-   │ error│  /compact [force]         summarize older turns to free space                                    │          
-   │   -->│  /resume <prefix>         browse or resume a saved session                                       │          
-   │    | │  /provider <nick|#>       choose a provider                                                      │          
-   │ … 2 m│  /model [name|action]     switch, test or save models · /help model                              │          
- › Patch s│  /yolo [on|off]           toggle command auto-approval                                           │          
+ ▸ 3 tools│  /new [name]              start a new session                                                    │          
+   ✗ Run c│  /clear                   clear chat and start a new session                                     │          
+          │  /compact [force]         summarize older turns to free space                                    │          
+ ◆ The fai│  /resume <prefix>         browse or resume a saved session                                       │          
+          │  /provider <nick|#>       choose a provider                                                      │          
+          │  /model [name|action]     switch, test or save models · /help model                              │          
+          │  /yolo [on|off]           toggle command auto-approval                                           │          
           │  /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode                 │          
- ◆ The fai│  /plan                    see all steps in the current plan                                      │          
+          │  /plan                    see all steps in the current plan                                      │          
           │  /allow [clear]           list or clear session approvals                                        │          
           │  /context                 see what uses the context window                                       │          
           │  /jobs [id|kill <id>]     inspect or stop background jobs                                        │          

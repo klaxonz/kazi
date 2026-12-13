@@ -7,15 +7,15 @@
      • read the fail│  /init [force]            write project guidance to KAZI.md                                      │ /jobs              
      • reproduce it │  /exit                    save and quit (Ctrl+C)                                                 │                    
      • patch the ass│  /quit                    alias for /exit                                                        │                    
- › Read src/agent/co│  /new [name]              start a new session                                                    │                    
- ✗ Run cargo test --│  /clear                   clear chat and start a new session                                     │                    
-   │ error[E0308]: m│  /compact [force]         summarize older turns to free space                                    │                    
-   │   --> src/agent│  /resume <prefix>         browse or resume a saved session                                       │                    
-   │    |           │  /provider <nick|#>       choose a provider                                                      │                    
-   │ … 2 more lines │  /model [name|action]     switch, test or save models · /help model                              │                    
- › Patch src/agent/c│  /yolo [on|off]           toggle command auto-approval                                           │                    
+ ▸ 3 tools  · 2 ok  │  /new [name]              start a new session                                                    │                    
+   ✗ Run cargo test │  /clear                   clear chat and start a new session                                     │                    
+                    │  /compact [force]         summarize older turns to free space                                    │                    
+ ◆ The failure was a│  /resume <prefix>         browse or resume a saved session                                       │                    
+                    │  /provider <nick|#>       choose a provider                                                      │                    
+                    │  /model [name|action]     switch, test or save models · /help model                              │                    
+                    │  /yolo [on|off]           toggle command auto-approval                                           │                    
                     │  /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode                 │                    
- ◆ The failure was a│  /plan                    see all steps in the current plan                                      │                    
+                    │  /plan                    see all steps in the current plan                                      │                    
                     │  /allow [clear]           list or clear session approvals                                        │                    
                     │  /context                 see what uses the context window                                       │                    
                     │  /jobs [id|kill <id>]     inspect or stop background jobs                                        │                    

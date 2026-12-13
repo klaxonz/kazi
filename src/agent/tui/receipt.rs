@@ -1,17 +1,17 @@
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::style::Style;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use super::overlay::{centred, clear_block, wrap_identifier, Hit};
-use super::transcript::{Level, TaskReceipt, TaskStatus};
-use super::{first_lines, Screen};
+use super::overlay::{Hit, OutputView, ReaderKind};
+use super::transcript::{TaskReceipt, TaskStatus};
+use super::Screen;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct ReceiptPanel {
     pub(super) id: u64,
     pub(super) cursor: usize,
+    pub(super) reader: OutputView,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +64,50 @@ impl ReceiptAction {
 }
 
 impl ReceiptPanel {
+    fn new(receipt: &TaskReceipt) -> Self {
+        use std::fmt::Write;
+        let id = receipt.id;
+        let mut text = format!(
+            "{} · {:.1}s",
+            receipt.outcome(),
+            receipt.elapsed.as_secs_f64()
+        );
+        if let Some(failure) = receipt.status.failure() {
+            if let Some(code) = failure.status {
+                let _ = write!(text, "  HTTP {code}");
+            }
+            let _ = write!(text, "\nReason   {}\n{}", failure.reason, failure.hint);
+        }
+        let _ = write!(
+            text,
+            "\nGoal     {}\nChanges  {}",
+            receipt.goal,
+            receipt.changes_label()
+        );
+        if let Some(changes) = &receipt.changes {
+            let _ = write!(text, " · /diff task {}", changes.epoch);
+        }
+        text.push_str("\nCheck    ");
+        if let Some(check) = &receipt.check {
+            let status = if check.passed { "Passed" } else { "Failed" };
+            let _ = write!(text, "{status} · {}", check.command);
+        } else {
+            text.push_str("No configured check ran");
+        }
+        if receipt.review_before_retry() {
+            text.push_str("\nRunning again may repeat earlier actions.");
+        }
+        Self {
+            id,
+            cursor: 0,
+            reader: OutputView::document(format!("Task {id} details"), text, ReaderKind::Task),
+        }
+    }
+
+    pub(super) fn refresh(&mut self, receipt: &TaskReceipt) {
+        self.reader = Self::new(receipt).reader;
+    }
+
     pub(super) fn actions(receipt: &TaskReceipt) -> &'static [ReceiptAction] {
         use ReceiptAction::{Audit, Changes, Continue, Details, FixCheck, Retry, Undo};
         match (
@@ -92,103 +136,28 @@ impl ReceiptPanel {
     }
 }
 
-pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPanel) -> Option<Hit> {
+pub(super) fn draw(
+    f: &mut Frame,
+    area: Rect,
+    screen: &Screen,
+    panel: &ReceiptPanel,
+) -> Option<Hit> {
     let receipt = screen.transcript.task_receipt(panel.id)?;
     let theme = screen.theme;
     let actions = ReceiptPanel::actions(receipt);
-    let width = super::overlay::modal_width(area, 78).saturating_sub(2);
-    let muted = Style::default().fg(theme.dim);
-    let text = Style::default().fg(theme.text);
-    let goal = first_lines(&receipt.goal, 1);
-    let changes = receipt.changes_label();
-    let (check, check_style) = match &receipt.check {
-        Some(check) => {
-            let command = first_lines(&check.command, 1);
-            if check.passed {
-                (format!("Passed · {command}"), Style::default().fg(theme.ok))
-            } else {
-                (
-                    format!("Failed · {command}"),
-                    Style::default().fg(theme.err),
-                )
-            }
-        }
-        None => ("No configured check ran".to_string(), muted),
-    };
-    let status_style = Style::default().fg(match receipt.status {
-        TaskStatus::Completed if receipt.check_failed() => theme.warn,
-        TaskStatus::Completed => theme.ok,
-        TaskStatus::Cancelled => theme.warn,
-        TaskStatus::Failed(_) => theme.err,
-    });
-    let label_width = 9;
-    let failure = receipt.status.failure();
-    let mut lines = vec![Line::from(vec![
-        Span::styled(
-            format!(" {}", receipt.outcome()),
-            status_style.add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            failure
-                .and_then(|failure| failure.status)
-                .map_or_else(String::new, |code| format!("  HTTP {code}")),
-            muted,
-        ),
-    ])];
-    let reason = failure.map(|failure| ("Reason", failure.reason.clone(), text));
-    for (label, value, style) in reason.into_iter().chain([
-        ("Goal", goal, text),
-        ("Changes", changes, text),
-        ("Check", check, check_style),
-    ]) {
-        let wrapped = wrap_identifier(&value, (width as usize).saturating_sub(label_width), 2);
-        for (i, line) in wrapped.into_iter().enumerate() {
-            let label = if i == 0 { label } else { "" };
-            lines.push(Line::from(vec![
-                Span::styled(format!(" {label:<width$}", width = label_width - 1), muted),
-                Span::styled(line, style),
-            ]));
-        }
-    }
-    if receipt.review_before_retry() {
-        lines.push(Line::styled(
-            " Running again may repeat earlier actions.",
-            Style::default().fg(theme.warn),
-        ));
-    } else {
-        lines.push(Line::default());
-    }
-    let rect = centred(area, 78, (lines.len() + actions.len() + 3) as u16);
-    let title = format!("Task {} details", receipt.id);
-    let elapsed = format!("{:.1}s", receipt.elapsed.as_secs_f64());
-    clear_block(
-        f,
-        rect,
-        theme,
-        &title,
-        (rect.width >= 30).then_some(elapsed.as_str()),
-    );
-    let inner = Rect::new(rect.x + 1, rect.y + 1, width, rect.height.saturating_sub(2));
-    if inner.height < 2 || inner.width < 4 {
-        return None;
-    }
-    let action_height = (actions.len() as u16).min(inner.height - 1);
-    let facts_height = inner.height - action_height - 1;
-    f.render_widget(
-        Paragraph::new(lines),
-        Rect {
-            height: facts_height,
-            ..inner
-        },
-    );
-
     let selected = panel.cursor.min(actions.len() - 1);
-    let start = (selected + 1).saturating_sub(action_height as usize);
-    let list = Rect {
-        y: inner.y + facts_height,
-        height: action_height,
-        ..inner
+    let keys = if actions[selected].unavailable(receipt, screen).is_some() {
+        "↑↓ move · Ctrl+F find · c copy · PgUp/PgDn · Esc back"
+    } else {
+        "↑↓ move · Enter select · Ctrl+F find · c copy · Esc back"
     };
+    let (list, _) = panel
+        .reader
+        .draw(f, area, theme, actions.len() as u16, keys, None);
+    let action_height = list.height;
+    let start = (selected + 1).saturating_sub(action_height as usize);
+    let muted = Style::default().fg(theme.dim);
+    let text = theme.body();
     for (offset, action) in actions
         .iter()
         .enumerate()
@@ -219,23 +188,6 @@ pub(super) fn draw(f: &mut Frame, area: Rect, screen: &Screen, panel: ReceiptPan
             },
         );
     }
-    let keys = if actions[selected].unavailable(receipt, screen).is_some() {
-        " ↑↓ move · Esc back"
-    } else if inner.width >= 37 {
-        " ↑↓ move · Enter select · Esc back"
-    } else {
-        " ↑↓ · Enter · Esc"
-    };
-    super::overlay::draw_shortcuts(
-        f,
-        Rect {
-            y: inner.bottom() - 1,
-            height: 1,
-            ..inner
-        },
-        theme,
-        keys,
-    );
     Some(Hit {
         area: list,
         start,
@@ -280,7 +232,7 @@ impl Screen {
             failure.details.clone()
         };
         let view = super::overlay::OutputView::diagnostic(title, raw, diagnostic);
-        self.push_overlay(super::overlay::Overlay::Output(view));
+        self.open_reader(super::overlay::Overlay::Output(view));
     }
 
     pub(super) fn open_task_receipt(&mut self, id: Option<u64>) {
@@ -289,12 +241,10 @@ impl Screen {
             None => self.transcript.last_task_receipt(),
         };
         if let Some(receipt) = receipt {
-            self.overlay = Some(super::overlay::Overlay::Receipt(ReceiptPanel {
-                id: receipt.id,
-                cursor: 0,
-            }));
+            let panel = ReceiptPanel::new(receipt);
+            self.open_reader(super::overlay::Overlay::Receipt(panel));
         } else {
-            self.push_notice(Level::Info, "No task receipt in this conversation view");
+            self.flash("No task receipt in this conversation view");
         }
     }
 }

@@ -1,6 +1,5 @@
 use std::io::Write;
 
-use super::transcript::Level;
 use super::Screen;
 
 /// Local alias for the shared encoder (OSC 52 clipboard and tests).
@@ -83,12 +82,9 @@ pub(super) fn copy_entry(screen: &mut Screen, idx: usize) {
 }
 
 pub(super) fn copy_text(screen: &mut Screen, text: &str) {
-    match copy_to_clipboard(text) {
+    match copy_to_clipboard(&super::theme::clipboard_text(text)) {
         Ok(_) => screen.flash("Copied"),
-        Err(e) => {
-            screen.flash("Copy failed · see conversation");
-            screen.push_notice(Level::Error, format!("copy failed: {e}"));
-        }
+        Err(error) => screen.flash(format!("Copy failed · {error}")),
     }
 }
 

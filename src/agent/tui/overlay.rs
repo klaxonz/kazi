@@ -35,7 +35,7 @@ pub use help::Help;
 pub use help::{help_lines, KEY_BINDINGS};
 pub use list::Hit;
 pub(super) use list::{list_row, name_column, window};
-pub(super) use output::OutputView;
+pub(super) use output::{Action as ReaderAction, Kind as ReaderKind, OutputView};
 pub(super) use queue::Queue;
 pub use sessions::Sessions;
 
@@ -52,6 +52,18 @@ pub enum Overlay {
     Changeset(Changeset),
     Settings(settings::SettingsPanel),
     Receipt(receipt::ReceiptPanel),
+}
+
+impl Overlay {
+    pub(super) fn reader_mut(&mut self) -> Option<&mut OutputView> {
+        match self {
+            Self::Output(view) => Some(view),
+            Self::Diff(view) if !view.confirm_undo => Some(&mut view.reader),
+            Self::Receipt(panel) => Some(&mut panel.reader),
+            Self::Sessions(browser) => browser.expanded.as_deref_mut(),
+            _ => None,
+        }
+    }
 }
 
 /// Dim the underlying frame instead of wiping it solid, so modals read as
@@ -73,7 +85,7 @@ fn dim_backdrop(f: &mut Frame, screen: Rect, theme: Theme) {
     }
 }
 
-/// Draw the open overlay centred over `screen`. Returns the clickable list
+/// Draw a document page or a floating control. Returns the clickable list
 /// area (if the overlay is a list), so the event loop can map a mouse click to
 /// a row without duplicating layout arithmetic.
 pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) -> Option<Hit> {
@@ -91,7 +103,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
             None
         }
         Overlay::Output(view) => {
-            output::draw(f, screen, theme, view);
+            view.draw(f, screen, theme, 0, view.shortcuts(), None);
             None
         }
         Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s),
@@ -99,7 +111,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
         Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c),
         Overlay::Search(s) => choices::draw_search(f, screen, theme, s),
         Overlay::Settings(panel) => settings::draw(f, screen, ui, panel),
-        Overlay::Receipt(panel) => receipt::draw(f, screen, ui, *panel),
+        Overlay::Receipt(panel) => receipt::draw(f, screen, ui, panel),
     }
 }
 

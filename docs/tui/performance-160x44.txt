@@ -15,16 +15,16 @@
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-                                  ╭ ◆ Model usage ───────────────────────────────────────────────────────────────────────────╮                                  
-                                  │ Models this run · includes delegated tasks                                               │                                  
-                                  │ magpie/auto/deepseek-v4.1-flash                                                          │                                  
-                                  │   1/1 ok (100%) · first 320 ms · 70 tok/s                                                │                                  
-                                  │   980 in · 105 out · $0.0012                                                             │                                  
-                                  │ magpie/primary                                                                           │                                  
-                                  │   0/1 ok (0%) · first — · —                                                              │                                  
-                                  │   0 in · 0 out · unpriced                                                                │                                  
-                                  │ Esc back · c copy                                                                        │                                  
-                                  ╰──────────────────────────────────────────────────────────────────────────────────────────╯                                  
+                            ╭ ◆ Model usage ──────────────────────────────────────────────────────────────────────────────────────╮                             
+                            │ Models this run · includes delegated tasks                                                          │                             
+                            │ magpie/auto/deepseek-v4.1-flash                                                                     │                             
+                            │   1/1 ok (100%) · first 320 ms · 70 tok/s                                                           │                             
+                            │   980 in · 105 out · $0.0012                                                                        │                             
+                            │ magpie/primary                                                                                      │                             
+                            │   0/1 ok (0%) · first — · —                                                                         │                             
+                            │   0 in · 0 out · unpriced                                                                           │                             
+                            │ c copy · Ctrl+F find · F3 next · PgUp/PgDn · Esc back                                               │                             
+                            ╰─────────────────────────────────────────────────────────────────────────────────────────────────────╯                             
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 

@@ -4,6 +4,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
+use unicode_width::UnicodeWidthStr;
 
 use super::super::theme::Theme;
 use super::super::transcript::SearchHit;
@@ -117,20 +118,21 @@ fn list_window_follows_the_cursor() {
 
 #[test]
 fn diff_view_scrolls_and_clamps() {
-    let mut d = DiffView::new("apply_patch src/x.rs", "@@ -1 +1 @@\n-old\n+new\n context");
-    assert_eq!(d.line_count(), 4);
-    assert_eq!(d.max_scroll(2), 2);
-    d.scroll_by(99, 2);
-    assert_eq!(d.scroll, 2);
-    d.scroll_by(-1, 2);
-    assert_eq!(d.scroll, 1);
-
+    let mut screen = super::super::tests::test_screen();
+    let patch = format!(
+        "@@ -1 +1 @@\n-old\n{}+new\n context",
+        " unchanged\n".repeat(30)
+    );
+    screen.overlay = Some(Overlay::Diff(DiffView::new("apply_patch src/x.rs", patch)));
     let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
-    term.draw(|f| {
-        let area = f.area();
-        draw(f, area, Theme::default(), &Overlay::Diff(d.clone()));
-    })
-    .unwrap();
+    term.draw(|frame| screen.draw(frame)).unwrap();
+    let before = super::super::tests::frame_rows(&term).join("\n");
+    assert!(before.contains("-old") && !before.contains("+new"));
+    let Some(Overlay::Diff(view)) = &mut screen.overlay else {
+        unreachable!()
+    };
+    view.reader.scroll_rows(isize::MAX);
+    term.draw(|frame| screen.draw(frame)).unwrap();
     let text: String = term
         .backend()
         .buffer()
@@ -152,11 +154,22 @@ fn tool_output_reader_reaches_the_end_of_a_wide_line() {
     term.draw(|f| screen.draw(f)).unwrap();
     let before = super::super::tests::frame_rows(&term).join("\n");
     assert!(!before.contains("right edge"), "{before}");
-    let Some(Overlay::Output(view)) = &mut screen.overlay else {
-        panic!("expected output viewer");
-    };
-    view.scroll_columns(isize::MAX);
-    assert_eq!(view.raw(), output);
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    screen.reader_key(key(KeyCode::End));
+    term.draw(|f| screen.draw(f)).unwrap();
+    let wrapped = super::super::tests::frame_rows(&term).join("\n");
+    assert!(wrapped.contains("right edge"), "{wrapped}");
+    screen.reader_key(key(KeyCode::Home));
+    screen.reader_key(key(KeyCode::Char('w')));
+    term.draw(|f| screen.draw(f)).unwrap();
+    let aligned = super::super::tests::frame_rows(&term);
+    assert!(aligned[2].trim().is_empty());
+    assert!(aligned[11].contains("Left/Right"));
+    for _ in 0..output.width().div_ceil(8) {
+        screen.reader_key(key(KeyCode::Right));
+    }
+    assert!(matches!(&screen.overlay, Some(Overlay::Output(view)) if view.raw() == output));
     term.draw(|f| screen.draw(f)).unwrap();
     let after = super::super::tests::frame_rows(&term).join("\n");
     assert!(after.contains("right edge"), "{after}");

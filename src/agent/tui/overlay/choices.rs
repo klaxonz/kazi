@@ -671,7 +671,7 @@ pub(super) fn draw_search(f: &mut Frame, screen: Rect, theme: Theme, s: &Search)
             filter_query: &s.query,
             filter_placeholder: "type to search the transcript…",
             badge,
-            footer: "↑/↓ move · Enter jump · Esc close".to_string(),
+            footer: "Enter jump · Ctrl+E details · ↑/↓ move · Esc close".to_string(),
             max_width: 96,
             expand_clipped: false,
             failure: None,

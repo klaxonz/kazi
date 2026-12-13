@@ -320,7 +320,10 @@ async fn reading_reports_and_retrying_an_empty_save_preserve_the_editor() {
         terminal.draw(|frame| screen.draw(frame)).unwrap();
         assert_eq!(screen.input.text, "a draft 文本");
         assert_eq!(screen.input.cursor, cursor);
-        assert_eq!(screen.scroll.get(), 15);
+        assert_eq!(
+            screen.reading.get().unwrap().entry,
+            50 - 15 - usize::from(screen.body_area.get().height)
+        );
         assert_eq!(screen_text(&screen), original);
     }
     run_command(
@@ -487,7 +490,7 @@ async fn tui_commands_cover_the_shared_command_set() {
         &bg_tx,
     )
     .await;
-    assert!(matches!(screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 32));
+    assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 32));
     screen.close_overlay();
 
     // `/new` clears the transcript and repoints autosave
@@ -950,7 +953,7 @@ async fn retry_reviews_partial_work_and_keeps_the_draft() {
     )
     .await;
     assert!(follow.is_none());
-    assert!(matches!(screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 4));
+    assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 4));
     assert_eq!(screen.input.text, "my draft");
 }
 

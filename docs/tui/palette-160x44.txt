@@ -7,15 +7,15 @@
      • read the failing test    │   /rewind [n]             undo n tasks in files and chat                                     │1 running   /jobs               
      • reproduce it             │   /init [force]           write project guidance to KAZI.md                                  │                                
      • patch the assertion      │   /exit                   save and quit (Ctrl+C)                                             │                                
- › Read src/agent/context.rs  · │   /quit                   alias for /exit                                                    │                                
- ✗ Run cargo test --lib  · 0.8s │   /new [name]             start a new session                                                │                                
-   │ error[E0308]: mismatched ty│   /clear                  clear chat and start a new session                                 │                                
-   │   --> src/agent/context.rs:│   /compact [force]        summarize older turns to free space                                │                                
-   │    |                       │   /resume <prefix>        browse or resume a saved session                                   │                                
-   │ … 2 more lines             │   /provider <nick|#>      choose a provider                                                  │                                
- › Patch src/agent/context.rs  +│   /model [name|action]    switch, test or save models · /help model                          │                                
+ ▸ 3 tools  · 2 ok  · 1 failed  │   /quit                   alias for /exit                                                    │                                
+   ✗ Run cargo test --lib  · fai│   /new [name]             start a new session                                                │                                
+                                │   /clear                  clear chat and start a new session                                 │                                
+ ◆ The failure was a stale let n│   /compact [force]        summarize older turns to free space                                │                                
+                                │   /resume <prefix>        browse or resume a saved session                                   │                                
+                                │   /provider <nick|#>      choose a provider                                                  │                                
+                                │   /model [name|action]    switch, test or save models · /help model                          │                                
                                 │   /yolo [on|off]          toggle command auto-approval                                       │                                
- ◆ The failure was a stale let n│   /permission             cycle or set the permission mode                                   │                                
+                                │   /permission             cycle or set the permission mode                                   │                                
                                 │   /plan                   see all steps in the current plan                                  │                                
                                 │   /allow [clear]          list or clear session approvals                                    │                                
                                 │   /context                see what uses the context window                                   │                                

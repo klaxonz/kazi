@@ -13,7 +13,7 @@
  │ magpie/primary                                                             │ 
  │   0/1 ok (0%) · first — · —                                                │ 
  │   0 in · 0 out · unpriced                                                  │ 
- │ Esc back · c copy                                                          │ 
+ │ c copy · Ctrl+F find · F3 next · PgUp/PgDn · Esc back                      │ 
  ╰────────────────────────────────────────────────────────────────────────────╯ 
                                                                                 
                                                                                 

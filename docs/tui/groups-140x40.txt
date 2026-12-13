@@ -1,0 +1,40 @@
+                                                                                                         │ workspace                      » 
+ ❯ Check the failing build and review the patch                                                          │                                  
+                                                                                                         │ Changes (1)                      
+ ▸ 8 tools  · 4 ok  · 4 failed  · 1 file  · 336ms  · Enter expand                                        │ › src/lib.rs               +1 -1 
+   ✗ Run cargo check  · failed  › detail                                                                 │                                  
+   ▲ Run cargo fmt  · denied  › detail                                                                   │                                  
+   ✗ Read build.log  · cancelled  › detail                                                               │                                  
+   ✗ Run cargo doc  · not started  › detail                                                              │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+                                                                                                         │                                  
+╭─ D:/tmp · edit ──────────────────────────────────────────────────────────────────────── deepseek/deepseek-chat · balanced · 0%  0 / 60k ─╮
+│ ❯  Ask a follow-up                                                                                                                       │
+╰─ / commands · @ file ────────────────────────────────────────────────────────────────────────────────────────── Ctrl+E result · F1 help ─╯

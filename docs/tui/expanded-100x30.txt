@@ -1,0 +1,30 @@
+                                                                                                    
+ ❯ Check the failing build and review the patch                                                     
+                                                                                                    
+ ▾ 8 tools  · 4 ok  · 4 failed  · 1 file  · 336ms  · Enter preview  ·  e full  ·  Space fold        
+   ▾ Read src/lib.rs  · 1 line                                                                      
+     │ pub fn build() {}                                                                            
+   › Read src/main.rs  · 1 line                                                                     
+   ✗ Run cargo check                                                                                
+     │ error: missing target                                                                        
+   › edit_file src/lib.rs  +1  -1                                                                   
+   › Run cargo test                                                                                 
+     │ ok                                                                                           
+   ✗ Run cargo fmt                                                                                  
+     │ the user declined to run this command                                                        
+   ✗ Read build.log                                                                                 
+     │ cancelled                                                                                    
+   ✗ Run cargo doc                                                                                  
+     │ not started                                                                                  
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+╭─ D:/tmp · edit ──────────────────────────────── deepseek/deepseek-chat · balanced · 0%  0 / 60k ─╮
+│ ❯  Ask a follow-up                                                                               │
+╰─ / commands · @ file ────────────────────────────────────────────────── Ctrl+E result · F1 help ─╯

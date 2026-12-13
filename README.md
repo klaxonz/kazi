@@ -156,17 +156,39 @@ Chat and `run` share the same engine and sessions.
   again to run it. Fully typed commands run on the first `Enter`.
 - **Answers are rendered.** Markdown is formatted, fenced code is syntax
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
-  SQL, HTML, CSS), tables become tables, and long lines wrap by display width.
-- **Tool results stay compact.** Reads and searches show counts, file edits show
-  added and removed lines, and commands show a short excerpt. Failed commands
-  surface the exit code and stderr. Long lines are clipped to the width of the
-  transcript. Click a result or use `Ctrl+E` for the latest result to open the
-  output or diff reader. `Ctrl+O` switches between compact and detailed
-  previews. Both fit a fixed number of rows per tool. `/last [n]` opens retained
-  tool output, and `/diff [n]` opens a patch. In either reader `c` copies and
-  `Esc` returns to the conversation.
+  SQL, HTML, CSS). The conversation and composer use the terminal width. Text
+  wraps within the space left by the scrollbar and any visible sidebar. On narrow
+  screens, wide tables stack values under their column names. Clicking text keeps
+  you in the conversation. `Ctrl+click` a reply to read its source full screen.
+  Use `[` and `]` to select a code block, `b` to open it and `Esc` to go back.
+- **Read while a reply streams.** Scroll up to keep your place as output arrives.
+  `PgUp` and `PgDn` leave one line of overlap. The scroll thumb keeps its size
+  while you read during a task. Scroll to the bottom or press `Ctrl+End` to
+  follow new output again.
+- **Consecutive tools share a summary.** Click the group header to expand or
+  collapse it. Running groups show the current tool and parallel count. Failed,
+  denied, cancelled and unstarted calls stay visible. Expanded calls appear in
+  launch order, even when they finish out of order.
+- **Inspect a result in place.** Reads and searches show counts. Fetch shows a
+  one-line excerpt. Failed commands show the exit code and prioritize stderr.
+  Click a tool to show up to eight wrapped rows, then click again to collapse.
+  `Ctrl+O` changes the default preview density. File edits show change counts
+  and open their patch directly.
+- **Read the full output.** Click `Full output` below a long preview or
+  `Ctrl+click` the tool. `Ctrl+E` opens the latest result and `/last [n]` opens
+  retained output. The full-screen reader wraps long lines. Press `w` to switch
+  to aligned columns and scroll with `←` / `→`. Press `w` again to restore
+  wrapping. `/diff [n]` opens a patch. In a patch, `[` and `]` move between
+  files and `{` and `}` move between hunks. Press `n` to toggle line numbers
+  in code and patches.
+- **Find a passage.** In transcript search (`Ctrl+F`), press `Enter` to jump to
+  an item or `Ctrl+E` to open it at the matching text. In a reader, `Ctrl+F`
+  edits the query, `Ctrl+U` clears it and `Enter` applies it. `F3` and `Shift+F3`
+  cycle through matches. Use `PgUp` and `PgDn` for pages, `g` and `G` for the
+  start and end, `c` to copy the text without decorations, and `Esc` to go back
+  one level. The original draft and search selection stay in place.
 - **Session controls sit in the composer's upper border.** The left shows the working directory and permission mode. The right shows the provider and model, reasoning effort or preset, and context usage. Click the directory for its full path or the percentage for a breakdown. Click the mode or effort to advance one step. Effort changes and the model picker are available while idle. An approval replaces the composer. If a draft is in progress, `Tab` moves focus from the draft to the approval.
-- **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs. Click a file marked `›` for its latest result or the running job count for `/jobs`. Click `»` to collapse the sidebar. `Ctrl+B` or `/sidebar show|hide` changes the preference silently. Click the plan above the conversation to see all steps.
+- **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs when there are at least 15 rows and 10 rows remain above the composer. Click a file marked `›` for its latest result or the running job count for `/jobs`. Click `»` to collapse the sidebar. `Ctrl+B` or `/sidebar show|hide` changes the preference silently. Click the plan above the conversation to see all steps.
 - **Keep reading while changing settings.** Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
 - **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models`, `/cost` and `/plan` open a reader. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
 - **Recover from an error.** Open `/model` after a failed request. `Enter` only selects the model. When the picker shows `Retry task #N`, `Ctrl+R` selects the highlighted model and resends that task with the conversation. `/retry` uses the current model. If the failed task already produced text or ran tools, review it in `/task` before choosing whether to run it again. Your draft stays intact.
@@ -175,7 +197,7 @@ Chat and `run` share the same engine and sessions.
 - **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. Click a task result to open the same panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
 - **Follow the conversation.** `❯` marks your message on a tinted background.
   `◆` marks a reply. Streaming and completed replies share the same layout.
-- **Browse mode.** At idle, `Esc` moves the keyboard from the composer to the transcript and preserves the draft. `j`/`k` move between tools and finished tasks, `g`/`G` jump to the first or newest item, and `Enter` opens the focused item. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
+- **Browse mode.** At idle, `Esc` moves focus to the transcript and preserves the draft. `j`/`k` move between tools and finished tasks. `g`/`G` jump to the first or newest item. `Enter` expands a folded group, toggles a tool preview or opens a patch or task. `Space` toggles a group and `e` opens the full result. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
 - **The input stays yours.** Click in the composer to focus it and place the caret.
   `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
   word, `Ctrl+Delete`/`Ctrl+Backspace` delete one. `Enter` while the agent is
@@ -191,7 +213,7 @@ Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` complete
 commands, their arguments and `@path` (a unique command also shows a dim ghost
 remainder as you type) · `Ctrl+K` search built-in and project commands · `F1`
 shortcuts · `F2` settings · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
-`Ctrl+R` session browser (`Enter` resumes, `Delete` opens a named confirmation,
+`Ctrl+R` session browser (`F3` opens the full preview, `Enter` resumes, `Delete` opens a named confirmation,
 and wide terminals show a preview) · `Ctrl+O` switch tool preview density · `Ctrl+B` toggle
 workspace sidebar · `Ctrl+E` open the latest tool result · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
 word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·

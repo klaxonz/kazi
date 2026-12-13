@@ -1,0 +1,501 @@
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers as M};
+use ratatui::Terminal;
+use unicode_width::UnicodeWidthStr;
+
+use super::{frame_rows, test_screen};
+use crate::agent::tui::overlay::{DiffView, Overlay, ReaderAction, Sessions};
+use crate::agent::tui::theme::{clipboard_text, Theme, ThemeName};
+use crate::agent::tui::transcript::{TaskStatus, MAX_ENTRIES};
+use crate::agent::tui::Screen;
+
+fn key(code: K) -> KeyEvent {
+    KeyEvent::new(code, M::NONE)
+}
+fn ctrl(ch: char) -> KeyEvent {
+    KeyEvent::new(K::Char(ch), M::CONTROL)
+}
+fn draw(screen: &Screen, width: u16) -> String {
+    let mut term = Terminal::new(TestBackend::new(width, 18)).unwrap();
+    term.draw(|frame| screen.draw(frame)).unwrap();
+    let rows = frame_rows(&term);
+    assert!(rows.iter().all(|row| row.width() == usize::from(width)));
+    rows.join("\n")
+}
+
+fn find(screen: &mut Screen, query: &str) {
+    assert!(screen.reader_key(ctrl('f')));
+    screen.reader_key(ctrl('u'));
+    screen
+        .overlay
+        .as_mut()
+        .unwrap()
+        .reader_mut()
+        .unwrap()
+        .paste(query);
+    screen.reader_key(key(K::Enter));
+}
+
+fn copy_payload(screen: &mut Screen) -> String {
+    let view = screen.overlay.as_mut().unwrap().reader_mut().unwrap();
+    let ReaderAction::Copy(text) = view.key(key(K::Char('c'))) else {
+        panic!("copy unavailable")
+    };
+    clipboard_text(&text).into_owned()
+}
+
+#[test]
+fn reader_tracks_each_occurrence_and_returns_to_the_original_search_and_draft() {
+    let mut s = test_screen();
+    for i in 0..50 {
+        s.transcript.push_user(format!("question {i}"));
+    }
+    s.transcript.push_assistant(format!(
+        "İ first NEEDLE / needle\n{}last needle 行",
+        "内容\n".repeat(120)
+    ));
+    s.input.set_text("next 草稿".into());
+    s.input.left();
+    let cursor = s.input.cursor;
+    draw(&s, 80);
+    s.scroll_to_entry(15);
+    draw(&s, 80);
+    s.open_search();
+    for ch in "needle".chars() {
+        s.search_key(key(K::Char(ch)));
+    }
+    s.search_key(ctrl('e'));
+    let first = draw(&s, 80);
+    assert!(
+        first.contains("match 1/3") && first.contains("first NEEDLE"),
+        "{first}"
+    );
+    s.reader_key(key(K::F(3)));
+    assert!(draw(&s, 80).contains("match 2/3"));
+    s.reader_key(key(K::F(3)));
+    for width in [60, 80, 120, 160] {
+        s.theme = Theme::for_name(if width == 80 {
+            ThemeName::Mono
+        } else {
+            ThemeName::Light
+        });
+        s.transcript.set_details(width == 120);
+        let frame = draw(&s, width);
+        assert!(
+            frame.contains("last needle 行") && frame.contains("match 3/3"),
+            "{frame}"
+        );
+    }
+    s.reader_key(KeyEvent::new(K::F(3), M::SHIFT));
+    assert!(draw(&s, 80).contains("match 2/3"));
+    s.reader_key(key(K::Esc));
+    assert!(matches!(&s.overlay, Some(Overlay::Search(q)) if q.query == "needle" && q.cursor == 0));
+    s.search_key(key(K::Esc));
+    draw(&s, 80);
+    assert_eq!(s.reading.get().unwrap().entry, 15);
+    assert_eq!(s.input.text, "next 草稿");
+    assert_eq!(s.input.cursor, cursor);
+    assert_eq!(s.new_lines.get(), 0);
+}
+
+#[test]
+fn missing_results_flash_once_without_moving_or_adding_history() {
+    let mut s = test_screen();
+    s.transcript.push_user("original");
+    s.scroll_to_entry(0);
+    s.report(
+        "Report",
+        (0..120).map(|i| format!("row-{i:03}\n")).collect(),
+    );
+    draw(&s, 60);
+    s.reader_key(key(K::PageDown));
+    let page = draw(&s, 60);
+    let first = page
+        .lines()
+        .find(|line| line.contains("row-"))
+        .unwrap()
+        .to_owned();
+    assert!(!first.contains("row-000"));
+    s.reader_key(key(K::F(3)));
+    assert!(draw(&s, 60).contains("Find:"));
+    s.reader_key(key(K::Esc));
+    assert!(s.overlay.is_some());
+    find(&mut s, "absent");
+    assert_eq!(s.feedback_text(), Some("No matches"));
+    s.feedback = None;
+    assert!(draw(&s, 60).contains(&first));
+    assert!(s.feedback_text().is_none());
+    assert!(s.transcript.search("No matches").is_empty());
+    assert_eq!(s.new_lines.get(), 0);
+    s.reader_key(key(K::Char('G')));
+    assert!(draw(&s, 60).contains("row-119"));
+    s.reader_key(key(K::Char('g')));
+    assert!(draw(&s, 60).contains("row-000"));
+}
+
+#[test]
+fn folded_hits_open_the_matching_output_or_patch_in_launch_order() {
+    let mut s = test_screen();
+    for id in ["a", "b", "c"] {
+        s.transcript.start_tool(id, "edit_file", format!("{id}.rs"));
+    }
+    let diff = format!("@@ -1 +1 @@\n{}+unique patch", " context\n".repeat(70));
+    s.transcript
+        .finish_tool("c", "edit_file", false, "done", Some(diff), 2);
+    s.transcript.finish_tool(
+        "b",
+        "edit_file",
+        false,
+        format!("{}unique output", "中".repeat(400)),
+        Some("+other".into()),
+        3,
+    );
+    s.transcript
+        .finish_tool("a", "edit_file", false, "first", None, 10);
+    s.open_search();
+    for ch in "unique".chars() {
+        s.search_key(key(K::Char(ch)));
+    }
+    s.search_key(key(K::Enter));
+    assert_eq!(s.highlight.get(), Some(0));
+    assert_eq!(s.selected_hit(), Some(1));
+    s.open_transcript_entry(s.selected_hit().unwrap());
+    assert!(matches!(s.overlay, Some(Overlay::Output(_))));
+    assert!(draw(&s, 60).contains("unique output"));
+    s.reader_key(key(K::Esc));
+    s.repeat_search(false);
+    assert_eq!(s.selected_hit(), Some(2));
+    s.open_transcript_entry(s.selected_hit().unwrap());
+    assert!(matches!(s.overlay, Some(Overlay::Diff(_))));
+    assert!(draw(&s, 60).contains("unique patch"));
+    s.reader_key(key(K::Esc));
+    assert_eq!(s.search.query, "unique");
+    assert_eq!(s.search.cursor, 1);
+    assert!(
+        s.reading.get().is_none(),
+        "the folded group fits without scrolling"
+    );
+}
+
+#[test]
+fn long_tool_matches_survive_reflow_and_unwrapping_without_changing_copy() {
+    let mut s = test_screen();
+    let raw = format!("first needle\n{}needle\tend", "界".repeat(1200));
+    s.open_tool_output("Fetch item".into(), raw.clone());
+    draw(&s, 60);
+    find(&mut s, "needle");
+    s.reader_key(key(K::F(3)));
+    for width in [60, 80, 120, 160] {
+        for _ in 0..2 {
+            let frame = draw(&s, width);
+            assert!(
+                frame.contains("match 2/2") && frame.contains("needle    end"),
+                "{frame}"
+            );
+            s.reader_key(key(K::Char('w')));
+        }
+    }
+    assert_eq!(copy_payload(&mut s), raw);
+}
+
+#[test]
+fn transcript_preview_is_the_matching_line_in_a_multiline_tool_log() {
+    let mut s = test_screen();
+    let log = format!(
+        "{}    重试 Needle 搜索命中\r\ntrailing text\nneedle again",
+        "unrelated\r\n".repeat(1_000)
+    );
+    s.transcript.start_tool("read", "read_file", "build.log");
+    s.transcript
+        .finish_tool("read", "read_file", false, log, None, 5);
+    let hits = s.transcript.search("needle");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].preview, "重试 Needle 搜索命中");
+}
+
+#[test]
+fn enter_on_a_streaming_search_hit_jumps_in_place_and_leaves_source_optional() {
+    let mut s = test_screen();
+    s.transcript.push_user("question");
+    s.transcript.append_delta(&format!(
+        "**live target**\n\n{}",
+        "more text\n\n".repeat(40)
+    ));
+    draw(&s, 80);
+    s.open_search();
+    for ch in "target".chars() {
+        s.search_key(key(K::Char(ch)));
+    }
+    s.search_key(key(K::Enter));
+    let page = draw(&s, 80);
+    assert!(s.overlay.is_none());
+    assert!(page.lines().next().unwrap().contains("live target"));
+    assert!(!page.contains("**live target**"));
+    s.open_transcript_entry(s.selected_hit().unwrap());
+    assert!(draw(&s, 80).contains("**live target**"));
+    s.reader_key(key(K::Esc));
+    assert_eq!(draw(&s, 80), page);
+}
+
+#[test]
+fn streaming_search_identity_survives_flush_and_eviction() {
+    let mut s = test_screen();
+    for i in 0..MAX_ENTRIES {
+        s.transcript.push_user(format!("turn {i}"));
+    }
+    let old = s.transcript.search("turn 0").remove(0);
+    s.transcript.append_delta("live target");
+    let hit = s.transcript.search("target").remove(0);
+    let index = s.transcript.resolve_hit(&hit).unwrap();
+    assert_eq!(
+        s.transcript.entry_text(index).as_deref(),
+        Some("live target")
+    );
+    s.open_transcript_entry(index);
+    assert_eq!(copy_payload(&mut s), "live target");
+    s.reader_key(key(K::Esc));
+    s.transcript.append_delta(" added");
+    s.flush_streaming();
+    assert_eq!(s.transcript.resolve_hit(&old), None);
+    let index = s.transcript.resolve_hit(&hit).unwrap();
+    assert_eq!(s.transcript.assistant_at(index), Some("live target added"));
+}
+
+#[test]
+fn code_and_multifile_diff_wrap_without_copying_chrome_or_control_sequences() {
+    for width in [60, 80, 120, 160] {
+        let mut s = test_screen();
+        let code = format!("\tlet word = \"{}\";\nend_of_code", "中文".repeat(65));
+        s.transcript
+            .push_assistant(format!("```text\nolder\n```\n~~~rust\n{code}\n~~~"));
+        s.search.query = "end_of_code".into();
+        s.open_transcript_entry(0);
+        s.reader_key(key(K::Char('b')));
+        let numbered = draw(&s, width);
+        assert!(
+            numbered.contains("Code · rust") && numbered.contains("end_of_code"),
+            "{numbered}"
+        );
+        assert!(numbered.contains(" 1 │"));
+        s.reader_key(key(K::Char('n')));
+        assert!(!draw(&s, width).contains(" 1 │"));
+        assert_eq!(copy_payload(&mut s), code);
+        assert_eq!(s.transcript.code_block(1).as_deref(), Some(code.as_str()));
+        s.reader_key(key(K::Esc));
+        s.reader_key(key(K::Esc));
+        let patch = format!("--- a/one\n+++ b/one\n@@ -1 +1 @@\n{}--- a/two\n+++ b/two\n@@ -4 +4 @@\n-旧\n+{}\n+\x1b[32mend_of_patch\x1b[0m\n{}", " lead\n".repeat(40), "行".repeat(180), " tail\n".repeat(40));
+        s.overlay = Some(Overlay::Diff(DiffView::new("two files", patch.clone())));
+        assert!(draw(&s, width).contains("--- a/one"));
+        s.reader_key(key(K::Char(']')));
+        let second = draw(&s, width);
+        assert!(
+            second.contains("--- a/two") && second.contains("@@ -4 +4 @@"),
+            "{second}"
+        );
+        s.reader_key(key(K::Char('}')));
+        assert!(draw(&s, width).contains("@@ -4 +4 @@"));
+        find(&mut s, "end_of_patch");
+        assert!(draw(&s, width).contains("end_of_patch"));
+        assert_eq!(
+            copy_payload(&mut s),
+            patch.replace("\x1b[32m", "").replace("\x1b[0m", "")
+        );
+        s.reader_key(key(K::Char('[')));
+        assert!(draw(&s, width).contains("--- a/two"));
+        s.reader_key(key(K::Char('[')));
+        assert!(draw(&s, width).contains("--- a/one"));
+    }
+}
+
+#[test]
+fn diff_continuations_keep_all_characters_and_their_sign_style() {
+    use ratatui::style::Modifier;
+    let mut s = test_screen();
+    let patch = format!("@@ -1 +1 @@\n-{}\n+{}", "甲".repeat(85), "乙".repeat(85));
+    s.overlay = Some(Overlay::Diff(DiffView::new("change", patch)));
+    let mono = Theme::for_name(ThemeName::Mono);
+    for theme in [
+        Theme::default(),
+        Theme {
+            glyphs: mono.glyphs,
+            ..Theme::default()
+        },
+        mono,
+    ] {
+        s.theme = theme;
+        for width in [60, 80, 120, 160] {
+            let mut term = Terminal::new(TestBackend::new(width, 18)).unwrap();
+            term.draw(|frame| s.draw(frame)).unwrap();
+            for (symbol, color, style) in [
+                ("甲", theme.del, Modifier::DIM),
+                ("乙", theme.add, Modifier::BOLD),
+            ] {
+                let mut count = 0;
+                for cell in term
+                    .backend()
+                    .buffer()
+                    .content
+                    .iter()
+                    .filter(|cell| cell.symbol() == symbol)
+                {
+                    if theme.name == ThemeName::Mono {
+                        assert!(cell.modifier.contains(style));
+                    } else {
+                        assert_eq!(cell.fg, color);
+                    }
+                    count += 1;
+                }
+                assert_eq!(count, 85, "{width}: {symbol}");
+            }
+        }
+    }
+}
+
+#[test]
+fn transcript_diagnostic_matches_open_the_actual_error_and_return_to_search() {
+    let mut s = test_screen();
+    super::snapshots::snap_failure(&mut s);
+    s.open_search();
+    for ch in "not_found_error".chars() {
+        s.search_key(key(K::Char(ch)));
+    }
+    s.search_key(ctrl('e'));
+    let frame = draw(&s, 80);
+    assert!(
+        frame.contains("Error details")
+            && frame.contains("not_found_error")
+            && frame.contains("match 1/1"),
+        "{frame}"
+    );
+    s.reader_key(key(K::Esc));
+    assert!(matches!(&s.overlay, Some(Overlay::Search(q)) if q.query == "not_found_error"));
+}
+
+#[test]
+fn nested_code_reader_keeps_the_selected_occurrence_and_highlights_it() {
+    use ratatui::style::Modifier;
+    let mut s = test_screen();
+    s.transcript.push_assistant(format!(
+        "```rust\nfirst needle\n{}last needle\n```",
+        "// row\n".repeat(80)
+    ));
+    s.open_transcript_entry(0);
+    find(&mut s, "needle");
+    s.reader_key(key(K::F(3)));
+    s.reader_key(key(K::Char('b')));
+    for name in ThemeName::ALL {
+        s.theme = Theme::for_name(name);
+        for width in [60, 80, 120, 160] {
+            let mut term = Terminal::new(TestBackend::new(width, 18)).unwrap();
+            term.draw(|frame| s.draw(frame)).unwrap();
+            let rows = frame_rows(&term);
+            let (y, row) = rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.contains("last needle"))
+                .unwrap();
+            let x = row[..row.find("needle").unwrap()].width();
+            let cell = &term.backend().buffer()[(x as u16, y as u16)];
+            assert!(cell.modifier.contains(Modifier::BOLD));
+            if name == ThemeName::Mono {
+                assert!(cell.modifier.contains(Modifier::REVERSED));
+            } else {
+                assert_eq!(cell.bg, s.theme.sel_bg);
+            }
+        }
+    }
+    s.reader_key(key(K::Esc));
+    assert!(draw(&s, 60).contains("match 2/2"));
+}
+
+#[test]
+fn pending_patch_pages_through_a_wide_line_and_switches_files_without_changing_verdicts() {
+    use crate::agent::tui::overlay::{Changeset, ChangesetFile};
+    let mut s = test_screen();
+    let files = [
+        format!("+{}\n+last line", "宽".repeat(600)),
+        "+next patch".into(),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, diff)| ChangesetFile {
+        path: format!("file-{i}"),
+        added: 1,
+        removed: 0,
+        diff,
+        accepted: i == 0,
+    })
+    .collect();
+    s.overlay = Some(Overlay::Changeset(Changeset::new(files, Some(3))));
+    assert!(!draw(&s, 60).contains("last line"));
+    for _ in 0..4 {
+        let Some(Overlay::Changeset(panel)) = &mut s.overlay else {
+            unreachable!()
+        };
+        panel.page(1);
+        if draw(&s, 60).contains("last line") {
+            break;
+        }
+    }
+    assert!(draw(&s, 60).contains("last line"));
+    let Some(Overlay::Changeset(panel)) = &mut s.overlay else {
+        unreachable!()
+    };
+    panel.move_cursor(1);
+    assert_eq!(panel.tally(), (1, 1));
+    assert!(draw(&s, 60).contains("next patch"));
+}
+
+#[test]
+fn report_pages_keep_the_same_source_text_during_reflow() {
+    let mut s = test_screen();
+    let text: String = (0..80)
+        .map(|i| format!("{}\nmarker {i:02}\n", "界".repeat(300)))
+        .collect();
+    s.report("Long report", text.clone());
+    draw(&s, 60);
+    s.reader_key(key(K::PageDown));
+    let before = draw(&s, 60);
+    let marker = before
+        .lines()
+        .find_map(|line| line.split_once("marker ").map(|(_, suffix)| &suffix[..2]))
+        .unwrap();
+    for width in [80, 120, 160, 60] {
+        let frame = draw(&s, width);
+        assert!(frame.contains(&format!("marker {marker}")), "{frame}");
+        assert_eq!(copy_payload(&mut s), text);
+    }
+    s.reader_key(key(K::PageUp));
+    assert!(draw(&s, 60).contains("marker 00"));
+}
+
+#[test]
+fn task_actions_and_session_filter_survive_reader_input() {
+    let mut s = test_screen();
+    s.begin_task(&format!("{}\nfinal goal line", "task text\n".repeat(80)));
+    s.show_task_result(TaskStatus::Cancelled, None);
+    s.busy = false;
+    s.open_task_receipt(None);
+    let before = draw(&s, 60);
+    assert!(!before.contains("final goal line"));
+    find(&mut s, "final goal");
+    let after = draw(&s, 60);
+    assert!(
+        after.contains("final goal line") && after.contains("Run this task again"),
+        "{after}"
+    );
+    let facts = copy_payload(&mut s);
+    assert!(facts.contains("final goal line") && !facts.contains("Run this task again"));
+    s.reader_key(key(K::Esc));
+    let mut browser = Sessions::sample();
+    browser.handle_browser_key(key(K::F(3)));
+    s.overlay = Some(Overlay::Sessions(browser));
+    assert!(draw(&s, 60).contains("match 1/1"));
+    find(&mut s, "backup model");
+    assert!(draw(&s, 80).contains("match 1/1"));
+    assert!(copy_payload(&mut s).contains("backup model"));
+    s.reader_key(key(K::Esc));
+    assert!(
+        matches!(&s.overlay, Some(Overlay::Sessions(browser)) if browser.expanded.is_none() && browser.filter == "timeout" && browser.cursor == 0)
+    );
+}

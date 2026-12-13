@@ -908,16 +908,13 @@ pub(super) async fn run_command(
                     } else {
                         format!("{name} {summary}")
                     };
-                    screen.overlay = Some(Overlay::Diff(overlay::DiffView::new(title, diff)));
+                    screen.open_reader(Overlay::Diff(overlay::DiffView::new(title, diff)));
                 }
-                None => screen.push_notice(
-                    Level::Info,
-                    if back == 1 {
-                        "no file diff yet — write_file/apply_patch calls show one".to_string()
-                    } else {
-                        format!("no diff {back} results back")
-                    },
-                ),
+                None => screen.flash(if back == 1 {
+                    "no file diff yet — write_file/apply_patch calls show one".to_string()
+                } else {
+                    format!("no diff {back} results back")
+                }),
             }
         }
         "queue" => {

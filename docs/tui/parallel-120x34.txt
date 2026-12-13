@@ -1,0 +1,34 @@
+                                                                                          │ workspace                 » 
+ ❯ Check the failing build and review the patch                                           │                             
+                                                                                          │ Changes (1)                 
+ ▸ 8 tools  · running Run cargo doc  +7 parallel  · Enter expand                          │   src/lib.rs              ▶ 
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+╭─ D:/tmp · edit · ⠋ 8 tools running 0s ───────────────────────────── deepseek/deepseek-chat · balanced · 0%  0 / 60k ─╮
+│ ❯  Queue a follow-up                                                                                                 │
+╰─ Esc stop ───────────────────────────────────────────────────────────────────────────────────────────────────────────╯

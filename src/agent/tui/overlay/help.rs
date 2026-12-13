@@ -30,12 +30,30 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
         "switch between compact and detailed tool previews",
     ),
     ("Ctrl+B", "toggle the workspace sidebar on wide terminals"),
-    ("Ctrl+F", "search the transcript"),
+    (
+        "Ctrl+F",
+        "find in the transcript or reader · Enter search · Ctrl+U clear",
+    ),
     ("Ctrl+R", "browse saved sessions"),
     ("F2 / F3 / Tab", "sessions · star / preview / favorites"),
     ("F5 / F6 / F7", "models · test / set default / set backup"),
     ("Ctrl+T", "cycle the colour theme"),
-    ("Ctrl+E", "open the latest tool result"),
+    ("Ctrl+E", "read a search hit or open the latest tool result"),
+    ("Space / e", "browse: fold tools / read the full result"),
+    (
+        "w",
+        "tool output: toggle wrapping · Left/Right pan unwrapped lines",
+    ),
+    ("g / G / c", "reader: first page / last page / copy content"),
+    (
+        "b / n",
+        "answer: open code · code or diff: toggle line numbers",
+    ),
+    (
+        "[ / ]",
+        "previous / next file or code block · { / } diff hunk",
+    ),
+    ("o", "tool diff: read the original output"),
     ("F1", "open keyboard shortcuts"),
     ("F2", "open settings"),
     (
@@ -50,7 +68,7 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("PgUp/PgDn", "scroll (Ctrl+Home/End jump)"),
     (
         "Mouse",
-        "wheel scrolls · click a result to open it · right-click copies",
+        "wheel scrolls · click a tool to preview · Ctrl+click for source · right-click copies",
     ),
     (
         "space / a / n",
@@ -67,7 +85,7 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("y / n", "browse: copy the focused item / copy the answer"),
     (
         "Enter / i",
-        "browse: open the focused result or task details / type",
+        "browse: toggle a tool preview or open a diff or task / type",
     ),
     ("Ctrl+C", "quit and save the session"),
     (

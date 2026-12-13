@@ -101,7 +101,11 @@ fn f3_walks_the_remembered_search_hits() {
     s.push_notice(Level::Info, "needle again");
     let hits = s.transcript.search("needle");
     assert_eq!(hits.len(), 2);
-    s.remember_search(hits, 0);
+    s.search = Search {
+        query: "needle".into(),
+        hits,
+        cursor: 0,
+    };
     assert_eq!(s.step_search(1), Some(2));
     assert_eq!(s.step_search(1), Some(0), "wraps to the first hit");
     assert_eq!(s.step_search(-1), Some(2), "backwards wraps");
@@ -713,14 +717,14 @@ fn historical_failure_folds_and_remains_accessible_after_switching_model() {
     assert!(!rows.join("\n").contains("/retry"));
     let index = screen.transcript.last_interactable().unwrap();
     screen.open_transcript_entry(index);
-    assert!(matches!(screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 1));
+    assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 1));
     screen.open_failure_details(1);
     terminal.draw(|frame| screen.draw(frame)).unwrap();
     assert!(frame_rows(&terminal)
         .join("\n")
         .contains("magpie/clinepass/"));
     screen.close_overlay();
-    assert!(matches!(screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 1));
+    assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 1));
 }
 
 #[test]
@@ -862,19 +866,56 @@ fn stream_and_finished_answer_keep_the_same_visual_rows() {
 }
 
 #[test]
-fn themes_paint_the_canvas_and_mono_keeps_the_welcome_ascii() {
+fn welcome_and_input_keep_the_terminal_background_on_all_four_edges() {
+    use ratatui::style::Color;
+
     let mut screen = test_screen();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    for name in ThemeName::ALL {
-        screen.theme = Theme::for_name(name);
-        terminal.draw(|frame| screen.draw(frame)).unwrap();
-        let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(0, 0)].bg, screen.theme.canvas());
-        assert_eq!(buffer[(2, 22)].bg, screen.theme.panel_bg);
-        if name == ThemeName::Mono {
-            assert!(frame_rows(&terminal).join("\n").is_ascii());
+    for (width, height) in [(270, 72), (80, 24), (32, 8)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        // Draw over a light frame too, so switching palettes must clear its fill.
+        for name in ThemeName::ALL {
+            screen.theme = Theme::for_name(name);
+            terminal.draw(|frame| screen.draw(frame)).unwrap();
+            let buffer = terminal.backend().buffer();
+            if matches!(name, ThemeName::Light | ThemeName::Solarized) {
+                assert_ne!(buffer[(0, 0)].bg, Color::Reset);
+                assert_eq!(buffer[(2, height - 2)].bg, screen.theme.panel_bg);
+                continue;
+            }
+            let input = screen.body_area.get().bottom();
+            for y in 0..height {
+                for x in 0..width {
+                    if y == 0 || x == 0 || x == width - 1 || y >= input {
+                        assert_eq!(buffer[(x, y)].bg, Color::Reset, "{name:?} at {x},{y}");
+                    }
+                }
+            }
+            if name == ThemeName::Mono {
+                assert!(frame_rows(&terminal).join("\n").is_ascii());
+            }
         }
     }
+}
+
+#[test]
+fn nord_preserves_message_tints_while_reading_on_the_terminal_background() {
+    use ratatui::style::Color;
+
+    let mut screen = test_screen();
+    screen.theme = Theme::for_name(ThemeName::Nord);
+    screen.transcript.push_user("question");
+    screen.transcript.push_assistant("reply");
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| screen.draw(f)).unwrap();
+    let rows = frame_rows(&term);
+    let row = |text| rows.iter().position(|r| r.contains(text)).unwrap() as u16;
+    let buffer = term.backend().buffer();
+    assert_ne!(buffer[(5, row("question"))].bg, Color::Reset);
+    assert_eq!(buffer[(5, row("reply"))].bg, Color::Reset);
+    screen.open_transcript_entry(1);
+    term.draw(|f| screen.draw(f)).unwrap();
+    assert_eq!(term.backend().buffer()[(1, 1)].bg, Color::Reset);
+    assert_eq!(term.backend().buffer()[(79, 22)].bg, Color::Reset);
 }
 
 #[test]
@@ -1104,7 +1145,7 @@ fn escape_returns_from_receipt_to_draft_without_changing_it() {
 
     handle_work_area_escape(&mut s, None);
     handle_browse(&mut s, &key(KeyCode::Enter));
-    assert!(matches!(s.overlay, Some(Overlay::Receipt(panel)) if panel.id == 7));
+    assert!(matches!(&s.overlay, Some(Overlay::Receipt(panel)) if panel.id == 7));
     s.close_overlay();
     handle_browse(&mut s, &key(KeyCode::Esc));
     assert_eq!(s.input.text, "review the fixture next");
@@ -1127,9 +1168,17 @@ fn browse_mode_walks_cards_and_returns_to_typing() {
 
     // Esc from an empty composer enters browse mode instead of quitting
     s.browse.set(true);
-    s.focus.set(s.transcript.last_tool());
+    s.focus.set(s.transcript.last_interactable());
     assert!(!s.quit, "opening browse never quits");
-    assert_eq!(s.focus.get(), Some(2), "focus starts on the newest card");
+    assert_eq!(s.focus.get(), Some(0), "the folded run is one stop");
+    handle_browse(&mut s, &key(KeyCode::Enter));
+    assert!(s.overlay.is_none());
+    handle_browse(&mut s, &key(KeyCode::Char('G')));
+    assert_eq!(
+        s.focus.get(),
+        Some(2),
+        "expanded tools are individually accessible"
+    );
 
     handle_browse(&mut s, &key(KeyCode::Char('k')));
     assert_eq!(s.focus.get(), Some(1), "k steps back one card");
@@ -1139,6 +1188,11 @@ fn browse_mode_walks_cards_and_returns_to_typing() {
     assert_eq!(s.focus.get(), Some(2), "G jumps to the newest card");
 
     handle_browse(&mut s, &key(KeyCode::Enter));
+    let mut term = Terminal::new(TestBackend::new(80, 20)).unwrap();
+    term.draw(|frame| s.draw(frame)).unwrap();
+    assert!(s.overlay.is_none());
+    assert_eq!(frame_rows(&term).join("\n").matches("contents").count(), 1);
+    handle_browse(&mut s, &key(KeyCode::Char('e')));
     assert!(matches!(&s.overlay, Some(Overlay::Output(view)) if view.raw() == "contents"));
     s.close_overlay();
     assert_eq!(s.focus.get(), Some(2));
@@ -1173,7 +1227,7 @@ fn new_output_shortcut_is_clickable_without_covering_the_transcript() {
     }
     s.browse.set(true);
     s.focus.set(Some(1));
-    s.scroll.set(9);
+    s.scroll_up(9);
     s.new_lines.set(7);
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
@@ -1216,7 +1270,117 @@ fn browsing_leaves_the_draft_in_the_composer() {
 }
 
 #[test]
-fn clicking_a_tool_card_opens_its_output_without_expanding_the_conversation() {
+fn plain_clicks_keep_reading_and_explicit_source_replaces_the_transcript() {
+    let mut s = test_screen();
+    s.transcript.push_user("question marker");
+    s.transcript.push_assistant(format!(
+        "**answer marker** {}\n\n```rust\nlet n = 1;\n```",
+        "文".repeat(300)
+    ));
+    s.transcript.append_delta("live marker");
+    s.input.set_text("unsent draft".into());
+    let mut term = Terminal::new(TestBackend::new(270, 72)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let before = frame_rows(&term);
+    let y = |needle: &str| before.iter().position(|r| r.contains(needle)).unwrap() as u16;
+    let answer = y("answer marker");
+    for row in [y("question marker"), answer, answer + 1, y("live marker")] {
+        for col in [1, 7, 195, 268] {
+            s.click_transcript(Position::new(col, row), KeyModifiers::NONE);
+            assert!(s.overlay.is_none(), "click at {col},{row} took focus");
+        }
+    }
+    s.click_transcript(Position::new(7, answer), KeyModifiers::CONTROL);
+    term.draw(|f| s.draw(f)).unwrap();
+    let source = frame_rows(&term);
+    assert!(source[0].starts_with(" Answer"));
+    assert!(source[1].starts_with(" **answer marker**"));
+    assert!(source[1].matches('文').count() > 120);
+    assert!(source[71].contains("Esc back"));
+    assert!(!source.join("\n").contains("question marker"));
+    assert!(!source.join("\n").contains("live marker"));
+    assert!(!source.join("\n").contains("unsent draft"));
+    s.reader_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+    term.draw(|f| s.draw(f)).unwrap();
+    let code = frame_rows(&term);
+    assert!(code[0].starts_with(" Code · rust"));
+    assert!(code[1].contains("let n = 1;"));
+    assert!(!code.join("\n").contains("answer marker"));
+    for _ in 0..2 {
+        s.reader_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    }
+    term.draw(|f| s.draw(f)).unwrap();
+    assert_eq!(frame_rows(&term), before);
+}
+
+#[test]
+fn seven_fetches_expand_one_result_at_a_time_and_return_to_the_draft() {
+    let mut s = test_screen();
+    s.transcript.push_user("review these results");
+    s.input.set_text("unsent draft".into());
+    s.input.left();
+    let cursor = s.input.cursor;
+    for i in 0..7 {
+        let id = i.to_string();
+        let output = format!(
+            r#"{{"id":{i},"title":"{}","end":"tail-{i}"}}"#,
+            "中".repeat(180)
+        );
+        s.transcript
+            .start_tool(&id, "fetch_url", format!("https://example.test/{i}.json"));
+        s.transcript
+            .finish_tool(&id, "fetch_url", false, output, None, 10);
+    }
+    s.transcript.push_assistant("answer below");
+    let mut term = Terminal::new(TestBackend::new(270, 72)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let pos = |term: &Terminal<TestBackend>, label| {
+        let Event::Mouse(click) = click_label(term, label) else {
+            unreachable!()
+        };
+        Position::new(click.column, click.row)
+    };
+    let head = pos(&term, "7 tools");
+    s.click_transcript(head, KeyModifiers::NONE);
+    term.draw(|f| s.draw(f)).unwrap();
+    let compact = frame_rows(&term);
+    assert!(!compact.join("\n").contains("tail-"));
+    let card = pos(&term, "6.json");
+    s.click_transcript(card, KeyModifiers::NONE);
+    term.draw(|f| s.draw(f)).unwrap();
+    let expanded = frame_rows(&term);
+    let text = expanded.join("\n");
+    assert!(s.overlay.is_none());
+    assert!(text.contains("tail-6") && !text.contains("tail-5"));
+    assert_eq!(text.matches(r#""id":6"#).count(), 1);
+    assert!(text.contains("answer below") && text.contains("unsent draft"));
+    assert!(!text.contains("Full output"));
+    assert_eq!(pos(&term, "6.json"), card);
+    s.click_transcript(card, KeyModifiers::CONTROL);
+    term.draw(|f| s.draw(f)).unwrap();
+    let page = frame_rows(&term);
+    assert!(page[0].starts_with(" Fetch https://example.test/6.json"));
+    assert!(page[1].matches('中').count() > 120);
+    assert!(page[2].contains("tail-6"));
+    assert!(page[71].contains("Esc back"));
+    assert!(!page.join("\n").contains("answer below"));
+    s.reader_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    term.draw(|f| s.draw(f)).unwrap();
+    assert_eq!(frame_rows(&term), expanded);
+    assert_eq!(s.input.cursor, cursor);
+    s.click_transcript(card, KeyModifiers::NONE);
+    term.draw(|f| s.draw(f)).unwrap();
+    assert_eq!(frame_rows(&term), compact);
+    s.click_transcript(pos(&term, "0.json"), KeyModifiers::NONE);
+    term.draw(|f| s.draw(f)).unwrap();
+    assert!(frame_rows(&term).join("\n").contains("tail-0"));
+    s.click_transcript(head, KeyModifiers::NONE);
+    term.draw(|f| s.draw(f)).unwrap();
+    assert!(!frame_rows(&term).join("\n").contains(".json"));
+}
+
+#[test]
+fn a_long_result_reveals_the_full_output_link_without_losing_its_owner() {
     let mut s = test_screen();
     s.consume(AgentEvent::ToolStart {
         id: "a".into(),
@@ -1237,13 +1401,28 @@ fn clicking_a_tool_card_opens_its_output_without_expanding_the_conversation() {
     term.draw(|f| s.draw(f)).unwrap();
     let owners = s.hit_owner.borrow().clone();
     let row = owners.iter().position(|o| *o == 0).expect("tool card row");
-    // simulate the click dispatch exactly like the event loop does
-    let idx = owners.get(row).copied().unwrap();
-    let before = s.transcript.rendered(s.theme, 69).lines.len();
-    s.open_transcript_entry(idx);
+    let before = frame_rows(&term);
+    let card = Position::new(4, row as u16);
+    s.click_transcript(card, KeyModifiers::NONE);
+    term.draw(|f| s.draw(f)).unwrap();
+    assert!(s.overlay.is_none());
+    let expanded = frame_rows(&term);
+    let preview = expanded.join("\n");
+    assert!(preview.contains("row 8") && !preview.contains("row 9"));
+    let Event::Mouse(click) = click_label(&term, "Full output") else {
+        unreachable!()
+    };
+    let action = s
+        .composer_hits
+        .borrow()
+        .at(Position::new(click.column, click.row));
+    let Some(ComposerAction::Result(index)) = action else {
+        panic!("missing result action")
+    };
+    s.open_transcript_entry(index);
     term.draw(|f| s.draw(f)).unwrap();
     let Some(Overlay::Output(view)) = &mut s.overlay else {
-        panic!("tool click should open the output viewer");
+        panic!("expected output")
     };
     view.scroll_rows(isize::MAX);
     term.draw(|f| s.draw(f)).unwrap();
@@ -1253,7 +1432,85 @@ fn clicking_a_tool_card_opens_its_output_without_expanding_the_conversation() {
         "the viewer reaches the last line:\n{text}"
     );
     s.close_overlay();
-    assert_eq!(s.transcript.rendered(s.theme, 69).lines.len(), before);
+    term.draw(|f| s.draw(f)).unwrap();
+    assert_eq!(frame_rows(&term), expanded);
+    s.click_transcript(card, KeyModifiers::NONE);
+    term.draw(|f| s.draw(f)).unwrap();
+    assert_eq!(frame_rows(&term), before);
+}
+
+#[test]
+fn result_links_follow_scrolling_and_a_second_expansion() {
+    let mut s = test_screen();
+    for i in 0..60 {
+        s.transcript
+            .push_notice(Level::Info, format!("history {i}"));
+    }
+    for id in ["one", "two"] {
+        s.transcript.start_tool(id, "read_file", id);
+        s.transcript
+            .finish_tool(id, "read_file", false, "line\n".repeat(20), None, 1);
+    }
+    for i in 0..40 {
+        s.transcript.push_notice(Level::Info, format!("later {i}"));
+    }
+    s.toggle_tools(60);
+    s.scroll_up(4);
+    let mut term = Terminal::new(TestBackend::new(60, 30)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    for name in ["Read one", "Read two"] {
+        let Event::Mouse(click) = click_label(&term, name) else {
+            unreachable!()
+        };
+        s.click_transcript(Position::new(click.column, click.row), KeyModifiers::NONE);
+        term.draw(|f| s.draw(f)).unwrap();
+        assert!(frame_rows(&term)[0].contains("history 56"));
+    }
+    for (scroll, expected) in [(0, vec![60, 61]), (15, vec![61])] {
+        s.scroll_down(scroll);
+        term.draw(|f| s.draw(f)).unwrap();
+        let links = frame_rows(&term)
+            .iter()
+            .enumerate()
+            .filter_map(|(y, text)| {
+                let col = text.find("Full output")?;
+                let pos = Position::new(text[..col].width() as u16, y as u16);
+                let Some(ComposerAction::Result(index)) = s.composer_hits.borrow().at(pos) else {
+                    panic!("wrong link at {pos:?}")
+                };
+                Some(index)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(links, expected);
+    }
+}
+
+#[test]
+fn last_page_expansion_reveals_output_and_collapse_resumes_following() {
+    let mut s = test_screen();
+    for i in 0..30 {
+        s.transcript
+            .push_notice(Level::Info, format!("history {i}"));
+    }
+    s.transcript.start_tool("a", "read_file", "last.txt");
+    s.transcript
+        .finish_tool("a", "read_file", false, "row\n".repeat(12), None, 1);
+    let mut term = Terminal::new(TestBackend::new(60, 18)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let before = frame_rows(&term);
+    for expanded in [true, false] {
+        let Event::Mouse(click) = click_label(&term, "last.txt") else {
+            unreachable!()
+        };
+        s.click_transcript(Position::new(click.column, click.row), KeyModifiers::NONE);
+        term.draw(|f| s.draw(f)).unwrap();
+        assert_eq!(
+            frame_rows(&term).join("\n").contains("Full output"),
+            expanded
+        );
+        assert!(s.reading.get().is_none());
+    }
+    assert_eq!(frame_rows(&term), before);
 }
 
 #[test]
@@ -1444,7 +1701,11 @@ fn two_hundred_turns_stay_scrollable_searchable_and_approvable_at_every_width() 
         let hits = screen.transcript.search(WINDOW_NEEDLE);
         assert_eq!(hits.len(), 1, "{width}");
         let hit = hits[0].entry;
-        screen.remember_search(hits, 0);
+        screen.search = Search {
+            query: WINDOW_NEEDLE.into(),
+            hits,
+            cursor: 0,
+        };
         assert_eq!(screen.step_search(1), Some(hit));
         screen.scroll_to_entry(hit);
         screen.highlight.set(Some(hit));
@@ -1509,6 +1770,22 @@ fn two_hundred_turns_stay_scrollable_searchable_and_approvable_at_every_width() 
             screen.transcript.search("Copied").is_empty(),
             "feedback must stay out of the conversation"
         );
+
+        // A nested code reader must not move the 200-turn transcript or
+        // invalidate the searched entry when returning through both layers.
+        screen.open_transcript_entry(hit);
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert!(frame_rows(&term).join("\n").contains("match 1/1"));
+        screen.reader_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+        term.draw(|f| screen.draw(f)).unwrap();
+        assert!(frame_rows(&term).join("\n").contains("fn turn_137()"));
+        for _ in 0..2 {
+            screen.reader_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            term.draw(|f| screen.draw(f)).unwrap();
+        }
+        assert!(screen.overlay.is_none());
+        assert_eq!(screen.reading.get().unwrap().entry, hit);
+        assert_eq!(screen.new_lines.get(), 0);
 
         // typing redraws the same history (no re-render of the tail into it)
         screen.input.insert_str("h");
@@ -1589,6 +1866,7 @@ fn benchmark_transcript_window() {
 
         // every frame moves the viewport, so each draw must render its window
         screen.scroll_up(120);
+        term.draw(|f| screen.draw(f)).unwrap();
         let mut samples = Vec::with_capacity(40);
         for _ in 0..40 {
             let started = Instant::now();
@@ -1604,6 +1882,19 @@ fn benchmark_transcript_window() {
         screen.scroll_to_entry(hits[0].entry);
         term.draw(|f| screen.draw(f)).unwrap();
         let search_jump = started.elapsed();
+        screen.search = Search {
+            query: WINDOW_NEEDLE.into(),
+            cursor: 0,
+            hits,
+        };
+        let started = Instant::now();
+        screen.open_transcript_entry(screen.search.hits[0].entry);
+        term.draw(|f| screen.draw(f)).unwrap();
+        screen.reader_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::SHIFT));
+        term.draw(|f| screen.draw(f)).unwrap();
+        screen.close_overlay();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let reader = started.elapsed();
 
         screen.theme = Theme::for_name(ThemeName::Light);
         screen.transcript.reset_entry_renders();
@@ -1637,7 +1928,7 @@ fn benchmark_transcript_window() {
              first_renders={first_renders} scroll_median={scroll_median:?} \
              scroll_max={scroll_max:?} search={search_jump:?} theme={theme_switch:?} \
              theme_renders={theme_renders} append={append:?} append_renders={append_renders} \
-             key={keystroke:?}"
+             key={keystroke:?} reader={reader:?}"
         );
         assert_eq!(screen.transcript.len(), before + 2);
     }

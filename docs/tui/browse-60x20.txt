@@ -9,12 +9,12 @@
    │ test result: ok. 12 passed; 0 failed                  │
                                                            │
  ❯ question 8: why does the test fail?                     │
-                                                           │
+                                                           ▐
  ◆ Answer 8.                                               ▐
                                                            ▐
-   The compact() helper drops the pinned tail when the     ▐
+   The compact() helper drops the pinned tail when the     │
    budget is tight, so the model loses the instructions it │
    got at the start.                                       │
 ╭─ D:/tmp · edit · Browse ────────────── balanced · 96.6% ─╮
 │ ❯                                                        │
-╰─ i edit · Enter open ───── y copy · ↓ 42 new · Ctrl+End ─╯
+╰─ i edit · Enter preview ── e full · ↓ 42 new · Ctrl+End ─╯

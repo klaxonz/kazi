@@ -12,10 +12,10 @@
  › Run cargo test --lib test_5  · 0.3s                                                                                                                         │
    │ test result: ok. 12 passed; 0 failed                                                                                                                      │
                                                                                                                                                                │
- ❯ question 6: why does the test fail?                                                                                                                         │
-                                                                                                                                                               │
- ◆ Answer 6.                                                                                                                                                   │
-                                                                                                                                                               │
+ ❯ question 6: why does the test fail?                                                                                                                         ▐
+                                                                                                                                                               ▐
+ ◆ Answer 6.                                                                                                                                                   ▐
+                                                                                                                                                               ▐
    The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.                               ▐
                                                                                                                                                                ▐
      ╭─ rust ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▐
@@ -30,8 +30,8 @@
                                                                                                                                                                ▐
    The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.                               ▐
                                                                                                                                                                ▐
-     ╭─ rust ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▐
-     │ let n = compact(&mut msgs);                                                                                                                             ▐
+     ╭─ rust ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
+     │ let n = compact(&mut msgs);                                                                                                                             │
      ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
  › Run cargo test --lib test_7  · 0.3s                                                                                                                         │
    │ test result: ok. 12 passed; 0 failed                                                                                                                      │

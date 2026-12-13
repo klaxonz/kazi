@@ -7,15 +7,15 @@
      • read │   /rewind [n]             undo n tasks in files and chat                                     │obs         
      • repro│   /init [force]           write project guidance to KAZI.md                                  │            
      • patch│   /exit                   save and quit (Ctrl+C)                                             │            
- › Read src/│   /quit                   alias for /exit                                                    │            
- ✗ Run cargo│   /new [name]             start a new session                                                │            
-   │ error[E│   /clear                  clear chat and start a new session                                 │            
-   │   --> s│   /compact [force]        summarize older turns to free space                                │            
-   │    |   │   /resume <prefix>        browse or resume a saved session                                   │            
-   │ … 2 mor│   /provider <nick|#>      choose a provider                                                  │            
- › Patch src│   /model [name|action]    switch, test or save models · /help model                          │            
+ ▸ 3 tools  │   /quit                   alias for /exit                                                    │            
+   ✗ Run car│   /new [name]             start a new session                                                │            
+            │   /clear                  clear chat and start a new session                                 │            
+ ◆ The failu│   /compact [force]        summarize older turns to free space                                │            
+            │   /resume <prefix>        browse or resume a saved session                                   │            
+            │   /provider <nick|#>      choose a provider                                                  │            
+            │   /model [name|action]    switch, test or save models · /help model                          │            
             │   /yolo [on|off]          toggle command auto-approval                                       │            
- ◆ The failu│   /permission             cycle or set the permission mode                                   │            
+            │   /permission             cycle or set the permission mode                                   │            
             │   /plan                   see all steps in the current plan                                  │            
             │   /allow [clear]          list or clear session approvals                                    │            
             │   /context                see what uses the context window                                   │            
