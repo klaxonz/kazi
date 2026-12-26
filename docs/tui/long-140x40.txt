@@ -1,40 +1,40 @@
+ › Run cargo test --lib test_4                                                                                                       300ms │
+   │ test result: ok. 12 passed; 0 failed                                                                                                  │
+                                                                                                                                           │
+▍❯ question 5: why does the test fail?                                                                                                     │
+                                                                                                                                           │
  ◆ Answer 5.                                                                                                                               │
                                                                                                                                            │
    The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.           │
                                                                                                                                            │
-     ╭─ rust ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
-     │ let n = compact(&mut msgs);                                                                                                         │
-     ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
- › Run cargo test --lib test_5  · 0.3s                                                                                                     │
+   ╭─ rust                                                                                                                     Open  Copy  │
+   ╰ let n = compact(&mut msgs);                                                                                                           │
+ › Run cargo test --lib test_5                                                                                                       300ms │
    │ test result: ok. 12 passed; 0 failed                                                                                                  │
                                                                                                                                            │
- ❯ question 6: why does the test fail?                                                                                                     │
+▍❯ question 6: why does the test fail?                                                                                                     │
                                                                                                                                            │
  ◆ Answer 6.                                                                                                                               │
                                                                                                                                            │
    The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.           ▐
                                                                                                                                            ▐
-     ╭─ rust ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▐
-     │ let n = compact(&mut msgs);                                                                                                         ▐
-     ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▐
- › Run cargo test --lib test_6  · 0.3s                                                                                                     ▐
+   ╭─ rust                                                                                                                     Open  Copy  ▐
+   ╰ let n = compact(&mut msgs);                                                                                                           ▐
+ › Run cargo test --lib test_6                                                                                                       300ms ▐
    │ test result: ok. 12 passed; 0 failed                                                                                                  ▐
                                                                                                                                            ▐
- ❯ question 7: why does the test fail?                                                                                                     ▐
+▍❯ question 7: why does the test fail?                                                                                                     ▐
                                                                                                                                            ▐
  ◆ Answer 7.                                                                                                                               ▐
                                                                                                                                            ▐
    The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.           ▐
-                                                                                                                                           ▐
-     ╭─ rust ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▐
-     │ let n = compact(&mut msgs);                                                                                                         │
-     ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
- › Run cargo test --lib test_7  · 0.3s                                                                                                     │
+                                                                                                                                           │
+   ╭─ rust                                                                                                                     Open  Copy  │
+   ╰ let n = compact(&mut msgs);                                                                                                           │
+ › Run cargo test --lib test_7                                                                                                       300ms │
    │ test result: ok. 12 passed; 0 failed                                                                                                  │
                                                                                                                                            │
- ❯ question 8: why does the test fail?                                                                                                     │
-                                                                                                                                           │
- ◆ Answer 8.                                                                                                                               │
+▍❯ question 8: why does the test fail?                                                                                                     │
 ╭─ D:/tmp · edit ─────────────────────────────────────────────────────────────────── deepseek/deepseek-chat · balanced · 96.6%  58k / 60k ─╮
 │ ❯  Ask a follow-up                                                                                                                       │
 ╰─ / commands · @ file ────────────────────────────────────────────────────────────────────────────────── Ctrl+E result · Ctrl+End latest ─╯

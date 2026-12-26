@@ -1,5 +1,5 @@
                                                                                                                         
- ❯ Which command checks the library?                                                                                    
+▍❯ Which command checks the library?                                                                                    
                                                                                                                         
  ◆ Run cargo test --lib from the project directory.                                                                     
                                                                                                                         

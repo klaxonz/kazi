@@ -39,10 +39,13 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 | `groups` | eight calls with failure, cancellation, denial and skipped work |
 | `expanded` | individual calls with one result expanded in place |
 | `parallel` | concurrent calls still running |
+| `progress` | live command output and a queued follow-up during a plan |
 | `preview` | a saved session opened at a search result |
 | `conflict` | reviewing external edits before an explicit overwrite |
 | `settings` | aligned settings and their scope |
 | `receipt` | task details after a failed check |
+| `tasks` | searchable history with a selected task and its check result |
+| `completed` | a completed task with file counts, a passing check and review actions |
 | `browse` | a focused tool row and new output in the composer footer |
 
 
@@ -96,6 +99,8 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 
 `parallel`: [60x20](parallel-60x20.txt) · [80x24](parallel-80x24.txt) · [100x30](parallel-100x30.txt) · [120x34](parallel-120x34.txt) · [140x40](parallel-140x40.txt) · [160x44](parallel-160x44.txt)
 
+`progress`: [60x20](progress-60x20.txt) · [80x24](progress-80x24.txt) · [100x30](progress-100x30.txt) · [120x34](progress-120x34.txt) · [140x40](progress-140x40.txt) · [160x44](progress-160x44.txt)
+
 `preview`: [60x20](preview-60x20.txt) · [80x24](preview-80x24.txt) · [100x30](preview-100x30.txt) · [120x34](preview-120x34.txt) · [140x40](preview-140x40.txt) · [160x44](preview-160x44.txt)
 
 `conflict`: [60x20](conflict-60x20.txt) · [80x24](conflict-80x24.txt) · [100x30](conflict-100x30.txt) · [120x34](conflict-120x34.txt) · [140x40](conflict-140x40.txt) · [160x44](conflict-160x44.txt)
@@ -103,5 +108,9 @@ The test is opt-in so a normal `cargo test` never writes files. Compare a change
 `settings`: [60x20](settings-60x20.txt) · [80x24](settings-80x24.txt) · [100x30](settings-100x30.txt) · [120x34](settings-120x34.txt) · [140x40](settings-140x40.txt) · [160x44](settings-160x44.txt)
 
 `receipt`: [60x20](receipt-60x20.txt) · [80x24](receipt-80x24.txt) · [100x30](receipt-100x30.txt) · [120x34](receipt-120x34.txt) · [140x40](receipt-140x40.txt) · [160x44](receipt-160x44.txt)
+
+`tasks`: [60x20](tasks-60x20.txt) · [80x24](tasks-80x24.txt) · [100x30](tasks-100x30.txt) · [120x34](tasks-120x34.txt) · [140x40](tasks-140x40.txt) · [160x44](tasks-160x44.txt)
+
+`completed`: [60x20](completed-60x20.txt) · [80x24](completed-80x24.txt) · [100x30](completed-100x30.txt) · [120x34](completed-120x34.txt) · [140x40](completed-140x40.txt) · [160x44](completed-160x44.txt)
 
 `browse`: [60x20](browse-60x20.txt) · [80x24](browse-80x24.txt) · [100x30](browse-100x30.txt) · [120x34](browse-120x34.txt) · [140x40](browse-140x40.txt) · [160x44](browse-160x44.txt)

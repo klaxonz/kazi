@@ -1,16 +1,16 @@
- ◆ plan 2/4  ▶ patch the assertion                                                                ▰▰▰▱▱▱ │ workspace                      » 
-                                                                                                         │                                  
- ❯ fix the flaky tes╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 33/46 ╮                    
-                    │  /help                    show commands and shortcuts                                            │ontext.rs     +2 -1 
- ◆ I will look at th│  /undo [n]                restore files from the last n tasks                                    │                    
-                    │  /rewind [n]              undo n tasks in files and chat                                         │bs                  
-     • read the fail│  /init [force]            write project guidance to KAZI.md                                      │ /jobs              
-     • reproduce it │  /exit                    save and quit (Ctrl+C)                                                 │                    
-     • patch the ass│  /quit                    alias for /exit                                                        │                    
- ▸ 3 tools  · 2 ok  │  /new [name]              start a new session                                                    │                    
-   ✗ Run cargo test │  /clear                   clear chat and start a new session                                     │                    
-                    │  /compact [force]         summarize older turns to free space                                    │                    
- ◆ The failure was a│  /resume <prefix>         browse or resume a saved session                                       │                    
+                                                                                                         │ workspace                      » 
+▍❯ fix the flaky test in src/agent/context.rs and show me the diff                                       │                                  
+                    ╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 33/47 ╮              /plan 
+ ◆ I will look at th│  /help                    show commands and shortcuts                                            │iling test          
+                    │  /undo [n]                restore files from the last n tasks                                    │t                   
+     • read the fail│  /rewind [n]              undo n tasks in files and chat                                         │ssertion            
+     • reproduce it │  /init [force]            write project guidance to KAZI.md                                      │te again            
+     • patch the ass│  /exit                    save and quit (Ctrl+C)                                                 │                    
+ ▸ 3 tool calls  · 1│  /quit                    alias for /exit                                                        │                    
+   ✗ Run cargo test │  /new [name]              start a new session                                                    │ontext.rs     +2 -1 
+                    │  /clear                   clear chat and start a new session                                     │                    
+ ◆ The failure was a│  /compact [force]         summarize older turns to free space                                    │              /jobs 
+                    │  /resume <prefix>         browse or resume a saved session                                       │                    
                     │  /provider <nick|#>       choose a provider                                                      │                    
                     │  /model [name|action]     switch, test or save models · /help model                              │                    
                     │  /yolo [on|off]           toggle command auto-approval                                           │                    
@@ -29,11 +29,11 @@
                     │  /last [n]                open a recent tool result                                              │                    
                     │  /diff [n|task [epoch]]   review changes by tool or task                                         │                    
                     │  /task [id]               review or rerun a finished task                                        │                    
+                    │  /tasks [filter]          search finished tasks in this session                                  │                    
                     │  /queue [pause|resume|next|clear|drop <n>|persist on|off]  review follow-ups or save them for    │                    
                     │                                                            paused recovery                       │                    
                     │  /auth                    check the active API key source                                        │                    
                     │  /settings                open the settings panel (F2)                                           │                    
-                    │  /theme [name]            switch the colour theme (Ctrl+T)                                       │                    
                     │ Tab shortcuts · PgUp/PgDn scroll · Esc close                                                     │                    
                     ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                    
                                                                                                                                             

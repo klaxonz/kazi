@@ -1,14 +1,14 @@
  ◆ plan 2/4  ▶ patch the assertion                                                           ▰▰▰▱▱▱ 
                                                                                                     
- ❯ fix the flaky test in src/agent/context.rs and show me the diff                                  
+▍❯ fix the flaky test in src/agent/context.rs and show me the diff                                  
                                                                                                     
  ◆ I will look at the test first, then run it to see the failure.                                   
                                                                                                     
      • read the failing test                                                                        
      • reproduce it                                                                                 
      • patch the assertion                                                                          
- ▸ 3 tools  · 2 ok  · 1 failed  · 1 file  · 990ms  · Enter expand                                   
-   ✗ Run cargo test --lib  · failed  › detail                                                       
+ ▸ 3 tool calls  · 1 read  · 1 command  · 1 edit  · 2 ok  · 1 failed  · 1 file  · 990ms     Expand  
+   ✗ Run cargo test --lib                                                          failed  Details  
                                                                                                     
  ◆ The failure was a stale let n = binding —                                                        
                                                                                                     

@@ -13,6 +13,7 @@ pub(in crate::agent::tui) fn label(name: &str) -> &str {
         "glob" => "Find files",
         "search_files" => "Search",
         "write_file" => "Write",
+        "edit_file" => "Edit",
         "apply_patch" => "Patch",
         "delete_file" => "Delete",
         "move_file" => "Move",
@@ -31,18 +32,20 @@ pub(super) fn render(
     theme: Theme,
     width: usize,
     details: bool,
+    compact: bool,
     indent: usize,
     out: &mut Vec<Line<'static>>,
 ) {
     let failed = card.state == ToolState::Error;
-    let (mark, color) = match card.state {
-        ToolState::Running => (theme.glyphs.play, theme.accent),
-        ToolState::Error => (theme.glyphs.err, theme.err),
-        ToolState::Ok if card.expanded => (disclosure(false, theme), theme.accent),
-        ToolState::Ok if card.has_result() => (theme.glyphs.open, theme.accent),
-        ToolState::Ok => (theme.glyphs.ok, theme.dim),
+    let (mark, color) = match ToolOutcome::of(card) {
+        ToolOutcome::Running => (theme.glyphs.play, theme.accent),
+        ToolOutcome::Done if card.expanded => (disclosure(false, theme), theme.accent),
+        ToolOutcome::Done if card.has_result() => (theme.glyphs.open, theme.accent),
+        ToolOutcome::Done => (theme.glyphs.ok, theme.dim),
+        outcome => failure_mark(outcome, theme),
     };
     let dim = Style::default().fg(theme.dim);
+    let running = card.state == ToolState::Running;
     let command = (card.name == "run_command")
         .then(|| command_parts(&card.output))
         .flatten();
@@ -70,19 +73,26 @@ pub(super) fn render(
     } else if let Some(summary) = summary {
         facts.push(Span::styled(format!("  · {summary}"), dim));
     }
-    if card.elapsed_ms >= 100 {
-        facts.push(Span::styled(
-            format!("  · {:.1}s", card.elapsed_ms as f64 / 1000.0),
-            Style::default().fg(theme.faint),
-        ));
-    }
+    let mut duration = (card.elapsed_ms >= 100).then(|| {
+        if running {
+            format!("{}s", card.elapsed_ms / 1000)
+        } else {
+            elapsed(card.elapsed_ms)
+        }
+    });
 
     let mut head = vec![
         Span::raw(" ".repeat(indent)),
         Span::styled(format!("{mark} "), Style::default().fg(color)),
         Span::styled(
             sanitize_terminal(label(&card.name)),
-            Style::default().fg(theme.tool).add_modifier(Modifier::BOLD),
+            if running {
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.tool)
+            },
         ),
     ];
     let head_width = spans_width(&head);
@@ -90,24 +100,85 @@ pub(super) fn render(
     let facts_width = spans_width(&facts);
     // Keep an exit code or change count visible beside long commands and paths.
     let keep_facts = facts_width <= args_width.saturating_sub(12);
-    if !card.summary.is_empty() {
-        let args_width = args_width.saturating_sub(if keep_facts { facts_width } else { 0 });
+    let visible_facts = if keep_facts { facts_width } else { 0 };
+    let duration_width = duration.as_ref().map_or(0, |text| text.width() + 1);
+    if duration_width > args_width.saturating_sub(visible_facts) {
+        duration = None;
+    }
+    let duration_width = duration.as_ref().map_or(0, |text| text.width() + 1);
+    let content_width = args_width
+        .saturating_sub(visible_facts)
+        .saturating_sub(duration_width);
+    let scan_preview = compact
+        && !card.expanded
+        && !details
+        && !failed
+        && card.name == "fetch_url"
+        && !card.preview.trim().is_empty();
+    let summary_text = sanitize_terminal(&card.summary);
+    let preview_text = sanitize_terminal(&card.preview);
+    if !summary_text.is_empty() || scan_preview {
         head.push(Span::raw(" "));
-        head.push(Span::styled(
-            excerpt(
-                &sanitize_terminal(&card.summary),
-                args_width,
-                theme.glyphs.ellipsis,
-            ),
-            Style::default().fg(theme.text),
-        ));
+        if scan_preview && !summary_text.is_empty() {
+            let separator_width = 3;
+            let preview_width = preview_text.width().min(36);
+            let summary_width = content_width
+                .saturating_sub(separator_width + preview_width)
+                .max(1);
+            head.push(Span::styled(
+                excerpt(&summary_text, summary_width, theme.glyphs.ellipsis),
+                Style::default().fg(theme.text),
+            ));
+            if content_width > separator_width + summary_width {
+                head.push(Span::styled(" · ", dim));
+                head.push(Span::styled(
+                    excerpt(&preview_text, preview_width, theme.glyphs.ellipsis),
+                    dim,
+                ));
+            }
+        } else if !summary_text.is_empty() {
+            head.push(Span::styled(
+                excerpt(&summary_text, content_width, theme.glyphs.ellipsis),
+                Style::default().fg(theme.text),
+            ));
+        } else {
+            head.push(Span::styled(
+                excerpt(&preview_text, content_width, theme.glyphs.ellipsis),
+                dim,
+            ));
+        }
     }
     if keep_facts || card.summary.is_empty() {
         head.extend(facts);
     }
+    if let Some(duration) = duration {
+        let gap = width.saturating_sub(spans_width(&head) + duration.width() + 1);
+        head.push(Span::raw(" ".repeat(gap.max(1))));
+        let ink = if running { theme.accent } else { theme.faint };
+        head.push(Span::styled(duration, Style::default().fg(ink)));
+    }
     out.push(Line::from(clip_spans(head, width)));
 
+    if running {
+        let tail: Vec<_> = live_rows(card).collect();
+        render_rows(
+            tail.into_iter().rev(),
+            false,
+            theme,
+            (width, indent),
+            3,
+            out,
+        );
+        return;
+    }
     if card.expanded {
+        return;
+    }
+    // An opened group is a scan view. Keep successful calls to one dense row
+    // so seven similar fetches do not become seven blocks of page text. A
+    // failed call still exposes its diagnostic preview, and the explicit
+    // per-card expansion above remains the path to the full result.
+    if compact && !details && !failed {
         return;
     }
     let limit = match (details, failed) {
@@ -136,7 +207,11 @@ pub(super) fn render(
     } else if preview || details {
         let output = card.output.trim_matches('\n');
         let excerpt = if card.name == "fetch_url" && !details && !failed {
-            output.lines().next().unwrap_or_default()
+            card.preview
+                .trim()
+                .is_empty()
+                .then(|| output.lines().next().unwrap_or_default())
+                .unwrap_or(card.preview.as_str())
         } else {
             output
         };
@@ -194,6 +269,13 @@ pub(super) fn render_expanded(
     None
 }
 
+pub(super) fn live_rows(card: &ToolCard) -> impl Iterator<Item = &str> {
+    card.live_tail
+        .rsplit(['\n', '\r'])
+        .filter(|line| !line.trim().is_empty())
+        .take(3)
+}
+
 fn disclosure(folded: bool, theme: Theme) -> &'static str {
     match (folded, theme.glyphs.prompt == ">") {
         (true, false) => "▸",
@@ -203,9 +285,10 @@ fn disclosure(folded: bool, theme: Theme) -> &'static str {
     }
 }
 
-/// Summary row of a run of consecutive tool calls: fold state, counts, the
-/// newest running call, files touched, elapsed time and the keys that act on
-/// it. Folded, this is the whole group; opened, it heads the cards.
+/// Summary row of a run of consecutive tool calls. The leading phrase names
+/// the work when one family dominates, while result facts stay compact enough
+/// for the conversation column. Keyboard hints only apply while browsing and
+/// live on the composer border.
 pub(super) fn render_group_head(
     summary: &GroupSummary<'_>,
     theme: Theme,
@@ -216,80 +299,162 @@ pub(super) fn render_group_head(
 ) {
     let mark = disclosure(folded, theme);
     let dim = Style::default().fg(theme.dim);
+    let separator = if theme.glyphs.prompt == ">" {
+        "  | "
+    } else {
+        "  · "
+    };
     let fact = |spans: &mut Vec<Span<'static>>, text: String, style: Style| {
-        spans.push(Span::styled("  · ", dim));
+        spans.push(Span::styled(separator, dim));
         spans.push(Span::styled(text, style));
     };
     let mut spans = vec![
         Span::raw(" ".repeat(indent)),
-        Span::styled(format!("{mark} "), Style::default().fg(theme.accent)),
-        Span::styled(
-            format!("{} tools", summary.total),
-            Style::default().fg(theme.tool).add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format!("{mark} "), dim),
+        Span::styled(group_title(summary), Style::default().fg(theme.tool)),
     ];
+    let mut results = Vec::new();
     // Counts come before the live line so a narrow terminal keeps the task
     // shape even while a call is running; the failure rows name each subtype.
     if summary.done > 0 {
         fact(
-            &mut spans,
+            &mut results,
             format!("{} ok", summary.done),
             Style::default().fg(theme.ok),
         );
     }
     if summary.failed > 0 {
         fact(
-            &mut spans,
+            &mut results,
             format!("{} failed", summary.failed),
             Style::default().fg(theme.err),
         );
     }
-    if let Some((name, text)) = summary.current {
-        let parallel = if summary.parallel > 0 {
-            format!("  +{} parallel", summary.parallel)
-        } else {
-            String::new()
-        };
-        let label = sanitize_terminal(label(name));
-        let room = width.saturating_sub(spans_width(&spans) + 4 + parallel.width());
-        let mut current = format!("running {label}");
-        if current.width() + 1 < room {
-            current.push(' ');
-            current.push_str(&excerpt(
-                &sanitize_terminal(text),
-                room - current.width(),
-                theme.glyphs.ellipsis,
-            ));
-        }
-        fact(
-            &mut spans,
-            excerpt(&current, room, theme.glyphs.ellipsis),
-            Style::default().fg(theme.accent),
-        );
-        if !parallel.is_empty() {
-            spans.push(Span::styled(parallel, dim));
-        }
-    }
     if summary.files > 0 {
         let noun = if summary.files == 1 { "file" } else { "files" };
-        fact(&mut spans, format!("{} {noun}", summary.files), dim);
+        fact(&mut results, format!("{} {noun}", summary.files), dim);
     }
     if summary.elapsed_ms > 0 {
         fact(
-            &mut spans,
+            &mut results,
             elapsed(summary.elapsed_ms),
             Style::default().fg(theme.faint),
         );
     }
-    let hint = if folded {
-        "Enter expand"
-    } else {
-        "Enter preview  ·  e full  ·  Space fold"
+    // Reserve the outcome and duration before fitting optional category
+    // counts. A small terminal should never lose a failure to a long list.
+    let reserved = spans_width(&results);
+    let mut category = |count: usize, one: &str, many: &str| {
+        if count == 0 {
+            return;
+        }
+        let noun = if count == 1 { one } else { many };
+        let text = format!("{count} {noun}");
+        if spans_width(&spans) + separator.width() + text.width() + reserved <= width {
+            fact(&mut spans, text, dim);
+        }
     };
-    if spans_width(&spans) + 4 + hint.width() <= width {
-        fact(&mut spans, hint.into(), Style::default().fg(theme.faint));
+    category(summary.reads, "read", "reads");
+    category(summary.searches, "search", "searches");
+    if summary.fetches != summary.total
+        && summary.commands != summary.total
+        && summary.edits != summary.total
+        && summary.running == 0
+    {
+        category(summary.fetches, "fetch", "fetches");
+        category(summary.commands, "command", "commands");
+        category(summary.edits, "edit", "edits");
+        category(summary.delegates, "delegate", "delegates");
+        category(summary.other, "other", "other");
+    }
+    spans.extend(results);
+    let hint = if folded { "Expand" } else { "Collapse" };
+    let room = width.saturating_sub(spans_width(&spans));
+    if room >= hint.len() + 3 {
+        spans.push(Span::raw(" ".repeat(room - hint.len() - 1)));
+        spans.push(Span::styled(
+            hint,
+            theme.key_style().add_modifier(Modifier::UNDERLINED),
+        ));
     }
     out.push(Line::from(clip_spans(spans, width)));
+    // An opened group already renders each live card in launch order.
+    // A folded group gives the active command its own row, including the
+    // real process tail even when the command itself is a hidden member.
+    if let Some(card) = summary.current.filter(|_| folded) {
+        let parallel = if summary.parallel > 0 && width >= indent + 28 {
+            format!("  +{} parallel", summary.parallel)
+        } else {
+            String::new()
+        };
+        let row = out.len();
+        render(
+            card,
+            theme,
+            width.saturating_sub(parallel.width()),
+            false,
+            true,
+            indent + 2,
+            out,
+        );
+        if !parallel.is_empty() {
+            out[row].spans.push(Span::styled(parallel, dim));
+        }
+    }
+}
+
+fn group_title(summary: &GroupSummary<'_>) -> String {
+    let verb = |active: &'static str, failed: &'static str, complete: &'static str| {
+        if summary.running > 0 {
+            active
+        } else if summary.failed > 0 {
+            failed
+        } else {
+            complete
+        }
+    };
+    if summary.fetches == summary.total {
+        return format!(
+            "{} {} URLs",
+            verb("Fetching", "Fetch", "Fetched"),
+            summary.total
+        );
+    }
+    if summary.commands == summary.total {
+        return format!(
+            "{} {} commands",
+            verb("Running", "Run", "Ran"),
+            summary.total
+        );
+    }
+    if summary.edits == summary.total {
+        if summary.files > 0 {
+            let noun = if summary.files == 1 { "file" } else { "files" };
+            return format!(
+                "{} {} {noun}",
+                verb("Editing", "Edit", "Edited"),
+                summary.files
+            );
+        }
+        return format!(
+            "{} {} edit calls",
+            verb("Editing", "Edit", "Edited"),
+            summary.total
+        );
+    }
+    if summary.commands + summary.edits + summary.delegates + summary.other == 0 {
+        return verb("Exploring", "Explore", "Explored").into();
+    }
+    format!("{} tool calls", summary.total)
+}
+
+fn failure_mark(outcome: ToolOutcome, theme: Theme) -> (&'static str, ratatui::style::Color) {
+    match outcome {
+        ToolOutcome::Denied => (theme.glyphs.warn_tri, theme.warn),
+        ToolOutcome::Cancelled => (theme.glyphs.err, theme.warn),
+        ToolOutcome::NotStarted => (theme.glyphs.open_circle, theme.dim),
+        _ => (theme.glyphs.err, theme.err),
+    }
 }
 
 /// One actionable row for a failure inside a folded group: tool, its subject,
@@ -303,24 +468,17 @@ pub(super) fn render_group_failure(
     out: &mut Vec<Line<'static>>,
 ) {
     let outcome = ToolOutcome::of(card);
-    let color = if outcome == ToolOutcome::Failed {
-        theme.err
-    } else {
-        theme.warn
-    };
-    let mark = if outcome == ToolOutcome::Denied {
-        theme.glyphs.warn_tri
-    } else {
-        theme.glyphs.err
-    };
+    let (mark, color) = failure_mark(outcome, theme);
     let state = outcome.label();
     let name = sanitize_terminal(label(&card.name));
     let summary = sanitize_terminal(&card.summary);
-    let tail = format!("  · {state}  {} detail", theme.glyphs.open);
-    let lead = indent + 2 + 2;
-    let room = width
-        .saturating_sub(lead + name.width() + 1 + tail.width())
-        .max(4);
+    let lead = indent + 4 + name.width();
+    let detail = if width >= lead + 12 + state.len() + 10 {
+        "  Details "
+    } else {
+        ""
+    };
+    let room = width.saturating_sub(lead + 3 + state.len() + detail.len());
     let mut spans = vec![
         Span::raw(" ".repeat(indent + 2)),
         Span::styled(
@@ -332,21 +490,19 @@ pub(super) fn render_group_failure(
             Style::default().fg(theme.tool).add_modifier(Modifier::BOLD),
         ),
     ];
-    if !summary.trim().is_empty() {
+    if room > 0 && !summary.trim().is_empty() {
         spans.push(Span::raw(" "));
         spans.push(Span::styled(
             excerpt(&summary, room, theme.glyphs.ellipsis),
-            Style::default().fg(theme.text),
+            theme.body(),
         ));
     }
-    spans.push(Span::styled(
-        format!("  · {state}"),
-        Style::default().fg(color),
-    ));
-    spans.push(Span::styled(
-        format!("  {} detail", theme.glyphs.open),
-        Style::default().fg(theme.accent),
-    ));
+    let pad = width.saturating_sub(spans_width(&spans) + state.len() + detail.len());
+    spans.push(Span::raw(" ".repeat(pad.max(1))));
+    spans.push(Span::styled(state, Style::default().fg(color)));
+    if !detail.is_empty() {
+        spans.push(Span::styled(detail, theme.key_style()));
+    }
     out.push(Line::from(clip_spans(spans, width)));
 }
 

@@ -252,6 +252,8 @@ struct Screen {
     cmd_sel: std::cell::Cell<usize>,
     /// Whether the adaptive right-hand workspace sidebar is enabled on wide screens.
     sidebar: bool,
+    sidebar_folds: render::SidebarFolds,
+    sidebar_jobs: Vec<std::sync::Arc<crate::tools::jobs::Job>>,
     mode: PermissionMode,
     theme: Theme,
     quit: bool,
@@ -374,6 +376,8 @@ impl Screen {
             overlay_body: std::cell::Cell::new(20),
             cmd_sel: std::cell::Cell::new(0),
             sidebar: true,
+            sidebar_folds: Default::default(),
+            sidebar_jobs: Vec::new(),
             mode: PermissionMode::Edit,
             theme,
             quit: false,
@@ -468,10 +472,10 @@ impl Screen {
                 id,
                 name,
                 is_error,
+                preview,
                 output,
                 diff,
                 elapsed_ms,
-                ..
             } => {
                 self.active_tools.remove(&id);
                 if crate::tools::is_edit_tool(&name) {
@@ -480,8 +484,9 @@ impl Screen {
                         .notes
                         .push(format!("{name} {result} · {}", first_lines(&output, 2)));
                 }
-                self.transcript
-                    .finish_tool(&id, &name, is_error, output, diff, elapsed_ms);
+                self.transcript.finish_tool_with_preview(
+                    &id, &name, is_error, preview, output, diff, elapsed_ms,
+                );
             }
             AgentEvent::TodosUpdated { items } => self.todos = items,
             AgentEvent::Feedback {
@@ -661,6 +666,11 @@ impl Screen {
             changes,
             undone: false,
         });
+        for overlay in self.overlay.iter_mut().chain(&mut self.overlay_parents) {
+            if let Overlay::Tasks(tasks) = overlay {
+                tasks.refresh(&self.transcript);
+            }
+        }
     }
 
     fn open_settings(&mut self, sess: &SessionState) {
@@ -861,7 +871,7 @@ impl Screen {
             ascii: self.theme.glyphs.prompt == ">",
             details: self.transcript.details(),
             streaming: entry == entries,
-            stream_rows: self.transcript.live_rows(self.theme, width).len(),
+            stream_rows: self.transcript.live_rows(self.theme, width).rows.len(),
             stream_bytes: self.transcript.streaming().len(),
             entries,
             appended: self.transcript.appended(),
@@ -1069,6 +1079,7 @@ impl Screen {
             Overlay::Changeset(c) => c.cursor = idx,
             Overlay::Settings(panel) => panel.select(idx),
             Overlay::Receipt(panel) => panel.cursor = idx,
+            Overlay::Tasks(panel) => panel.select(idx),
             Overlay::Help(_) | Overlay::Diff(_) | Overlay::Output(_) => return false,
         }
         true
@@ -1083,6 +1094,7 @@ impl Screen {
         match ov {
             Overlay::Palette(p) => p.move_cursor(delta),
             Overlay::Queue(panel) => panel.step(delta, self.queued.len()),
+            Overlay::Tasks(panel) => panel.step(delta),
             Overlay::Picker(p) => {
                 let over_feedback = self
                     .overlay_hit

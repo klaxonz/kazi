@@ -1,16 +1,16 @@
- ◆ plan 2/4  ▶ patch the assertion                                                                                   ▰▰▰▱▱▱ │ workspace                       » 
-                                ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 45 matches ╮                                
- ❯ fix the flaky test in src/age│ ❯ █ type to filter commands…                                                                 │anges (1)                       
-                                │──────────────────────────────────────────────────────────────────────────────────────────────│src/agent/context.rs      +2 -1 
- ◆ I will look at the test first│ ❯ /help                   show commands and shortcuts                                        │                                
-                                │   /undo [n]               restore files from the last n tasks                                │ckground jobs                   
-     • read the failing test    │   /rewind [n]             undo n tasks in files and chat                                     │1 running   /jobs               
-     • reproduce it             │   /init [force]           write project guidance to KAZI.md                                  │                                
-     • patch the assertion      │   /exit                   save and quit (Ctrl+C)                                             │                                
- ▸ 3 tools  · 2 ok  · 1 failed  │   /quit                   alias for /exit                                                    │                                
-   ✗ Run cargo test --lib  · fai│   /new [name]             start a new session                                                │                                
-                                │   /clear                  clear chat and start a new session                                 │                                
- ◆ The failure was a stale let n│   /compact [force]        summarize older turns to free space                                │                                
+                                                                                                                            │ workspace                       » 
+▍❯ fix the flaky test in src/age╭ ◆ commands ────────────────────────────────────────────────────────────────────── 46 matches ╮                                
+                                │ ❯ █ type to filter commands…                                                                 │plan 2/4                  /plan 
+ ◆ I will look at the test first│──────────────────────────────────────────────────────────────────────────────────────────────│read the failing test           
+                                │ ❯ /help                   show commands and shortcuts                                        │reproduce it                    
+     • read the failing test    │   /undo [n]               restore files from the last n tasks                                │patch the assertion             
+     • reproduce it             │   /rewind [n]             undo n tasks in files and chat                                     │run the suite again             
+     • patch the assertion      │   /init [force]           write project guidance to KAZI.md                                  │                                
+ ▸ 3 tool calls  · 1 read  · 1 c│   /exit                   save and quit (Ctrl+C)                                             │Changes (1)                     
+   ✗ Run cargo test --lib       │   /quit                   alias for /exit                                                    │src/agent/context.rs      +2 -1 
+                                │   /new [name]             start a new session                                                │                                
+ ◆ The failure was a stale let n│   /clear                  clear chat and start a new session                                 │Jobs (1)                  /jobs 
+                                │   /compact [force]        summarize older turns to free space                                │1 running                       
                                 │   /resume <prefix>        browse or resume a saved session                                   │                                
                                 │   /provider <nick|#>      choose a provider                                                  │                                
                                 │   /model [name|action]    switch, test or save models · /help model                          │                                
@@ -30,6 +30,7 @@
                                 │   /last [n]               open a recent tool result                                          │                                
                                 │   /diff [n|task [epoch]]  review changes by tool or task                                     │                                
                                 │   /task [id]              review or rerun a finished task                                    │                                
+                                │   /tasks [filter]         search finished tasks in this session                              │                                
                                 │   /queue                  review follow-ups or save them for paused recovery                 │                                
                                 │   /auth                   check the active API key source                                    │                                
                                 │   /settings               open the settings panel (F2)                                       │                                
@@ -38,7 +39,6 @@
                                 │   /sidebar                toggle the wide-screen sidebar (Ctrl+B)                            │                                
                                 │   /sessions               browse saved sessions (Ctrl+R)                                     │                                
                                 │   /save                   retry saving this session                                          │                                
-                                │   /export                 write the conversation or a task change set to markdown            │                                
                                 │ ↑/↓ move · Enter fill · Esc cancel                                                           │                                
                                 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                                
                                                                                                                                                                 

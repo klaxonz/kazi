@@ -18,7 +18,18 @@ pub(super) enum ComposerAction {
     Follow,
     Starter(&'static str),
     Result(usize),
+    Code {
+        entry: usize,
+        block: usize,
+        copy: bool,
+    },
     FailureDetails(u64),
+    TaskDetails(u64),
+    TaskPatch {
+        id: u64,
+        undo: bool,
+    },
+    ToggleSidebarSection(super::render::SidebarSection),
     Key(KeyEvent),
 }
 
@@ -113,9 +124,9 @@ impl Screen {
         let theme = self.theme;
         let bg = panel_style(theme);
         let browse = self.browse.get();
-        let border_color = if browse {
-            theme.faint
-        } else if self.input.text.is_empty() {
+        let border_color = if browse || self.overlay.is_some() {
+            theme.border
+        } else if self.input.text.is_empty() && self.busy {
             theme.border_active
         } else {
             theme.accent
@@ -453,7 +464,10 @@ impl Screen {
             )
         });
         let context_width = context.as_ref().map_or(0, |line| line.width() + 1);
-        let queue = (!self.queued.is_empty()).then(|| {
+        // Keep a paused queue actionable at the input, even on short terminals.
+        let needs_count =
+            self.queue_paused || header.frame.area().height < super::render::QUEUE_DOCK_MIN_HEIGHT;
+        let queue = (!show_sidebar && needs_count && !self.queued.is_empty()).then(|| {
             let count = self.queued.len();
             if self.queue_paused {
                 Line::styled(format!("{count} paused"), Style::default().fg(theme.warn))

@@ -210,6 +210,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Flag,
     },
     CmdSpec {
+        name: "/tasks",
+        args: "[filter]",
+        help: "search finished tasks in this session",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
         name: "/queue",
         args: "[pause|resume|next|clear|drop <n>|persist on|off]",
         help: "review follow-ups or save them for paused recovery",
@@ -634,6 +640,7 @@ pub fn works_while_busy(verb: &str) -> bool {
         "/help"
             | "/settings"
             | "/task"
+            | "/tasks"
             | "/theme"
             | "/details"
             | "/sidebar"

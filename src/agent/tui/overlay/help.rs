@@ -60,6 +60,7 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
         "F3 / Shift+F3",
         "open search or jump to the next / previous hit",
     ),
+    ("/tasks [filter]", "find a task, inspect its changes or open details"),
     ("/queue", "edit, reorder, remove or pause follow-ups"),
     ("/save", "retry saving this conversation"),
     ("Ctrl+P", "switch to the next permission mode"),
@@ -68,7 +69,7 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("PgUp/PgDn", "scroll (Ctrl+Home/End jump)"),
     (
         "Mouse",
-        "wheel scrolls · click a tool to preview · Ctrl+click for source · right-click copies",
+        "wheel scrolls · click a tool to preview · Ctrl+click for source · right-click copies · Open / Copy on a code block",
     ),
     (
         "space / a / n",

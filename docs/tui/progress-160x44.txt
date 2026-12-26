@@ -1,0 +1,44 @@
+                                                                                                                            │ workspace                       » 
+▍❯ Fix the flaky test and run the suite                                                                                     │                                   
+                                                                                                                            │ ▾ plan 2/4                  /plan 
+ ◆ I found a shared test directory. Each test now gets its own fixture.                                                     │ ✓ Reproduce failure               
+ ▸ 4 tool calls  · 2 reads  · 3 ok  · 1 file  · 222ms                                                               Expand  │ ✓ Isolate fixtures                
+   ▶ Run cargo test --lib                                                                                               8s  │ ▶ Run test suite                  
+     │ test context::compact ... ok                                                                                         │ ○ Review the diff                 
+     │ test context::pinned ... ok                                                                                          │                                   
+     │ test context::fixture ... ok                                                                                         │ ▾ Changes (1)                     
+                                                                                                                            │ › …/agent/context/tests.rs  +1 -1 
+                                                                                                                            │                                   
+                                                                                                                            │ ▾ 2 queued                 /queue 
+                                                                                                                            │ › Update test notes               
+                                                                                                                            │ › Run clippy                      
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+                                                                                                                            │                                   
+╭─ D:/tmp · edit · ⠋ Running command 8s ───────────────────────────────────────────────────────────────────── deepseek/deepseek-chat · balanced · 0%  0 / 60k ─╮
+│ ❯  Queue a follow-up                                                                                                                                         │
+╰─ Esc stop ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Ctrl+E result ─╯

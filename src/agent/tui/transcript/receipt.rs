@@ -7,10 +7,10 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::tools::checkpoint::TaskChanges;
 
-use super::super::composer::ComposerAction;
+use super::super::composer::{directory_label, ComposerAction};
 use super::super::failure::Failure;
 use super::super::overlay::wrap_identifier;
-use super::super::theme::Theme;
+use super::super::theme::{sanitize_terminal, Theme};
 use super::clip_spans;
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -118,6 +118,18 @@ impl TaskReceipt {
         format!("{count} {files} {action}")
     }
 
+    /// A partial count would understate changes in metadata-only files.
+    pub(in crate::agent::tui) fn line_counts(&self) -> Option<(usize, usize)> {
+        self.changes
+            .as_ref()?
+            .files
+            .iter()
+            .try_fold((0, 0), |(added, removed), file| {
+                let (a, d) = file.line_counts()?;
+                Some((added + a, removed + d))
+            })
+    }
+
     pub(super) fn plain(&self) -> String {
         let mut text = format!(
             "{} · {}\n{}\n{}",
@@ -151,7 +163,8 @@ impl TaskReceipt {
         indent: usize,
         out: &mut Vec<Line<'static>>,
         latest: bool,
-    ) -> Option<RowActions> {
+    ) -> Vec<RowActions> {
+        let mut actions = Vec::new();
         let dim = Style::default().fg(theme.dim);
         let separator = if theme.glyphs.prompt == ">" {
             " | "
@@ -160,7 +173,19 @@ impl TaskReceipt {
         };
         let failure = self.status.failure();
         let expanded = latest && failure.is_some();
+        let changed = self.changes.as_ref().filter(|_| latest && !self.undone);
         let status = match &self.status {
+            TaskStatus::Completed if changed.is_some() => {
+                let label = if self.check_failed() {
+                    format!("Task #{}", self.id)
+                } else {
+                    format!("Task #{} completed", self.id)
+                };
+                Some(Span::styled(
+                    label,
+                    theme.body().add_modifier(Modifier::BOLD),
+                ))
+            }
             TaskStatus::Completed => None,
             TaskStatus::Cancelled => Some(Span::styled(
                 self.status.label().to_owned(),
@@ -178,8 +203,7 @@ impl TaskReceipt {
         let http = failure
             .and_then(|failure| failure.status)
             .map(|status| Span::styled(format!("HTTP {status}"), dim));
-        let check = self
-            .check_failed()
+        let check = (self.check_failed() && changed.is_none())
             .then(|| Span::styled("Check failed", Style::default().fg(theme.err)));
         let changes = self
             .changes
@@ -187,6 +211,9 @@ impl TaskReceipt {
             .map(|_| Span::styled(self.changes_label(), dim));
         let (mark, color) = if expanded {
             (theme.glyphs.err, theme.err)
+        } else if changed.is_some() && self.status == TaskStatus::Completed && !self.check_failed()
+        {
+            (theme.glyphs.ok, theme.ok)
         } else {
             (theme.glyphs.open, theme.accent)
         };
@@ -194,7 +221,8 @@ impl TaskReceipt {
             Span::raw(" ".repeat(indent)),
             Span::styled(format!("{mark} "), Style::default().fg(color)),
         ];
-        for (index, fact) in [status, http, check, changes]
+        let elapsed = changed.map(|_| Span::styled(self.elapsed_label(), dim));
+        for (index, fact) in [status, http, check, changes, elapsed]
             .into_iter()
             .flatten()
             .enumerate()
@@ -216,18 +244,140 @@ impl TaskReceipt {
             }
         }
         out.push(Line::from(clip_spans(spans, width)));
-        let failure = failure.filter(|_| latest)?;
-        let pad = " ".repeat(indent + 2);
-        let available = width.saturating_sub(pad.len()).min(78);
-        for (text, style) in [(&*failure.reason, theme.body()), (&*failure.hint, dim)] {
-            for row in wrap_identifier(text, available, 2) {
-                out.push(Line::from(vec![
-                    Span::raw(pad.clone()),
-                    Span::styled(row, style),
-                ]));
+        if let Some(failure) = failure.filter(|_| latest) {
+            let pad = " ".repeat(indent + 2);
+            let available = width.saturating_sub(pad.len()).min(78);
+            for (text, style) in [(&*failure.reason, theme.body()), (&*failure.hint, dim)] {
+                for row in wrap_identifier(text, available, 2) {
+                    out.push(Line::from(vec![
+                        Span::raw(pad.clone()),
+                        Span::styled(row, style),
+                    ]));
+                }
+            }
+            actions.push(self.render_actions(failure, theme, available, pad, out));
+        }
+        if let Some(changes) = changed {
+            self.render_files(changes, theme, width, indent, out);
+            if let Some(row) = self.change_actions(changes, theme, width, indent, out) {
+                actions.push(row);
             }
         }
-        Some(self.render_actions(failure, theme, available, pad, out))
+        actions
+    }
+
+    fn render_files(
+        &self,
+        changes: &TaskChanges,
+        theme: Theme,
+        width: usize,
+        indent: usize,
+        out: &mut Vec<Line<'static>>,
+    ) {
+        const PREVIEW: usize = 3;
+        let dim = Style::default().fg(theme.dim);
+        let ascii = theme.glyphs.prompt == ">";
+        let pad = " ".repeat(indent);
+        let rail = Span::styled(format!("{pad}{} ", theme.glyphs.vbar), dim);
+        // Limit the distance between a short filename and its counts on wide screens.
+        let budget = width.saturating_sub(rail.width()).min(72);
+        for file in changes.files.iter().take(PREVIEW) {
+            let mut stats = Vec::new();
+            if let Some((added, removed)) = file.line_counts() {
+                if added > 0 {
+                    stats.push(Span::styled(
+                        format!(" +{added}"),
+                        Style::default().fg(theme.add),
+                    ));
+                }
+                if removed > 0 {
+                    stats.push(Span::styled(
+                        format!(" -{removed}"),
+                        Style::default().fg(theme.del),
+                    ));
+                }
+            }
+            let room = budget.saturating_sub(super::text::spans_width(&stats));
+            let path = sanitize_terminal(&file.path.to_string_lossy()).replace('\n', " ");
+            let path = directory_label(&path, room, ascii);
+            let gap = room.saturating_sub(path.width());
+            let mut row = vec![rail.clone(), Span::styled(path, theme.body())];
+            if !stats.is_empty() {
+                row.push(Span::raw(" ".repeat(gap)));
+                row.extend(stats);
+            }
+            out.push(Line::from(clip_spans(row, width)));
+        }
+        if changes.files.len() > PREVIEW {
+            let more = changes.files.len() - PREVIEW;
+            let label = format!("{} {more} more", theme.glyphs.ellipsis);
+            out.push(Line::from(clip_spans(
+                vec![rail, Span::styled(label, dim)],
+                width,
+            )));
+        }
+        let mut row = vec![Span::styled(
+            format!("{pad}{} ", theme.glyphs.block_end),
+            dim,
+        )];
+        if let Some(check) = &self.check {
+            let (mark, color) = if check.passed {
+                (theme.glyphs.ok, theme.ok)
+            } else {
+                (theme.glyphs.err, theme.err)
+            };
+            row.push(Span::styled(
+                format!("{mark} {}", check.label()),
+                Style::default().fg(color),
+            ));
+            let command = sanitize_terminal(&check.command).replace('\n', " ");
+            row.push(Span::styled(format!("  {command}"), dim));
+        } else {
+            row.push(Span::styled("No configured check ran", dim));
+        }
+        out.push(Line::from(clip_spans(row, width)));
+    }
+
+    fn change_actions(
+        &self,
+        changes: &TaskChanges,
+        theme: Theme,
+        width: usize,
+        indent: usize,
+        out: &mut Vec<Line<'static>>,
+    ) -> Option<RowActions> {
+        let id = self.id;
+        let mut row = Line::raw(" ".repeat(indent + 2));
+        let mut hits = Vec::new();
+        for (label, action) in [
+            ("View diff", ComposerAction::TaskPatch { id, undo: false }),
+            ("Details", ComposerAction::TaskDetails(id)),
+            ("Undo", ComposerAction::TaskPatch { id, undo: true }),
+        ] {
+            match action {
+                ComposerAction::TaskPatch { undo: true, .. } if changes.historical() => continue,
+                // The recovery row already links to the task and its error details.
+                ComposerAction::TaskDetails(_) if self.status.failure().is_some() => continue,
+                _ => {}
+            }
+            let item = format!("{} {label}", theme.glyphs.open);
+            let gap = if hits.is_empty() { "" } else { "   " };
+            if row.width() + gap.len() + item.width() > width {
+                break;
+            }
+            row.spans.push(Span::raw(gap));
+            hits.push((row.width() as u16, item.width() as u16, action));
+            row.spans.push(Span::styled(item, theme.key_style()));
+        }
+        if hits.is_empty() {
+            return None;
+        }
+        let actions = RowActions {
+            row: out.len(),
+            hits,
+        };
+        out.push(row);
+        Some(actions)
     }
 
     fn render_actions(

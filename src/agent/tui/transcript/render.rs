@@ -6,10 +6,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+use super::super::composer::ComposerAction;
 use super::super::markdown;
 use super::super::theme::{Theme, ThemeName};
 use super::receipt::RowActions;
-use super::text::spans_width;
 use super::{clip_spans, tool, wrap_plain, Entry, Level, ToolOutcome, ToolView, Transcript};
 
 /// Key for the full materialisation cache (`Transcript::rendered`).
@@ -58,8 +58,8 @@ pub(super) struct Slot {
     stamp: u64,
     latest: bool,
     body: Option<usize>,
-    /// Actions on a row within the body, before viewport clipping.
-    actions: Option<RowActions>,
+    /// One set per actionable row, before viewport clipping.
+    actions: Vec<RowActions>,
 }
 
 impl Slot {
@@ -68,7 +68,7 @@ impl Slot {
             stamp: 0,
             latest: false,
             body: None,
-            actions: None,
+            actions: Vec::new(),
         }
     }
 }
@@ -96,12 +96,14 @@ impl Layout {
     }
 }
 
-pub(super) struct LiveRows {
+pub(in crate::agent::tui) struct LiveRows {
     width: u16,
     theme: ThemeName,
     ascii: bool,
     gap: bool,
-    rows: Vec<Line<'static>>,
+    entry: usize,
+    pub(in crate::agent::tui) rows: Vec<Line<'static>>,
+    pub(in crate::agent::tui) actions: Vec<RowActions>,
 }
 
 struct CachedLines {
@@ -177,36 +179,41 @@ impl Transcript {
         })
     }
 
-    pub(in crate::agent::tui) fn live_rows(
-        &self,
-        theme: Theme,
-        width: u16,
-    ) -> Ref<'_, [Line<'static>]> {
+    pub(in crate::agent::tui) fn live_rows(&self, theme: Theme, width: u16) -> Ref<'_, LiveRows> {
         let ascii = theme.glyphs.prompt == ">";
         let gap = !self.streaming.is_empty() && self.ends_with_tool();
+        let entry = self.appended;
         if self.live.borrow().as_ref().is_none_or(|cached| {
-            (cached.width, cached.theme, cached.ascii, cached.gap)
-                != (width, theme.name, ascii, gap)
+            (
+                cached.width,
+                cached.theme,
+                cached.ascii,
+                cached.gap,
+                cached.entry,
+            ) != (width, theme.name, ascii, gap, entry)
         }) {
-            let mut rows = if self.streaming.trim().is_empty() {
-                Vec::new()
+            let (mut rows, mut actions) = if self.streaming.trim().is_empty() {
+                (Vec::new(), Vec::new())
             } else {
-                answer_lines(&self.streaming, theme, width as usize)
+                answer_lines(&self.streaming, theme, width as usize, entry)
             };
             if gap && !rows.is_empty() {
                 rows.insert(0, Line::default());
+                for action in &mut actions {
+                    action.row += 1;
+                }
             }
             *self.live.borrow_mut() = Some(LiveRows {
                 width,
                 theme: theme.name,
                 ascii,
                 gap,
+                entry,
                 rows,
+                actions,
             });
         }
-        Ref::map(self.live.borrow(), |cache| {
-            cache.as_ref().unwrap().rows.as_slice()
-        })
+        Ref::map(self.live.borrow(), |cache| cache.as_ref().unwrap())
     }
 
     /// Block rows (separator plus body) of one entry, measured on first use.
@@ -324,8 +331,8 @@ impl Transcript {
                             slot.stamp == self.stamps[i] && slot.latest == (latest == Some(i))
                         })
                         .unwrap_or_else(|| match &self.entries[i] {
-                            Entry::User { text } => 2 + text.len().div_ceil(columns),
-                            Entry::Assistant { text } => text.len().div_ceil(columns).max(1),
+                            Entry::User { text } => 2 + estimated_plain_rows(text, columns),
+                            Entry::Assistant { text } => estimated_plain_rows(text, columns),
                             _ => 1,
                         });
                     total += height + usize::from(self.gap_before(i));
@@ -420,7 +427,7 @@ impl Transcript {
                 }
             }
             let base = out.lines.len();
-            if let Some(actions) = &layout.slots[index].actions {
+            for actions in &layout.slots[index].actions {
                 let absolute = gap + actions.row;
                 if absolute >= row && base + (absolute - row) < rows {
                     out.actions.push(RowActions {
@@ -449,11 +456,21 @@ impl Transcript {
                     }
                 }
             }
-            if self.is_group_header(index) && gap >= row {
-                let head = base + (gap - row);
-                if head < rows {
-                    out.group_headers.push(head);
-                }
+            if self.is_group_header(index) {
+                // The live process and its tail are part of the folded
+                // header. A click there must never open the first call's
+                // unrelated result, even after scrolling past the title.
+                let header_rows = match &self.entries[index] {
+                    _ if !self.is_group_folded(index) || body == 1 => 1,
+                    Entry::Tool(card) if ToolOutcome::of(card).is_failure() => self
+                        .group_summary(index)
+                        .and_then(|summary| summary.current)
+                        .map_or(1, |current| 2 + tool::live_rows(current).count()),
+                    _ => body,
+                };
+                let start = base + gap.saturating_sub(row);
+                let end = base + (gap + header_rows).saturating_sub(row);
+                out.group_headers.extend(start..end.min(rows));
             }
             row = 0;
             index += 1;
@@ -479,7 +496,7 @@ impl Transcript {
                 layout.prefix_rev = None;
                 for slot in &mut layout.slots {
                     slot.body = None;
-                    slot.actions = None;
+                    slot.actions.clear();
                 }
                 self.lines.borrow_mut().clear();
             }
@@ -657,10 +674,38 @@ fn margin(width: usize) -> usize {
     usize::from(width >= 15)
 }
 
-fn answer_lines(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
-    let indent = margin(width);
-    let gutter = if width >= 15 { indent + 2 } else { 0 };
-    let mut rows = markdown::render(text, theme, width.saturating_sub(gutter));
+fn estimated_plain_rows(text: &str, columns: usize) -> usize {
+    text.split('\n')
+        .map(|line| UnicodeWidthStr::width(line).div_ceil(columns).max(1))
+        .sum::<usize>()
+        .max(1)
+}
+
+fn answer_lines(
+    text: &str,
+    theme: Theme,
+    width: usize,
+    entry: usize,
+) -> (Vec<Line<'static>>, Vec<RowActions>) {
+    let gutter = if width >= 15 { 3 } else { 0 };
+    let mut actions = Vec::new();
+    let mut rows = markdown::render(text, theme, width - gutter, |header| {
+        let hit = |col, copy| {
+            (
+                (gutter + col) as u16,
+                4,
+                ComposerAction::Code {
+                    entry,
+                    block: header.block,
+                    copy,
+                },
+            )
+        };
+        actions.push(RowActions {
+            row: header.row,
+            hits: vec![hit(header.open, false), hit(header.copy, true)],
+        });
+    });
     if gutter > 0 {
         let mut first = true;
         for row in &mut rows {
@@ -679,37 +724,28 @@ fn answer_lines(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
             row.spans.insert(0, prefix);
         }
     }
-    rows
+    (rows, actions)
 }
 
-/// Paint a turn's tint as whole rows.
-///
-/// `Paragraph` styles only the cells it writes, so a background set on the
-/// text stops mid-row and looks torn. Each row is therefore: the page margin
-/// (no tint) → one run that carries the tint from the band's left edge past
-/// the text → the turn's own spans on top of it, with their foreground kept.
-fn banded(lines: Vec<Line<'static>>, bg: Color, indent: usize, width: usize) -> Vec<Line<'static>> {
-    lines
-        .into_iter()
-        .map(|line| {
-            // layout: page margin → full-width tint run → the row's own spans.
-            // The tint run is exactly the row's width, so the bare row is a
-            // clean bar and text sits on it from the left edge.
-            let mut spans = Vec::with_capacity(line.spans.len() + 2);
-            if indent > 0 {
-                spans.push(Span::raw(" ".repeat(indent)));
-            }
-            spans.extend(line.spans.into_iter().map(|s| {
-                let style = s.style.bg(bg);
-                Span::styled(s.content, style)
-            }));
-            spans.push(Span::styled(
-                " ".repeat(width.saturating_sub(spans_width(&spans))),
-                Style::default().bg(bg),
-            ));
-            Line::from(spans)
-        })
-        .collect()
+/// Carry the tint to the edge of each question, including wrapped rows.
+fn tint_question(rows: &mut [Line<'static>], theme: Theme, indent: usize, width: usize) {
+    let bg = theme.surface(theme.user, 14);
+    for line in rows {
+        let pad = width.saturating_sub(indent + line.width());
+        for span in &mut line.spans {
+            span.style = Style::default().bg(bg).patch(span.style);
+        }
+        if indent > 0 {
+            line.spans.insert(
+                0,
+                Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.user)),
+            );
+        }
+        if pad > 0 && bg != Color::Reset {
+            line.spans
+                .push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
+        }
+    }
 }
 
 /// Render one entry's rows (without the separator that may precede it).
@@ -722,56 +758,51 @@ impl Transcript {
         width: usize,
         details: bool,
         latest: bool,
-    ) -> (Vec<Line<'static>>, Option<RowActions>) {
-        let mut out = Vec::new();
-        let actions = self.render_entry(index, theme, width, details, &mut out, latest);
-        (out, actions)
-    }
-
-    fn render_entry(
-        &self,
-        index: usize,
-        theme: Theme,
-        width: usize,
-        details: bool,
-        out: &mut Vec<Line<'static>>,
-        latest: bool,
-    ) -> Option<RowActions> {
+    ) -> (Vec<Line<'static>>, Vec<RowActions>) {
+        let mut lines = Vec::new();
+        let out = &mut lines;
+        let mut actions = Vec::new();
         let entry = &self.entries[index];
         let indent = margin(width);
         let inner = width.saturating_sub(indent);
         match entry {
             Entry::User { text } => {
-                let bg = theme.surface(theme.user, 14);
                 let prompt = Style::default().fg(theme.user).add_modifier(Modifier::BOLD);
-                let rows = wrap_plain(
+                let mut rows = wrap_plain(
                     text,
                     theme.body(),
                     inner.saturating_sub(1),
-                    vec![Span::styled(format!("{} ", theme.glyphs.prompt), prompt)],
-                    vec![Span::styled(format!("{} ", theme.glyphs.user_bar), prompt)],
+                    vec![Span::styled(theme.glyphs.prompt, prompt), Span::raw(" ")],
+                    vec![Span::raw("  ")],
                 );
+                tint_question(&mut rows, theme, indent, width);
                 out.push(Line::default());
-                out.extend(banded(rows, bg, indent, width));
+                out.extend(rows);
                 out.push(Line::default());
             }
-            Entry::Assistant { text } => out.extend(answer_lines(text, theme, width)),
+            Entry::Assistant { text } => {
+                let id = self.appended - self.entries.len() + index;
+                return answer_lines(text, theme, width, id);
+            }
             Entry::Tool(card) => {
                 let card_indent = indent + 2 * usize::from(self.group_start(index).is_some());
                 match self.tool_view(index) {
-                    ToolView::Hidden => return None,
-                    ToolView::Card => tool::render(card, theme, width, details, card_indent, out),
+                    ToolView::Hidden => return (lines, actions),
+                    ToolView::Card => {
+                        let compact = self.group_start(index).is_some();
+                        tool::render(card, theme, width, details, compact, card_indent, out);
+                    }
                     ToolView::GroupHead { folded } => {
                         if let Some(summary) = self.group_summary(index) {
                             tool::render_group_head(&summary, theme, width, indent, folded, out);
                         }
                         if folded {
                             if !ToolOutcome::of(card).is_failure() {
-                                return None;
+                                return (lines, actions);
                             }
                             tool::render_group_failure(card, theme, width, indent, out);
                         } else {
-                            tool::render(card, theme, width, details, card_indent, out);
+                            tool::render(card, theme, width, details, true, card_indent, out);
                         }
                     }
                     ToolView::GroupFailure => {
@@ -779,15 +810,29 @@ impl Transcript {
                     }
                 }
                 if card.expanded {
-                    return tool::render_expanded(card, index, theme, width, card_indent, out);
+                    actions.extend(tool::render_expanded(
+                        card,
+                        index,
+                        theme,
+                        width,
+                        card_indent,
+                        out,
+                    ));
                 }
             }
             Entry::TaskReceipt(receipt) => {
-                return receipt.render(theme, width, indent, out, latest)
+                actions.extend(receipt.render(theme, width, indent, out, latest));
             }
             Entry::Notice { level, text } => {
                 let (mark, style) = match level {
-                    Level::Info => ("·", Style::default().fg(theme.dim)),
+                    Level::Info => (
+                        if theme.glyphs.prompt == ">" {
+                            "-"
+                        } else {
+                            "·"
+                        },
+                        Style::default().fg(theme.dim),
+                    ),
                     Level::Success => (theme.glyphs.ok, Style::default().fg(theme.ok)),
                     Level::Warn => (theme.glyphs.warn_tri, Style::default().fg(theme.warn)),
                     Level::Error => (theme.glyphs.err, Style::default().fg(theme.err)),
@@ -826,6 +871,6 @@ impl Transcript {
                 )));
             }
         }
-        None
+        (lines, actions)
     }
 }

@@ -867,6 +867,7 @@ pub(super) async fn run_command(
                 Err(error) => screen.show_text(error),
             }
         }
+        "tasks" => screen.open_tasks(arg),
         "task" => {
             if arg.is_empty() {
                 screen.open_task_receipt(None);

@@ -1,15 +1,15 @@
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
+                                                                                          │ workspace                 » 
+                                                                                          │                             
+                                                                                          │ ▾ 2 paused           /queue 
+                                                                                          │ › Check the parser on Wind… 
+                                                                                          │ › Summarize changes for th… 
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
               ╭ ◆ Queue ───────────────────────────────────────────────────────────── 2 · Paused · saved ╮              
               │ To  magpie/remote-magpie/auto/deepseek-v4.1-flash · balanced · edit · /Users/dev/Code/   │              
               │ kazi                                                                                     │              
@@ -20,15 +20,15 @@
               │  Enter edit · p resume · t use current · Esc close                                       │              
               │  Shift+Up earlier · Shift+Down later · Delete remove                                     │              
               ╰──────────────────────────────────────────────────────────────────────────────────────────╯              
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
+                                                                                          │                             
                                                                                                                         
                                                                                                                         
                                                                                                                         

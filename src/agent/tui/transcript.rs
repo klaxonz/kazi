@@ -71,8 +71,15 @@ pub struct ToolCard {
     pub id: String,
     pub name: String,
     pub summary: String,
+    /// A producer-supplied one-line result digest for the conversation view.
+    /// It is deliberately separate from the full output, which belongs in the
+    /// reader and should never be used to guess a title after the fact.
+    pub preview: String,
     pub state: ToolState,
     pub output: String,
+    /// Ephemeral foreground command preview. Never searchable or copyable
+    /// as a result, and dropped when the real ToolEnd arrives.
+    live_tail: String,
     pub diff: Option<String>,
     pub elapsed_ms: u64,
     /// Whether the run of consecutive cards starting here is folded. Ignored
@@ -170,10 +177,17 @@ pub(super) struct GroupSummary<'a> {
     pub running: usize,
     pub done: usize,
     pub failed: usize,
+    pub reads: usize,
+    pub searches: usize,
+    pub fetches: usize,
+    pub commands: usize,
+    pub edits: usize,
+    pub delegates: usize,
+    pub other: usize,
     pub files: usize,
     pub elapsed_ms: u64,
-    /// Newest still-running call, as `(tool name, summary)`.
-    pub current: Option<(&'a str, &'a str)>,
+    /// Prefer an active process over calls still waiting for a slot.
+    pub current: Option<&'a ToolCard>,
     /// Running calls other than `current`.
     pub parallel: usize,
 }
@@ -579,7 +593,9 @@ impl Transcript {
             if let Entry::Tool(card) = &mut self.entries[idx] {
                 card.state = ToolState::Running;
                 card.summary = summary.into();
+                card.preview.clear();
                 card.output.clear();
+                card.live_tail.clear();
                 card.diff = None;
                 card.elapsed_ms = 0;
                 self.touch_tool_run(idx);
@@ -591,8 +607,10 @@ impl Transcript {
             id,
             name: name.into(),
             summary: summary.into(),
+            preview: String::new(),
             state: ToolState::Running,
             output: String::new(),
+            live_tail: String::new(),
             diff: None,
             elapsed_ms: 0,
             folded: true,
@@ -600,6 +618,23 @@ impl Transcript {
         }));
         // The previous single card may now be the group header.
         self.touch_tool_run(self.entries.len() - 1);
+    }
+
+    pub(super) fn command_progress(&mut self, id: &str, seconds: u64, tail: &str) {
+        let Some(index) = self.tool_index(id) else {
+            return;
+        };
+        let Entry::Tool(card) = &mut self.entries[index] else {
+            return;
+        };
+        let ms = seconds.saturating_mul(1000);
+        if card.name != "run_command" || (card.elapsed_ms == ms && card.live_tail == tail) {
+            return;
+        }
+        card.elapsed_ms = ms;
+        tail.clone_into(&mut card.live_tail);
+        self.touch_tool_run(index);
+        self.bump();
     }
 
     /// A tool call finished: fill in its card (match by id, else by the most
@@ -614,6 +649,23 @@ impl Transcript {
         diff: Option<String>,
         elapsed_ms: u64,
     ) {
+        let output = output.into();
+        let preview = output.lines().next().unwrap_or_default().to_owned();
+        self.finish_tool_with_preview(id, name, is_error, preview, output, diff, elapsed_ms);
+    }
+
+    pub(super) fn finish_tool_with_preview(
+        &mut self,
+        id: &str,
+        name: &str,
+        is_error: bool,
+        preview: impl Into<String>,
+        output: impl Into<String>,
+        diff: Option<String>,
+        elapsed_ms: u64,
+    ) {
+        let preview = preview.into();
+        let output = output.into();
         let idx = self.tool_index(id).or_else(|| {
             self.entries.iter().rposition(
                 |e| matches!(e, Entry::Tool(c) if c.name == name && c.state == ToolState::Running),
@@ -626,7 +678,9 @@ impl Transcript {
                 } else {
                     ToolState::Ok
                 };
-                card.output = output.into();
+                card.preview = preview;
+                card.output = output;
+                card.live_tail = String::new();
                 card.diff = diff;
                 card.elapsed_ms = elapsed_ms;
                 self.touch_tool_run(idx);
@@ -639,12 +693,14 @@ impl Transcript {
             id: id.to_string(),
             name: name.to_string(),
             summary: String::new(),
+            preview,
             state: if is_error {
                 ToolState::Error
             } else {
                 ToolState::Ok
             },
             output: output.into(),
+            live_tail: String::new(),
             diff,
             elapsed_ms,
             folded: true,
@@ -805,15 +861,37 @@ impl Transcript {
                 continue;
             };
             summary.total += 1;
-            summary.elapsed_ms = summary.elapsed_ms.saturating_add(card.elapsed_ms);
             let outcome = ToolOutcome::of(card);
+            if outcome != ToolOutcome::Running {
+                summary.elapsed_ms = summary.elapsed_ms.saturating_add(card.elapsed_ms);
+            }
             match outcome {
                 ToolOutcome::Running => {
                     summary.running += 1;
-                    summary.current = Some((&card.name, &card.summary));
+                    if summary
+                        .current
+                        .is_none_or(|current| current.elapsed_ms == 0)
+                    {
+                        summary.current = Some(card);
+                    }
                 }
                 ToolOutcome::Done => summary.done += 1,
                 _ => summary.failed += 1,
+            }
+            match card.name.as_str() {
+                "read_file" | "list_dir" => {
+                    summary.reads += usize::from(outcome == ToolOutcome::Done)
+                }
+                "search_files" | "glob" => {
+                    summary.searches += usize::from(outcome == ToolOutcome::Done)
+                }
+                "fetch_url" => summary.fetches += 1,
+                "run_command" | "job_output" | "job_kill" => summary.commands += 1,
+                "write_file" | "edit_file" | "apply_patch" | "delete_file" | "move_file" => {
+                    summary.edits += 1
+                }
+                "delegate" => summary.delegates += 1,
+                _ => summary.other += 1,
             }
             // Only a successful edit is a file change; a denied or cancelled
             // write never touched the workspace.
@@ -851,6 +929,8 @@ impl Transcript {
                 Entry::Tool(card) if card.state == ToolState::Running => {
                     card.state = ToolState::Error;
                     card.output = reason.to_string();
+                    card.live_tail = String::new();
+                    card.elapsed_ms = 0;
                     true
                 }
                 _ => false,
@@ -1074,7 +1154,13 @@ impl Transcript {
     }
 
     pub(super) fn resolve_hit(&self, hit: &SearchHit) -> Option<usize> {
-        let index = hit.entry.checked_sub(self.appended - self.entries.len())?;
+        self.resolve_entry(hit.entry)
+    }
+
+    /// Search results and rendered code buttons survive a stream flush or
+    /// eviction of an older turn between the last draw and the next click.
+    pub(super) fn resolve_entry(&self, entry: usize) -> Option<usize> {
+        let index = entry.checked_sub(self.appended - self.entries.len())?;
         (index < self.entries.len() || (index == self.entries.len() && !self.streaming.is_empty()))
             .then_some(index)
     }

@@ -505,6 +505,15 @@ impl Agent {
                         .and_then(|rel| read_text_for_diff(&ctx.cwd, rel));
                     let run =
                         super::setup::SUB_EVENTS.scope(sub_events, registry.execute(call, ctx));
+                    let run = async {
+                        if call.name == "run_command" {
+                            crate::tools::shell::COMMAND_ID
+                                .scope(call.id.clone(), run)
+                                .await
+                        } else {
+                            run.await
+                        }
+                    };
                     let outcome = std::panic::AssertUnwindSafe(run)
                         .catch_unwind()
                         .await

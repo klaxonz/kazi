@@ -158,17 +158,18 @@ Chat and `run` share the same engine and sessions.
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
   SQL, HTML, CSS). The conversation and composer use the terminal width. Text
   wraps within the space left by the scrollbar and any visible sidebar. On narrow
-  screens, wide tables stack values under their column names. Clicking text keeps
-  you in the conversation. `Ctrl+click` a reply to read its source full screen.
-  Use `[` and `]` to select a code block, `b` to open it and `Esc` to go back.
+  screens, wide tables stack values under their column names. Tables respect
+  Markdown column alignment. Quoted notes, tips and warnings have distinct labels.
+- **Work with a code block.** Click `Open` to read the block full screen or `Copy`
+  to copy its contents with the original indentation and no line numbers. The
+  controls appear when the closing fence arrives and there is room for both.
+  `Ctrl+click` a reply to read its source. Use `[` and `]` to select a code block,
+  `b` to open it and `Esc` to go back.
 - **Read while a reply streams.** Scroll up to keep your place as output arrives.
   `PgUp` and `PgDn` leave one line of overlap. The scroll thumb keeps its size
   while you read during a task. Scroll to the bottom or press `Ctrl+End` to
   follow new output again.
-- **Consecutive tools share a summary.** Click the group header to expand or
-  collapse it. Running groups show the current tool and parallel count. Failed,
-  denied, cancelled and unstarted calls stay visible. Expanded calls appear in
-  launch order, even when they finish out of order.
+- **Consecutive tools share a semantic summary.** Click the group header to expand or collapse it. Dominant runs read as `Fetched 7 URLs`, `Ran 3 commands` or `Edited 2 files`, while mixed runs show `Explored` with category counts. Running groups show the current tool and parallel count. Failed, denied, cancelled and unstarted calls stay visible. Opened groups keep successful calls to one dense row, and a single call can be expanded for its preview or full output. Fetch cards retain the executor's one-line result preview, such as a page title, instead of guessing it from the full response.
 - **Inspect a result in place.** Reads and searches show counts. Fetch shows a
   one-line excerpt. Failed commands show the exit code and prioritize stderr.
   Click a tool to show up to eight wrapped rows, then click again to collapse.
@@ -188,12 +189,14 @@ Chat and `run` share the same engine and sessions.
   start and end, `c` to copy the text without decorations, and `Esc` to go back
   one level. The original draft and search selection stay in place.
 - **Session controls sit in the composer's upper border.** The left shows the working directory and permission mode. The right shows the provider and model, reasoning effort or preset, and context usage. Click the directory for its full path or the percentage for a breakdown. Click the mode or effort to advance one step. Effort changes and the model picker are available while idle. An approval replaces the composer. If a draft is in progress, `Tab` moves focus from the draft to the approval.
-- **The sidebar appears when it has something to show.** At 116 columns or wider it shows file edits and active jobs when there are at least 15 rows and 10 rows remain above the composer. Click a file marked `›` for its latest result or the running job count for `/jobs`. Click `»` to collapse the sidebar. `Ctrl+B` or `/sidebar show|hide` changes the preference silently. Click the plan above the conversation to see all steps.
+- **Follow the workspace.** At 116 columns or wider, with at least 15 rows and 10 rows above the composer, the sidebar shows the plan, changed files, live jobs and queued follow-ups. Click a section heading to fold it, a file marked `›` for its latest result, or `/plan`, `/jobs` or `/queue` for the full view. Click `»` or press `Ctrl+B` to hide the sidebar. In a single column, the plan sits above the conversation and the queue above the composer.
 - **Keep reading while changing settings.** Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
 - **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models`, `/cost` and `/plan` open a reader. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
 - **Recover from an error.** Open `/model` after a failed request. `Enter` only selects the model. When the picker shows `Retry task #N`, `Ctrl+R` selects the highlighted model and resends that task with the conversation. `/retry` uses the current model. If the failed task already produced text or ran tools, review it in `/task` before choosing whether to run it again. Your draft stays intact.
 - **Inspect the cause.** Click `Details` to inspect a diagnostic and press `c` to copy the original response retained by the provider client. Starting another task folds the earlier error into one line. Reopen it with `/task [id]` and select `View error details`.
-- **Track progress.** The composer shows when kazi is waiting for a response, generating text, using tools or waiting to retry. `/usage` includes first-round time to first token when measured. If a configured check fails, open the result and choose `Draft a fix for the failed check`. Review the draft and press `Enter` to send it.
+- **Track progress.** The composer shows when kazi is waiting for a response, generating text, using tools or waiting to retry. Long foreground commands show elapsed time and up to three recent lines of output once they have run for a second. The live preview samples a 4 KiB tail from stdout and stderr. Buffered programs may be quiet until they flush. `/usage` includes first-round time to first token when measured. If a configured check fails, open the result and choose `Draft a fix for the failed check`. Review the draft and press `Enter` to send it.
+- **Review the result.** The latest change summary previews up to three files with available line counts and the configured check result. Click `View diff`, `Details` or `Undo` to review the patch, inspect the task or open a confirmation. Older results collapse to one line.
+- **Find a finished task.** `/tasks [filter]` searches this session, including archived records. Use `/` to filter by goal or `#number`, `Ctrl+U` to clear, and `Esc` to finish filtering. Use the arrow keys to select, `Enter` for details and `d` for a recorded diff. With an empty draft while idle, `e` prepares an export command. Add an optional path and press `Enter` to write the file.
 - **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. Click a task result to open the same panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
 - **Follow the conversation.** `❯` marks your message on a tinted background.
   `◆` marks a reply. Streaming and completed replies share the same layout.
@@ -205,7 +208,7 @@ Chat and `run` share the same engine and sessions.
   `Ctrl+J` starts a new line, the editor grows to six text rows, `↑/↓` walks input
   history (or lines inside a multi-line task), and pasting a block keeps it as
   one task.
-- **Review follow-ups before they run.** Click the queue count or use `/queue`. The panel holds the queue while open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders, `Delete` removes and `p` pauses or resumes. `Esc` cancels an edit or closes the panel. When idle, `/queue next` runs just the first item. A failure, failed check or cancellation leaves the item at the front and pauses the queue.
+- **Review follow-ups before they run.** Click a queued item or use `/queue`. The panel holds the queue while open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders, `Delete` removes and `p` pauses or resumes. `Esc` cancels an edit or closes the panel. When idle, `/queue next` runs just the first item. A failure, failed check or cancellation leaves the item at the front and pauses the queue.
 - **Recover work after a restart.** Drafts and waiting tasks stay in memory by default. `/queue persist on` saves this session's draft, cursor, waiting items and running follow-up locally. Recovery always pauses pending work and puts an interrupted item first. Check the model, preset, permission and working directory in `/queue`. A mismatch pauses execution. Press `t` to use the current settings for the selected item, then `/queue next` or `/queue resume` to continue. `/queue persist off` removes the saved queue and draft. A follow-up enters the shared input history when it starts.
 - **Scrolling up pauses automatic scrolling.** The lower border shows how many new lines arrived. Click that count or press `Ctrl+End` to return to the latest output.
 
@@ -230,7 +233,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/task [id]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
+`/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
 `/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] <pattern>`,
 `/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
@@ -243,7 +246,7 @@ for tasks from the **current session and launch**.
 writes `KAZI.md` conventions; `/rename` repoints autosave
 and keeps the old file. While a task runs, the commands that only read the
 UI/transcript (`/help`, `/theme`, `/details`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
-`/plan`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/diff`,
+`/plan`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/task`, `/tasks`, `/diff`,
 `/queue`, `/cost`, `/find`) act immediately instead of refusing the keystroke. `/copy` and
 right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 `xclip`, `xsel`) and fall back to the terminal's OSC 52 escape over SSH (or with

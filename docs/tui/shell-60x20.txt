@@ -1,9 +1,9 @@
  ───── ◆ kazi · sess · clinepass/deepseek-v4.1-flash ────── 
                                                             
- ❯ 今天是什么日志                                           
+▍❯ 今天是什么日志                                           
                                                             
- ▸ 5 tools  · 4 ok  · 1 failed  · 616ms  · Enter expand     
-   ✗ Run wmic os get localdatetime  · failed  › detail      
+ ▸ Run 5 commands  · 4 ok  · 1 failed  · 616ms      Expand  
+   ✗ Run wmic os get localdatetime         failed  Details  
                                                             
  ◆ 今天是 2026年10月22日，星期四（当前时间约 16:12）。      
                                                             

@@ -128,6 +128,9 @@ pub struct TaskFileChange {
     before: FileState,
     after: FileState,
     diff: TaskDiff,
+    /// Derived from the frozen text once, even across repeated TUI reflows.
+    #[serde(skip)]
+    counts: std::sync::OnceLock<(usize, usize)>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -137,6 +140,17 @@ enum TaskDiff {
 }
 
 impl TaskFileChange {
+    pub(crate) fn line_counts(&self) -> Option<(usize, usize)> {
+        let TaskDiff::Text(old, new) = &self.diff else {
+            return None;
+        };
+        Some(*self.counts.get_or_init(|| {
+            crate::diff::unified(old, new, &self.path.to_string_lossy(), 3)
+                .map(|diff| (diff.added, diff.removed))
+                .unwrap_or_default()
+        }))
+    }
+
     pub fn unified_diff(&self) -> String {
         let path = self.path.to_string_lossy();
         let old_path = if self.before == FileState::Missing {
@@ -153,6 +167,7 @@ impl TaskFileChange {
         match &self.diff {
             TaskDiff::Text(old, new) => {
                 if let Some(diff) = crate::diff::unified(old, new, &path, 3) {
+                    let _ = self.counts.set((diff.added, diff.removed));
                     if diff.text.is_empty() {
                         out.push_str("Line endings changed.\n");
                     } else {
@@ -728,6 +743,7 @@ impl Checkpointing {
                     before,
                     after,
                     diff,
+                    counts: Default::default(),
                 });
             }
         }
@@ -1368,6 +1384,9 @@ mod tests {
         assert!(!diff.contains("intermediate"), "{diff}");
         assert!(receipt.files[1].unified_diff().contains("Empty file added"));
         assert!(receipt.files[2].unified_diff().contains("-deleted"));
+        assert_eq!(receipt.files[0].line_counts(), Some((1, 1)));
+        assert_eq!(receipt.files[1].line_counts(), Some((0, 0)));
+        assert_eq!(receipt.files[2].line_counts(), Some((0, 1)));
 
         std::fs::write(&edited, "local edit\n").unwrap();
         assert_eq!(receipt.files[0].unified_diff(), diff);
@@ -1474,6 +1493,7 @@ mod tests {
         let receipt = cp.task_changes(epoch).unwrap().unwrap();
         let diff = receipt.files[0].unified_diff();
         assert!(diff.contains("File exceeds the text diff limit"), "{diff}");
+        assert_eq!(receipt.files[0].line_counts(), None);
         assert!(
             diff.contains(&format!("absent → {} bytes", MAX_DIFF_BYTES + 1)),
             "{diff}"

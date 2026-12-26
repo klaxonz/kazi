@@ -1,15 +1,20 @@
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use super::composer::{directory_label, ComposerAction as Action};
+use super::composer::ComposerAction as Action;
 use super::overlay;
 use super::theme::{Theme, ThemeName};
-use super::transcript::{self, clip_spans, Anchor};
+use super::transcript::{clip_spans, Anchor};
 use super::{clip, CommandHit, ReadingPosition, Screen};
+
+mod sidebar;
+pub(super) use sidebar::{SidebarFolds, SidebarSection};
+
+pub(super) const QUEUE_DOCK_MIN_HEIGHT: u16 = 9;
 
 /// The sidebar needs a terminal wide enough to keep a readable conversation
 /// column beside it (design doc: >= 116 columns) and a workspace tall enough
@@ -88,10 +93,6 @@ impl Screen {
                 .approval_draft_focus
                 .then_some(self.input.text.as_str()),
         });
-        let plan_rows = u16::from(!self.todos.is_empty());
-        let sidebar_room = self.sidebar
-            && area.width >= SIDEBAR_MIN_WIDTH
-            && area.height >= SIDEBAR_MIN_AREA_HEIGHT;
         let bordered_input = area.height >= 9 && area.width >= 20;
         let min_input_rows = 2 + u16::from(bordered_input);
         let (mut input_rows, draft) = if let Some(view) = &approval {
@@ -100,22 +101,39 @@ impl Screen {
             let draft = self.draft(area.width, bordered_input);
             (draft.height(), Some(draft))
         };
-        input_rows = input_rows.min(
-            area.height
-                .saturating_sub(plan_rows + 1)
-                .max(min_input_rows),
-        );
-        let [main_area, input] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(input_rows)]).areas(area);
-        let sidebar_room = sidebar_room
-            && main_area.height >= SIDEBAR_MIN_MAIN_HEIGHT
+        // The sidebar replaces both single-column rails. Measure against the
+        // resulting layout so a queue at the height threshold cannot make it
+        // oscillate or force another row off the transcript.
+        let sidebar_room = self.sidebar
+            && area.width >= SIDEBAR_MIN_WIDTH
+            && area.height >= SIDEBAR_MIN_AREA_HEIGHT
+            && area.height.saturating_sub(input_rows) >= SIDEBAR_MIN_MAIN_HEIGHT
             && area.width.saturating_sub(sidebar_width(area.width)) >= BODY_MIN_COLUMNS;
         let files = if sidebar_room {
             self.transcript.touched_files()
         } else {
             Vec::new()
         };
-        let show_sidebar = sidebar_room && (!files.is_empty() || self.jobs_running > 0);
+        let show_sidebar = sidebar_room
+            && (!self.todos.is_empty()
+                || !files.is_empty()
+                || self.jobs_running > 0
+                || !self.queued.is_empty());
+        let plan_rows = u16::from(!show_sidebar && !self.todos.is_empty());
+        let queue_rows = u16::from(
+            !show_sidebar && !self.queued.is_empty() && area.height >= QUEUE_DOCK_MIN_HEIGHT,
+        );
+        input_rows = input_rows.min(
+            area.height
+                .saturating_sub(plan_rows + queue_rows + 1)
+                .max(min_input_rows),
+        );
+        let [main_area, queue, input] = Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(queue_rows),
+            Constraint::Length(input_rows),
+        ])
+        .areas(area);
         let (workspace, sidebar_area) = if show_sidebar {
             let [ws, sb] = Layout::horizontal([
                 Constraint::Min(BODY_MIN_COLUMNS),
@@ -131,6 +149,7 @@ impl Screen {
 
         self.draw_plan(f, plan);
         self.draw_body(f, body);
+        self.draw_queue_dock(f, queue);
         if let Some(draft) = draft.filter(|_| self.overlay.is_none()) {
             self.draw_input(f, input, draft, show_sidebar);
         }
@@ -161,131 +180,6 @@ impl Screen {
             }
         } else {
             self.draw_command_hints(f, input);
-        }
-    }
-
-    /// File edits and active jobs on wide screens.
-    fn draw_sidebar(&self, f: &mut Frame, area: Rect, files: &[transcript::TouchedFile]) {
-        let theme = self.theme;
-        let block = Block::default()
-            .borders(Borders::LEFT)
-            .border_set(theme.border_set())
-            .border_style(Style::default().fg(theme.border))
-            .style(Style::default().bg(theme.panel_bg));
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-        let row = |offset| Rect::new(inner.x, inner.y + offset, inner.width, 1);
-        let width = usize::from(inner.width - 2);
-        let mut hits = self.composer_hits.borrow_mut();
-        let dim = Style::default().fg(theme.dim);
-        let title = theme.heading_style().bg(theme.header_bg);
-        f.render_widget(Paragraph::new(" workspace").style(title), row(0));
-        let collapse = Rect::new(inner.right() - 4, inner.y, 4, 1);
-        f.render_widget(
-            Paragraph::new(if theme.glyphs.prompt == ">" {
-                " >> "
-            } else {
-                "  » "
-            })
-            .style(title),
-            collapse,
-        );
-        hits.add(collapse, Action::ctrl('b'));
-        let mut offset = 2;
-
-        if !files.is_empty() {
-            f.render_widget(
-                Line::styled(
-                    format!(" Changes ({})", files.len()),
-                    dim.add_modifier(Modifier::BOLD),
-                ),
-                row(offset),
-            );
-            offset += 1;
-            let reserved = if self.jobs_running > 0 { 4 } else { 1 };
-            let room = usize::from(inner.height.saturating_sub(offset + reserved));
-            let count = room.saturating_sub(usize::from(files.len() > room));
-            for file in files.iter().take(count) {
-                let mut facts = Vec::new();
-                match file.state {
-                    transcript::ToolState::Error => facts.push(Span::styled(
-                        theme.glyphs.err,
-                        Style::default().fg(theme.err),
-                    )),
-                    transcript::ToolState::Running => facts.push(Span::styled(
-                        theme.glyphs.play,
-                        Style::default().fg(theme.accent),
-                    )),
-                    transcript::ToolState::Ok => {
-                        if file.added > 0 {
-                            facts.push(Span::styled(
-                                format!(" +{}", file.added),
-                                Style::default().fg(theme.add),
-                            ));
-                        }
-                        if file.removed > 0 {
-                            facts.push(Span::styled(
-                                format!(" -{}", file.removed),
-                                Style::default().fg(theme.del),
-                            ));
-                        }
-                    }
-                }
-                let available = width.saturating_sub(spans_width(&facts) + 2);
-                let path = directory_label(
-                    &file.path,
-                    available.saturating_sub(1),
-                    theme.glyphs.prompt == ">",
-                );
-                let mut line = Line::from(vec![
-                    Span::styled(
-                        format!(
-                            " {} ",
-                            if file.result.is_some() {
-                                theme.glyphs.open
-                            } else {
-                                " "
-                            }
-                        ),
-                        Style::default().fg(theme.accent),
-                    ),
-                    Span::styled(path.as_str(), theme.body()),
-                    Span::raw(" ".repeat(available.saturating_sub(path.width()))),
-                ]);
-                line.spans.extend(facts);
-                f.render_widget(line, row(offset));
-                if let Some(index) = file.result {
-                    hits.add(row(offset), Action::Result(index));
-                }
-                offset += 1;
-            }
-            if files.len() > count {
-                f.render_widget(
-                    Line::styled(format!("   +{} more", files.len() - count), dim),
-                    row(offset),
-                );
-                offset += 1;
-            }
-            offset += 1;
-        }
-
-        if self.jobs_running > 0 {
-            f.render_widget(
-                Line::styled(" Background jobs", dim.add_modifier(Modifier::BOLD)),
-                row(offset),
-            );
-            f.render_widget(
-                Line::from(vec![
-                    Span::styled(
-                        format!(" {} ", theme.glyphs.dot),
-                        Style::default().fg(theme.accent_alt),
-                    ),
-                    Span::styled(format!("{} running", self.jobs_running), theme.body()),
-                    Span::styled("   /jobs", theme.key_style()),
-                ]),
-                row(offset + 1),
-            );
-            hits.add(row(offset + 1), Action::Command("jobs"));
         }
     }
 
@@ -374,6 +268,62 @@ impl Screen {
         );
     }
 
+    /// Keep queued follow-ups visible at the boundary between the transcript
+    /// and composer. The full queue remains in `/queue`, while this one-line
+    /// dock answers what will run next.
+    fn draw_queue_dock(&self, f: &mut Frame, area: Rect) {
+        if area.height == 0 || self.queued.is_empty() {
+            return;
+        }
+        let theme = self.theme;
+        let width = usize::from(area.width);
+        let ascii = theme.glyphs.prompt == ">";
+        let marker = if ascii { "->" } else { "↳" };
+        let state = if self.queue_paused {
+            "paused"
+        } else {
+            "queued"
+        };
+        let count = format!("{} {state}", self.queued.len());
+        let right = "/queue";
+        let mut spans = vec![
+            Span::styled(
+                format!(" {marker} "),
+                Style::default().fg(if self.queue_paused {
+                    theme.warn
+                } else {
+                    theme.accent
+                }),
+            ),
+            Span::styled(count, Style::default().fg(theme.dim)),
+        ];
+        if let Some(item) = self.queued.front() {
+            let clean = super::theme::sanitize_terminal(&item.text).replace('\n', " ");
+            let used = spans_width(&spans);
+            let room = width.saturating_sub(used + right.width() + 5);
+            if room >= 4 {
+                spans.push(Span::styled("  · ", Style::default().fg(theme.border)));
+                spans.push(Span::styled(clip(&clean, room), theme.body()));
+            }
+        }
+        let used = spans_width(&spans);
+        if used + right.width() + 2 <= width {
+            spans.push(Span::raw(" ".repeat(width - used - right.width() - 1)));
+            spans.push(Span::styled(
+                right,
+                theme.key_style().add_modifier(Modifier::UNDERLINED),
+            ));
+        }
+        self.composer_hits
+            .borrow_mut()
+            .add(area, Action::Command("queue"));
+        f.render_widget(
+            Paragraph::new(Line::from(clip_spans(spans, width)))
+                .style(Style::default().bg(theme.header_bg)),
+            area,
+        );
+    }
+
     fn draw_body(&self, f: &mut Frame, area: Rect) {
         let theme = self.theme;
         let [main, bar] =
@@ -392,7 +342,8 @@ impl Screen {
         if height == 0 {
             return;
         }
-        let stream = self.transcript.live_rows(theme, width);
+        let live = self.transcript.live_rows(theme, width);
+        let stream = &live.rows;
         let entries = self.transcript.entries_len();
         let tail = if stream.len() >= height {
             (entries, stream.len() - height)
@@ -440,12 +391,26 @@ impl Screen {
         } else {
             self.scroll_to_bottom();
         }
-        for actions in &window.actions {
-            let row = main.y + actions.row as u16;
+        let frozen = window.lines.len();
+        let start = if top.0 == entries { top.1 } else { 0 };
+        let fixed_hits = window.actions.iter().map(|a| (a.row, &a.hits));
+        let live_hits = live.actions.iter().filter_map(|a| {
+            let row = frozen + a.row.checked_sub(start)?;
+            (row < height).then_some((row, &a.hits))
+        });
+        for (row, actions) in fixed_hits.chain(live_hits) {
             let mut hits = self.composer_hits.borrow_mut();
-            for &(offset, width, action) in &actions.hits {
-                if !self.busy || matches!(action, Action::FailureDetails(_) | Action::Result(_)) {
-                    hits.add(Rect::new(main.x + offset, row, width, 1), action);
+            for &(offset, width, action) in actions {
+                if !self.busy
+                    || matches!(
+                        action,
+                        Action::FailureDetails(_) | Action::Result(_) | Action::Code { .. }
+                    )
+                {
+                    hits.add(
+                        Rect::new(main.x + offset, main.y + row as u16, width, 1),
+                        action,
+                    );
                 }
             }
         }
@@ -467,9 +432,7 @@ impl Screen {
                 }
             }
         }
-        let frozen = window.lines.len();
         f.render_widget(Paragraph::new(window.lines), main);
-        let start = if top.0 == entries { top.1 } else { 0 };
         for (i, line) in stream.iter().skip(start).take(height - frozen).enumerate() {
             let y = main.y + (frozen + i) as u16;
             let row = Rect {
@@ -900,7 +863,7 @@ mod tests {
         }
         term.draw(|frame| screen.draw(frame)).unwrap();
         let width = screen.body_width.get();
-        let total = screen.transcript.live_rows(screen.theme, width).len();
+        let total = screen.transcript.live_rows(screen.theme, width).rows.len();
         assert!(total > height, "{total} stream rows in {height}");
 
         // The tail follows the newest rows of the live answer.
@@ -966,6 +929,7 @@ mod tests {
         let streamed = screen
             .transcript
             .live_rows(screen.theme, screen.body_width.get())
+            .rows
             .len();
         assert!(streamed < height, "{streamed} rows is not short");
 
@@ -1081,6 +1045,118 @@ mod tests {
         term.draw(|frame| screen.draw(frame)).unwrap();
         assert_eq!(screen.reading.get().unwrap().entry, anchor);
         assert_eq!(screen.new_lines.get(), 0);
+    }
+
+    #[test]
+    fn sidebar_keeps_every_section_actionable_at_minimum_height() {
+        use ratatui::layout::Position;
+        use unicode_width::UnicodeWidthStr;
+
+        use super::{Action, SidebarSection};
+
+        let mut s = test_screen();
+        s.todos = (0..20)
+            .map(|i| {
+                let status = match i {
+                    0..=15 => "completed",
+                    16 => "in_progress",
+                    _ => "pending",
+                };
+                (format!("step {i}"), status.into())
+            })
+            .collect();
+        for i in 0..20 {
+            let id = format!("id-{i}");
+            s.transcript
+                .start_tool(&id, "apply_patch", format!("file-{i}.rs"));
+            s.transcript.finish_tool(
+                &id,
+                "apply_patch",
+                false,
+                "ok",
+                Some("@@ -1 +1 @@\n-a\n+b".into()),
+                1,
+            );
+        }
+        s.jobs_running = 1;
+        s.queue_paused = true;
+        s.queued.push_back("first follow-up".into());
+        s.queued.push_back("second follow-up".into());
+        let mut term = draw(&s, 116, 15);
+        let action = |term: &Terminal<TestBackend>, s: &super::Screen, label: &str| {
+            let lines = frame_rows(term);
+            let (y, x) = lines
+                .iter()
+                .enumerate()
+                .find_map(|(y, line)| {
+                    let x = line.find(label)?;
+                    Some((y, line[..x].width()))
+                })
+                .unwrap_or_else(|| panic!("missing {label:?} in {lines:#?}"));
+            s.composer_hits
+                .borrow()
+                .at(Position::new(x as u16, y as u16))
+        };
+        assert_eq!(s.body_area.get().y, 0);
+        assert_eq!(s.body_area.get().height, 12);
+        let text = frame_rows(&term).join("\n");
+        assert_eq!(text.matches("plan 16/20").count(), 1, "{text}");
+        assert_eq!(text.matches("2 paused").count(), 1, "{text}");
+        assert_eq!(action(&term, &s, "step 16"), Some(Action::Command("plan")));
+        assert_eq!(
+            action(&term, &s, "first follow-up"),
+            Some(Action::Command("queue"))
+        );
+        assert_eq!(action(&term, &s, "/jobs"), Some(Action::Command("jobs")));
+        assert_eq!(
+            action(&term, &s, "Changes (20)"),
+            Some(Action::ToggleSidebarSection(SidebarSection::Changes))
+        );
+        s.sidebar_folds.toggle(SidebarSection::Plan);
+        s.sidebar_folds.toggle(SidebarSection::Queue);
+        term.draw(|frame| s.draw(frame)).unwrap();
+        let folded = frame_rows(&term).join("\n");
+        assert!(
+            !folded.contains("step 16") && !folded.contains("first follow-up"),
+            "{folded}"
+        );
+        assert!(
+            folded.contains("2 paused") && folded.contains("1 running"),
+            "{folded}"
+        );
+        assert_eq!(action(&term, &s, "/queue"), Some(Action::Command("queue")));
+        assert_eq!(action(&term, &s, "/plan"), Some(Action::Command("plan")));
+        s.sidebar_folds.toggle(SidebarSection::Queue);
+        term.draw(|frame| s.draw(frame)).unwrap();
+        let reopened = frame_rows(&term).join("\n");
+        assert!(reopened.contains("first follow-up") && !reopened.contains("step 16"));
+    }
+
+    #[test]
+    fn sidebar_restores_plan_and_queue_rails_when_hidden_or_resized() {
+        let mut s = test_screen();
+        s.todos.push(("next action".into(), "pending".into()));
+        let wide = draw(&s, 120, 24);
+        assert!(frame_rows(&wide).join("\n").contains("workspace"));
+        s.queued.push_back("review me".into());
+        for (sidebar, width, height) in [(true, 80, 24), (true, 120, 14), (false, 120, 24)] {
+            s.sidebar = sidebar;
+            let term = draw(&s, width, height);
+            let rows = frame_rows(&term);
+            assert!(!rows.join("\n").contains("workspace"));
+            assert!(rows[0].contains("next action"));
+            assert!(rows[usize::from(height - 4)].contains("review me"));
+            assert_eq!(rows.join("\n").matches("1 queued").count(), 1);
+        }
+        s.sidebar = true;
+        s.todos.clear();
+        let wide = draw(&s, 120, 24);
+        let text = frame_rows(&wide).join("\n");
+        assert!(
+            text.contains("workspace") && text.contains("review me"),
+            "{text}"
+        );
+        assert_eq!(text.matches("1 queued").count(), 1, "{text}");
     }
 
     #[test]

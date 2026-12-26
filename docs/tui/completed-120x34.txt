@@ -1,0 +1,34 @@
+                                                                                                                        
+▍❯ Keep pinned messages when compacting context                                                                         
+                                                                                                                        
+ ◆ Pinned messages now survive compaction. I added a regression test for a tight context budget.                        
+ ✓ Task #12 completed · 2 files changed · 12.4s                                                                         
+ │ src/agent/context.rs                                                  +2                                             
+ │ src/agent/context/tests.rs                                            +6                                             
+ ╰ ✓ Check passed  cargo test --lib                                                                                     
+   › View diff   › Details   › Undo                                                                                     
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+╭─ D:/tmp · edit ──────────────────────────────────────────────────── deepseek/deepseek-chat · balanced · 0%  0 / 60k ─╮
+│ ❯  Ask a follow-up                                                                                                   │
+╰─ / commands · @ file ────────────────────────────────────────────────────────────────────────────────────── F1 help ─╯

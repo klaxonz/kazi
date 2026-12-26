@@ -221,6 +221,34 @@ fn events_build_markdown_and_tool_cards() {
 }
 
 #[test]
+fn live_fetch_events_render_the_supplied_result_preview() {
+    let mut screen = test_screen();
+    for (id, title) in [("a", "First page"), ("b", "Second page")] {
+        screen.consume(AgentEvent::ToolStart {
+            id: id.into(),
+            name: "fetch_url".into(),
+            summary: format!("https://example.test/{id}"),
+        });
+        screen.consume(AgentEvent::ToolEnd {
+            id: id.into(),
+            name: "fetch_url".into(),
+            is_error: false,
+            preview: title.into(),
+            output: format!(r#"{{"title":"{title}","body":"full response"}}"#),
+            diff: None,
+            elapsed_ms: 120,
+        });
+    }
+    assert!(screen.transcript.toggle_group(0));
+    let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    let text = frame_rows(&terminal).join("\n");
+    assert!(text.contains("First page"), "{text}");
+    assert!(text.contains("Second page"), "{text}");
+    assert!(!text.contains("full response"), "{text}");
+}
+
+#[test]
 fn empty_composer_has_a_placeholder_and_an_empty_editable_draft() {
     let s = test_screen();
     let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
@@ -385,6 +413,30 @@ fn busy_status_shows_spinner_and_elapsed() {
     assert!(rows[22].contains("Queue a follow-up"), "{rows:?}");
     assert!(rows[23].contains("Esc stop"), "{rows:?}");
     assert!(rows[23].starts_with('╰'), "{rows:?}");
+}
+
+#[test]
+fn queued_followups_have_a_visible_next_task_dock() {
+    let mut s = test_screen();
+    s.busy = true;
+    s.started.set(Some(std::time::Instant::now()));
+    s.queued.push_back("summarize the fetched sources".into());
+    let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let rows = frame_rows(&term);
+    let row = rows
+        .iter()
+        .position(|line| line.contains("1 queued"))
+        .expect("queue dock");
+    assert!(
+        rows[row].contains("summarize the fetched sources"),
+        "{rows:?}"
+    );
+    assert!(rows[row].contains("/queue"), "{rows:?}");
+    assert_eq!(
+        s.composer_hits.borrow().at(Position::new(0, row as u16)),
+        Some(ComposerAction::Command("queue"))
+    );
 }
 
 #[test]
@@ -1314,6 +1366,71 @@ fn plain_clicks_keep_reading_and_explicit_source_replaces_the_transcript() {
 }
 
 #[test]
+fn inline_code_actions_follow_streaming_scrolling_and_resize_without_touching_the_draft() {
+    use crate::agent::tui::overlay::ReaderAction;
+    use crate::agent::tui::transcript::MAX_ENTRIES;
+
+    let mut s = test_screen();
+    s.busy = true;
+    s.input.set_text("unfinished draft".into());
+    for i in 0..MAX_ENTRIES - 1 {
+        s.transcript.push_user(format!("history {i}"));
+    }
+    s.transcript.start_tool("x", "read_file", "demo.rs");
+    s.transcript
+        .finish_tool("x", "read_file", false, "text", None, 8);
+    s.transcript.append_delta("\n\n```sh\necho first\n```\n\n\n## 示例\n\n~~~rust\n\tlet word = \"中文\";\n\x1b[32msecond();\x1b[0m\n~~~\n\n```py\nincomplete");
+    let raw = "\tlet word = \"中文\";\nsecond();";
+    let locate = |s: &crate::agent::tui::Screen, rows: &[String], lang: &str, label: &str| {
+        let (y, line) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.contains(lang) && line.contains(label))
+            .unwrap();
+        let x = line[..line.find(label).unwrap()].width() as u16;
+        let hits = s.composer_hits.borrow();
+        assert!(hits.at(Position::new(x - 1, y as u16)).is_none());
+        assert!(hits.at(Position::new(x + 4, y as u16)).is_none());
+        let Some(ComposerAction::Code { entry, block, copy }) =
+            hits.at(Position::new(x + 3, y as u16))
+        else {
+            panic!("missing {label} on {line:?}");
+        };
+        (entry, block, copy)
+    };
+    let mut term = Terminal::new(TestBackend::new(60, 24)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let before = frame_rows(&term);
+    assert_eq!(before.join("\n").matches("Copy").count(), 2);
+    let (id, block, copy) = locate(&s, &before, "sh", "Copy");
+    assert!(
+        matches!(s.code_action(id, block, copy), ReaderAction::Copy(text) if text == "echo first")
+    );
+    let (id, block, copy) = locate(&s, &before, "rust", "Open");
+    s.flush_streaming(); // Also evicts the oldest question before the click.
+    let action = s.code_action(id, block, copy);
+    assert!(s.apply_reader_action(action));
+    let Some(Overlay::Output(view)) = &s.overlay else {
+        panic!("missing code page");
+    };
+    assert_eq!(view.raw(), raw);
+    s.reader_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    term.draw(|f| s.draw(f)).unwrap();
+    let height = usize::from(s.body_area.get().height);
+    assert_eq!(before[..height], frame_rows(&term)[..height]);
+    for (width, height) in [(32, 16), (120, 24), (60, 14)] {
+        s.scroll_to_bottom();
+        s.scroll_up(2);
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let rows = frame_rows(&term);
+        let (id, block, copy) = locate(&s, &rows, "rust", "Copy");
+        assert!(matches!(s.code_action(id, block, copy), ReaderAction::Copy(text) if text == raw));
+        assert_eq!(s.input.text, "unfinished draft");
+    }
+}
+
+#[test]
 fn seven_fetches_expand_one_result_at_a_time_and_return_to_the_draft() {
     let mut s = test_screen();
     s.transcript.push_user("review these results");
@@ -1340,7 +1457,7 @@ fn seven_fetches_expand_one_result_at_a_time_and_return_to_the_draft() {
         };
         Position::new(click.column, click.row)
     };
-    let head = pos(&term, "7 tools");
+    let head = pos(&term, "Fetched 7 URLs");
     s.click_transcript(head, KeyModifiers::NONE);
     term.draw(|f| s.draw(f)).unwrap();
     let compact = frame_rows(&term);

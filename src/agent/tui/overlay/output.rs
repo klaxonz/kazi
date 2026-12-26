@@ -355,18 +355,22 @@ impl OutputView {
             .saturating_sub(1)
     }
 
+    pub(in crate::agent::tui) fn code(lang: &str, code: &str, index: usize, total: usize) -> Self {
+        let label = if lang.is_empty() { "text" } else { lang };
+        Self::document(
+            format!("Code · {label} · {}/{total}", index + 1),
+            code.to_owned(),
+            Kind::Code,
+        )
+    }
+
     fn open_code(&self) -> Action {
         let index = self.section();
         let blocks = markdown::fenced_blocks(&self.raw);
         let Some(&(lang, code)) = blocks.get(index) else {
             return Action::Pass;
         };
-        let label = if lang.is_empty() { "text" } else { lang };
-        let mut view = Self::document(
-            format!("Code · {label} · {}/{}", index + 1, blocks.len()),
-            code.to_owned(),
-            Kind::Code,
-        );
+        let mut view = Self::code(lang, code, index, blocks.len());
         if view.search(&self.find.query).is_ok() && !view.find.hits.is_empty() {
             let relative = self.offset.saturating_sub(self.sections[index]);
             if let Ok(hit) = view

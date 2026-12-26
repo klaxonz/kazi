@@ -54,10 +54,6 @@ impl Lang {
         }
     }
 
-    pub fn is_known(self) -> bool {
-        self != Self::Plain
-    }
-
     fn line_comments(self) -> &'static [&'static str] {
         match self {
             Self::Rust | Self::Js | Self::CLike | Self::Go | Self::Java => &["//"],

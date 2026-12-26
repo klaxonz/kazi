@@ -1,16 +1,16 @@
- ◆ plan 2/4  ▶ patch the assertion                                                                ▰▰▰▱▱▱ │ workspace                      » 
-                      ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 45 matches ╮                      
- ❯ fix the flaky test │ ❯ █ type to filter commands…                                                                 │                      
-                      │──────────────────────────────────────────────────────────────────────────────────────────────│/context.rs     +2 -1 
- ◆ I will look at the │ ❯ /help                   show commands and shortcuts                                        │                      
-                      │   /undo [n]               restore files from the last n tasks                                │jobs                  
-     • read the failin│   /rewind [n]             undo n tasks in files and chat                                     │   /jobs              
-     • reproduce it   │   /init [force]           write project guidance to KAZI.md                                  │                      
-     • patch the asser│   /exit                   save and quit (Ctrl+C)                                             │                      
- ▸ 3 tools  · 2 ok  · │   /quit                   alias for /exit                                                    │                      
-   ✗ Run cargo test --│   /new [name]             start a new session                                                │                      
-                      │   /clear                  clear chat and start a new session                                 │                      
- ◆ The failure was a s│   /compact [force]        summarize older turns to free space                                │                      
+                                                                                                         │ workspace                      » 
+▍❯ fix the flaky test ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 46 matches ╮                      
+                      │ ❯ █ type to filter commands…                                                                 │                /plan 
+ ◆ I will look at the │──────────────────────────────────────────────────────────────────────────────────────────────│failing test          
+                      │ ❯ /help                   show commands and shortcuts                                        │ it                   
+     • read the failin│   /undo [n]               restore files from the last n tasks                                │ assertion            
+     • reproduce it   │   /rewind [n]             undo n tasks in files and chat                                     │uite again            
+     • patch the asser│   /init [force]           write project guidance to KAZI.md                                  │                      
+ ▸ 3 tool calls  · 1 r│   /exit                   save and quit (Ctrl+C)                                             │1)                    
+   ✗ Run cargo test --│   /quit                   alias for /exit                                                    │/context.rs     +2 -1 
+                      │   /new [name]             start a new session                                                │                      
+ ◆ The failure was a s│   /clear                  clear chat and start a new session                                 │                /jobs 
+                      │   /compact [force]        summarize older turns to free space                                │                      
                       │   /resume <prefix>        browse or resume a saved session                                   │                      
                       │   /provider <nick|#>      choose a provider                                                  │                      
                       │   /model [name|action]    switch, test or save models · /help model                          │                      
@@ -30,11 +30,11 @@
                       │   /last [n]               open a recent tool result                                          │                      
                       │   /diff [n|task [epoch]]  review changes by tool or task                                     │                      
                       │   /task [id]              review or rerun a finished task                                    │                      
+                      │   /tasks [filter]         search finished tasks in this session                              │                      
                       │   /queue                  review follow-ups or save them for paused recovery                 │                      
                       │   /auth                   check the active API key source                                    │                      
                       │   /settings               open the settings panel (F2)                                       │                      
                       │   /theme [name]           switch the colour theme (Ctrl+T)                                   │                      
-                      │   /details [on|off]       toggle tool preview detail (Ctrl+O)                                │                      
                       │ ↑/↓ move · Enter fill · Esc cancel                                                           │                      
                       ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                      
                                                                                                                                             

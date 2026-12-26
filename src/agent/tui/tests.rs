@@ -12,6 +12,7 @@ mod commands;
 mod reader;
 mod screen;
 mod snapshots;
+mod tasks;
 
 pub(super) fn test_screen() -> Screen {
     Screen::new(

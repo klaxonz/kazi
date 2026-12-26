@@ -1,5 +1,5 @@
                                                             
- ╭ ◆ Task 1 · Error details ──────────────────────────────╮ 
+▍╭ ◆ Task 1 · Error details ──────────────────────────────╮ 
  │ Model unavailable  HTTP 404                            │ 
  │ magpie/clinepass/cline-pass/deepseek-v4.1-flash        │ 
  │                                                        │ 

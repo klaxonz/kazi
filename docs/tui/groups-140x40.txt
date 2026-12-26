@@ -1,11 +1,11 @@
                                                                                                          │ workspace                      » 
- ❯ Check the failing build and review the patch                                                          │                                  
-                                                                                                         │ Changes (1)                      
- ▸ 8 tools  · 4 ok  · 4 failed  · 1 file  · 336ms  · Enter expand                                        │ › src/lib.rs               +1 -1 
-   ✗ Run cargo check  · failed  › detail                                                                 │                                  
-   ▲ Run cargo fmt  · denied  › detail                                                                   │                                  
-   ✗ Read build.log  · cancelled  › detail                                                               │                                  
-   ✗ Run cargo doc  · not started  › detail                                                              │                                  
+▍❯ Check the failing build and review the patch                                                          │                                  
+                                                                                                         │ ▾ Changes (1)                    
+ ▸ 8 tool calls  · 2 reads  · 4 commands  · 1 edit  · 4 ok  · 4 failed  · 1 file  · 336ms        Expand  │ › src/lib.rs               +1 -1 
+   ✗ Run cargo check                                                                    failed  Details  │                                  
+   ▲ Run cargo fmt                                                                      denied  Details  │                                  
+   ✗ Read build.log                                                                  cancelled  Details  │                                  
+   ○ Run cargo doc                                                                 not started  Details  │                                  
                                                                                                          │                                  
                                                                                                          │                                  
                                                                                                          │                                  

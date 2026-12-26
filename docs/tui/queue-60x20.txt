@@ -14,7 +14,7 @@
  │  Shift+Up earlier · Shift+Down later · Delete remove   │ 
  ╰────────────────────────────────────────────────────────╯ 
                                                             
-                                                            
+ ↳ 2 paused  · Check the parser on Windows.          /queue 
                                                             
                                                             
                                                             

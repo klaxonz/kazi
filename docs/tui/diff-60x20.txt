@@ -1,7 +1,7 @@
  ◆ plan 2/4  ▶ patch the assertion                   ▰▰▰▱▱▱ 
                                                             
- ╭ ◆ diff · apply_patch src/agent/con… ─ file 1/2 · 12/12 ╮ 
- │  1 │ --- a/context.rs                                  │ 
+▍╭ ◆ diff · apply_patch src/agent/con… ─ file 1/2 · 12/12 ╮ 
+▍│  1 │ --- a/context.rs                                  │ 
  │  2 │ +++ b/context.rs                                  │ 
  │  3 │ @@ -40,7 +40,7 @@                                 │ 
  │  4 │ -    let n = compact(&mut msgs);                  │ 

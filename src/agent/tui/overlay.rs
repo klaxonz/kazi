@@ -24,6 +24,7 @@ mod list;
 mod output;
 mod queue;
 mod sessions;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -38,6 +39,7 @@ pub(super) use list::{list_row, name_column, window};
 pub(super) use output::{Action as ReaderAction, Kind as ReaderKind, OutputView};
 pub(super) use queue::Queue;
 pub use sessions::Sessions;
+use tasks::Tasks;
 
 #[derive(Debug, Clone)]
 pub enum Overlay {
@@ -52,6 +54,7 @@ pub enum Overlay {
     Changeset(Changeset),
     Settings(settings::SettingsPanel),
     Receipt(receipt::ReceiptPanel),
+    Tasks(Tasks),
 }
 
 impl Overlay {
@@ -112,6 +115,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
         Overlay::Search(s) => choices::draw_search(f, screen, theme, s),
         Overlay::Settings(panel) => settings::draw(f, screen, ui, panel),
         Overlay::Receipt(panel) => receipt::draw(f, screen, ui, panel),
+        Overlay::Tasks(panel) => tasks::draw(f, screen, ui, panel),
     }
 }
 
@@ -162,7 +166,7 @@ pub(super) fn clear_block(
         .title(Span::styled(
             format!(" {} {title} ", theme.glyphs.diamond),
             Style::default()
-                .fg(theme.accent)
+                .fg(theme.heading)
                 .add_modifier(Modifier::BOLD),
         ))
         .title_alignment(Alignment::Left);

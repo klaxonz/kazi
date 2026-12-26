@@ -1,11 +1,11 @@
                                                                                                     
- ❯ Check the failing build and review the patch                                                     
+▍❯ Check the failing build and review the patch                                                     
                                                                                                     
- ▸ 8 tools  · 4 ok  · 4 failed  · 1 file  · 336ms  · Enter expand                                   
-   ✗ Run cargo check  · failed  › detail                                                            
-   ▲ Run cargo fmt  · denied  › detail                                                              
-   ✗ Read build.log  · cancelled  › detail                                                          
-   ✗ Run cargo doc  · not started  › detail                                                         
+ ▸ 8 tool calls  · 2 reads  · 4 commands  · 1 edit  · 4 ok  · 4 failed  · 1 file  · 336ms   Expand  
+   ✗ Run cargo check                                                               failed  Details  
+   ▲ Run cargo fmt                                                                 denied  Details  
+   ✗ Read build.log                                                             cancelled  Details  
+   ○ Run cargo doc                                                            not started  Details  
                                                                                                     
                                                                                                     
                                                                                                     

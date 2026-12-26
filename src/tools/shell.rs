@@ -21,6 +21,47 @@ use super::{arg_str, optional_str, Tool, ToolCtx, ToolError};
 
 pub struct RunCommand;
 
+/// Only interactive tasks subscribe. The foreground process owns the sender;
+/// the TUI samples a bounded tail on its existing refresh tick. Output is
+/// never enqueued per line or sent through the public agent event stream.
+pub(crate) type CommandTail = tokio::sync::watch::Receiver<Vec<u8>>;
+type TailObserver = std::sync::Arc<dyn Fn(String, CommandTail) + Send + Sync>;
+tokio::task_local! {
+    pub(crate) static OBSERVE_COMMANDS: TailObserver;
+    pub(crate) static COMMAND_ID: String;
+}
+
+fn begin_tail() -> Option<tokio::sync::watch::Sender<Vec<u8>>> {
+    let observer = OBSERVE_COMMANDS.try_with(Clone::clone).ok()?;
+    let id = COMMAND_ID.try_with(Clone::clone).ok()?;
+    let (tx, rx) = tokio::sync::watch::channel(Vec::new());
+    observer(id, rx);
+    Some(tx)
+}
+
+async fn capture_pipe(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    tail: &tokio::sync::watch::Sender<Vec<u8>>,
+) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    const LIMIT: usize = 4096;
+    let mut output = Vec::new();
+    loop {
+        let start = output.len();
+        if pipe.read_buf(&mut output).await? == 0 {
+            return Ok(output);
+        }
+        // Keep the actual command results separate. Only the short live
+        // preview combines stdout and stderr in pipe-read order.
+        let chunk = &output[start.max(output.len().saturating_sub(LIMIT))..];
+        tail.send_modify(|bytes| {
+            let discard = (bytes.len() + chunk.len()).saturating_sub(LIMIT);
+            bytes.drain(..discard);
+            bytes.extend_from_slice(chunk);
+        });
+    }
+}
+
 /// Text handed back to the model when the user denies a command. It lives in
 /// the engine's pre-flight now — the model gets it as an error tool-result.
 pub const COMMAND_DENIED: &str =
@@ -185,7 +226,7 @@ impl Tool for RunCommand {
             .spawn()
             .map_err(|e| ToolError::new(format!("cannot start `{cmd}`: {e}")))?;
         let output = {
-            let wait = wait_for_output(child);
+            let wait = wait_with_tail(child, begin_tail());
             tokio::pin!(wait);
             tokio::select! {
                 out = &mut wait => match out {
@@ -224,6 +265,13 @@ impl Tool for RunCommand {
 pub(crate) async fn wait_for_output(
     child: tokio::process::Child,
 ) -> std::io::Result<std::process::Output> {
+    wait_with_tail(child, None).await
+}
+
+async fn wait_with_tail(
+    mut child: tokio::process::Child,
+    tail: Option<tokio::sync::watch::Sender<Vec<u8>>>,
+) -> std::io::Result<std::process::Output> {
     struct Tree(Option<u32>);
     impl Drop for Tree {
         fn drop(&mut self) {
@@ -231,7 +279,29 @@ pub(crate) async fn wait_for_output(
         }
     }
     let pid = child.id();
-    let wait = std::pin::pin!(child.wait_with_output());
+    let wait = std::pin::pin!(async move {
+        let Some(tail) = tail else {
+            return child.wait_with_output().await;
+        };
+        let stdout = child
+            .stdout
+            .take()
+            .expect("foreground command pipes stdout");
+        let stderr = child
+            .stderr
+            .take()
+            .expect("foreground command pipes stderr");
+        let (status, stdout, stderr) = tokio::try_join!(
+            child.wait(),
+            capture_pipe(stdout, &tail),
+            capture_pipe(stderr, &tail),
+        )?;
+        Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
+    });
     let mut tree = Tree(pid);
     let result = wait.await;
     if result.is_ok() {
@@ -312,6 +382,39 @@ mod tests {
             .expect("echo must work on both platforms");
         assert!(out.contains("exit code: 0"));
         assert!(out.contains("kazi-ok"));
+    }
+
+    #[tokio::test]
+    async fn command_preview_is_bounded_and_updated_before_pipe_close() {
+        use tokio::io::AsyncWriteExt;
+        let (mut writer, reader) = tokio::io::duplex(8192);
+        let (tx, mut rx) = tokio::sync::watch::channel(Vec::new());
+        let pump = tokio::spawn(async move { capture_pipe(reader, &tx).await.unwrap() });
+        let mut data = vec![b'x'; 6000];
+        data.extend_from_slice(b"\nlast line\n");
+        writer.write_all(&data).await.unwrap();
+        let tail = rx.wait_for(|b| b.ends_with(b"last line\n")).await.unwrap();
+        assert_eq!(tail.len(), 4096);
+        drop(tail);
+        assert!(!pump.is_finished());
+        drop(writer);
+        assert_eq!(pump.await.unwrap(), data);
+    }
+
+    #[tokio::test]
+    async fn command_observer_keeps_the_tool_result_intact() {
+        let ctx = super::super::tests::test_ctx();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let observer: TailObserver =
+            std::sync::Arc::new(move |id, tail| tx.send((id, tail)).unwrap());
+        let args = json!({"command": "echo kazi-live"});
+        let run = COMMAND_ID.scope("cmd".into(), RunCommand.run(&args, &ctx));
+        let output = OBSERVE_COMMANDS.scope(observer, run).await.unwrap();
+        let (id, tail) = rx.recv().await.unwrap();
+        assert_eq!(id, "cmd");
+        assert!(String::from_utf8_lossy(&tail.borrow()).contains("kazi-live"));
+        assert!(output.starts_with("exit code: 0\n--- stdout ---\nkazi-live"));
+        assert!(output.contains("--- stderr ---"));
     }
 
     #[tokio::test]

@@ -142,6 +142,7 @@ impl Compaction {
 
 enum Pump {
     Ev(AgentEvent),
+    Command(String, crate::tools::shell::CommandTail, std::time::Instant),
     Done {
         result: Result<String, crate::agent::AgentError>,
         changes: std::io::Result<Option<TaskChanges>>,
@@ -200,9 +201,16 @@ async fn launch_task(
         let mut owned = owned;
         let checkpoint = owned.ctx.checkpointing.clone();
         let before = checkpoint.as_ref().and_then(|cp| cp.current_epoch());
+        let command_tx = tx2.clone();
         let task = owned.run_task_with_images(&expanded, images, |ev| {
             let _ = tx2.send(Pump::Ev(ev));
         });
+        let task = crate::tools::shell::OBSERVE_COMMANDS.scope(
+            Arc::new(move |id, tail| {
+                let _ = command_tx.send(Pump::Command(id, tail, std::time::Instant::now()));
+            }),
+            task,
+        );
         let out = crate::llm::retry::RETRY_STATUS.scope(retry_tx, task).await;
         let epoch = checkpoint
             .and_then(|cp| cp.current_epoch())
@@ -563,6 +571,9 @@ async fn tui_inner(
         Arc::new(tokio::sync::Mutex::new(Some(agent)));
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Pump>();
+    // Foreground shell calls share the serial write lane.
+    let mut live_command: Option<(String, crate::tools::shell::CommandTail, std::time::Instant)> =
+        None;
     let mut runner: Option<tokio::task::JoinHandle<()>> = None;
     let mut current_cancel: Option<Arc<AtomicBool>> = None;
     let mut pending_mcp = false;
@@ -570,6 +581,8 @@ async fn tui_inner(
     let mut events = EventStream::new();
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(200));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut jobs_tick = tokio::time::interval(std::time::Duration::from_secs(1));
+    jobs_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     while !screen.quit {
         screen.flush_pending();
@@ -592,12 +605,29 @@ async fn tui_inner(
             }
         }
         screen.jobs_running = sess.jobs.as_ref().map(|t| t.live()).unwrap_or(0);
+        screen.sidebar_jobs.clear();
+        if screen.sidebar && screen.jobs_running > 0 {
+            screen.sidebar_jobs.extend(
+                sess.jobs
+                    .iter()
+                    .flat_map(|t| t.list())
+                    .filter(|j| j.is_live()),
+            );
+        }
         let _ = terminal.draw(|f| screen.draw(f));
 
         tokio::select! {
+            _ = jobs_tick.tick(), if !screen.busy && screen.jobs_running > 0 => {}
             _ = ticker.tick(), if screen.busy || screen.feedback.is_some() || screen.draft_pending() => {
                 screen.feedback.take_if(|(_, until)| *until <= std::time::Instant::now());
                 screen.spinner.set(screen.spinner.get().wrapping_add(1));
+                if let Some((id, tail, started)) = &live_command {
+                    let elapsed = started.elapsed().as_secs();
+                    if elapsed >= 1 {
+                        let bytes = tail.borrow().clone();
+                        screen.transcript.command_progress(id, elapsed, &String::from_utf8_lossy(&bytes));
+                    }
+                }
             }
 
             Some(done) = background.recv() => {
@@ -721,7 +751,13 @@ async fn tui_inner(
             }
 
             maybe = rx.recv(), if runner.is_some() => match maybe {
+                Some(Pump::Command(id, tail, started)) => {
+                    live_command = Some((id, tail, started));
+                },
                 Some(Pump::Ev(ev)) => {
+                    if let AgentEvent::ToolEnd { id, .. } = &ev {
+                        live_command.take_if(|(current, _, _)| current == id);
+                    }
                     if let AgentEvent::ModelFallback { to, .. } = &ev {
                         if let Some((provider, model)) = to.split_once('/') {
                             sess.provider = Some(provider.to_owned());
@@ -731,6 +767,7 @@ async fn tui_inner(
                     screen.consume(ev);
                 },
                 Some(Pump::Done { result: res, changes, epoch }) => {
+                    live_command = None;
                     screen.flush_streaming();
                     if res.is_err() {
                         screen
@@ -841,6 +878,7 @@ async fn tui_inner(
                         let mut undo_epoch = None;
                         let mut setting = SettingsAction::None;
                         let mut receipt_action = None;
+                        let mut history_action = None;
                         let mut changeset_done: Option<(Vec<overlay::ChangesetFile>, bool)> = None;
                         let queue_target = matches!(screen.overlay, Some(Overlay::Queue(_))).then(|| screen.target());
                         let body_h = screen.overlay_body.get() as usize;
@@ -862,6 +900,10 @@ async fn tui_inner(
                                     if panel.editor.is_none() && matches!(key.code, KeyCode::Char('t') | KeyCode::Delete | KeyCode::Enter | KeyCode::Up | KeyCode::Down) {
                                         screen.queue_changed();
                                     }
+                                }
+                                Overlay::Tasks(panel) => {
+                                    let rows = screen.overlay_hit.get().map_or(1, |hit| hit.shown.max(1));
+                                    history_action = panel.key(key, rows, &screen.transcript);
                                 }
                                 Overlay::Receipt(panel) => {
                                     if let Some(receipt) = screen.transcript.task_receipt(panel.id) {
@@ -1020,6 +1062,10 @@ async fn tui_inner(
                                 Overlay::Search(_) => screen.search_key(key),
                             }
                         }
+                        if let Some(action) = history_action {
+                            screen.apply_task_action(action);
+                            continue;
+                        }
                         if let Some((title, output)) = companion {screen.open_tool_output(title, output);}
                         match setting {
                             SettingsAction::None => {}
@@ -1071,18 +1117,11 @@ async fn tui_inner(
                                 }
                                 ReceiptAction::FixCheck => screen.draft_check_fix(id),
                                 ReceiptAction::Changes | ReceiptAction::Undo => {
-                                    if let Some(epoch) = screen.transcript.task_receipt(id)
-                                        .and_then(|r| r.changes.as_ref()).map(|changes| changes.epoch)
-                                    {
-                                        screen.open_task_diff(Some(epoch));
-                                        if let Some(Overlay::Diff(diff)) = &mut screen.overlay {
-                                            diff.confirm_undo = action == ReceiptAction::Undo && diff.undo_epoch.is_some();
-                                        }
-                                    }
+                                    screen.open_task_patch(id, action == ReceiptAction::Undo);
                                 }
                                 ReceiptAction::Retry => {
                                     if let Some(task) = screen.retry_task(id, false) {
-                                        screen.close_overlay();
+                                        screen.leave_task_details();
                                         screen.browse.set(false);
                                         screen.focus.set(None);
                                         if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
@@ -1094,7 +1133,7 @@ async fn tui_inner(
                                     }
                                 }
                                 ReceiptAction::Continue => {
-                                    close = true;
+                                    screen.leave_task_details();
                                     screen.browse.set(false);
                                     screen.focus.set(None);
                                 }
@@ -1535,7 +1574,14 @@ async fn tui_inner(
                                     ComposerAction::Follow => screen.scroll_to_bottom(),
                                     ComposerAction::Starter(text) => screen.input.set_text(text.into()),
                                     ComposerAction::Result(index) => screen.open_transcript_entry(index),
+                                    ComposerAction::Code { entry, block, copy } => {
+                                        let action = screen.code_action(entry, block, copy);
+                                        screen.apply_reader_action(action);
+                                    }
                                     ComposerAction::FailureDetails(id) => screen.open_failure_details(id),
+                                    ComposerAction::TaskDetails(id) => screen.open_task_receipt(Some(id)),
+                                    ComposerAction::TaskPatch { id, undo } => screen.open_task_patch(id, undo),
+                                    ComposerAction::ToggleSidebarSection(section) => screen.sidebar_folds.toggle(section),
                                     ComposerAction::Key(_) => {}
                                     ComposerAction::Command(command) => {
                                         if let Some(task) = run_command(command, screen, &shared_agent, sess, session_allows, permission, bg_tx).await {
@@ -1581,6 +1627,7 @@ async fn tui_inner(
                             }
                             Some(Overlay::Picker(p)) => p.paste_filter(&text),
                             Some(Overlay::Sessions(browser)) => browser.paste(&text),
+                            Some(Overlay::Tasks(panel)) => panel.paste(&text, &screen.transcript),
                             Some(Overlay::Queue(panel)) => {
                                 if let Some(editor) = &mut panel.editor {
                                     editor.insert_str(&text);
@@ -1622,6 +1669,7 @@ async fn tui_inner(
         while let Ok(event) = rx.try_recv() {
             match event {
                 Pump::Ev(event) => screen.consume(event),
+                Pump::Command(..) => (),
                 Pump::Done {
                     result,
                     changes,
@@ -1693,6 +1741,7 @@ impl Screen {
                 if let Some(hit) = self.overlay_hit.get() {
                     let key = match &self.overlay {
                         Some(Overlay::Picker(picker)) => picker.shortcut(hit, position, self.theme),
+                        Some(Overlay::Tasks(panel)) => panel.shortcut(hit, position, self),
                         Some(Overlay::Sessions(browser)) => {
                             browser.shortcut(hit, position, self.theme)
                         }

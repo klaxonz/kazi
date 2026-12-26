@@ -357,6 +357,7 @@ async fn tui_commands_cover_the_shared_command_set() {
     let (bg_tx, mut bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
     for cmd in [
+        "tasks context",
         "help",
         "help theme",
         "status",
@@ -381,6 +382,10 @@ async fn tui_commands_cover_the_shared_command_set() {
     ] {
         let before = screen_text(&screen);
         let follow = run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+        if cmd == "tasks context" {
+            assert!(matches!(screen.overlay.take(), Some(Overlay::Tasks(_))));
+            assert_eq!(screen_text(&screen), before);
+        }
         if matches!(cmd, "status" | "context" | "usage" | "plan") {
             let Some(Overlay::Output(view)) = screen.overlay.take() else {
                 panic!("{cmd}")

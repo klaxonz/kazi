@@ -165,14 +165,28 @@ fn fetch_results_preview_inline_after_expansion() {
         ("b", r#"{"id":50864337,"title":"second item"}"#),
     ] {
         t.start_tool(id, "fetch_url", format!("https://example.test/{id}.json"));
-        t.finish_tool(id, "fetch_url", false, body, None, 10);
+        t.finish_tool_with_preview(
+            id,
+            "fetch_url",
+            false,
+            format!("Title for {id}"),
+            body,
+            None,
+            10,
+        );
     }
     let folded = text_of(&t.rendered(theme, 100).lines);
+    assert!(folded.contains("Fetched 2 URLs"), "{folded}");
     assert!(!folded.contains("50864336"), "{folded}");
     assert!(t.toggle_group(0));
     let expanded = text_of(&t.rendered(theme, 100).lines);
-    assert!(expanded.contains("50864336"), "{expanded}");
-    assert!(expanded.contains("50864337"), "{expanded}");
+    assert!(expanded.contains("Title for a"), "{expanded}");
+    assert!(expanded.contains("Title for b"), "{expanded}");
+    assert!(!expanded.contains("50864336"), "{expanded}");
+    assert!(!expanded.contains("50864337"), "{expanded}");
+    assert!(t.toggle_output(0));
+    let preview = text_of(&t.rendered(theme, 100).lines);
+    assert!(preview.contains("50864336"), "{preview}");
 }
 
 #[test]
@@ -260,7 +274,7 @@ fn consecutive_tool_rows_fold_and_expand_into_stacked_cards() {
         "three completed tools are one group row: {folded}"
     );
     assert!(
-        folded.contains("3 tools") && folded.contains("3 ok"),
+        folded.contains("Ran 3 commands") && folded.contains("3 ok"),
         "{folded}"
     );
     assert!(!folded.contains("Run cmd 0"), "{folded}");
@@ -269,8 +283,8 @@ fn consecutive_tool_rows_fold_and_expand_into_stacked_cards() {
     let text = text_of(&t.rendered(theme, 80).lines);
     assert_eq!(
         text.lines().count(),
-        7,
-        "header + head/output per card: {text}"
+        4,
+        "header plus one dense row per card: {text}"
     );
     for i in 0..3 {
         assert_eq!(text.matches(&format!("Run cmd {i}")).count(), 1, "{text}");
@@ -281,8 +295,8 @@ fn consecutive_tool_rows_fold_and_expand_into_stacked_cards() {
     let text = text_of(&r.lines);
     assert!(text.ends_with("done"), "{text}");
     // the blank belongs to the prose that follows the run, not to each row
-    assert_eq!(r.lines.len(), 9, "{text}");
-    assert!(r.lines[7].spans.is_empty(), "blank separator: {text}");
+    assert_eq!(r.lines.len(), 6, "{text}");
+    assert!(r.lines[4].spans.is_empty(), "blank separator: {text}");
 }
 
 #[test]
@@ -320,7 +334,7 @@ fn file_and_search_tools_report_the_result_without_dumping_a_listing() {
     );
     let folded = text_of(&t.rendered(theme, 80).lines);
     assert_eq!(folded.lines().count(), 1, "{folded}");
-    assert!(folded.contains("4 tools"), "{folded}");
+    assert!(folded.contains("4 tool calls"), "{folded}");
     assert!(t.toggle_group(0));
     let text = text_of(&t.rendered(theme, 80).lines);
     assert_eq!(text.lines().count(), 5, "{text}");
@@ -331,6 +345,16 @@ fn file_and_search_tools_report_the_result_without_dumping_a_listing() {
         text.contains("Write draft.txt  · staged for review"),
         "{text}"
     );
+}
+
+#[test]
+fn scroll_estimates_use_display_columns_for_cjk_text() {
+    let mut t = Transcript::new();
+    t.push_assistant("界".repeat(10));
+    t.push_assistant("next");
+    let (above, range) = t.scroll_coordinates(Theme::default(), 8, (0, 0), (1, 0));
+    assert_eq!(above, 0);
+    assert_eq!(range, 4, "CJK text should occupy four five-column rows");
 }
 
 #[test]
@@ -439,7 +463,9 @@ fn routine_replies_end_at_the_answer_even_after_a_passing_check() {
 }
 
 #[test]
-fn recorded_file_changes_leave_a_single_row_with_the_count() {
+fn latest_changes_have_a_frozen_preview_and_undo_only_while_live() {
+    use super::super::composer::ComposerAction;
+
     let root = std::env::temp_dir().join(format!("kazi-tui-result-{}", std::process::id()));
     let checkpoints = crate::tools::checkpoint::Checkpointing::new(root.join("store"));
     let epoch = checkpoints.open_task_epoch("Write a file", 0, 0);
@@ -461,16 +487,105 @@ fn recorded_file_changes_leave_a_single_row_with_the_count() {
         changes: Some(changes),
         undone: false,
     });
-    assert_eq!(
-        text_of(&t.rendered(Theme::default(), 40).lines).trim(),
-        "› 1 file changed"
+    let receipt = t.last_task_receipt().unwrap();
+    assert_eq!(receipt.line_counts(), Some((1, 0)));
+    let mut lines = Vec::new();
+    let actions = receipt.render(Theme::default(), 60, 1, &mut lines, true);
+    let text = text_of(&lines);
+    assert!(
+        text.contains("Task #1 completed · 1 file changed · 1.0s"),
+        "{text}"
     );
+    assert!(text.contains("edited.txt") && text.contains("+1"), "{text}");
+    assert!(text.contains("No configured check ran"), "{text}");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].row, lines.len() - 1);
+    assert_eq!(
+        actions[0].hits.iter().map(|hit| hit.2).collect::<Vec<_>>(),
+        [
+            ComposerAction::TaskPatch { id: 1, undo: false },
+            ComposerAction::TaskDetails(1),
+            ComposerAction::TaskPatch { id: 1, undo: true },
+        ]
+    );
+    let json = serde_json::to_string(receipt).unwrap();
+    assert!(!json.contains("\"counts\""));
+    let archived: TaskReceipt = serde_json::from_str(&json).unwrap();
+    assert_eq!(archived.line_counts(), Some((1, 0)));
+    let mut lines = Vec::new();
+    let actions = archived.render(Theme::default(), 80, 1, &mut lines, true);
+    assert_eq!(actions[0].hits.len(), 2);
+    let text = text_of(&lines);
+    assert!(
+        text.contains("View diff") && !text.contains("Undo"),
+        "{text}"
+    );
+    let mut lines = Vec::new();
+    assert!(receipt
+        .render(Theme::default(), 40, 1, &mut lines, false)
+        .is_empty());
+    assert_eq!(text_of(&lines).trim(), "› 1 file changed");
     assert_eq!(t.last_interactable(), Some(0));
     t.mark_task_undone(epoch);
     assert_eq!(
         text_of(&t.rendered(Theme::default(), 40).lines).trim(),
         "› 1 file reverted"
     );
+}
+
+#[test]
+fn receipt_bounds_files_and_keeps_check_results_visible_at_small_widths() {
+    let root = std::env::temp_dir().join(format!("kazi-tui-many-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let checkpoints = crate::tools::checkpoint::Checkpointing::new(root.join("store"));
+    let epoch = checkpoints.open_task_epoch("Edit files", 0, 0);
+    for i in 0..5 {
+        let path = root.join(format!("测试{i}.rs"));
+        std::fs::write(&path, "old\n").unwrap();
+        checkpoints.snapshot(&path);
+        std::fs::write(&path, "new\nlines\n").unwrap();
+    }
+    let changes = checkpoints.task_changes(epoch).unwrap().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    let mut t = Transcript::new();
+    t.push_task_receipt(TaskReceipt {
+        audit: Default::default(),
+        id: 99,
+        goal: "Edit files".into(),
+        elapsed: Duration::from_millis(3200),
+        status: TaskStatus::Completed,
+        check: Some(TaskCheck {
+            command: "cargo \x1b[31mtest\n--lib".into(),
+            passed: false,
+        }),
+        changes: Some(changes),
+        undone: false,
+    });
+    assert_eq!(t.last_task_receipt().unwrap().line_counts(), Some((10, 5)));
+    for width in [28, 40, 60, 80, 120] {
+        let r = t.rendered(Theme::default(), width);
+        let text = text_of(&r.lines);
+        assert!(
+            r.lines.iter().all(|line| line.width() <= width as usize),
+            "{text}"
+        );
+        assert_eq!(text.matches("+2 -1").count(), 3, "{text}");
+        assert!(
+            text.contains("2 more") && text.contains("Check failed"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("completed") && !text.contains('\x1b'),
+            "{text}"
+        );
+        if width >= 40 {
+            assert!(text.contains("cargo test --lib"), "{text}");
+        }
+    }
+    t.push_user("Next task");
+    let r = t.rendered(Theme::default(), 80);
+    assert_eq!(r.owner.iter().filter(|&&owner| owner == 0).count(), 1);
+    assert!(text_of(&r.lines).contains("Check failed · 5 files changed"));
 }
 
 #[test]
@@ -763,14 +878,14 @@ fn eight_consecutive_tools_fold_into_one_task_group() {
 
     let r = t.rendered(theme, 100);
     let text = text_of(&r.lines);
-    assert_eq!(text.matches("8 tools").count(), 1, "{text}");
+    assert_eq!(text.matches("8 tool calls").count(), 1, "{text}");
     assert!(text.contains("7 ok"), "{text}");
     assert!(text.contains("1 failed"), "{text}");
     assert!(text.contains("1 file"), "{text}");
     assert!(text.contains("705ms"), "{text}");
-    assert!(text.contains("Enter expand"), "{text}");
+    assert!(text.contains("Expand"), "{text}");
     assert!(text.contains("Run cargo test"), "{text}");
-    assert!(text.contains("detail"), "{text}");
+    assert!(text.contains("Details"), "{text}");
     assert_eq!(
         r.lines.len(),
         5,
@@ -811,7 +926,7 @@ fn parallel_tools_keep_launch_order_and_indices_when_folded() {
     let folded = text_of(&t.rendered(theme, 80).lines);
     assert_eq!(folded.lines().count(), 1, "{folded}");
     assert!(
-        folded.contains("3 tools") && folded.contains("3 ok"),
+        folded.contains("Explored") && folded.contains("3 ok"),
         "{folded}"
     );
     assert!(!folded.contains("a.txt"), "{folded}");
@@ -826,7 +941,7 @@ fn parallel_tools_keep_launch_order_and_indices_when_folded() {
     let b = expanded.find("Search needle").unwrap();
     let c = expanded.find("Find files *.rs").unwrap();
     assert!(a < b && b < c, "{expanded}");
-    assert!(expanded.contains("Enter preview"), "{expanded}");
+    assert!(expanded.contains("Collapse"), "{expanded}");
 }
 
 #[test]
@@ -875,7 +990,7 @@ fn folded_group_keeps_failed_denied_cancelled_and_not_started_explicit() {
     let r = t.rendered(theme, 90);
     let text = text_of(&r.lines);
     assert_eq!(r.lines.len(), 5, "summary + four failure rows: {text}");
-    assert!(text.contains("5 tools"), "{text}");
+    assert!(text.contains("5 tool calls"), "{text}");
     assert!(text.contains("1 ok"), "{text}");
     for state in ["denied", "cancelled", "not started", "failed"] {
         assert!(text.contains(state), "missing {state}: {text}");
@@ -884,7 +999,8 @@ fn folded_group_keeps_failed_denied_cancelled_and_not_started_explicit() {
     assert!(text.contains("Patch src/x.rs"), "{text}");
     assert!(text.contains("Write src/y.rs"), "{text}");
     assert!(text.contains("Run cargo build"), "{text}");
-    assert_eq!(text.matches("detail").count(), 4, "{text}");
+    assert_eq!(text.matches("Details").count(), 4, "{text}");
+    assert!(r.lines[1..].iter().all(|line| line.width() == 90));
 
     // Every terminal state stays addressable even though the header folds
     // the remaining cards away.
@@ -904,9 +1020,82 @@ fn a_lone_tool_keeps_its_own_card_and_has_no_group() {
     t.finish_tool("a", "read_file", false, "1: fn main() {}", None, 12);
     let text = text_of(&t.rendered(theme, 80).lines);
     assert!(text.contains("Read src/main.rs"), "{text}");
-    assert!(!text.contains("Enter expand"));
+    assert!(!text.contains("Expand"));
     assert!(!t.toggle_group(0));
     assert_eq!(t.visible_owner(0), 0);
+}
+
+#[test]
+fn pending_commands_show_only_the_latest_three_lines_and_expire_on_finish() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    t.start_tool("cmd", "run_command", "cargo test");
+    t.command_progress("cmd", 4, "early\r\nfirst\r\n\x1b[31msecond\x1b[0m\nlast\n");
+    let text = text_of(&t.rendered(theme, 60).lines);
+    assert!(text.contains("▶ Run cargo test"), "{text}");
+    assert!(text.contains("4s"), "{text}");
+    assert!(!text.contains("early") && !text.contains('\x1b'), "{text}");
+    assert_eq!(text.lines().count(), 4, "{text}");
+    for line in ["first", "second", "last"] {
+        assert!(text.contains(line), "{text}");
+    }
+    assert!(t.search("second").is_empty());
+    assert!(t.tool_at(0).is_none());
+    t.finish_tool("cmd", "run_command", false, "finished", None, 4312);
+    t.command_progress("cmd", 6, "stale");
+    let finished = text_of(&t.rendered(theme, 60).lines);
+    assert!(finished.contains("finished") && finished.contains("4.3s"));
+    assert!(!finished.contains("second") && !finished.contains("stale"));
+    assert_eq!(t.tool_output(1).as_deref(), Some("finished"));
+}
+
+#[test]
+fn folded_progress_prefers_the_live_process_and_keeps_completed_work_visible() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    t.start_tool("r", "read_file", "a.txt");
+    t.finish_tool("r", "read_file", false, "1: text", None, 20);
+    t.start_tool("s", "search_files", "needle");
+    t.finish_tool("s", "search_files", false, "file:1: text", None, 20);
+    t.start_tool("cmd", "run_command", "cargo test");
+    t.start_tool("queued", "run_command", "cargo check");
+    t.command_progress("cmd", 3, "test live ... ok");
+    let folded = text_of(&t.rendered(theme, 80).lines);
+    for fact in [
+        "1 read ",
+        "1 search ",
+        "▶ Run cargo test",
+        "3s",
+        "test live ... ok",
+    ] {
+        assert!(folded.contains(fact), "missing {fact}: {folded}");
+    }
+    assert!(!folded.contains("cargo check"));
+    let clipped = t.viewport(theme, 80, (0, 1), 2);
+    assert_eq!(clipped.group_headers, vec![0, 1]);
+    assert!(t.toggle_group(0));
+    let open = text_of(&t.rendered(theme, 80).lines);
+    assert_eq!(open.matches("test live ... ok").count(), 1, "{open}");
+    assert!(open.contains("cargo check"), "{open}");
+    t.abandon_running("interrupted");
+    assert!(!text_of(&t.rendered(theme, 80).lines).contains("test live ... ok"));
+}
+
+#[test]
+fn a_leading_failed_call_stays_clickable_below_the_live_group_header() {
+    let theme = Theme::default();
+    let mut t = Transcript::new();
+    t.start_tool("r", "read_file", "missing.txt");
+    t.finish_tool("r", "read_file", true, "file missing", None, 20);
+    t.start_tool("cmd", "run_command", "cargo test");
+    t.command_progress("cmd", 3, "first\nsecond");
+    let view = t.viewport(theme, 80, (0, 0), 10);
+    assert_eq!(view.group_headers, vec![0, 1, 2, 3]);
+    assert!(text_of(&view.lines[4..]).contains("missing.txt"));
+    assert!(t.toggle_output(0));
+    let view = t.viewport(theme, 80, (0, 1), 10);
+    assert_eq!(view.group_headers, vec![0, 1, 2]);
+    assert!(text_of(&view.lines[3..]).contains("file missing"));
 }
 
 #[test]
@@ -917,15 +1106,15 @@ fn a_running_group_names_the_current_tool_and_parallel_count() {
     t.start_tool("b", "search_files", "needle");
     t.start_tool("c", "run_command", "cargo test");
     let text = text_of(&t.rendered(theme, 100).lines);
-    assert!(text.contains("3 tools"), "{text}");
-    assert!(text.contains("running Run cargo test"), "{text}");
+    assert!(text.contains("3 tool calls"), "{text}");
+    assert!(text.contains("▶ Run cargo test"), "{text}");
     assert!(text.contains("+2 parallel"), "{text}");
-    assert!(text.contains("Enter expand"), "{text}");
+    assert!(text.contains("Expand"), "{text}");
     assert!(!text.contains(" ok"), "no call finished yet: {text}");
     t.start_tool("c", "run_command", "long command ".repeat(40));
     let narrow = text_of(&t.rendered(theme, 59).lines);
     assert!(
-        narrow.contains("running Run") && narrow.contains("+2 parallel"),
+        narrow.contains("▶ Run") && narrow.contains("+2 parallel"),
         "{narrow}"
     );
     t.finish_tool(
@@ -955,10 +1144,10 @@ fn prose_splits_tool_runs_into_separate_groups() {
         t.finish_tool(&id, "read_file", false, "1: y", None, 5);
     }
     let text = text_of(&t.rendered(theme, 90).lines);
-    assert_eq!(text.matches("2 tools").count(), 2, "{text}");
+    assert_eq!(text.matches("Explored").count(), 2, "{text}");
     assert!(t.toggle_group(0));
     let text = text_of(&t.rendered(theme, 90).lines);
-    assert_eq!(text.matches("2 tools").count(), 2, "{text}");
+    assert_eq!(text.matches("Explored").count(), 2, "{text}");
     assert!(text.contains("Read a0.rs"), "{text}");
     assert!(
         !text.contains("Read b0.rs"),
@@ -997,9 +1186,9 @@ fn a_sixty_column_group_summary_keeps_count_counts_file_and_duration() {
                 .map(|span| span.content.as_ref())
                 .collect::<String>()
         })
-        .find(|line| line.contains("tools"))
+        .find(|line| line.contains("tool calls"))
         .expect("group summary");
-    for fact in ["8 tools", "7 ok", "1 failed", "1 file", "705ms"] {
+    for fact in ["8 tool calls", "7 ok", "1 failed", "1 file", "705ms"] {
         assert!(head.contains(fact), "missing {fact}: {head}");
     }
     assert!(UnicodeWidthStr::width(head.as_str()) <= 60, "{head}");

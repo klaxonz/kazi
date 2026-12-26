@@ -135,6 +135,11 @@ fn tui_snapshots() {
         ),
         ("parallel", snap_parallel, "concurrent calls still running"),
         (
+            "progress",
+            snap_progress,
+            "live command output and a queued follow-up during a plan",
+        ),
+        (
             "preview",
             snap_preview,
             "a saved session opened at a search result",
@@ -150,6 +155,16 @@ fn tui_snapshots() {
             "aligned settings and their scope",
         ),
         ("receipt", snap_receipt, "task details after a failed check"),
+        (
+            "tasks",
+            snap_tasks,
+            "searchable history with a selected task and its check result",
+        ),
+        (
+            "completed",
+            snap_completed,
+            "a completed task with file counts, a passing check and review actions",
+        ),
         (
             "browse",
             snap_browse,
@@ -240,7 +255,9 @@ fn snap_diff(s: &mut Screen) {
 }
 
 fn snap_reading(s: &mut Screen) {
-    s.transcript.push_assistant("# 阅读长回答\n先确认最早的失败位置，再查看相关文件。正文会随窗口宽度重新换行。Keep the original task in view while reading the next step.\n## 验证步骤\n- 查看 [测试报告](https://example.org/reports/terminal/reading/2026/long-answer)\n  - 逐个检查混合中文与 English 的长行，确认续行和列表正文对齐。\n> 折叠工具后仍可搜索输出。\n\n| 场景 | 位置 | 预期结果 |\n|---|---|---|\n| 切换主题 | src/agent/tui/transcript/render.rs | 仍显示同一条消息及其附近的正文 |\n| 返回 | 代码块 | 保留原始草稿 |\n\n```rust\nlet answer = conversation.last();\n```");
+    s.transcript
+        .push_user("切换主题后，怎么回到刚才读到的地方？");
+    s.transcript.push_assistant("# 阅读长回答\n切换主题时，kazi 会保留正在阅读的消息。正文会随窗口宽度重新换行。\n## 验证步骤\n- 查看 [测试报告](https://example.org/reports/terminal/reading/2026/long-answer)\n  - 逐个检查混合中文与 English 的长行，确认续行和列表正文对齐。\n- [x] 切换主题，检查阅读位置\n- [ ] 缩小窗口，核对换行\n\n> [!TIP]\n> 折叠工具后仍可搜索输出。\n\n| 场景 | 位置 | 预期结果 |\n|---|---|---|\n| 切换主题 | src/agent/tui/transcript/render.rs | 仍显示同一条消息及其附近的正文 |\n| 返回 | 代码块 | 保留原始草稿 |\n\n```rust\nif let Some(answer) = conversation.last() {\n    show(answer);\n}\n```");
 }
 
 fn snap_reader(s: &mut Screen) {
@@ -250,6 +267,49 @@ fn snap_reader(s: &mut Screen) {
     s.open_transcript_entry(0);
     s.reader_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
     s.reader_key(KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE));
+}
+
+fn snap_progress(s: &mut Screen) {
+    s.transcript
+        .push_user("Fix the flaky test and run the suite");
+    s.transcript
+        .push_assistant("I found a shared test directory. Each test now gets its own fixture.");
+    for (id, path) in [
+        ("a", "src/agent/context.rs"),
+        ("b", "src/agent/context/tests.rs"),
+    ] {
+        s.transcript.start_tool(id, "read_file", path);
+        s.transcript
+            .finish_tool(id, "read_file", false, "fn fixture() {}", None, 90);
+    }
+    s.transcript
+        .start_tool("c", "apply_patch", "src/agent/context/tests.rs");
+    s.transcript.finish_tool(
+        "c",
+        "apply_patch",
+        false,
+        "patched",
+        Some("@@ -12 +12 @@\n-let dir = shared();\n+let dir = tempdir();".into()),
+        42,
+    );
+    s.consume(super::super::AgentEvent::ToolStart {
+        id: "d".into(),
+        name: "run_command".into(),
+        summary: "cargo test --lib".into(),
+    });
+    s.started.set(Some(
+        std::time::Instant::now() - std::time::Duration::from_secs(8),
+    ));
+    s.transcript.command_progress("d", 8, "running 62 tests\ntest context::compact ... ok\ntest context::pinned ... ok\ntest context::fixture ... ok\n");
+    s.todos = vec![
+        ("Reproduce failure".into(), "completed".into()),
+        ("Isolate fixtures".into(), "completed".into()),
+        ("Run test suite".into(), "in_progress".into()),
+        ("Review the diff".into(), "pending".into()),
+    ];
+    s.queued.push_back("Update test notes".into());
+    s.queued.push_back("Run clippy".into());
+    s.busy = true;
 }
 
 fn snap_parallel(s: &mut Screen) {
@@ -353,6 +413,98 @@ fn snap_settings(s: &mut Screen) {
         true,
         vec!["balanced".into()],
     )));
+}
+
+pub(super) fn snap_completed(s: &mut Screen) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let goal = "Keep pinned messages when compacting context";
+    let root = std::env::temp_dir().join(format!(
+        "kazi-tui-completed-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let checkpoints = crate::tools::checkpoint::Checkpointing::new(root.join("store"));
+    let epoch = checkpoints.open_task_epoch(goal, 0, 0);
+    for (name, before, after) in [
+        (
+            "context.rs",
+            "messages.truncate(limit);\n",
+            "let pinned = take_pinned(messages);\nmessages.truncate(limit);\nmessages.extend(pinned);\n",
+        ),
+        (
+            "tests.rs",
+            "",
+            "#[test]\nfn compact_keeps_pinned() {\n    let mut msgs = pinned_fixture();\n    compact(&mut msgs);\n    assert!(msgs.iter().any(is_pinned));\n}\n",
+        ),
+    ] {
+        let path = root.join(name);
+        if !before.is_empty() {
+            std::fs::write(&path, before).unwrap();
+        }
+        checkpoints.snapshot(&path);
+        std::fs::write(&path, after).unwrap();
+    }
+    let mut changes = checkpoints.task_changes(epoch).unwrap().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    // Render stable project paths, independent of the machine's temp directory.
+    changes.epoch = 7;
+    changes.files[0].path = "src/agent/context.rs".into();
+    changes.files[1].path = "src/agent/context/tests.rs".into();
+    s.transcript.push_user(goal);
+    s.transcript.push_assistant(
+        "Pinned messages now survive compaction. I added a regression test for a tight context budget.",
+    );
+    s.transcript.push_task_receipt(TaskReceipt {
+        audit: Default::default(),
+        id: 12,
+        goal: goal.into(),
+        elapsed: std::time::Duration::from_millis(12_400),
+        status: TaskStatus::Completed,
+        check: Some(TaskCheck {
+            command: "cargo test --lib".into(),
+            passed: true,
+        }),
+        changes: Some(changes),
+        undone: false,
+    });
+}
+
+pub(super) fn snap_tasks(s: &mut Screen) {
+    for (id, goal, status, passed) in [
+        (8, "Refactor the provider", TaskStatus::Cancelled, None),
+        (
+            9,
+            "Explain how context trimming works",
+            TaskStatus::Completed,
+            None,
+        ),
+        (10, "运行回归测试", TaskStatus::Completed, Some(false)),
+        (
+            11,
+            "Isolate the failing test",
+            TaskStatus::Completed,
+            Some(true),
+        ),
+    ] {
+        s.transcript.push_task_receipt(TaskReceipt {
+            audit: Default::default(),
+            id,
+            goal: goal.into(),
+            elapsed: std::time::Duration::from_secs(id),
+            status,
+            check: passed.map(|passed| TaskCheck {
+                command: "cargo test --lib".into(),
+                passed,
+            }),
+            changes: None,
+            undone: false,
+        });
+    }
+    snap_completed(s);
+    s.open_tasks("");
 }
 
 pub(super) fn snap_receipt(s: &mut Screen) {

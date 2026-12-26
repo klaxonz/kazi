@@ -1,16 +1,16 @@
- ◆ plan 2/4  ▶ patch the assertion                                                 ▰▰▰▱▱▱ │ workspace                 » 
-                                                                                          │                             
- ❯ fix the╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 27/46 ╮          
-          │  /help                    show commands and shortcuts                                            │rs  +2 -1 
- ◆ I will │  /undo [n]                restore files from the last n tasks                                    │          
-          │  /rewind [n]              undo n tasks in files and chat                                         │          
-     • rea│  /init [force]            write project guidance to KAZI.md                                      │s         
-     • rep│  /exit                    save and quit (Ctrl+C)                                                 │          
-     • pat│  /quit                    alias for /exit                                                        │          
- ▸ 3 tools│  /new [name]              start a new session                                                    │          
-   ✗ Run c│  /clear                   clear chat and start a new session                                     │          
-          │  /compact [force]         summarize older turns to free space                                    │          
- ◆ The fai│  /resume <prefix>         browse or resume a saved session                                       │          
+                                                                                          │ workspace                 » 
+▍❯ fix the flaky test in src/agent/context.rs and show me the diff                        │                             
+          ╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 27/47 ╮    /plan 
+ ◆ I will │  /help                    show commands and shortcuts                                            │ test     
+          │  /undo [n]                restore files from the last n tasks                                    │          
+     • rea│  /rewind [n]              undo n tasks in files and chat                                         │ion       
+     • rep│  /init [force]            write project guidance to KAZI.md                                      │ain       
+     • pat│  /exit                    save and quit (Ctrl+C)                                                 │          
+ ▸ 3 tool │  /quit                    alias for /exit                                                        │          
+   ✗ Run c│  /new [name]              start a new session                                                    │rs  +2 -1 
+          │  /clear                   clear chat and start a new session                                     │          
+ ◆ The fai│  /compact [force]         summarize older turns to free space                                    │    /jobs 
+          │  /resume <prefix>         browse or resume a saved session                                       │          
           │  /provider <nick|#>       choose a provider                                                      │          
           │  /model [name|action]     switch, test or save models · /help model                              │          
           │  /yolo [on|off]           toggle command auto-approval                                           │          

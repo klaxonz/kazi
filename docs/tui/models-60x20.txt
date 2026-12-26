@@ -1,5 +1,5 @@
                                                             
- ❯ 你好                                                     
+▍❯ 你好                                                     
                                                             
  ╭ ◆ Select model ───────────────────────── Retry task #1 ╮ 
  │ filter: █ search provider or model…                    │ 

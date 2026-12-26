@@ -1,6 +1,6 @@
  ◆ plan 2/4  ▶ patch the assertion                                                           ▰▰▰▱▱▱ 
-  ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 45 matches ╮  
- ❯│ ❯ █ type to filter commands…                                                                 │  
+  ╭ ◆ commands ────────────────────────────────────────────────────────────────────── 46 matches ╮  
+▍❯│ ❯ █ type to filter commands…                                                                 │  
   │──────────────────────────────────────────────────────────────────────────────────────────────│  
  ◆│ ❯ /help                   show commands and shortcuts                                        │  
   │   /undo [n]               restore files from the last n tasks                                │  

@@ -1,5 +1,5 @@
                                                                                                     
- ❯ Check the test results                                                                           
+▍❯ Check the test results                                                                           
                                                                                                     
  ◆ The test runner reported two failures in                                                         
  ✗ Response interrupted                                                                             

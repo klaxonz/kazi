@@ -1,8 +1,8 @@
                                                             
- ❯ Check the failing build and review the patch             
+▍❯ Check the failing build and review the patch             
                                                             
- ▸ 8 tools  · running Run cargo doc  +7 parallel            
-                                                            
+ ▸ 8 tool calls                                     Expand  
+   ▶ Run cargo doc  +7 parallel                             
                                                             
                                                             
                                                             

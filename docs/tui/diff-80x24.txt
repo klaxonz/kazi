@@ -1,6 +1,6 @@
  ◆ plan 2/4  ▶ patch the assertion                                       ▰▰▰▱▱▱ 
                                                                                 
- ❯ fix the flaky test in src/agent/context.rs and show me the diff              
+▍❯ fix the flaky test in src/agent/context.rs and show me the diff              
                                                                                 
  ╭ ◆ diff · apply_patch src/agent/context.rs ─────────────── file 1/2 · 12/12 ╮ 
  │  1 │ --- a/context.rs                                                      │ 

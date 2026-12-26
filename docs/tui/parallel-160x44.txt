@@ -1,8 +1,8 @@
                                                                                                                             │ workspace                       » 
- ❯ Check the failing build and review the patch                                                                             │                                   
-                                                                                                                            │ Changes (1)                       
- ▸ 8 tools  · running Run cargo doc  +7 parallel  · Enter expand                                                            │   src/lib.rs                    ▶ 
-                                                                                                                            │                                   
+▍❯ Check the failing build and review the patch                                                                             │                                   
+                                                                                                                            │ ▾ Changes (1)                     
+ ▸ 8 tool calls                                                                                                     Expand  │   src/lib.rs                    ▶ 
+   ▶ Run cargo doc  +7 parallel                                                                                             │                                   
                                                                                                                             │                                   
                                                                                                                             │                                   
                                                                                                                             │                                   

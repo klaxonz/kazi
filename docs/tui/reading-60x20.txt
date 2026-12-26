@@ -1,20 +1,20 @@
-       (https://example.org/reports/terminal/reading/2026/l│
-       ong-answer)                                         │
-       • 逐个检查混合中文与 English 的长行，确认续行和列表 │
-         正文对齐。                                        │
+     □ 缩小窗口，核对换行                                  │
+                                                           │
+     ▍ Tip                                                 │
      ▍ 折叠工具后仍可搜索输出。                            │
                                                            │
-     场景: 切换主题                                        ▐
-     位置: src/agent/tui/transcript/render.rs              ▐
-     预期结果: 仍显示同一条消息及其附近的正文              ▐
+     场景:     切换主题                                    │
+     位置:     src/agent/tui/transcript/render.rs          │
+     预期结果: 仍显示同一条消息及其附近的正文              │
                                                            ▐
-     场景: 返回                                            ▐
-     位置: 代码块                                          ▐
+     场景:     返回                                        ▐
+     位置:     代码块                                      ▐
      预期结果: 保留原始草稿                                ▐
                                                            ▐
-     ╭─ rust ───────────────────────────────────────────── ▐
-     │ let answer = conversation.last();                   ▐
-     ╰──────────────────────────────────────────────────── ▐
+   ╭─ rust  3 lines                            Open  Copy  ▐
+   │ 1  if let Some(answer) = conversation.last() {        ▐
+   │ 2      show(answer);                                  ▐
+   ╰ 3  }                                                  ▐
 ╭─ D:/tmp · edit ─ deepseek/deepseek-chat · balanced · 0% ─╮
 │ ❯  Ask a follow-up                                       │
 ╰─ / commands · @ file ────────────────────────── F1 help ─╯

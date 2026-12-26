@@ -198,6 +198,32 @@ pub(super) fn draw(
 }
 
 impl Screen {
+    pub(super) fn leave_task_details(&mut self) {
+        self.close_overlay();
+        if matches!(self.overlay, Some(super::overlay::Overlay::Tasks(_))) {
+            self.close_overlay();
+        }
+    }
+
+    pub(super) fn open_task_patch(&mut self, id: u64, undo: bool) {
+        let Some(receipt) = self.transcript.task_receipt(id) else {
+            return;
+        };
+        let Some(changes) = &receipt.changes else {
+            return;
+        };
+        if undo {
+            if let Some(reason) = ReceiptAction::Undo.unavailable(receipt, self) {
+                self.flash(reason);
+                return;
+            }
+        }
+        self.open_task_diff(Some(changes.epoch));
+        if let Some(super::overlay::Overlay::Diff(diff)) = &mut self.overlay {
+            diff.confirm_undo = undo && diff.undo_epoch.is_some();
+        }
+    }
+
     pub(super) fn draft_check_fix(&mut self, id: u64) {
         let Some(receipt) = self.transcript.task_receipt(id) else {
             return;
@@ -212,7 +238,7 @@ impl Screen {
         self.input.set_text(format!(
             "Investigate why `{command}` failed, fix the cause, then rerun the check and report the result."
         ));
-        self.close_overlay();
+        self.leave_task_details();
         self.focus_input();
     }
 

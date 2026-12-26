@@ -115,11 +115,36 @@ impl Screen {
         }
     }
 
+    pub(super) fn code_action(&self, entry: usize, block: usize, copy: bool) -> ReaderAction {
+        let Some(text) = self
+            .transcript
+            .resolve_entry(entry)
+            .and_then(|i| self.transcript.assistant_at(i))
+        else {
+            return ReaderAction::Pass;
+        };
+        let clean = super::theme::clipboard_text(text);
+        let blocks = super::markdown::fenced_blocks(&clean);
+        let Some(&(lang, code)) = blocks.get(block) else {
+            return ReaderAction::Pass;
+        };
+        if copy {
+            ReaderAction::Copy(code.to_owned())
+        } else {
+            ReaderAction::Code(Box::new(OutputView::code(lang, code, block, blocks.len())))
+        }
+    }
+
     pub(super) fn reader_key(&mut self, key: KeyEvent) -> bool {
         let Some(reader) = self.overlay.as_mut().and_then(Overlay::reader_mut) else {
             return false;
         };
-        match reader.key(key) {
+        let action = reader.key(key);
+        self.apply_reader_action(action)
+    }
+
+    pub(super) fn apply_reader_action(&mut self, action: ReaderAction) -> bool {
+        match action {
             ReaderAction::Handled => {}
             ReaderAction::Pass => return false,
             ReaderAction::Close => {

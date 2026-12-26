@@ -1,0 +1,20 @@
+ ◆ plan 2/4  ▶ Run test suite                        ▰▰▰▱▱▱ 
+                                                            
+▍❯ Fix the flaky test and run the suite                     
+                                                            
+ ◆ I found a shared test directory. Each test now gets its  
+   own fixture.                                             
+ ▸ 4 tool calls  · 2 reads  · 3 ok  · 1 file  · 222ms       
+   ▶ Run cargo test --lib                               8s  
+     │ test context::compact ... ok                         
+     │ test context::pinned ... ok                          
+     │ test context::fixture ... ok                         
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+ ↳ 2 queued  · Update test notes                     /queue 
+╭─ D:/tmp · edit · ⠋ Running command 8s ─── balanced · 0% ─╮
+│ ❯  Queue a follow-up                                     │
+╰─ Esc stop ─────────────────────────────── Ctrl+E result ─╯
