@@ -79,7 +79,9 @@ pub struct ToolCard {
     pub output: String,
     /// Ephemeral foreground command preview. Never searchable or copyable
     /// as a result, and dropped when the real ToolEnd arrives.
-    live_tail: String,
+    // None until the shell observer confirms execution, including all time
+    // spent waiting for pre-flight checks and the user's decision.
+    live_tail: Option<String>,
     pub diff: Option<String>,
     pub elapsed_ms: u64,
     /// Whether the run of consecutive cards starting here is folded. Ignored
@@ -90,6 +92,10 @@ pub struct ToolCard {
 }
 
 impl ToolCard {
+    fn queued_command(&self) -> bool {
+        self.state == ToolState::Running && self.name == "run_command" && self.live_tail.is_none()
+    }
+
     pub(super) fn has_result(&self) -> bool {
         self.state != ToolState::Running && (self.diff.is_some() || !self.output.trim().is_empty())
     }
@@ -120,9 +126,23 @@ impl ToolOutcome {
         // Only the engine's result prefix carries a verdict. A command's
         // stderr can mention cancellation or denial for unrelated reasons.
         let text = card.output.trim_start();
+        // Review failures include a path before the verdict. Only explicit
+        // deselection or Esc is a denial. A preflight or disk error remains
+        // a failure even though all three cases say "NOT written".
+        let declined_edit = matches!(card.name.as_str(), "write_file" | "apply_patch")
+            && text
+                .strip_prefix("NOT written: ")
+                .and_then(|body| body.rsplit_once(" — "))
+                .is_some_and(|(_, reason)| {
+                    reason.starts_with("rejected by the user. Keep the rest")
+                        || reason
+                            .starts_with("rejected by the user (the user discarded the changeset")
+                });
         if text.starts_with("not started") {
             Self::NotStarted
-        } else if text.starts_with("the user declined") || text.starts_with("rejected by the user")
+        } else if declined_edit
+            || text.starts_with("the user declined")
+            || text.starts_with("rejected by the user")
         {
             Self::Denied
         } else if text.starts_with("cancelled")
@@ -170,14 +190,27 @@ pub(super) enum ToolView {
     Hidden,
 }
 
+/// A tool's terminal state and the two representations shown in the UI.
+pub(super) struct ToolReport {
+    pub is_error: bool,
+    pub preview: String,
+    pub output: String,
+    pub diff: Option<String>,
+    pub elapsed_ms: u64,
+}
+
 /// Counts and totals for the summary row of one tool group.
 #[derive(Debug, Default)]
 pub(super) struct GroupSummary<'a> {
     pub total: usize,
-    pub running: usize,
+    pub queued_commands: usize,
     pub done: usize,
     pub failed: usize,
+    pub stopped: usize,
     pub reads: usize,
+    /// Unique successful read_file paths. None if a path was clipped.
+    pub files_read: Option<usize>,
+    pub listings: usize,
     pub searches: usize,
     pub fetches: usize,
     pub commands: usize,
@@ -185,11 +218,11 @@ pub(super) struct GroupSummary<'a> {
     pub delegates: usize,
     pub other: usize,
     pub files: usize,
-    pub elapsed_ms: u64,
+    pub last_edit: Option<(usize, &'a ToolCard)>,
+    pub last_read: Option<&'a ToolCard>,
+    pub last_search: Option<&'a ToolCard>,
     /// Prefer an active process over calls still waiting for a slot.
     pub current: Option<&'a ToolCard>,
-    /// Running calls other than `current`.
-    pub parallel: usize,
 }
 
 #[derive(Debug)]
@@ -247,6 +280,22 @@ pub struct SearchHit {
     /// answer owns the next number before and after it is committed.
     pub entry: usize,
     pub preview: String,
+}
+
+/// call_summary appends :offset or :offset+limit to paged reads. A clipped
+/// path cannot identify a file, so fall back to counting calls in that case.
+fn read_path(summary: &str) -> Option<&std::path::Path> {
+    let summary = summary.trim();
+    let path = summary
+        .rsplit_once(':')
+        .and_then(|(path, range)| {
+            let (offset, limit) = range.split_once('+').unwrap_or((range, "0"));
+            offset.parse::<usize>().ok()?;
+            limit.parse::<usize>().ok()?;
+            Some(path)
+        })
+        .unwrap_or(summary);
+    (!path.is_empty() && !path.ends_with('…')).then_some(std::path::Path::new(path))
 }
 
 /// Path a file-changing card touched, with the size/line suffix removed.
@@ -500,6 +549,36 @@ impl Transcript {
         self.archived = receipts;
     }
 
+    /// Keep the audit trail and its stable task numbers. Anything at or past
+    /// the cut is no longer part of the live conversation, even if it did
+    /// not write a file or its changes had already been undone separately.
+    pub(super) fn archive_rewound(&mut self, oldest_epoch: u64) {
+        self.clear_view();
+        for receipt in self.archived.iter_mut().rev() {
+            let epoch = receipt
+                .audit
+                .epoch
+                .or_else(|| receipt.changes.as_ref().map(|change| change.epoch));
+            if epoch.is_some_and(|epoch| epoch < oldest_epoch) {
+                break;
+            }
+            receipt.audit.rewound = true;
+            if epoch == Some(oldest_epoch) {
+                break;
+            }
+        }
+    }
+
+    /// If older receipts have no boundary they cannot safely be retried.
+    pub(super) fn archive_history_cut(&mut self, cut: usize) {
+        self.clear_view();
+        for receipt in &mut self.archived {
+            if receipt.audit.boundary.is_none_or(|(pos, _)| pos >= cut) {
+                receipt.audit.rewound = true;
+            }
+        }
+    }
+
     pub(super) fn clear_view(&mut self) {
         self.archive_entries(self.entries.len());
         self.live.get_mut().take();
@@ -530,6 +609,7 @@ impl Transcript {
     pub(super) fn can_undo_task_result(&self, epoch: u64) -> bool {
         self.task_receipts().any(|receipt| {
             !receipt.undone
+                && !receipt.audit.rewound
                 && receipt
                     .changes
                     .as_ref()
@@ -574,6 +654,38 @@ impl Transcript {
         }
     }
 
+    pub(super) fn last_notice_stamp(&self) -> Option<u64> {
+        if matches!(self.entries.last(), Some(Entry::Notice { .. })) {
+            self.stamps.last().copied()
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn dismiss_notice(&mut self, stamp: u64) {
+        if self.last_notice_stamp() == Some(stamp) {
+            self.entries.pop();
+            self.run_starts.pop();
+            self.stamps.pop();
+            self.invalidate_layout();
+            self.bump();
+        }
+    }
+
+    pub(super) fn rename_heading(&mut self, old: &str, name: &str) {
+        let prefix = format!("{old} · ");
+        for entry in &mut self.entries {
+            if let Entry::Rule { label } = entry {
+                if label.starts_with(&prefix) {
+                    label.replace_range(..old.len(), name);
+                    self.invalidate_layout();
+                    self.bump();
+                    return;
+                }
+            }
+        }
+    }
+
     pub fn push_rule(&mut self, label: impl Into<String>) {
         self.push_entry(Entry::Rule {
             label: label.into(),
@@ -595,7 +707,7 @@ impl Transcript {
                 card.summary = summary.into();
                 card.preview.clear();
                 card.output.clear();
-                card.live_tail.clear();
+                card.live_tail = None;
                 card.diff = None;
                 card.elapsed_ms = 0;
                 self.touch_tool_run(idx);
@@ -610,7 +722,7 @@ impl Transcript {
             preview: String::new(),
             state: ToolState::Running,
             output: String::new(),
-            live_tail: String::new(),
+            live_tail: None,
             diff: None,
             elapsed_ms: 0,
             folded: true,
@@ -618,6 +730,21 @@ impl Transcript {
         }));
         // The previous single card may now be the group header.
         self.touch_tool_run(self.entries.len() - 1);
+    }
+
+    /// A batch may be waiting for approval. Only the foreground shell
+    /// observer can confirm that a process has actually started.
+    pub(super) fn live_command(&self) -> Option<&ToolCard> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Tool(card)
+                if card.state == ToolState::Running
+                    && card.name == "run_command"
+                    && card.live_tail.is_some() =>
+            {
+                Some(card)
+            }
+            _ => None,
+        })
     }
 
     pub(super) fn command_progress(&mut self, id: &str, seconds: u64, tail: &str) {
@@ -628,18 +755,21 @@ impl Transcript {
             return;
         };
         let ms = seconds.saturating_mul(1000);
-        if card.name != "run_command" || (card.elapsed_ms == ms && card.live_tail == tail) {
+        if card.state != ToolState::Running
+            || card.name != "run_command"
+            || ms < card.elapsed_ms
+            || (card.elapsed_ms == ms && card.live_tail.as_deref() == Some(tail))
+        {
             return;
         }
         card.elapsed_ms = ms;
-        tail.clone_into(&mut card.live_tail);
+        tail.clone_into(card.live_tail.get_or_insert_with(String::new));
         self.touch_tool_run(index);
         self.bump();
     }
 
     /// A tool call finished: fill in its card (match by id, else by the most
     /// recent still-running card of that name).
-    #[allow(clippy::too_many_arguments)]
     pub fn finish_tool(
         &mut self,
         id: &str,
@@ -651,21 +781,27 @@ impl Transcript {
     ) {
         let output = output.into();
         let preview = output.lines().next().unwrap_or_default().to_owned();
-        self.finish_tool_with_preview(id, name, is_error, preview, output, diff, elapsed_ms);
+        self.finish_tool_with_preview(
+            id,
+            name,
+            ToolReport {
+                is_error,
+                preview,
+                output,
+                diff,
+                elapsed_ms,
+            },
+        );
     }
 
-    pub(super) fn finish_tool_with_preview(
-        &mut self,
-        id: &str,
-        name: &str,
-        is_error: bool,
-        preview: impl Into<String>,
-        output: impl Into<String>,
-        diff: Option<String>,
-        elapsed_ms: u64,
-    ) {
-        let preview = preview.into();
-        let output = output.into();
+    pub(super) fn finish_tool_with_preview(&mut self, id: &str, name: &str, report: ToolReport) {
+        let ToolReport {
+            is_error,
+            preview,
+            output,
+            diff,
+            elapsed_ms,
+        } = report;
         let idx = self.tool_index(id).or_else(|| {
             self.entries.iter().rposition(
                 |e| matches!(e, Entry::Tool(c) if c.name == name && c.state == ToolState::Running),
@@ -680,7 +816,7 @@ impl Transcript {
                 };
                 card.preview = preview;
                 card.output = output;
-                card.live_tail = String::new();
+                card.live_tail = None;
                 card.diff = diff;
                 card.elapsed_ms = elapsed_ms;
                 self.touch_tool_run(idx);
@@ -699,8 +835,8 @@ impl Transcript {
             } else {
                 ToolState::Ok
             },
-            output: output.into(),
-            live_tail: String::new(),
+            output,
+            live_tail: None,
             diff,
             elapsed_ms,
             folded: true,
@@ -856,34 +992,55 @@ impl Transcript {
         let (start, len) = self.group_bounds(start)?;
         let mut summary = GroupSummary::default();
         let mut files: Vec<&str> = Vec::new();
+        // Borrow paths rather than cloning the input or resolving filesystem
+        // paths during drawing. A group without reads allocates no set.
+        let mut read_paths = Some(std::collections::HashSet::new());
         for index in start..start + len {
             let Entry::Tool(card) = &self.entries[index] else {
                 continue;
             };
             summary.total += 1;
             let outcome = ToolOutcome::of(card);
-            if outcome != ToolOutcome::Running {
-                summary.elapsed_ms = summary.elapsed_ms.saturating_add(card.elapsed_ms);
-            }
             match outcome {
                 ToolOutcome::Running => {
-                    summary.running += 1;
-                    if summary
-                        .current
-                        .is_none_or(|current| current.elapsed_ms == 0)
-                    {
+                    // ToolStart registers the entire batch before preflight.
+                    // Only the shell observer confirms execution. Otherwise
+                    // keep launch order, with queued commands last.
+                    summary.queued_commands += usize::from(card.queued_command());
+                    if summary.current.is_none_or(|current| {
+                        current.live_tail.is_none()
+                            && (card.live_tail.is_some()
+                                || (current.queued_command() && !card.queued_command()))
+                    }) {
                         summary.current = Some(card);
                     }
                 }
                 ToolOutcome::Done => summary.done += 1,
-                _ => summary.failed += 1,
+                ToolOutcome::Failed => summary.failed += 1,
+                ToolOutcome::Denied | ToolOutcome::Cancelled | ToolOutcome::NotStarted => {
+                    summary.stopped += 1
+                }
             }
             match card.name.as_str() {
-                "read_file" | "list_dir" => {
-                    summary.reads += usize::from(outcome == ToolOutcome::Done)
+                "read_file" => {
+                    if outcome == ToolOutcome::Done {
+                        summary.reads += 1;
+                        summary.last_read = Some(card);
+                        if let Some(paths) = &mut read_paths {
+                            if let Some(path) = read_path(&card.summary) {
+                                paths.insert(path);
+                            } else {
+                                read_paths = None;
+                            }
+                        }
+                    }
                 }
+                "list_dir" => summary.listings += usize::from(outcome == ToolOutcome::Done),
                 "search_files" | "glob" => {
-                    summary.searches += usize::from(outcome == ToolOutcome::Done)
+                    if outcome == ToolOutcome::Done {
+                        summary.searches += 1;
+                        summary.last_search = Some(card);
+                    }
                 }
                 "fetch_url" => summary.fetches += 1,
                 "run_command" | "job_output" | "job_kill" => summary.commands += 1,
@@ -897,14 +1054,17 @@ impl Transcript {
             // write never touched the workspace.
             if outcome == ToolOutcome::Done {
                 if let Some(path) = edited_path(card) {
+                    if card.diff.is_some() {
+                        summary.last_edit = Some((index, card));
+                    }
                     if !files.contains(&path) {
                         files.push(path);
                     }
                 }
             }
         }
-        summary.parallel = summary.running.saturating_sub(1);
         summary.files = files.len();
+        summary.files_read = read_paths.map(|paths| paths.len());
         Some(summary)
     }
 
@@ -929,7 +1089,7 @@ impl Transcript {
                 Entry::Tool(card) if card.state == ToolState::Running => {
                     card.state = ToolState::Error;
                     card.output = reason.to_string();
-                    card.live_tail = String::new();
+                    card.live_tail = None;
                     card.elapsed_ms = 0;
                     true
                 }
@@ -1033,16 +1193,6 @@ impl Transcript {
                 _ => None,
             })
             .nth(back - 1)
-    }
-
-    /// Whether the frozen transcript ends in a tool row. The streaming answer
-    /// that follows a run of tools gets one blank row, exactly like a frozen
-    /// assistant entry does.
-    pub fn ends_with_tool(&self) -> bool {
-        match (0..self.entries.len()).rfind(|&index| self.entry_visible(index)) {
-            Some(index) => matches!(self.entries[index], Entry::Tool(_)),
-            None => false,
-        }
     }
 
     /// Aggregate modified files and their net `+added`/`-removed` counts from
@@ -1163,6 +1313,66 @@ impl Transcript {
         let index = entry.checked_sub(self.appended - self.entries.len())?;
         (index < self.entries.len() || (index == self.entries.len() && !self.streaming.is_empty()))
             .then_some(index)
+    }
+
+    /// An empty find field doubles as a table of contents. Keep the same
+    /// absolute IDs as text search, including when old messages are evicted.
+    pub(super) fn prompts(&self) -> Vec<SearchHit> {
+        let base = self.appended - self.entries.len();
+        self.entries
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(index, entry)| {
+                let Entry::User { text } = entry else {
+                    return None;
+                };
+                let preview: String = text.trim_start().chars().take(120).collect();
+                Some(SearchHit {
+                    entry: base + index,
+                    preview: super::theme::sanitize_terminal(&preview).replace('\n', " "),
+                })
+            })
+            .collect()
+    }
+
+    /// Align replay with the session catalog. Tools, notices and task
+    /// receipts are view entries and do not count as conversation turns.
+    pub(super) fn chat_turns(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = (usize, crate::llm::Role, &str)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| match entry {
+                Entry::User { text } if !text.is_empty() => {
+                    Some((i, crate::llm::Role::User, text.as_str()))
+                }
+                Entry::Assistant { text } if !text.is_empty() => {
+                    Some((i, crate::llm::Role::Assistant, text.as_str()))
+                }
+                _ => None,
+            })
+    }
+
+    pub(super) fn prompt_at(&self, index: usize) -> Option<&str> {
+        match self.entries.get(index) {
+            Some(Entry::User { text }) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(super) fn hit_label(&self, hit: &SearchHit) -> &'static str {
+        let Some(index) = self.resolve_hit(hit) else {
+            return "Expired";
+        };
+        match self.entries.get(index) {
+            Some(Entry::User { .. }) => "You",
+            Some(Entry::Assistant { .. }) | None => "Answer",
+            Some(Entry::Tool(_)) => "Tool",
+            Some(Entry::TaskReceipt(_)) => "Task",
+            Some(Entry::Notice { .. } | Entry::Rule { .. }) => "Note",
+        }
     }
 
     /// Case-insensitive transcript search; one hit per matching entry.

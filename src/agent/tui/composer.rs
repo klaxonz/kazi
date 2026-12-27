@@ -1,22 +1,27 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Margin, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::layout::{Position, Rect};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::render::short_model;
-use super::theme::Theme;
+use super::ui;
 use super::Screen;
 use crate::tools::PermissionMode;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ComposerAction {
+    Link(std::sync::Arc<str>),
+    QueueItem(usize),
     Directory,
+    RecentSession(String),
+    Example(usize),
+    Permissions,
+    Effort,
     Command(&'static str),
     Follow,
-    Starter(&'static str),
     Result(usize),
     Code {
         entry: usize,
@@ -43,22 +48,14 @@ impl ComposerAction {
     }
 }
 
-#[derive(Default)]
-pub(super) struct ComposerHits(Vec<(Rect, ComposerAction)>);
+pub(super) type ComposerHits = ui::Targets<ComposerAction>;
 
 impl ComposerHits {
-    pub(super) fn add(&mut self, area: Rect, action: ComposerAction) {
-        self.0.push((area, action));
-    }
-
-    pub(super) fn at(&self, position: Position) -> Option<ComposerAction> {
-        self.0
-            .iter()
-            .find_map(|(rect, action)| rect.contains(position).then_some(*action))
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.0.clear();
+    pub(super) fn link_at(&self, pos: Position) -> Option<(Rect, &str)> {
+        match self.find(pos)? {
+            (rect, ComposerAction::Link(url)) => Some((rect, url)),
+            _ => None,
+        }
     }
 }
 
@@ -75,26 +72,35 @@ pub(super) struct Draft {
     caret_row: usize,
     caret_col: usize,
     budget: usize,
-    bordered: bool,
+    with_status: bool,
 }
 
 impl Draft {
-    pub(super) fn height(&self) -> u16 {
-        self.rows.len().min(6) as u16 + 1 + u16::from(self.bordered)
+    pub(super) fn height(&self, roomy: bool) -> u16 {
+        self.rows.len().min(6) as u16
+            + if !self.with_status {
+                0
+            } else if roomy {
+                4
+            } else {
+                2
+            }
     }
 }
 
 impl Screen {
-    pub(super) fn draft(&self, width: u16, bordered: bool) -> Draft {
-        let padding = if bordered { 4 } else { 0 };
-        let budget = usize::from(width) - padding - 1 - self.theme.glyphs.prompt.width();
+    pub(super) fn draft(&self, width: u16, with_status: bool) -> Draft {
+        let padding = if with_status { 4 } else { 0 };
+        let budget = usize::from(width)
+            .saturating_sub(padding + 1 + self.theme.glyphs.prompt.width())
+            .max(1);
         let (rows, caret_row, caret_col) = self.input.visual_rows(budget);
         Draft {
             rows,
             caret_row,
             caret_col,
             budget,
-            bordered,
+            with_status,
         }
     }
 
@@ -120,72 +126,78 @@ impl Screen {
         true
     }
 
-    pub(super) fn draw_input(&self, f: &mut Frame, area: Rect, draft: Draft, show_sidebar: bool) {
-        let theme = self.theme;
-        let bg = panel_style(theme);
-        let browse = self.browse.get();
-        let border_color = if browse || self.overlay.is_some() {
-            theme.border
-        } else if self.input.text.is_empty() && self.busy {
-            theme.border_active
-        } else {
-            theme.accent
-        };
-        let border = Style::default().fg(border_color);
-        let (body, inset) = if draft.bordered {
-            let block = Block::default()
-                .borders(Borders::ALL)
-                .border_set(theme.border_set())
-                .border_style(border)
-                .style(bg);
-            f.render_widget(block, area);
-            (
-                Rect::new(area.x, area.y + 1, area.width, area.height - 2),
-                2,
-            )
-        } else {
-            f.render_widget(Block::default().style(bg), area);
-            f.render_widget(
-                Paragraph::new(Line::styled(
-                    theme.glyphs.hbar.repeat(usize::from(area.width)),
-                    border,
-                )),
-                Rect { height: 1, ..area },
-            );
-            (
-                Rect::new(area.x, area.y + 1, area.width, area.height - 1),
-                0,
-            )
-        };
-        self.draw_header(f, Rect { height: 1, ..area }, show_sidebar);
-        if draft.bordered {
-            self.draw_hints(f, Rect::new(area.x, area.bottom() - 1, area.width, 1));
+    pub(super) fn draw_input(&self, f: &mut Frame, area: Rect, draft: Draft, home: bool) {
+        if area.is_empty() {
+            return;
         }
+        let theme = self.theme;
+        if self.overlay.as_ref().is_some_and(super::Overlay::is_docked) {
+            // Use the original draft, never the query, while the menu has focus.
+            ui::surface(f, area, theme, ui::Role::Field);
+            let content = ui::inset(area, 2);
+            let y = if area.height >= 3 { 1 } else { 0 };
+            let value = if self.input.text.is_empty() {
+                "Empty"
+            } else {
+                &self.input.text
+            };
+            let raw =
+                super::theme::sanitize_terminal(value).replace('\n', theme.glyph(" ↵ ", " / "));
+            let preview = ui::fit(
+                &raw,
+                usize::from(content.width.saturating_sub(7)),
+                theme.glyphs.ellipsis,
+            );
+            let line = Line::from(vec![
+                Span::styled("Draft  ", Style::default().fg(theme.faint)),
+                Span::styled(preview, Style::default().fg(theme.dim)),
+            ]);
+            f.render_widget(line, ui::row(content, y));
+            return;
+        }
+        let browse = self.browse.get() || self.overlay.is_some();
+        let active = if browse { theme.faint } else { theme.accent };
+        let inset = if draft.with_status { 2 } else { 0 };
+        let status = draft.with_status && area.height >= 2;
+        let pad = u16::from(status && area.height >= draft.rows.len().min(6) as u16 + 4);
+        let extra = if status && area.height >= 3 {
+            2 + 2 * pad
+        } else {
+            u16::from(status)
+        };
+        let body = ui::band(area, pad, area.height.saturating_sub(extra).max(1));
+        ui::surface(f, area, theme, ui::Role::Field);
+        if draft.with_status {
+            ui::rail(f, area, theme, active);
+        }
+        if status {
+            let info = ui::inset(ui::row(area, area.height - 1 - pad), inset);
+            self.draw_metadata(f, info, home);
+        }
+
         let prompt = theme.glyphs.prompt;
         let text_offset = usize::from(inset) + 1 + prompt.width();
-        let first = draft.caret_row.saturating_sub(usize::from(body.height - 1));
+        let first = draft
+            .caret_row
+            .saturating_sub(usize::from(body.height.saturating_sub(1)));
         self.input_hit.set(Some(InputHit {
             area: body,
             budget: draft.budget,
             first,
             text_offset,
         }));
-        let prompt_color = if browse { theme.dim } else { theme.accent };
-        let prompt_style = Style::default()
-            .fg(prompt_color)
-            .add_modifier(Modifier::BOLD);
+        let prompt_style = Style::default().fg(active).add_modifier(Modifier::BOLD);
         let mut lines = Vec::with_capacity(usize::from(body.height));
-        let mut ghost = self.ghost_completion();
+        let mut ghost = (!browse).then(|| self.ghost_completion()).flatten();
         if self.input.text.is_empty() && !browse {
             let hints = if self.busy {
-                [" Queue a follow-up", " Add a follow-up"]
+                [" Queue a follow-up", " Add a task"]
+            } else if self.queue_paused && !self.queued.is_empty() {
+                [" Send a new task", " New task"]
             } else if self.transcript.is_empty() {
-                [
-                    " Ask about this project or describe a task",
-                    " Describe a task",
-                ]
+                [" What should we work on?", " Describe a task"]
             } else {
-                [" Ask a follow-up", " Ask"]
+                [" Ask a follow-up", " Message"]
             };
             ghost = hints
                 .into_iter()
@@ -210,15 +222,18 @@ impl Screen {
                     .take()
                     .filter(|ghost| text.width() + ghost.width() <= draft.budget)
                 {
-                    line.spans
-                        .push(Span::styled(ghost, Style::default().fg(theme.faint)));
+                    line.push_span(Span::styled(ghost, Style::default().fg(theme.faint)));
                 }
             }
             lines.push(line);
         }
         f.render_widget(
-            Paragraph::new(lines).style(Style::default().fg(theme.text)),
-            Rect::new(body.x + inset, body.y, body.width - 2 * inset, body.height),
+            Paragraph::new(lines).style(Style::default().fg(if self.overlay.is_some() {
+                theme.dim
+            } else {
+                theme.text
+            })),
+            ui::inset(body, inset),
         );
         if !browse {
             f.set_cursor_position(Position::new(
@@ -234,137 +249,627 @@ impl Screen {
             .then_some(verb)
     }
 
-    fn draw_hints(&self, frame: &mut Frame, area: Rect) {
-        use ComposerAction as Action;
+    pub(super) fn has_generated_name(&self) -> bool {
+        self.session_name
+            .strip_prefix("chat-")
+            .is_some_and(|id| id.len() == 8 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+    }
 
+    /// The header carries persistent location and navigation. The editor
+    /// status line is reserved for the current operation and model.
+    pub(super) fn draw_session_heading(&self, f: &mut Frame, area: Rect, home: bool) {
+        use ComposerAction as Action;
+        if area.is_empty() {
+            return;
+        }
+        let t = self.theme;
         let mut hits = self.composer_hits.borrow_mut();
-        let mut footer = Header {
-            frame,
-            area: area.inner(Margin::new(2, 0)),
-            theme: self.theme,
-            hits: &mut hits,
-            left_started: false,
-            right_started: false,
+        let mut bar = ui::ActionRow::new(f, area, t, &mut hits);
+        let page =
+            self.overlay.as_ref().is_some_and(super::Overlay::is_page) && !self.has_approval();
+        if page {
+            let exit = match &self.overlay {
+                Some(super::Overlay::Changeset(_)) => "Discard",
+                Some(super::Overlay::Diff(d)) if d.confirm_undo => "Cancel",
+                _ => "Back",
+            };
+            bar.shortcut("Esc", exit, Action::key(KeyCode::Esc), true);
+        } else if self.has_approval() || self.overlay.is_some() {
+            // The focused decision or filter owns all shortcuts.
+        } else if area.width >= 74 {
+            bar.shortcut("F2", "Settings", Action::key(KeyCode::F(2)), true);
+            bar.shortcut("Ctrl+R", "Sessions", Action::ctrl('r'), true);
+        } else {
+            bar.shortcut("Ctrl+R", "", Action::ctrl('r'), true);
+        }
+        bar.gap(2);
+        if !home && area.width >= 40 {
+            bar.place(Line::from(ui::tag(t, "K", t.accent)), None, false);
+        }
+        let cwd = self.display_cwd.as_deref().unwrap_or(&self.cwd);
+        let cwd = super::theme::sanitize_terminal(cwd).replace('\n', " ");
+        let title = if self.has_generated_name() || self.session_name.is_empty() {
+            if home {
+                "New session".into()
+            } else {
+                "Session".into()
+            }
+        } else {
+            super::theme::sanitize_terminal(&self.session_name).replace('\n', " ")
         };
-        let key = |code| Action::key(KeyCode::Char(code));
+        if !cwd.is_empty() {
+            let budget = bar.room(false);
+            let reserve = (title.width() + 5).min(budget / 2);
+            let label = directory_label(&cwd, budget.saturating_sub(reserve).min(60), t.ascii());
+            let ink = if home { t.text } else { t.faint };
+            bar.place(
+                Line::styled(label, Style::default().fg(ink)),
+                (!page).then_some(Action::Directory),
+                false,
+            );
+            if bar.room(false) >= 7 {
+                bar.place(
+                    Line::styled("/", Style::default().fg(t.border)),
+                    None,
+                    false,
+                );
+            } else {
+                return;
+            }
+        }
+        let title = ui::fit(&title, bar.room(false), t.glyphs.ellipsis);
+        bar.place(
+            Line::styled(title, t.body().add_modifier(Modifier::BOLD)),
+            (!page).then(|| Action::ctrl('r')),
+            false,
+        );
+    }
+
+    /// Persistent settings stay at fixed positions as the activity footer changes.
+    fn draw_metadata(&self, f: &mut Frame, area: Rect, home: bool) {
+        use ComposerAction as Action;
+        let t = self.theme;
+        let mut hits = self.composer_hits.borrow_mut();
+        let mut bar = ui::ActionRow::new(f, area, t, &mut hits);
+        let (mode, ink) = match self.mode {
+            PermissionMode::ReadOnly => ("Read-only", t.warn),
+            PermissionMode::Review => ("Review", t.accent),
+            PermissionMode::Plan => ("Plan", t.accent_alt),
+            PermissionMode::Edit => ("Edit", t.accent),
+            PermissionMode::Yolo if area.width >= 40 => ("Auto-approve", t.err),
+            PermissionMode::Yolo => ("YOLO", t.err),
+        };
+        bar.place(
+            Line::styled(mode, Style::default().fg(ink).add_modifier(Modifier::BOLD)),
+            (!self.busy).then_some(Action::Permissions),
+            false,
+        );
+        let typing = !self.input.text.is_empty();
+        let commands = self.input.text.trim_start().starts_with('/');
+        let selecting = self.selected_suggestion().is_some();
+        if self.overlay.is_none()
+            && !self.browse.get()
+            && !commands
+            && !selecting
+            && area.width >= 38
+        {
+            let (key, action, code) = if self.busy {
+                ("Enter", "Queue", KeyCode::Enter)
+            } else if typing {
+                (
+                    "Enter",
+                    if self.queue_paused && !self.queued.is_empty() {
+                        "Send now"
+                    } else {
+                        "Send"
+                    },
+                    KeyCode::Enter,
+                )
+            } else if home && self.can_choose_prompt() {
+                ("Tab", "Example", KeyCode::Tab)
+            } else {
+                ("/", "Commands", KeyCode::Char('/'))
+            };
+            let label = format!("{key} {action}");
+            bar.place(
+                Line::styled(
+                    label,
+                    Style::default()
+                        .fg(if typing { t.accent } else { t.dim })
+                        .add_modifier(Modifier::BOLD),
+                ),
+                (typing || !self.busy).then(|| Action::key(code)),
+                true,
+            );
+        }
+        let show_usage = self.max_context > 0 && (!home || self.est_tokens > 0);
+        let usage = if show_usage {
+            let tenths = self.est_tokens.saturating_mul(1000) / self.max_context;
+            if tenths % 10 == 0 {
+                format!("{}%", tenths / 10)
+            } else {
+                format!("{}.{}%", tenths / 10, tenths % 10)
+            }
+        } else {
+            String::new()
+        };
+        let dim = Style::default().fg(t.dim);
+        let effort = self.reasoning_effort.as_deref().unwrap_or(&self.preset);
+        let effort = super::theme::sanitize_terminal(effort).replace('\n', " ");
+        let reserve = if show_usage { usage.width() + 2 } else { 0 };
+        let separator = t.glyph("·", "|");
+        bar.gap(1);
+        let available = bar.room(false).saturating_sub(reserve);
+        let mut model =
+            super::theme::sanitize_terminal(&short_model(&self.provider_model)).replace('\n', " ");
+        // A long provider alias must never push the model identifier out of view.
+        if let Some(nick) = self.model_provider.as_deref().filter(|nick| {
+            area.width >= 80
+                && !nick.is_empty()
+                && *nick != model
+                && nick.width() + 1 + model.width() <= available.saturating_sub(2)
+        }) {
+            let nick = super::theme::sanitize_terminal(nick).replace('\n', " ");
+            model = format!("{nick}/{model}");
+        }
+        if !model.is_empty() && available >= 6 {
+            let label = ui::fit(&model, available - 2, t.glyphs.ellipsis);
+            bar.place(
+                Line::styled(separator, Style::default().fg(t.faint)),
+                None,
+                false,
+            );
+            bar.place(
+                Line::styled(label, dim),
+                (!self.busy).then_some(Action::Command("model")),
+                false,
+            );
+        }
+        bar.gap(2);
+        if !effort.is_empty() && effort.width() + 3 + reserve <= bar.room(false) {
+            bar.place(
+                Line::styled(separator, Style::default().fg(t.faint)),
+                None,
+                false,
+            );
+            bar.place(
+                Line::styled(effort, dim),
+                (!self.busy && self.reasoning_effort.is_none()).then_some(Action::Effort),
+                false,
+            );
+        }
+        if show_usage {
+            let color = if self.est_tokens.saturating_mul(100) / self.max_context < 60 {
+                t.faint
+            } else {
+                t.usage_color(self.est_tokens, self.max_context)
+            };
+            let mut line = Line::default();
+            if bar.room(false) >= usage.width() + 8 {
+                line = ui::progress(t, 7, self.est_tokens, self.max_context, color);
+                line.push_span(" ");
+            }
+            line.push_span(Span::styled(usage, Style::default().fg(color)));
+            bar.place(line, Some(Action::Command("context")), false);
+        }
+    }
+
+    pub(super) fn draw_status(&self, frame: &mut Frame, area: Rect, show_sidebar: bool) {
+        use ComposerAction as Action;
+        if area.is_empty() {
+            return;
+        }
+        let theme = self.theme;
+        let dim = Style::default().fg(theme.dim);
+        let mut hits = self.composer_hits.borrow_mut();
+        let mut bar = ui::ActionRow::new(frame, area, theme, &mut hits);
+        let key = |c| Action::key(KeyCode::Char(c));
         let enter = Action::key(KeyCode::Enter);
         let tab = Action::key(KeyCode::Tab);
-        if self.browse.get() {
-            footer.shortcut("i", "edit", key('i'), false);
+        let esc = Action::key(KeyCode::Esc);
+        let browsing = self.browse.get();
+        let typing = !self.input.text.is_empty();
+        let suggestions = self.command_hints().len();
+        let completing = !browsing && suggestions > 0;
+        let mention = completing && self.mentions.choices(&self.input).is_some();
+
+        // Keep the action on Esc unambiguous, even in a narrow split.
+        if browsing {
+            bar.shortcut("i", "edit", key('i'), false);
+        } else if completing {
+            bar.shortcut("Esc", "hide", esc.clone(), true);
+        } else if self.input.has_parked_draft() {
+            bar.shortcut("Esc", "restore draft", esc.clone(), true);
         } else if self.busy && !self.cancelling {
-            footer.shortcut("Esc", "stop", Action::key(KeyCode::Esc), false);
+            bar.shortcut("Esc", "Stop", esc.clone(), true);
         }
         if self.reading.get().is_some() {
-            let new = self.new_lines.get();
-            let label = if new == 0 {
-                "Ctrl+End latest".to_owned()
-            } else if self.theme.glyphs.prompt == ">" {
-                format!("v {new} new | Ctrl+End")
+            let n = self.new_lines.get();
+            let ascii = theme.glyphs.prompt == ">";
+            let label = if n > 0 {
+                if ascii {
+                    format!("v {n} new | Ctrl+End")
+                } else {
+                    format!("↓ {n} new · Ctrl+End")
+                }
+            } else if bar.area.width >= 43 {
+                if ascii {
+                    "v Back to latest | Ctrl+End".into()
+                } else {
+                    "↓ Back to latest · Ctrl+End".into()
+                }
             } else {
-                format!("↓ {new} new · Ctrl+End")
+                "Ctrl+End latest".into()
             };
-            let style = if new == 0 {
-                self.theme.key_style()
+            let label = if label.width() <= usize::from(bar.area.width) {
+                label
             } else {
-                self.theme.selection().add_modifier(Modifier::BOLD)
+                "Ctrl+End".into()
             };
-            footer.place(Line::styled(label, style), Some(Action::Follow), true);
+            bar.place(
+                Line::styled(label, theme.selection().add_modifier(Modifier::BOLD)),
+                Some(Action::Follow),
+                true,
+            );
         }
         if self.save_failed {
-            footer.place(
-                Line::styled("Unsaved · /save", Style::default().fg(self.theme.warn)),
+            bar.place(
+                Line::styled(
+                    format!("Unsaved{}/save", theme.separator()),
+                    Style::default().fg(theme.warn),
+                ),
                 Some(Action::Command("save")),
                 true,
             );
-        } else if let Some(text) = self.feedback_text() {
-            let available = usize::from(footer.area.width.saturating_sub(5));
+        } else if let Some(message) = self.feedback_text() {
+            let available = usize::from(bar.area.width.saturating_sub(5));
             if available >= 6 {
-                footer.place(
-                    Line::styled(super::clip(text, available), self.theme.key_style()),
+                bar.place(
+                    Line::styled(theme.clip(message, available), theme.key_style()),
                     None,
                     true,
                 );
             }
         }
-        if self.browse.get() {
+        if browsing {
             if let Some(index) = self.focus.get() {
-                let preview = self
-                    .transcript
-                    .tool_at(index)
-                    .is_some_and(|card| card.diff.is_none());
                 let label = if matches!(
                     self.transcript.tool_view(index),
                     super::transcript::ToolView::GroupHead { folded: true }
                 ) {
                     "expand"
-                } else if preview {
+                } else if self
+                    .transcript
+                    .tool_at(index)
+                    .is_some_and(|card| card.diff.is_none())
+                {
                     "preview"
                 } else {
                     "open"
                 };
-                footer.shortcut("Enter", label, enter, false);
-                if preview {
-                    footer.shortcut("e", "full", key('e'), true);
-                }
-                if footer.area.width >= 20 {
-                    footer.shortcut("k", "prev", key('k'), false);
-                    footer.shortcut("j", "next", key('j'), false);
-                }
-                footer.shortcut("y", "copy", key('y'), true);
+                bar.shortcut("Enter", label, enter, false);
+                bar.shortcut("y", "copy", key('y'), false);
             } else {
-                footer.shortcut("PgUp", "scroll", Action::key(KeyCode::PageUp), false);
+                bar.shortcut("PgUp", "scroll", Action::key(KeyCode::PageUp), false);
             }
             return;
         }
         if self.selected_suggestion().is_some() {
-            footer.shortcut("Enter", "fill", enter, false);
-            let action = if self.command_hints().len() > 1 && self.ghost_completion().is_none() {
-                "next"
+            if suggestions > 1 {
+                let arrows = if theme.glyphs.prompt == ">" {
+                    "Up/Down"
+                } else {
+                    "↑/↓"
+                };
+                bar.place(Line::styled(arrows, theme.key_style()), None, false);
+            }
+            if mention {
+                bar.shortcut("Tab/Enter", "insert", tab, false);
             } else {
-                "complete"
+                bar.shortcut("Enter", "insert", enter, false);
+                if suggestions > 1 {
+                    bar.shortcut(
+                        "Tab",
+                        if self.ghost_completion().is_none() {
+                            "next"
+                        } else {
+                            "complete"
+                        },
+                        tab,
+                        false,
+                    );
+                }
+            }
+            return;
+        }
+        if self.input.text.trim_start().starts_with('/') {
+            if let Some(token) =
+                crate::agent::console::pending_command(&self.input.text).filter(|token| {
+                    !crate::agent::console::is_builtin_command(token)
+                        && !self.customs.iter().any(|c| c.name == *token)
+                })
+            {
+                if self.hints_hidden
+                    && !super::overlay::command_rows(token, &self.customs).is_empty()
+                {
+                    bar.shortcut("Tab", "complete", tab, false);
+                } else {
+                    bar.place(Line::styled("No matching command", dim), None, false);
+                    bar.shortcut("Ctrl+K", "commands", Action::ctrl('k'), false);
+                }
+            } else if self.blocked_command().is_some() {
+                bar.place(
+                    Line::styled(
+                        "Wait for the task to finish",
+                        Style::default().fg(theme.warn),
+                    ),
+                    None,
+                    false,
+                );
+            } else {
+                let cmd = self.input.text.trim_start();
+                if cmd == "/undo" || cmd.starts_with("/undo ") {
+                    bar.shortcut("Enter", "review files", enter, false);
+                    bar.place(
+                        Line::styled(
+                            format!(
+                                "Includes other sessions and previous runs{}keeps chat history",
+                                theme.separator()
+                            ),
+                            dim,
+                        ),
+                        None,
+                        false,
+                    );
+                    return;
+                }
+                if cmd == "/rewind" || cmd.starts_with("/rewind ") {
+                    let arg = cmd.strip_prefix("/rewind").unwrap_or_default().trim();
+                    let label = if arg.is_empty() {
+                        "Choose a question, then review chat and file changes".into()
+                    } else if arg == "1" {
+                        "Restore files and remove the last task from this run".into()
+                    } else if arg.parse::<usize>().is_ok_and(|n| n > 1) {
+                        format!("Restore files and remove the last {arg} tasks from this run")
+                    } else {
+                        "Use /rewind or /rewind <positive count>".into()
+                    };
+                    bar.shortcut(
+                        "Enter",
+                        if arg.is_empty() { "choose" } else { "rewind" },
+                        enter,
+                        false,
+                    );
+                    bar.place(
+                        Line::styled(
+                            label,
+                            Style::default().fg(if arg.is_empty() {
+                                theme.dim
+                            } else {
+                                theme.warn
+                            }),
+                        ),
+                        None,
+                        false,
+                    );
+                    return;
+                }
+                if cmd == "/rename" || cmd.starts_with("/rename ") {
+                    let arg = cmd.trim_start_matches("/rename").trim();
+                    let hint = if arg.is_empty() {
+                        format!("Current name{}{}", theme.separator(), self.session_name)
+                    } else {
+                        let name = crate::agent::console::slugify(arg);
+                        format!(
+                            "Save as {name}{}keep {}",
+                            theme.separator(),
+                            self.session_name
+                        )
+                    };
+                    bar.shortcut(
+                        "Enter",
+                        if arg.is_empty() {
+                            "name session"
+                        } else {
+                            "save"
+                        },
+                        enter,
+                        false,
+                    );
+                    bar.place(
+                        Line::styled(
+                            theme.clip(&hint, usize::from(bar.area.width.saturating_sub(6))),
+                            dim,
+                        ),
+                        None,
+                        false,
+                    );
+                    return;
+                }
+                if cmd == "/branch" || cmd.starts_with("/branch ") {
+                    bar.shortcut(
+                        "Enter",
+                        if cmd.trim() == "/branch --from" {
+                            "choose question"
+                        } else {
+                            "branch"
+                        },
+                        enter,
+                        false,
+                    );
+                    if cmd.trim() != "/branch --from" {
+                        bar.place(
+                            Line::styled("/branch --from to revise an earlier question", dim),
+                            None,
+                            false,
+                        );
+                    }
+                    return;
+                }
+                bar.shortcut("Enter", "run", enter, false);
+                if self.input.text.ends_with(' ')
+                    && matches!(
+                        self.input.text.trim(),
+                        "/model"
+                            | "/provider"
+                            | "/usage"
+                            | "/resume"
+                            | "/permission"
+                            | "/effort"
+                            | "/yolo"
+                            | "/theme"
+                            | "/details"
+                            | "/sidebar"
+                            | "/queue"
+                            | "/find"
+                            | "/retry"
+                            | "/compact"
+                    )
+                {
+                    bar.shortcut("Tab", "options", tab, false);
+                }
+            }
+            return;
+        }
+        if typing {
+            if area.width < 42 {
+                bar.shortcut(
+                    "Enter",
+                    if self.busy { "Queue" } else { "Send" },
+                    enter,
+                    false,
+                );
+            }
+            if self.input.text[..self.input.byte_of(self.input.cursor)]
+                .rsplit(char::is_whitespace)
+                .next()
+                .is_some_and(|token| token.starts_with('@'))
+            {
+                bar.shortcut("Tab", "complete path", tab, false);
+            } else if self.can_choose_prompt() {
+                bar.shortcut("Tab", "next example", tab, false);
+            } else if !self.busy {
+                bar.shortcut("Ctrl+J", "new line", Action::ctrl('j'), false);
+            }
+        }
+        if self.busy {
+            let available = usize::from(bar.area.width.saturating_sub(7));
+            let command = (!self.cancelling
+                && self.active_tools.values().any(|name| name == "run_command"))
+            .then(|| self.transcript.live_command())
+            .flatten();
+            // The command row already has a timer. Keep a compact status when
+            // the user has scrolled away, otherwise offer live output controls.
+            if let Some(command) = command {
+                if self.reading.get().is_some() {
+                    let seconds = command.elapsed_ms / 1000;
+                    let suffix = if seconds > 0 {
+                        format!("  {seconds}s")
+                    } else {
+                        String::new()
+                    };
+                    let title =
+                        super::theme::sanitize_terminal(&command.summary).replace('\n', " ");
+                    let label = theme.clip(&title, available.saturating_sub(suffix.width()));
+                    bar.place(
+                        Line::styled(
+                            format!("{} {label}{suffix}", theme.spinner(self.spinner.get())),
+                            Style::default().fg(theme.accent),
+                        ),
+                        None,
+                        false,
+                    );
+                } else {
+                    let label = if self.transcript.details() {
+                        "less output"
+                    } else {
+                        "more output"
+                    };
+                    bar.shortcut("Ctrl+O", label, Action::ctrl('o'), false);
+                }
+            } else {
+                let label = format!(
+                    "{} {}",
+                    theme.spinner(self.spinner.get()),
+                    self.activity_label(available)
+                );
+                let waiting = self
+                    .retry_wait
+                    .as_ref()
+                    .is_some_and(|state| state.borrow().is_some());
+                let color = if self.cancelling || waiting {
+                    theme.warn
+                } else {
+                    theme.accent
+                };
+                bar.place(Line::styled(label, Style::default().fg(color)), None, false);
+            }
+        }
+        let show_queue = !show_sidebar
+            && !self.queued.is_empty()
+            && bar.frame.area().height < super::render::QUEUE_DOCK_MIN_HEIGHT;
+        if show_queue {
+            let (label, color) = if self.queue_paused {
+                ("paused", theme.warn)
+            } else {
+                ("waiting", theme.dim)
             };
-            footer.shortcut("Tab", action, tab, false);
-        } else if self.blocked_command().is_some() {
-            footer.place(
-                Line::styled("Available when idle", Style::default().fg(self.theme.warn)),
+            bar.place(
+                Line::styled(
+                    format!("{} {label}", self.queued.len()),
+                    Style::default().fg(color),
+                ),
+                Some(Action::Command("queue")),
+                false,
+            );
+        }
+        if self.feedback_text().is_none() && !self.save_failed && !completing {
+            if let Some((_, url)) = self.link_pointer.and_then(|pos| bar.hits.link_at(pos)) {
+                let budget = usize::from(bar.area.width).saturating_sub(21);
+                if budget >= 14 {
+                    let target = theme.clip(url, budget);
+                    bar.place(
+                        Line::from(vec![
+                            Span::styled(target, dim),
+                            Span::styled("  Click to copy", theme.body()),
+                        ]),
+                        None,
+                        true,
+                    );
+                    return;
+                }
+            }
+        }
+        if !show_sidebar && self.jobs_running > 0 {
+            let suffix = if self.jobs_running == 1 { "" } else { "s" };
+            bar.place(
+                Line::styled(format!("{} job{suffix}", self.jobs_running), dim),
+                Some(Action::Command("jobs")),
+                false,
+            );
+        }
+        let connecting = self
+            .mcp_status
+            .values()
+            .filter(|state| matches!(state, super::runtime::McpStatus::Connecting))
+            .count();
+        if connecting > 0 {
+            bar.place(
+                Line::styled(format!("Connecting to MCP ({connecting})"), dim),
                 None,
                 false,
             );
-        } else if self.input.text.trim_start().starts_with('/') {
-            footer.shortcut("Enter", "run", enter, false);
-            footer.shortcut("Tab", "complete", tab, false);
-        } else if self.input.text.is_empty() {
-            if !self.busy {
-                footer.shortcut("/", "commands", key('/'), false);
-                footer.shortcut("@", "file", key('@'), false);
-            }
-        } else {
-            footer.shortcut(
-                "Enter",
-                if self.busy { "queue" } else { "send" },
-                enter,
-                false,
-            );
-            footer.shortcut("Ctrl+J", "newline", Action::ctrl('j'), false);
-            if self.input.text[..self.input.byte_of(self.input.cursor)]
-                .split_whitespace()
-                .next_back()
-                .is_some_and(|token| token.starts_with('@'))
-            {
-                footer.shortcut("Tab", "path", tab, true);
-            }
         }
-        if self.input.text.is_empty() && !self.transcript.is_empty() {
-            if !self.busy && self.reading.get().is_none() {
-                footer.shortcut("F1", "help", Action::key(KeyCode::F(1)), true);
-            }
-            if self.transcript.last_tool().is_some() {
-                footer.shortcut("Ctrl+E", "result", Action::ctrl('e'), true);
-            }
-        } else if (!self.busy && self.input.text.is_empty())
-            || self.input.text.trim_start().starts_with('/')
+        if self.reading.get().is_none()
+            && !self.busy
+            && self.feedback_text().is_none()
+            && !self.save_failed
+            && !typing
+            && !self.transcript.is_empty()
         {
-            footer.shortcut("Ctrl+K", "palette", Action::ctrl('k'), true);
+            bar.shortcut("Ctrl+K", "Commands", Action::ctrl('k'), false);
+            bar.shortcut("Ctrl+F", "Find", Action::ctrl('f'), false);
+            bar.shortcut("F1", "Shortcuts", Action::key(KeyCode::F(1)), true);
         }
     }
 
@@ -384,7 +889,7 @@ impl Screen {
                 "Request failed"
             };
             let countdown = format!("Retry {}/{} in {seconds}s", wait.attempt, wait.limit);
-            let full = format!("{reason} · {countdown}");
+            let full = format!("{reason}{}{countdown}", self.theme.separator());
             return if full.width() <= width {
                 full
             } else {
@@ -392,29 +897,33 @@ impl Screen {
             };
         }
         let secs = self
-            .started
-            .get()
+            .activity_since
+            .filter(|_| self.compaction.is_none())
+            .or_else(|| self.started.get())
             .map_or(0, |started| started.elapsed().as_secs());
         let activity = if self.compaction.is_some() || self.auto_compacting {
             "Compacting"
         } else if self.active_tools.len() > 1 {
-            return format!("{} tools running {secs}s", self.active_tools.len());
+            return format!("{} tools pending", self.active_tools.len());
         } else if let Some(name) = self.active_tools.values().next() {
             match name.as_str() {
                 "read_file" | "list_dir" => "Reading",
                 "search_files" | "glob" => "Searching",
-                "run_command" => "Running command",
+                "run_command" => return "Command queued".into(),
                 "write_file" | "apply_patch" | "delete_file" | "move_file" => "Editing",
                 "fetch_url" => "Fetching",
                 "delegate" => "Delegating",
                 _ => "Running tool",
             }
         } else if !self.transcript.streaming().is_empty() {
-            "Generating"
+            "Writing a reply"
         } else {
-            "Waiting for reply"
+            "Waiting for a reply"
         };
-        let full = format!("{activity} {secs}s");
+        if secs == 0 {
+            return activity.into();
+        }
+        let full = format!("{activity} ({secs}s)");
         if full.width() > width {
             format!(
                 "{} {secs}s",
@@ -422,184 +931,6 @@ impl Screen {
             )
         } else {
             full
-        }
-    }
-
-    fn draw_header(&self, f: &mut Frame, area: Rect, show_sidebar: bool) {
-        use ComposerAction as Action;
-
-        let theme = self.theme;
-        let mut hits = self.composer_hits.borrow_mut();
-        let mut header = Header {
-            frame: f,
-            area: area.inner(Margin::new(2, 0)),
-            theme,
-            hits: &mut hits,
-            left_started: false,
-            right_started: false,
-        };
-        let mode_color = match self.mode {
-            PermissionMode::ReadOnly => theme.warn,
-            PermissionMode::Review => theme.accent,
-            PermissionMode::Plan => theme.accent_alt,
-            PermissionMode::Edit => theme.text,
-            PermissionMode::Yolo => theme.err,
-        };
-        let mode = Line::styled(
-            self.mode.as_str(),
-            Style::default().fg(mode_color).add_modifier(Modifier::BOLD),
-        );
-        let context = (self.max_context > 0).then(|| {
-            let tenths = self.est_tokens.saturating_mul(1000) / self.max_context;
-            let (whole, decimal) = (tenths / 10, tenths % 10);
-            let percent = if decimal == 0 {
-                format!("{whole}%")
-            } else {
-                format!("{whole}.{decimal}%")
-            };
-            let color = theme.usage_color(self.est_tokens, self.max_context);
-            Line::styled(
-                percent,
-                Style::default().fg(color).add_modifier(Modifier::BOLD),
-            )
-        });
-        let context_width = context.as_ref().map_or(0, |line| line.width() + 1);
-        // Keep a paused queue actionable at the input, even on short terminals.
-        let needs_count =
-            self.queue_paused || header.frame.area().height < super::render::QUEUE_DOCK_MIN_HEIGHT;
-        let queue = (!show_sidebar && needs_count && !self.queued.is_empty()).then(|| {
-            let count = self.queued.len();
-            if self.queue_paused {
-                Line::styled(format!("{count} paused"), Style::default().fg(theme.warn))
-            } else {
-                Line::styled(format!("{count} queued"), Style::default().fg(theme.dim))
-            }
-        });
-        let queue_width = queue.as_ref().map_or(0, |line| line.width() + 3);
-        let cwd = self.display_cwd.as_deref().unwrap_or(&self.cwd);
-        let directory_budget =
-            usize::from(area.width / 3)
-                .min(44)
-                .min(usize::from(header.area.width).saturating_sub(
-                    mode.width()
-                        + context_width
-                        + queue_width
-                        + 6
-                        + if self.busy && queue.is_some() { 24 } else { 0 },
-                ));
-        if !cwd.is_empty() && directory_budget >= 4 {
-            header.place(
-                Line::styled(
-                    directory_label(cwd, directory_budget, theme.glyphs.prompt == ">"),
-                    Style::default().fg(theme.text),
-                ),
-                Some(Action::Directory),
-                false,
-            );
-        }
-        header.place(mode, Some(Action::Command("permission")), false);
-
-        if let Some(line) = queue {
-            header.status(line, Some(Action::Command("queue")), context_width);
-        }
-        if self.busy {
-            let spinner = theme.spinner(self.spinner.get());
-            let available = usize::from(header.area.width).saturating_sub(context_width + 7);
-            let label = format!("{spinner} {}", self.activity_label(available));
-            let color = if self.cancelling
-                || self
-                    .retry_wait
-                    .as_ref()
-                    .is_some_and(|state| state.borrow().is_some())
-            {
-                theme.warn
-            } else {
-                theme.accent
-            };
-            header.status(
-                Line::styled(label, Style::default().fg(color)),
-                None,
-                context_width,
-            );
-        } else if self.browse.get() {
-            header.status(
-                Line::styled("Browse", Style::default().fg(theme.dim)),
-                None,
-                context_width,
-            );
-        }
-        let effort = self.reasoning_effort.as_deref().unwrap_or(&self.preset);
-        let model = (!self.provider_model.is_empty()).then(|| {
-            let mut line = Line::default();
-            if let Some(provider) = &self.model_provider {
-                line.spans.push(Span::styled(
-                    format!("{provider}/"),
-                    Style::default().fg(theme.dim),
-                ));
-            }
-            line.spans.push(Span::styled(
-                short_model(&self.provider_model),
-                Style::default().fg(theme.text),
-            ));
-            line
-        });
-        if let Some(mut context) = context {
-            let counts = format!(
-                "  {} / {}",
-                compact_tokens(self.est_tokens),
-                compact_tokens(self.max_context)
-            );
-            let identity_width =
-                effort.width() + 3 + model.as_ref().map_or(0, |line| line.width() + 3);
-            if context_width + counts.width() + identity_width + 2 <= usize::from(header.area.width)
-            {
-                context
-                    .spans
-                    .push(Span::styled(counts, Style::default().fg(theme.dim)));
-            }
-            header.place(context, Some(Action::Command("context")), true);
-        }
-        header.place(
-            Line::styled(effort, Style::default().fg(theme.text)),
-            (!self.busy).then_some(Action::Command("effort")),
-            true,
-        );
-        self.model_visible.set(false);
-        if let Some(model) = model {
-            let before = header.area.width;
-            header.place(
-                model,
-                (!self.busy).then_some(Action::Command("model")),
-                true,
-            );
-            self.model_visible.set(header.area.width < before);
-        }
-
-        if self.jobs_running > 0 && !show_sidebar {
-            let suffix = if self.jobs_running == 1 { "" } else { "s" };
-            header.place(
-                Line::styled(
-                    format!("{} job{suffix}", self.jobs_running),
-                    Style::default().fg(theme.dim),
-                ),
-                Some(Action::Command("jobs")),
-                false,
-            );
-        }
-        let connecting = self
-            .mcp_status
-            .values()
-            .filter(|status| matches!(status, super::runtime::McpStatus::Connecting))
-            .count();
-        if connecting > 0 {
-            header.place(
-                Line::styled(
-                    format!("MCP connecting ({connecting})"),
-                    Style::default().fg(theme.dim),
-                ),
-                None,
-                false,
-            );
         }
     }
 }
@@ -623,108 +954,4 @@ pub(super) fn directory_label(path: &str, budget: usize, ascii: bool) -> String 
         .find(std::path::is_separator)
         .map_or(tail, |index| &tail[index..]);
     format!("{prefix}{tail}")
-}
-
-fn compact_tokens(tokens: u64) -> String {
-    let (unit, suffix) = if tokens >= 1_000_000 {
-        (1_000_000, "M")
-    } else if tokens >= 1_000 {
-        (1_000, "k")
-    } else {
-        return tokens.to_string();
-    };
-    let whole = tokens / unit;
-    let decimal = tokens % unit / (unit / 10);
-    if decimal == 0 {
-        format!("{whole}{suffix}")
-    } else {
-        format!("{whole}.{decimal}{suffix}")
-    }
-}
-
-fn panel_style(theme: Theme) -> Style {
-    if theme.canvas() == Color::Reset {
-        Style::default()
-    } else {
-        Style::default().bg(theme.panel_bg)
-    }
-}
-
-struct Header<'a, 'b> {
-    frame: &'a mut Frame<'b>,
-    area: Rect,
-    theme: Theme,
-    hits: &'a mut ComposerHits,
-    left_started: bool,
-    right_started: bool,
-}
-
-impl Header<'_, '_> {
-    fn shortcut(
-        &mut self,
-        key: &'static str,
-        label: &'static str,
-        action: ComposerAction,
-        right: bool,
-    ) {
-        self.place(
-            Line::from(vec![
-                Span::styled(key, self.theme.key_style().add_modifier(Modifier::BOLD)),
-                Span::styled(format!(" {label}"), Style::default().fg(self.theme.dim)),
-            ]),
-            Some(action),
-            right,
-        );
-    }
-
-    fn status(&mut self, line: Line<'_>, action: Option<ComposerAction>, reserved: usize) {
-        if line.width() + reserved + 5 <= usize::from(self.area.width) {
-            self.place(line, action, false);
-        }
-    }
-
-    fn place(&mut self, mut line: Line<'_>, action: Option<ComposerAction>, right: bool) {
-        let started = if right {
-            &mut self.right_started
-        } else {
-            &mut self.left_started
-        };
-        let divider = match (*started, self.theme.glyphs.prompt == ">") {
-            (false, _) => " ",
-            (true, true) => " | ",
-            (true, false) => " · ",
-        };
-        let width = line.width();
-        let occupied = width + divider.width();
-        // The padding at the inner end gets overwritten by the next label.
-        // Keep enough room for the inner padding of both groups.
-        if occupied + 2 > usize::from(self.area.width) {
-            return;
-        }
-        let occupied = occupied as u16;
-        let divider_span = Span::styled(divider, Style::default().fg(self.theme.border));
-        let (x, text_x) = if right {
-            line.spans.insert(0, Span::raw(" "));
-            line.spans.push(divider_span);
-            let x = self.area.right() - occupied - 1;
-            (x, x + 1)
-        } else {
-            line.spans.insert(0, divider_span);
-            line.spans.push(Span::raw(" "));
-            (self.area.x, self.area.x + divider.width() as u16)
-        };
-        self.frame.render_widget(
-            Paragraph::new(line).style(panel_style(self.theme)),
-            Rect::new(x, self.area.y, occupied + 1, 1),
-        );
-        if let Some(action) = action {
-            self.hits
-                .add(Rect::new(text_x, self.area.y, width as u16, 1), action);
-        }
-        *started = true;
-        self.area.width -= occupied;
-        if !right {
-            self.area.x += occupied;
-        }
-    }
 }

@@ -1,8 +1,12 @@
- Code · rust · 1/1                          match 2/2 · 4/4 
-  1 │ fn current_row(rows: &[Row], offset: usize) -> usize {
-  2 │     rows.partition_point(|row| row.start <= offset).sa
-    │ turating_sub(1)                                       
-  3 │ }                                                     
+ K   D:/tmp  /  fix-flaky-test                      Esc Back
+                                                            
+Code · rust · 1/1                            match 2/2 · 5/5
+                                                            
+    1 │ fn current_row(rows: &[Row], offset: usize) -> usi  
+      │ ze {                                                
+    2 │     rows.partition_point(|row| row.start <= offset  
+      │ ).saturating_sub(1)                                 
+    3 │ }                                                   
                                                             
                                                             
                                                             
@@ -13,8 +17,4 @@
                                                             
                                                             
                                                             
-                                                            
-                                                            
-                                                            
-                                                            
- c copy · n numbers · Ctrl+F find · F3 next · Esc back      
+ c copy   n numbers   Ctrl+F find   F3 next   Esc back      

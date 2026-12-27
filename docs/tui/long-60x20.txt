@@ -1,20 +1,20 @@
+ K   D:/tmp  /  fix-flaky-test                        Ctrl+R
+                                                            
+╰ let n = compact(&mut msgs);                              │
                                                            │
- ◆ Answer 7.                                               │
+  $ Ran cargo test --lib test_7                       300ms│
+    │ test result: ok. 12 passed; 0 failed                 │
                                                            │
-   The compact() helper drops the pinned tail when the     │
-   budget is tight, so the model loses the instructions it │
-   got at the start.                                       │
+▎ You   question 8: why does the test fail?                │
                                                            │
-   ╭─ rust                                     Open  Copy  │
-   ╰ let n = compact(&mut msgs);                           │
- › Run cargo test --lib test_7                       300ms │
-   │ test result: ok. 12 passed; 0 failed                  │
+▚ kazi                                                     │
+Answer 8.                                                  │
                                                            │
-▍❯ question 8: why does the test fail?                     ▐
-                                                           ▐
- ◆ Answer 8.                                               │
+The compact() helper drops the pinned tail when the budget ▐
+is tight, so the model loses the instructions it got at the▐
+start.                                                     │
                                                            │
-   The compact() helper drops the pinned tail when the     │
-╭─ D:/tmp · edit ─────────────────────── balanced · 96.6% ─╮
-│ ❯  Ask a follow-up                                       │
-╰─ / commands · @ file ── Ctrl+E result · Ctrl+End latest ─╯
+▎ ❯  Ask a follow-up                                        
+▎                                                           
+▎ Edit · deepseek-chat  ·  balanced  96.6%      / Commands  
+                                 ↓ Back to latest · Ctrl+End

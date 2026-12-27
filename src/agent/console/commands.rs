@@ -56,7 +56,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/rewind",
         args: "[n]",
-        help: "undo n tasks in files and chat",
+        help: "go back to an earlier turn",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -92,7 +92,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/compact",
         args: "[force]",
-        help: "summarize older turns to free space",
+        help: "summarize earlier messages",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -110,7 +110,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/model",
         args: "[name|action]",
-        help: "switch, test or save models · /help model",
+        help: "switch, test or save a model",
         arg: ArgKind::Model,
     },
     CmdSpec {
@@ -140,7 +140,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/context",
         args: "",
-        help: "see what uses the context window",
+        help: "inspect context usage",
         arg: ArgKind::No,
     },
     CmdSpec {
@@ -152,7 +152,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/tools",
         args: "",
-        help: "list built-in tools (+ MCP servers)",
+        help: "list tools and MCP servers",
         arg: ArgKind::No,
     },
     CmdSpec {
@@ -182,7 +182,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/status",
         args: "",
-        help: "provider, model, rounds, usage",
+        help: "show session details and usage",
         arg: ArgKind::No,
     },
     CmdSpec {
@@ -218,7 +218,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/queue",
         args: "[pause|resume|next|clear|drop <n>|persist on|off]",
-        help: "review follow-ups or save them for paused recovery",
+        help: "manage queued messages",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -230,13 +230,13 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/settings",
         args: "",
-        help: "open the settings panel (F2)",
+        help: "change settings (F2)",
         arg: ArgKind::No,
     },
     CmdSpec {
         name: "/theme",
         args: "[name]",
-        help: "switch the colour theme (Ctrl+T)",
+        help: "change the colour theme (Ctrl+T)",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -248,7 +248,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/sidebar",
         args: "[show|hide|on|off]",
-        help: "toggle the wide-screen sidebar (Ctrl+B)",
+        help: "show or hide the sidebar (Ctrl+B)",
         arg: ArgKind::Toggle,
     },
     CmdSpec {
@@ -266,7 +266,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/export",
         args: "[path|task [id] [path]]",
-        help: "write the conversation or a task change set to markdown",
+        help: "export this chat or a patch to Markdown",
         arg: ArgKind::Topic,
     },
     CmdSpec {
@@ -284,19 +284,19 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/branch",
         args: "[name]",
-        help: "fork this session and its provenance into a new one",
+        help: "fork this session with its history",
         arg: ArgKind::Topic,
     },
     CmdSpec {
         name: "/retry",
-        args: "",
-        help: "run the last task again",
-        arg: ArgKind::No,
+        args: "[edit]",
+        help: "retry the last task or edit its prompt",
+        arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/effort",
         args: "[fast|balanced|deep]",
-        help: "change reasoning preset (Shift+Tab)",
+        help: "choose reasoning effort (Shift+Tab)",
         arg: ArgKind::Preset,
     },
     CmdSpec {
@@ -587,6 +587,7 @@ pub fn arg_completions(
         "/sidebar" => ["on", "off", "show", "hide"].map(str::to_string).into(),
         "/find" => vec!["--regex".into()],
         "/compact" => vec!["force".to_string()],
+        "/retry" => vec!["edit".to_string()],
         "/queue" => [
             "pause",
             "resume",
@@ -892,7 +893,7 @@ mod tests {
         assert!(!works_while_busy("/rewind"));
         assert_eq!(
             spec_of("/rewind").map(|c| c.help),
-            Some("undo n tasks in files and chat")
+            Some("go back to an earlier turn")
         );
     }
 }

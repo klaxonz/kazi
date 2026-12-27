@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>kazi — 终端界面设计</title>
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<header>
+  <button id="brand" title="返回新会话" aria-label="Kazi 首页">
+    <svg viewBox="0 0 34 32" width="31" height="31" fill="currentColor" aria-hidden="true"><path d="M2 2h7v28H2zm10 12L23 2h9L19 16l13 14h-9L12 18z"/></svg>
+    kazi <span>TUI</span>
+  </button>
+  <nav aria-label="设计稿">
+    <button data-tab="scenes"><i data-icon="play"></i>交互原型</button>
+    <button data-tab="app"><i data-icon="screen"></i>程序界面</button>
+    <button data-tab="components"><i data-icon="grid"></i>组件库</button>
+    <button data-tab="style"><i data-icon="palette"></i>视觉规范</button>
+  </nav>
+  <div class="utilities">
+    <button id="overview" title="场景总览 (G)" aria-label="场景总览"><i data-icon="grid"></i><span>总览</span></button>
+    <button id="keys" title="查看原型快捷键"><i data-icon="keyboard"></i><span>快捷键</span></button>
+    <button id="present" title="进入演示模式 (P)"><i data-icon="play"></i><span>演示</span></button>
+  </div>
+</header>
+<aside aria-label="导航">
+  <label id="filter"><i data-icon="search"></i><input id="query" type="search" placeholder="查找场景" aria-label="查找场景"><kbd>⌘ K</kbd></label>
+  <div id="tree"></div>
+  <div id="note"><i data-icon="box"></i><b id="capture">本地原型</b><span>Ratatui</span></div>
+</aside>
+<main>
+  <section id="controls">
+    <button id="menu" title="切换目录" aria-label="切换目录"><i data-icon="panel"></i></button>
+    <div id="crumb"></div>
+    <div id="tools">
+      <label class="select" id="sizes"><i data-icon="monitor"></i><select id="size" aria-label="终端尺寸"></select><i data-icon="down"></i></label>
+      <label class="select" id="themes"><i id="color"></i><select id="theme" aria-label="主题"></select><i data-icon="down"></i></label>
+      <button id="ascii" title="切换 ASCII 字形" aria-pressed="false">Aa</button>
+      <span class="divider"></span>
+      <button id="inspect" aria-label="标注组件" title="标注组件 (I)" aria-pressed="false"><i data-icon="inspect"></i></button>
+      <button id="zoom" aria-label="原始字号" title="原始字号 / 适应窗口 (Z)" aria-pressed="false"><i data-icon="zoom"></i></button>
+    </div>
+  </section>
+  <div id="desk">
+    <div id="stage">
+      <div id="screen" class="terminal" role="group" aria-label="终端界面预览"></div>
+    </div>
+    <div id="doc" hidden></div>
+  </div>
+  <footer>
+    <div id="desc"></div>
+    <div class="stepper">
+      <button id="prev" title="上一个场景 (←)" aria-label="上一个场景"><i data-icon="left"></i></button>
+      <span id="counter"></span>
+      <button id="next" title="下一个场景 (→)" aria-label="下一个场景"><i data-icon="right"></i></button>
+    </div>
+  </footer>
+</main>
+<div id="showControls">
+  <button id="before" title="上一页"><i data-icon="left"></i></button>
+  <button id="after" title="下一页"><i data-icon="right"></i></button>
+  <button id="close" title="退出演示 (P)"><i data-icon="close"></i></button>
+</div>
+<dialog id="dialog">
+  <div class="dialog-head"><b>评审快捷键</b><button id="dismiss" title="关闭"><i data-icon="close"></i></button></div>
+  <div id="bindings"></div>
+  <p>仅演示预设数据。按键和点击均只切换样稿，不会调用模型、执行命令或写入文件。</p>
+</dialog>
+<dialog id="gallery" aria-label="场景总览">
+  <div class="dialog-head">
+    <b>场景总览</b><span id="count"></span>
+    <label class="select"><select id="category" aria-label="筛选场景分类"></select><i data-icon="down"></i></label>
+    <button id="dismissGallery" title="关闭" aria-label="关闭总览"><i data-icon="close"></i></button>
+  </div>
+  <div id="thumbs"></div>
+</dialog>
+<script src="frames.js"></script>
+<script src="application.js"></script>
+<script src="library.js"></script>
+<script src="studio.js"></script>
+</body>
+</html>

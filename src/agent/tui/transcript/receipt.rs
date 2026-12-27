@@ -1,4 +1,5 @@
 use std::fmt::Write as _;
+use std::path::{Component, Path};
 use std::time::Duration;
 
 use ratatui::style::{Modifier, Style};
@@ -61,6 +62,9 @@ impl TaskCheck {
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::agent::tui) struct TaskAudit {
+    /// Kept for inspection after /rewind, never an implicit retry target.
+    #[serde(default)]
+    pub rewound: bool,
     pub notes: Vec<String>,
     pub boundary: Option<(usize, usize)>,
     pub epoch: Option<u64>,
@@ -81,7 +85,24 @@ pub(in crate::agent::tui) struct TaskReceipt {
     pub undone: bool,
 }
 
+// Shorten only the preview. A checkpoint can refer to a deleted file, so
+// compare path components without looking up the target on disk.
+fn preview_path<'a>(path: &'a Path, cwd: Option<&Path>) -> &'a Path {
+    cwd.and_then(|root| path.strip_prefix(root).ok())
+        .filter(|relative| {
+            !relative.as_os_str().is_empty()
+                && !relative
+                    .components()
+                    .any(|part| part == Component::ParentDir)
+        })
+        .unwrap_or(path)
+}
+
 impl TaskReceipt {
+    pub(in crate::agent::tui) fn pending_followup(&self) -> bool {
+        self.audit.queued && (self.status != TaskStatus::Completed || self.check_failed())
+    }
+
     pub(in crate::agent::tui) fn review_before_retry(&self) -> bool {
         self.status == TaskStatus::Cancelled
             || self.status.failure().is_some_and(|failure| failure.partial)
@@ -173,6 +194,16 @@ impl TaskReceipt {
         };
         let failure = self.status.failure();
         let expanded = latest && failure.is_some();
+        let panel = latest
+            && (failure.is_some()
+                || self.changes.is_some()
+                || self.status == TaskStatus::Cancelled);
+        let top = out.len();
+        let cap = width >= 72 && panel;
+        if cap {
+            out.push(Line::default());
+        }
+        let indent = if panel { indent + 2 } else { indent };
         let changed = self.changes.as_ref().filter(|_| latest && !self.undone);
         let status = match &self.status {
             TaskStatus::Completed if changed.is_some() => {
@@ -243,11 +274,30 @@ impl TaskReceipt {
                 ));
             }
         }
+        if latest && self.status == TaskStatus::Cancelled && !self.audit.queued {
+            let label = "/retry edit";
+            let start = super::text::spans_width(&spans) + separator.width();
+            if start + label.len() <= width {
+                actions.push(RowActions {
+                    row: out.len(),
+                    hits: vec![(
+                        start as u16,
+                        label.len() as u16,
+                        ComposerAction::Command("retry edit"),
+                    )],
+                });
+                spans.push(Span::styled(separator, dim));
+                spans.push(Span::styled(label, theme.key_style()));
+            }
+        }
         out.push(Line::from(clip_spans(spans, width)));
         if let Some(failure) = failure.filter(|_| latest) {
             let pad = " ".repeat(indent + 2);
             let available = width.saturating_sub(pad.len()).min(78);
             for (text, style) in [(&*failure.reason, theme.body()), (&*failure.hint, dim)] {
+                if text.is_empty() {
+                    continue;
+                }
                 for row in wrap_identifier(text, available, 2) {
                     out.push(Line::from(vec![
                         Span::raw(pad.clone()),
@@ -261,6 +311,21 @@ impl TaskReceipt {
             self.render_files(changes, theme, width, indent, out);
             if let Some(row) = self.change_actions(changes, theme, width, indent, out) {
                 actions.push(row);
+            }
+        }
+        if panel {
+            if cap {
+                out.push(Line::default());
+            }
+            let bg = if expanded {
+                theme.color(super::super::ui::Role::DelBg)
+            } else if self.status == TaskStatus::Cancelled || self.check_failed() {
+                theme.color(super::super::ui::Role::WarnBg)
+            } else {
+                theme.panel_bg
+            };
+            for row in &mut out[top..] {
+                row.style = row.style.bg(bg);
             }
         }
         actions
@@ -278,9 +343,10 @@ impl TaskReceipt {
         let dim = Style::default().fg(theme.dim);
         let ascii = theme.glyphs.prompt == ">";
         let pad = " ".repeat(indent);
-        let rail = Span::styled(format!("{pad}{} ", theme.glyphs.vbar), dim);
+        let rail = Span::raw(format!("{pad}  "));
         // Limit the distance between a short filename and its counts on wide screens.
-        let budget = width.saturating_sub(rail.width()).min(72);
+        let budget = width.saturating_sub(rail.width() + 2);
+        let cwd = std::env::current_dir().ok();
         for file in changes.files.iter().take(PREVIEW) {
             let mut stats = Vec::new();
             if let Some((added, removed)) = file.line_counts() {
@@ -298,7 +364,8 @@ impl TaskReceipt {
                 }
             }
             let room = budget.saturating_sub(super::text::spans_width(&stats));
-            let path = sanitize_terminal(&file.path.to_string_lossy()).replace('\n', " ");
+            let path = preview_path(&file.path, cwd.as_deref());
+            let path = sanitize_terminal(&path.to_string_lossy()).replace('\n', " ");
             let path = directory_label(&path, room, ascii);
             let gap = room.saturating_sub(path.width());
             let mut row = vec![rail.clone(), Span::styled(path, theme.body())];
@@ -316,10 +383,7 @@ impl TaskReceipt {
                 width,
             )));
         }
-        let mut row = vec![Span::styled(
-            format!("{pad}{} ", theme.glyphs.block_end),
-            dim,
-        )];
+        let mut row = vec![Span::raw(format!("{pad}  "))];
         if let Some(check) = &self.check {
             let (mark, color) = if check.passed {
                 (theme.glyphs.ok, theme.ok)
@@ -397,9 +461,14 @@ impl TaskReceipt {
         let retry = if self.review_before_retry() {
             ("task", "Review work")
         } else {
-            ("retry", "Resend")
+            ("retry", "Try again")
         };
-        let commands = [failure.command, Some(retry)];
+        let commands =
+            if failure.command.is_none() && !self.review_before_retry() && !self.audit.queued {
+                [Some(retry), Some(("retry edit", ""))]
+            } else {
+                [failure.command, Some(retry)]
+            };
         let full_width = commands
             .iter()
             .flatten()
@@ -410,7 +479,8 @@ impl TaskReceipt {
         let gap = if show_labels { "   " } else { "  " };
         let mut remaining = available.saturating_sub(details.width());
         for (key, label) in commands.into_iter().flatten() {
-            let length = key.len() + 1 + if show_labels { label.len() + 1 } else { 0 };
+            let caption = show_labels && !label.is_empty();
+            let length = key.len() + 1 + if caption { label.len() + 1 } else { 0 };
             if length + gap.len() > remaining {
                 continue;
             }
@@ -423,7 +493,7 @@ impl TaskReceipt {
                 format!("/{key}"),
                 theme.key_style().add_modifier(Modifier::BOLD),
             ));
-            if show_labels {
+            if caption {
                 line.spans.push(Span::styled(
                     format!(" {label}"),
                     Style::default().fg(theme.dim),
@@ -446,5 +516,21 @@ impl TaskReceipt {
             .push(Span::styled(details.to_owned(), theme.key_style()));
         out.push(line);
         actions
+    }
+}
+
+#[test]
+fn receipt_preview_only_shortens_files_inside_the_working_directory() {
+    let base = std::env::temp_dir();
+    let cwd = base.join("project");
+    let relative = Path::new("src/greeting.py");
+    let file = cwd.join(relative);
+    assert_eq!(preview_path(&file, Some(&cwd)), relative);
+    assert_eq!(preview_path(relative, Some(&cwd)), relative);
+    for outside in [
+        base.join("project-old/greeting.py"),
+        cwd.join("../greeting.py"),
+    ] {
+        assert_eq!(preview_path(&outside, Some(&cwd)), outside);
     }
 }

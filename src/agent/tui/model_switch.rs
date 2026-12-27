@@ -331,6 +331,7 @@ impl Screen {
         let receipt = self.transcript.last_task_receipt()?;
         let failure = receipt.status.failure()?;
         (!self.busy
+            && !receipt.audit.rewound
             && receipt.id == self.current_task
             && !receipt.review_before_retry()
             && failure.can_switch())
@@ -605,13 +606,8 @@ pub(super) async fn switch_agent(
     screen.est_tokens = agent.calibrated_est_tokens();
     if model_changed {
         screen.remember_recent(format!("{}/{}", agent.nick(), screen.provider_model));
-        let same_label = screen.previous_model.as_ref().is_some_and(|(nick, model)| {
-            nick == agent.nick()
-                && super::render::short_model(model)
-                    == super::render::short_model(&screen.provider_model)
-        });
+        // The status line temporarily replaces the shortened model with its full route.
         screen.flash(format!("{}/{}", agent.nick(), screen.provider_model));
-        screen.feedback_only_when_model_hidden = !same_label;
         if let Some(hint) = agent.auth_hint() {
             screen.push_notice(Level::Warn, hint.to_string());
         }

@@ -1,3 +1,4 @@
+ K   ~/Code/kazi  /  Session                      Ctrl+R Sessions    F2 Settings
                                                                                 
                                                                                 
                                                                                 
@@ -5,20 +6,19 @@
                                                                                 
                                                                                 
                                                                                 
-              ██  ▄█▀   kazi  v0.29.0                                           
-              ██▄█▀                                                             
-              ██▀█▄     fix-flaky-test                                          
-              ██  ▀█▄   /Users/dev/Code/kazi                                    
                                                                                 
-              Ctrl+R Sessions         F2 Settings         F1 Help               
                                                                                 
-╭ ◆ Commands ───────────────────────────────────────────────────── 3/5 ╮        
-│   /clear            clear chat and start a new session               │        
-│   /compact [force]  summarize older turns to free space              │        
-│ ❯ /context          see what uses the context window                 │        
-│   /copy             copy an answer, output, code or diff             │        
-│   /cost [reset]     show token usage and configured costs            │        
-╰──────────────────────────────────────────────────────────────────────╯        
-╭─ ~/Code/kazi · edit ──── magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M ─╮
-│ ❯ /c                                                                         │
-╰─ Enter fill · Tab next ───────────────────────────────────── Ctrl+K palette ─╯
+                                                                                
+                                                                                
+                                                                                
+ Command                                                                  3 / 5 
+                                                                                
+   /clear            clear chat and start a new session                         
+   /compact [force]  summarize earlier messages                                 
+ ❯ /context          inspect context usage                                      
+   /copy             copy an answer, output, code or diff                       
+   /cost [reset]     show token usage and configured costs                      
+▎ ❯ /c                                                                          
+▎                                                                               
+▎ Edit · deepseek-v4.1-flash  ·  high  ─────── 6.4%                             
+↑/↓    Enter insert    Tab next                                         Esc hide

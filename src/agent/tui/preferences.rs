@@ -36,13 +36,13 @@ impl Screen {
         };
         if let Some(path) = &sess.config_file {
             if let Err(error) = crate::config::set_ui_setting(path, key, &value) {
-                let warning =
-                    format!("Could not save {key}. Applied for this session only. {error}");
                 if let Some(Overlay::Settings(panel)) = &mut self.overlay {
-                    panel.set_feedback(warning);
-                } else {
-                    self.push_notice(Level::Warn, warning);
+                    panel.set_feedback("Not saved. Session only. See chat for details.".into());
                 }
+                self.push_notice(
+                    Level::Warn,
+                    format!("Could not save {key}. Applied for this session only. {error}"),
+                );
             }
         }
     }

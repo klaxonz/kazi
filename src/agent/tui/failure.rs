@@ -306,6 +306,12 @@ impl Failure {
                     "",
                     MODEL,
                 ),
+                400 | 422 => Self::new(
+                    "Request rejected",
+                    reason("The provider could not process this request."),
+                    "",
+                    None,
+                ),
                 413 => Self::new(
                     "Request too large",
                     "The request exceeds the provider's size limit.",

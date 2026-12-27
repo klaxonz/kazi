@@ -12,23 +12,49 @@ use crate::tools::PermissionMode;
 /// One scenario paints a transcript into a fresh screen.
 type Snapshot = fn(&mut Screen);
 
-/// Render the real workspace at a batch of terminal sizes and dump it, so
-/// a layout review can look at the UI instead of guessing from the code.
-/// Writes `docs/tui/<scenario>-<w>x<h>.txt`. Opt-in:
-///   KAZI_TUI_SNAPSHOT=1 cargo test tui_snapshots -- --nocapture
-#[test]
-fn tui_snapshots() {
-    if std::env::var("KAZI_TUI_SNAPSHOT").ok().as_deref() != Some("1") {
-        return;
-    }
-    let dir = std::path::Path::new("docs/tui");
-    std::fs::create_dir_all(dir).unwrap();
+fn scenarios() -> Vec<(&'static str, Snapshot, &'static str)> {
     // (name, paint function, one-line description for the index)
-    let scenarios: Vec<(&str, Snapshot, &str)> = vec![
+    vec![
         (
             "idle",
             snap_idle,
-            "welcome, editable starter prompts and session shortcuts",
+            "welcome with current project history and shortcuts",
+        ),
+        ("draft", snap_draft, "a multiline draft before sending"),
+        (
+            "mentions",
+            snap_mentions,
+            "path completion in the middle of an existing message",
+        ),
+        (
+            "plan",
+            snap_plan,
+            "current step, completion count and plan reader",
+        ),
+        (
+            "jobs",
+            snap_jobs,
+            "live background jobs with the selected command and its output",
+        ),
+        (
+            "rewind",
+            snap_rewind,
+            "select a previous question before reviewing the scope",
+        ),
+        (
+            "scope",
+            snap_scope,
+            "check chat and file consequences before rewinding",
+        ),
+        (
+            "undo",
+            snap_undo,
+            "preview exact checkpoint ownership and file operations",
+        ),
+        (
+            "risk",
+            snap_risk,
+            "a force push with consequences, directory and explicit choices",
         ),
         (
             "commands",
@@ -39,6 +65,16 @@ fn tui_snapshots() {
             "arguments",
             snap_arguments,
             "parameter choices before filling a command",
+        ),
+        (
+            "followups",
+            snap_followups,
+            "interrupted task, paused messages and an unsent draft",
+        ),
+        (
+            "exit_draft",
+            snap_exit_draft,
+            "explicit local save, discard, or return to a private draft",
         ),
         (
             "queue",
@@ -59,6 +95,16 @@ fn tui_snapshots() {
             "models",
             snap_models,
             "model availability and a selected backup after a failure",
+        ),
+        (
+            "session_switch",
+            snap_switch,
+            "previous session, private draft and current conversation",
+        ),
+        (
+            "branch_point",
+            snap_branch_point,
+            "revising an earlier question in a separate conversation",
         ),
         (
             "sessions",
@@ -99,15 +145,39 @@ fn tui_snapshots() {
         (
             "shell",
             snap_shell,
-            "a run of shell calls: the content, not the envelope",
+            "a sequence of commands and compact results",
         ),
         ("help", snap_help, "the help overlay, hanging-indented wrap"),
         (
             "approval",
             snap_approval,
-            "the approval prompt with its risk note",
+            "a command awaiting a decision with no default authorization",
         ),
-        ("palette", snap_palette, "the Ctrl+K command palette"),
+        (
+            "prompts",
+            snap_prompts,
+            "recent prompts in transcript search",
+        ),
+        (
+            "search",
+            snap_search,
+            "matched text in messages and tool results",
+        ),
+        (
+            "palette",
+            snap_palette,
+            "command search above an unfinished message",
+        ),
+        (
+            "permissions",
+            snap_permissions,
+            "reviewing a permission change from the composer",
+        ),
+        (
+            "nohits",
+            snap_no_hits,
+            "empty search with recovery shortcuts",
+        ),
         (
             "diff",
             snap_diff,
@@ -145,6 +215,11 @@ fn tui_snapshots() {
             "a saved session opened at a search result",
         ),
         (
+            "review_changes",
+            snap_review_changes,
+            "selecting files and reading a patch before any write",
+        ),
+        (
             "conflict",
             snap_conflict,
             "reviewing external edits before an explicit overwrite",
@@ -170,7 +245,149 @@ fn tui_snapshots() {
             snap_browse,
             "a focused tool row and new output in the composer footer",
         ),
-    ];
+    ]
+}
+
+fn sample(setup: Snapshot) -> Screen {
+    let mut s = test_screen();
+    s.session_name = "fix-flaky-test".into();
+    s.provider_desc = "openai-compatible deepseek-chat (https://api.deepseek.com/v1)".into();
+    let (m, e) = split_provider_desc(&s.provider_desc.clone());
+    s.provider_model = m;
+    s.model_provider = Some("deepseek".into());
+    s.provider_endpoint = e;
+    setup(&mut s);
+    s
+}
+
+#[test]
+fn every_scene_survives_resize_without_reusing_out_of_bounds_actions() {
+    use crate::agent::tui::theme::{Theme, ThemeName};
+    use unicode_width::UnicodeWidthStr;
+    // Keep the same state between frames. This exercises cached layouts,
+    // scroll anchors, collapsed panels, query hits and target invalidation.
+    for (name, setup, _) in scenarios() {
+        let mut s = sample(setup);
+        for (index, (w, h)) in [
+            (140, 40),
+            (116, 15),
+            (100, 30),
+            (60, 20),
+            (48, 10),
+            (31, 9),
+            (19, 6),
+            (12, 4),
+            (8, 3),
+            (80, 24),
+            (160, 44),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            s.theme = Theme::for_name(ThemeName::ALL[index % ThemeName::ALL.len()]);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|f| s.draw(f)).unwrap();
+            let inside = |area: ratatui::layout::Rect| {
+                assert!(
+                    area.is_empty() || (area.right() <= w && area.bottom() <= h),
+                    "{name} {w}x{h} {area:?}"
+                );
+            };
+            for area in s.composer_hits.borrow().regions() {
+                inside(area);
+            }
+            if let Some(hit) = s.overlay_hit.get() {
+                inside(hit.area);
+                inside(hit.footer);
+                if let Some(area) = hit.feedback {
+                    inside(area);
+                }
+                assert!(hit.step > 0);
+                if hit.shown > 0 && !hit.area.is_empty() {
+                    assert!(
+                        (hit.shown - 1) * usize::from(hit.step) < usize::from(hit.area.height),
+                        "{name} {w}x{h} {hit:?}"
+                    );
+                }
+            }
+            for line in frame_rows(&terminal) {
+                assert_eq!(line.width(), usize::from(w), "{name} {w}x{h} {line:?}");
+                assert!(!line.chars().any(char::is_control));
+            }
+        }
+    }
+}
+
+#[test]
+fn confirmations_do_not_survive_an_invisible_overlay() {
+    use ratatui::crossterm::event::KeyCode;
+    for (name, setup, _) in scenarios().into_iter().filter(|(name, ..)| {
+        matches!(
+            *name,
+            "scope" | "undo" | "sessions" | "review_changes" | "conflict" | "diff"
+        )
+    }) {
+        let mut s = sample(setup);
+        let key = match name {
+            "undo" => KeyCode::Char('y'),
+            "conflict" => KeyCode::Char('o'),
+            "sessions" => {
+                let Some(Overlay::Sessions(browser)) = s.overlay.as_mut() else {
+                    panic!("missing sessions")
+                };
+                assert!(browser.handle_delete_key(KeyCode::Delete.into()));
+                KeyCode::Enter
+            }
+            "diff" => {
+                let Some(Overlay::Diff(d)) = s.overlay.as_mut() else {
+                    panic!("missing diff")
+                };
+                d.confirm_undo = true;
+                KeyCode::Char('y')
+            }
+            _ => KeyCode::Enter,
+        };
+        for (w, h) in [(120, 34), (8, 3), (60, 20)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| s.draw(f)).unwrap();
+            let panel = s.overlay.as_ref().unwrap();
+            let hit = s.overlay_hit.get();
+            assert!(panel.accepts_key(hit, KeyCode::Esc.into(), s.theme));
+            if name == "diff" {
+                use ratatui::crossterm::event::{KeyEvent, KeyEventKind, KeyModifiers};
+                let mut held = KeyEvent::from(key);
+                held.kind = KeyEventKind::Repeat;
+                assert!(!panel.accepts_key(hit, held, s.theme));
+                assert!(!panel.accepts_key(
+                    hit,
+                    KeyEvent::new(key, KeyModifiers::CONTROL),
+                    s.theme
+                ));
+            }
+            assert_eq!(
+                panel.accepts_key(hit, key.into(), s.theme),
+                w >= 60,
+                "{name} at {w}x{h}"
+            );
+        }
+    }
+}
+
+/// Render the real workspace at a batch of terminal sizes and dump it, so
+/// a layout review can look at the UI instead of guessing from the code.
+/// Writes `docs/tui/<scenario>-<w>x<h>.txt`. Opt-in:
+///   KAZI_TUI_SNAPSHOT=1 cargo test tui_snapshots -- --nocapture
+#[test]
+fn tui_snapshots() {
+    let frames = std::env::var_os("KAZI_TUI_FRAMES").map(std::path::PathBuf::from);
+    if std::env::var("KAZI_TUI_SNAPSHOT").ok().as_deref() != Some("1") && frames.is_none() {
+        return;
+    }
+    let dir = frames
+        .as_deref()
+        .unwrap_or_else(|| std::path::Path::new("docs/tui"));
+    std::fs::create_dir_all(dir).unwrap();
+    let scenarios = scenarios();
     let sizes = [
         (60u16, 20u16),
         (80, 24),
@@ -178,21 +395,23 @@ fn tui_snapshots() {
         (120, 34),
         (140, 40),
         (160, 44),
+        (210, 57),
     ];
     let mut index = String::from(
         "# kazi TUI snapshots\n\n\
-         Real frames from `Screen::draw`, captured at six terminal sizes \
-         (60x20 up to 160x44). Separate 270x72 tests cover wide transcripts, \
+         Real frames from `Screen::draw`, captured at seven terminal sizes \
+         (60x20 up to 210x57). Separate 270x72 tests cover wide transcripts, \
          mouse input and full-screen source reading.\n\n\
-         The visual language and the rules behind it: \
-         [DESIGN.md](DESIGN.md).\n\n\
-         Regenerate with:\n\n\
+         [Open the local viewer](../tui-next/index.html#app/idle) for coloured frames,\n\
+         [read the design system](DESIGN.md) or [browse the Rust components](../../src/agent/tui/ui/).\n\n\
+         To refresh the reference files from the repository root, run\n\n\
          ```sh\n\
-         KAZI_TUI_SNAPSHOT=1 cargo test tui_snapshots\n\
+         KAZI_TUI_SNAPSHOT=1 cargo test --locked --lib tui_snapshots\n\
+         python docs/tui-next/build.py --capture\n\
          ```\n\n\
-         The test is opt-in so a normal `cargo test` never writes files. \
-         Compare a change by regenerating before and after and diffing the \
-         frames: a layout regression shows up as a changed line.\n\n\
+         The first command writes fixed-width text files. The second records all\n\
+         five themes and ASCII variants for the viewer. Regular tests leave both\n\
+         sets of reference files untouched.\n\n\
          | scenario | what it shows |\n|---|---|\n",
     );
     // table first, links after: interleaving them breaks the markdown table
@@ -202,18 +421,31 @@ fn tui_snapshots() {
     index.push('\n');
     for (name, setup, _) in scenarios {
         for (w, h) in sizes {
-            let mut s = test_screen();
-            s.session_name = "fix-flaky-test".into();
-            s.provider_desc =
-                "openai-compatible deepseek-chat (https://api.deepseek.com/v1)".into();
-            let (m, e) = split_provider_desc(&s.provider_desc.clone());
-            s.provider_model = m;
-            s.model_provider = Some("deepseek".into());
-            s.provider_endpoint = e;
-            setup(&mut s);
+            let mut s = sample(setup);
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
             let text = frame_rows(&term).join("\n");
+            if frames.is_some() {
+                // Preserve real per-theme decisions (including monochrome's
+                // inverse video), not just substitutions in a dark frame.
+                use super::super::theme::{Theme, ThemeName};
+                let mut variants = Vec::new();
+                for name in ThemeName::ALL {
+                    for ascii in [false, true] {
+                        if name == ThemeName::Mono && !ascii {
+                            continue;
+                        }
+                        s.theme = Theme::for_name(name);
+                        if ascii {
+                            s.theme.glyphs = Theme::for_name(ThemeName::Mono).glyphs;
+                        }
+                        term.draw(|f| s.draw(f)).unwrap();
+                        variants.push(styled_frame(&term));
+                    }
+                }
+                let path = dir.join(format!("{name}-{w}x{h}.json"));
+                std::fs::write(path, serde_json::to_vec(&variants).unwrap()).unwrap();
+            }
             std::fs::write(dir.join(format!("{name}-{w}x{h}.txt")), format!("{text}\n")).unwrap();
         }
         index.push_str(&format!(
@@ -229,6 +461,44 @@ fn tui_snapshots() {
     std::fs::write(dir.join("README.md"), index).unwrap();
 }
 
+/// The offline viewer uses measured cells. Never infer a colour, action or
+/// terminal width from a plain text snapshot.
+type StyledRun = (u16, u16, String, String, String, u16);
+fn styled_frame(term: &Terminal<TestBackend>) -> Vec<Vec<StyledRun>> {
+    use ratatui::style::Color;
+    use unicode_width::UnicodeWidthStr;
+    let color = |c| match c {
+        Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+        _ => String::new(),
+    };
+    let b = term.backend().buffer();
+    let mut rows = Vec::new();
+    for y in b.area.y..b.area.bottom() {
+        let mut runs = Vec::new();
+        let mut x = b.area.x;
+        while x < b.area.right() {
+            let start = x;
+            let cell = &b[(x, y)];
+            let mut line = String::new();
+            while x < b.area.right() && b[(x, y)].style() == cell.style() {
+                let s = b[(x, y)].symbol();
+                line.push_str(s);
+                x += s.width().max(1) as u16;
+            }
+            runs.push((
+                start,
+                x - start,
+                line,
+                color(cell.fg),
+                color(cell.bg),
+                cell.modifier.bits(),
+            ));
+        }
+        rows.push(runs);
+    }
+    rows
+}
+
 /// Browse mode: the keyboard is in the transcript, a card is focused, and
 /// rows have arrived below the fold.
 fn snap_browse(s: &mut Screen) {
@@ -239,9 +509,44 @@ fn snap_browse(s: &mut Screen) {
     s.new_lines.set(42);
 }
 
+fn snap_prompts(s: &mut Screen) {
+    s.transcript
+        .push_user("Which tests cover the context budget?");
+    s.transcript
+        .push_assistant("The context tests run with cargo test --lib.");
+    s.transcript.push_user("Run the pinned message tests");
+    s.transcript
+        .start_tool("build", "run_command", "cargo test --lib pinned");
+    s.transcript.finish_tool(
+        "build",
+        "run_command",
+        false,
+        "test agent::context::tests::pinned ... ok",
+        None,
+        140,
+    );
+    s.transcript
+        .push_assistant("The pinned message test passed.");
+    s.transcript
+        .push_user("What happens when the window shrinks?");
+    s.transcript
+        .push_assistant("Pinned messages stay in the context.");
+    s.input.set_text("Show me the diff".into());
+    s.open_search();
+}
+
+fn snap_search(s: &mut Screen) {
+    snap_prompts(s);
+    for ch in "pinned".chars() {
+        s.search_key(ratatui::crossterm::event::KeyCode::Char(ch).into());
+    }
+    s.search_key(ratatui::crossterm::event::KeyCode::Down.into());
+}
+
 /// The command palette (Ctrl+K) open over a live transcript.
 fn snap_palette(s: &mut Screen) {
     snap_working(s);
+    s.input.set_text("Check the remaining tests".into());
     s.overlay = Some(Overlay::Palette(Palette::default()));
 }
 
@@ -270,6 +575,7 @@ fn snap_reader(s: &mut Screen) {
 }
 
 fn snap_progress(s: &mut Screen) {
+    s.sidebar = true;
     s.transcript
         .push_user("Fix the flaky test and run the suite");
     s.transcript
@@ -300,6 +606,7 @@ fn snap_progress(s: &mut Screen) {
     s.started.set(Some(
         std::time::Instant::now() - std::time::Duration::from_secs(8),
     ));
+    s.activity_since = s.started.get();
     s.transcript.command_progress("d", 8, "running 62 tests\ntest context::compact ... ok\ntest context::pinned ... ok\ntest context::fixture ... ok\n");
     s.todos = vec![
         ("Reproduce failure".into(), "completed".into()),
@@ -388,22 +695,48 @@ fn snap_help(s: &mut Screen) {
 
 /// The approval prompt: the one modal that blocks the agent.
 fn snap_approval(s: &mut Screen) {
+    command_approval(s, "$ cargo test --lib\n  cwd: D:/Code/init/kazi");
+}
+
+fn snap_risk(s: &mut Screen) {
+    command_approval(
+        s,
+        "$ git push --force origin main\n  cwd: D:/Code/init/kazi",
+    );
+}
+
+fn command_approval(s: &mut Screen, summary: &str) {
     snap_working(s);
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    std::mem::forget(rx);
+    let (tx, _rx) = tokio::sync::oneshot::channel();
     s.push_approval(PendingApproval {
+        selection: None,
         ask: ApprovalAsk {
             id: next_ask_id(),
             task: 3,
             origin: AskOrigin::Main,
             tool: "run_command".into(),
-            summary: "$ git push --force origin main\n  cwd: D:/Code/init/kazi".into(),
+            summary: summary.into(),
             reply: tx,
         },
         reason_mode: false,
         reason: String::new(),
         scroll: 0,
     });
+}
+
+fn snap_permissions(s: &mut Screen) {
+    snap_working(s);
+    let mut panel = SettingsPanel::permissions(s.mode);
+    panel.move_cursor(1);
+    s.overlay = Some(Overlay::Settings(panel));
+}
+
+fn snap_no_hits(s: &mut Screen) {
+    snap_prompts(s);
+    s.input.clear();
+    for ch in "missing".chars() {
+        s.search_key(ratatui::crossterm::event::KeyCode::Char(ch).into());
+    }
 }
 
 fn snap_settings(s: &mut Screen) {
@@ -537,6 +870,37 @@ fn snap_idle(s: &mut Screen) {
     s.model_provider = Some("magpie".into());
     s.provider_model = "auto/deepseek-v4.1-flash".into();
     s.reasoning_effort = Some("high".into());
+    s.session_name = "chat-abcdef12".into();
+    s.recent_sessions.rows = [
+        (
+            "fix-flaky-test",
+            "Isolate a shared test directory",
+            "12m ago",
+            true,
+        ),
+        (
+            "context-budget",
+            "Keep pinned messages on compaction",
+            "2h ago",
+            false,
+        ),
+        (
+            "gateway-retry",
+            "Review the timeout policy",
+            "Yesterday",
+            false,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(name, topic, age, favorite)| super::super::welcome::Recent {
+            name: name.into(),
+            topic: topic.into(),
+            age: age.into(),
+            favorite,
+        },
+    )
+    .collect();
 }
 
 fn snap_commands(screen: &mut Screen) {
@@ -551,6 +915,19 @@ fn snap_arguments(screen: &mut Screen) {
     screen.complete_argument(&crate::config::Config::default(), None, None);
 }
 
+fn snap_review_changes(screen: &mut Screen) {
+    screen.overlay = Some(Overlay::Changeset(overlay::Changeset::new(vec![
+        overlay::ChangesetFile {
+            path: "src/greeting.py".into(), added: 2, removed: 2, accepted: true,
+            diff: "@@ -1,2 +1,2 @@\n def greet(name):\n-    return 'Hello ' + name\n+    return f'Hello, {name}!'\n@@ -22,2 +22,2 @@\n def closing(name):\n-    return 'Bye ' + name\n+    return f'Bye, {name}!'".into(),
+        },
+        overlay::ChangesetFile {
+            path: "tests/test_greeting.py".into(), added: 1, removed: 1, accepted: false,
+            diff: "@@ -5 +5 @@\n-    assert greet('Ada') == 'Hello Ada'\n+    assert greet('Ada') == 'Hello, Ada!'".into(),
+        }
+    ], Some(3))));
+}
+
 fn snap_conflict(screen: &mut Screen) {
     let mut panel = overlay::Changeset::new(vec![overlay::ChangesetFile {
         path: "src/config.rs".into(), added: 1, removed: 1, accepted: true,
@@ -558,6 +935,27 @@ fn snap_conflict(screen: &mut Screen) {
     }], Some(7));
     panel.conflict = true;
     screen.overlay = Some(Overlay::Changeset(panel));
+}
+
+fn snap_followups(screen: &mut Screen) {
+    snap_idle(screen);
+    screen.current_task = 1;
+    screen.begin_task("Review both handlers.");
+    screen.show_task_result(TaskStatus::Cancelled, None);
+    screen.busy = false;
+    screen.queue_paused = true;
+    screen.enqueue("Check accounts.".into());
+    screen.enqueue("Check payments.".into());
+    screen.input.insert_str("Summarize the results");
+}
+
+fn snap_exit_draft(screen: &mut Screen) {
+    snap_idle(screen);
+    screen.state.enabled = true;
+    screen.input.set_text("Check deployment on Thursday".into());
+    screen.enqueue("Review the checklist".into());
+    screen.queue_paused = true;
+    screen.request_exit();
 }
 
 fn snap_queue(screen: &mut Screen) {
@@ -619,6 +1017,38 @@ pub(super) fn snap_models(screen: &mut Screen) {
     let mut picker = screen.model_picker(1, &cfg, vec!["magpie/auto/other".into()]);
     picker.merge_models(1, vec![]);
     screen.overlay = Some(Overlay::Picker(picker));
+}
+
+fn snap_switch(screen: &mut Screen) {
+    snap_idle(screen);
+    let mut browser = overlay::Sessions::sample();
+    while !browser.filter.is_empty() {
+        browser.pop();
+    }
+    browser.include_local(
+        "review-tests",
+        vec!["review-notes".into()],
+        vec!["gateway-retry".into()],
+        Some("gateway-retry"),
+    );
+    screen.overlay = Some(Overlay::Sessions(browser));
+}
+
+fn snap_branch_point(screen: &mut Screen) {
+    use crate::llm::Message;
+    snap_idle(screen);
+    let mut panel = overlay::BranchPoint::new(
+        "gateway-retry".into(),
+        vec![
+            Message::user("Check gateway retry limits"),
+            Message::assistant("Two attempts with a short backoff."),
+            Message::user("Verify the timeout in payments"),
+            Message::assistant("The timeout is 320 ms."),
+            Message::user("Compare fallback regions"),
+        ],
+    );
+    panel.select(1);
+    screen.overlay = Some(Overlay::Branch(panel));
 }
 
 fn snap_sessions(screen: &mut Screen) {
@@ -830,4 +1260,104 @@ fn snap_long(s: &mut Screen) {
     }
     s.est_tokens = 58_000;
     s.scroll_up(20);
+}
+
+fn snap_draft(s: &mut Screen) {
+    snap_idle(s);
+    s.input.insert_str("Review the test isolation changes.\nKeep the fixtures independent and explain any failures.");
+}
+
+fn snap_mentions(s: &mut Screen) {
+    snap_idle(s);
+    s.input
+        .insert_str("Review @src/agent/co before running the tests");
+    for _ in " before running the tests".chars() {
+        s.input.left();
+    }
+    s.mentions.sample(
+        &s.input,
+        &["commands.rs", "console.rs", "context.rs", "context/"],
+    );
+    s.move_command_sel(2);
+}
+
+fn snap_plan(s: &mut Screen) {
+    snap_progress(s);
+    s.overlay = Some(Overlay::Work(overlay::Work::plan(&s.todos, false)));
+}
+
+fn snap_jobs(s: &mut Screen) {
+    snap_progress(s);
+    s.overlay = Some(Overlay::Work(overlay::Work::sample_jobs()));
+}
+
+fn snap_rewind(s: &mut Screen) {
+    let mut agent = super::stub_agent();
+    for prompt in [
+        "Identify the flaky tests",
+        "Give each test a private fixture",
+        "Run the full suite",
+    ] {
+        agent.history.msgs.push(crate::llm::Message::user(prompt));
+        agent
+            .history
+            .msgs
+            .push(crate::llm::Message::assistant("Done"));
+    }
+    s.open_history_review(&agent);
+    let Some(Overlay::Rewind(review)) = &mut s.overlay else {
+        panic!()
+    };
+    review.panel.select(1);
+    review.panel.set_changes(vec![None, Some((2, false)), None]);
+}
+
+fn snap_scope(s: &mut Screen) {
+    snap_rewind(s);
+    let Some(Overlay::Rewind(review)) = &mut s.overlay else {
+        panic!()
+    };
+    review.panel.set_review(
+        vec![
+            ("src/fixtures.rs".into(), false),
+            ("tests/isolation.rs".into(), true),
+        ],
+        None,
+        None,
+    );
+    review.panel.select(2);
+}
+
+fn snap_undo(s: &mut Screen) {
+    // Use a real two-file checkpoint in a private temporary directory. Only
+    // replace the display paths to make the frame independent of the machine.
+    let uid = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("kazi-snapshot-{}-{uid}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let checkpoints = crate::tools::checkpoint::Checkpointing::new(dir.join("history"));
+    checkpoints.identify(&s.session_name);
+    checkpoints.open_task_epoch("Give each test a private fixture", 1, 0);
+    let old = dir.join("fixtures.rs");
+    let new = dir.join("isolation.rs");
+    std::fs::write(&old, "before").unwrap();
+    checkpoints.snapshot(&old);
+    checkpoints.snapshot(&new);
+    std::fs::write(&old, "after").unwrap();
+    std::fs::write(&new, "new").unwrap();
+    let mut preview = checkpoints.preview_undo(1).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let epoch = &mut preview.epochs[0];
+    assert_eq!(epoch.paths.len(), 2);
+    for path in &mut epoch.paths {
+        *path = if path.ends_with("fixtures.rs") {
+            "src/fixtures.rs"
+        } else {
+            "tests/isolation.rs"
+        }
+        .into();
+    }
+    s.overlay = Some(Overlay::Undo(overlay::UndoReview::new(preview)));
 }

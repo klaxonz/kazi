@@ -3,6 +3,21 @@ use std::sync::Arc;
 use super::commands::BUSY_TEXT;
 use super::transcript::{Level, TaskReceipt};
 use super::{Agent, Screen};
+use crate::agent::context::History;
+
+/// Keep unsent content out of both conversation files and the search index.
+/// Only a session without a backing file needs its history kept here too.
+pub(super) struct ParkedSession {
+    queued: std::collections::VecDeque<super::state::FollowUp>,
+    input: super::Input,
+    history: Option<History>,
+}
+
+fn stored(name: &str) -> bool {
+    crate::agent::session::validate_name(name).is_ok()
+        && crate::agent::session::sessions_dir()
+            .is_ok_and(|dir| dir.join(format!("{name}.json")).exists())
+}
 
 #[cfg(test)]
 use super::transcript::{TaskCheck, TaskStatus};
@@ -27,16 +42,85 @@ fn retry_hint(error: String) -> String {
 
 impl Screen {
     pub(super) fn save_now(&mut self, agent: &Agent) -> Result<(), String> {
-        let result = save_history(&self.session_name, agent).and(self.save_state());
+        let result = self
+            .save_if_current(|| save_history(&self.session_name, agent))
+            .and(self.save_state());
         self.save_failed = result.is_err();
-        result.map_err(retry_hint)
+        if self.rewind_conflict {
+            result
+        } else {
+            result.map_err(retry_hint)
+        }
+    }
+
+    pub(super) fn rewind_session(&mut self, agent: &mut Agent, tasks: usize) {
+        use crate::agent::console::{rewind_session, RewindOutcome};
+
+        match rewind_session(agent, tasks) {
+            RewindOutcome::NoCheckpoint => self.push_notice(
+                Level::Info,
+                "No tasks to rewind in this chat since launch. Use /undo to review files from other runs or chats. Ctrl+R then F4 branches from a saved question.",
+            ),
+            RewindOutcome::Failed(error) => {
+                // A multi-task restore may have applied some epochs before
+                // encountering an unreadable manifest or a locked file.
+                self.sync_undo(agent);
+                self.push_notice(Level::Error, error);
+                if let Err(error) = self.save_state() {
+                    self.saved(Err(error));
+                }
+            }
+            RewindOutcome::Rewound { oldest_epoch, summary, .. } => {
+                self.sync_undo(agent);
+                let draft = self.transcript.task_receipts()
+                    .find(|r| r.audit.epoch == Some(oldest_epoch) && !r.audit.queued && !r.audit.rewound)
+                    .map(|r| r.goal.clone());
+                self.transcript.archive_rewound(oldest_epoch);
+                self.state.dirty = true;
+                self.state.step = false;
+                self.last_task = None;
+                self.last_elapsed.set(None);
+                self.todos.clear();
+                if let Some(plan) = &agent.ctx.todos {
+                    plan.replace(Vec::new());
+                }
+                self.change_session(self.session_name.clone());
+                self.est_tokens = agent.history.estimate_tokens();
+                replay_history(self, agent);
+                if self.input.text.is_empty() && self.input.saved_draft().0.is_empty() {
+                    if let Some(text) = draft {
+                        self.input.set_text(text);
+                        self.draft_changed();
+                    }
+                }
+                self.push_notice(Level::Success, summary);
+                if let Err(error) = self.save_now(agent) {
+                    self.push_notice(Level::Warn, error);
+                }
+            }
+        }
     }
 
     pub(super) fn ensure_saved(&mut self, agent: &Agent) -> Result<(), String> {
-        if self.save_failed {
+        if self.save_failed && !self.rewind_conflict {
             self.save_now(agent)?;
         }
-        self.save_state()
+        self.save_state()?;
+        // Both /new and /resume replace the agent history before changing
+        // the screen. Capture it only for unsaved sessions with pending work.
+        self.state.pending_history = (!self.state.persist_queue
+            && (!self.queued.is_empty() || !self.input.saved_draft().0.is_empty())
+            && !stored(&self.session_name))
+        .then(|| agent.history.clone());
+        Ok(())
+    }
+
+    pub(super) fn memory_sessions(&self) -> Vec<String> {
+        self.parked
+            .iter()
+            .filter(|(_, state)| state.history.is_some())
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     pub(super) fn saved(&mut self, result: Result<(), String>) {
@@ -53,29 +137,43 @@ impl Screen {
     }
 
     pub(super) fn change_session(&mut self, name: String) {
+        if self.rewind_conflict {
+            self.save_failed = false;
+        }
+        self.rewind_conflict = false;
         if self.session_name != name {
             let old = std::mem::replace(&mut self.session_name, name);
+            self.remember_reading_position(&old);
+            self.previous_session = Some(old.clone());
             let pending = std::mem::take(&mut self.queued);
-            let draft = std::mem::take(&mut self.input);
+            let mut draft = std::mem::take(&mut self.input);
+            draft.restore_draft();
             if !self.state.persist_queue && (!pending.is_empty() || !draft.text.is_empty()) {
-                self.parked.insert(old, (pending, draft));
+                self.parked.insert(
+                    old,
+                    ParkedSession {
+                        queued: pending,
+                        input: draft,
+                        history: self.state.pending_history.take(),
+                    },
+                );
             }
-            if let Some((pending, draft)) = self.parked.remove(&self.session_name) {
-                self.queued = pending;
-                self.input = draft;
+            if let Some(parked) = self.parked.remove(&self.session_name) {
+                self.queued = parked.queued;
+                self.input = parked.input;
             } else {
                 self.input =
                     super::Input::with_history(crate::agent::console::load_input_history());
             }
             self.todos.clear();
-            self.state.inflight = None;
-            self.state.step = false;
+            self.state.reset_for_switch();
             self.current_task = 0;
         }
         self.queue_paused = !self.queued.is_empty();
         self.arguments = None;
         self.feedback = None;
         self.search = Default::default();
+        self.match_query = None;
         self.highlight.set(None);
         self.focus_input();
         self.scroll_to_bottom();
@@ -98,7 +196,9 @@ pub struct SessionState {
 
 /// Paint a resumed session's conversation into the transcript.
 pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
-    const TAIL: usize = 20;
+    // Reuse the transcript's bounded history instead of hiding earlier
+    // results from Ctrl+F behind a second, smaller replay limit.
+    const TAIL: usize = super::transcript::MAX_ENTRIES - 1;
     let msgs = &agent.history.msgs;
     if msgs.is_empty() {
         return;
@@ -109,9 +209,11 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
     } else {
         format!("last {TAIL} of {} messages", msgs.len())
     };
-    screen
-        .transcript
-        .push_rule(format!("{} · {range}", screen.session_name));
+    if start > 0 || !screen.has_generated_name() {
+        screen
+            .transcript
+            .push_rule(format!("{} · {range}", screen.session_name));
+    }
     // The replay limit applies to messages. Clipping their text here would
     // make matches past the preview impossible to open in the reader.
     for m in &msgs[start..] {
@@ -147,23 +249,171 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
         .abandon_running("No result recorded in this session");
 }
 
+/// A viewport index is invalid once tools and receipts are replayed.
+/// Save a small marker relative to the conversation instead of copying
+/// transcripts. Discard it if another process changed the selected turn.
+pub(super) struct ReadingMark {
+    from_end: usize,
+    fingerprint: u64,
+    offset: usize,
+    query: Option<String>,
+}
+
+fn fingerprint(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut state = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut state);
+    state.finish()
+}
+
+impl Screen {
+    fn remember_reading_position(&mut self, name: &str) {
+        self.reading_marks.remove(name);
+        let hit = self.selected_hit();
+        let reading = self.reading.get();
+        let Some(entry) = hit.or_else(|| reading.map(|r| r.entry)) else {
+            return;
+        };
+        let Some((from_end, (index, _, text))) = self
+            .transcript
+            .chat_turns()
+            .rev()
+            .enumerate()
+            .take_while(|(_, (i, _, _))| *i >= entry)
+            .last()
+        else {
+            return;
+        };
+        let offset = reading.filter(|r| r.entry == index).map_or(0, |r| r.offset);
+        let query = hit
+            .filter(|&h| h == index && !self.search.query.is_empty())
+            .map(|_| self.search.query.clone());
+        self.reading_marks.insert(
+            name.to_string(),
+            ReadingMark {
+                from_end,
+                fingerprint: fingerprint(text),
+                offset,
+                query,
+            },
+        );
+    }
+
+    fn restore_reading_position(&mut self) {
+        self.scroll_to_bottom();
+        let Some(mark) = self.reading_marks.remove(&self.session_name) else {
+            return;
+        };
+        let Some((index, _, text)) = self.transcript.chat_turns().rev().nth(mark.from_end) else {
+            return;
+        };
+        if fingerprint(text) != mark.fingerprint {
+            return;
+        }
+        if let Some(term) = mark.query {
+            if self.jump_to_session_entry(index, term) {
+                return;
+            }
+        }
+        let max = self
+            .transcript
+            .entry_rows(self.theme, self.body_width.get().max(10), index)
+            .saturating_sub(1);
+        self.position_row(index, mark.offset.min(max), 0);
+    }
+
+    /// A name-only match opens at the old reading position. A text match
+    /// takes precedence, even when the selected session is already active.
+    pub(super) fn show_session_match(&mut self, agent: &Agent, turn: usize, term: String) {
+        use crate::llm::Role;
+        let mut turns = agent.history.msgs.iter().filter(|m| {
+            matches!(m.role, Role::User | Role::Assistant)
+                && m.content.as_ref().is_some_and(|s| !s.is_empty())
+        });
+        let Some(message) = turns.nth(turn) else {
+            self.flash("Session changed · search again");
+            return;
+        };
+        let from_end = turns.count();
+        let text = message.text();
+        if term.is_empty() || !text.contains(&term) {
+            self.flash("Session changed · search again");
+            return;
+        }
+        let target = self
+            .transcript
+            .chat_turns()
+            .rev()
+            .nth(from_end)
+            .filter(|(_, role, body)| *role == message.role && *body == text)
+            .map(|(i, _, _)| i);
+        if let Some(index) = target {
+            if self.jump_to_session_entry(index, term.clone()) {
+                return;
+            }
+        }
+        // The message can predate the bounded transcript. Keep the live
+        // history and tail intact and open the exact archived text instead.
+        let mut reader = super::overlay::OutputView::report(&self.session_name, text.to_string());
+        let _ = reader.search(&term);
+        self.push_overlay(super::Overlay::Output(reader));
+    }
+}
+
+/// Resolve against both catalogs before touching jobs, history, or drafts.
+/// A browser selection is always exact, including after a file disappears.
+fn resume_target(screen: &Screen, prefix: &str) -> Result<String, String> {
+    if matches!(screen.overlay, Some(super::Overlay::Sessions(_)))
+        || prefix == screen.session_name
+        || screen.parked.contains_key(prefix)
+        || stored(prefix)
+    {
+        return Ok(prefix.to_owned());
+    }
+    let mut matches = crate::agent::session::list()
+        .into_iter()
+        .chain(screen.memory_sessions())
+        .filter(|name| name.starts_with(prefix));
+    let Some(name) = matches.next() else {
+        return Err(format!(
+            "No session matches {prefix}. Use /resume to choose one."
+        ));
+    };
+    if matches.any(|other| other != name) {
+        return Err(format!(
+            "More than one session matches {prefix}. Use the full name."
+        ));
+    }
+    Ok(name)
+}
+
 pub(super) async fn resume_session(
     screen: &mut Screen,
     slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
     sess: &mut SessionState,
     prefix: &str,
 ) -> Result<(), String> {
+    let name = resume_target(screen, prefix)?;
+    if name == screen.session_name {
+        return Ok(());
+    }
     let mut guard = slot.lock().await;
     let a = guard.as_mut().ok_or_else(|| BUSY_TEXT.to_string())?;
     screen.ensure_saved(a)?;
-    let (name, text) = if matches!(screen.overlay, Some(super::Overlay::Sessions(_))) {
-        crate::agent::console::resume_exact(a, prefix)
-    } else {
-        crate::agent::console::resume_text(a, prefix).await
-    };
-    let Some(name) = name else {
-        return Err(text);
-    };
+    if let Some(history) = screen
+        .parked
+        .get_mut(&name)
+        .and_then(|state| state.history.as_mut())
+    {
+        if stored(&name) {
+            return Err(format!(
+                "A saved session now uses {name}. Your local draft is still in memory."
+            ));
+        }
+        std::mem::swap(&mut a.history, history);
+    } else if let (None, error) = crate::agent::console::resume_exact(a, &name) {
+        return Err(error);
+    }
     if let Some(cp) = &a.ctx.checkpointing {
         cp.identify(&name);
     }
@@ -181,7 +431,7 @@ pub(super) async fn resume_session(
         screen.restore_state(a);
     }
     drop(guard);
-    screen.scroll_to_bottom();
+    screen.restore_reading_position();
     Ok(())
 }
 
@@ -279,6 +529,9 @@ pub(super) fn task_markdown(receipt: &TaskReceipt) -> String {
     );
     out.push_str("## Goal\n\n");
     literal(&mut out, "text", &receipt.goal);
+    if receipt.audit.rewound {
+        out.push_str("This task was removed from the conversation by /rewind.\n\n");
+    }
     if receipt.audit.queued {
         out.push_str("Started from the queue.\n\n");
     }
@@ -337,6 +590,120 @@ mod tests {
     use super::super::tests::{screen_text, stub_agent, test_screen};
     use super::*;
 
+    #[tokio::test]
+    async fn rewind_rebuilds_the_chat_and_archives_the_task_without_a_retry_target() {
+        use crate::agent::tui::commands::run_command;
+        use crate::agent::tui::transcript::TaskStatus;
+        use crate::llm::Message;
+        use crate::tools::checkpoint::Checkpointing;
+
+        let mut screen = test_screen();
+        let mut agent = stub_agent();
+        let name = format!(
+            "tui-rewind-{}-{}",
+            std::process::id(),
+            crate::agent::session::now_secs()
+        );
+        let root = std::env::temp_dir().join(&name);
+        std::fs::create_dir(&root).unwrap();
+        screen.session_name = name.clone();
+        let cp = Arc::new(Checkpointing::new(root.join("checkpoints")));
+        cp.identify(&name);
+        agent.ctx.checkpointing = Some(cp.clone());
+        screen.restore_state(&agent);
+        for (id, goal) in [(1, "keep me"), (2, "removed prompt")] {
+            let epoch = cp.open_task_epoch(goal, agent.history.msgs_len(), 0);
+            agent.history.push(Message::user(goal));
+            screen.current_task = id;
+            screen.last_task = Some(goal.into());
+            screen.audit.epoch = Some(epoch);
+            screen.transcript.push_user(goal);
+            screen.show_task_result(TaskStatus::Completed, None);
+        }
+        screen.input.set_text("unsent".into());
+        screen.search.query = "removed".into();
+        screen.rewind_session(&mut agent, 1);
+        assert_eq!(agent.history.msgs_len(), 1);
+        assert!(screen_text(&screen).contains("keep me"));
+        assert!(!screen_text(&screen).contains("removed prompt"));
+        assert!(screen.last_task.is_none() && screen.search.query.is_empty());
+        assert_eq!(screen.input.text, "unsent");
+        assert_eq!(screen.est_tokens, agent.history.estimate_tokens());
+        assert_eq!(
+            crate::agent::session::load(&name).unwrap().messages,
+            agent.history.msgs
+        );
+        let mut restored = test_screen();
+        restored.session_name = name.clone();
+        restored.restore_state(&agent);
+        assert!(!restored.transcript.task_receipt(1).unwrap().audit.rewound);
+        assert!(restored.transcript.task_receipt(2).unwrap().audit.rewound);
+        assert!(restored.retry_task(2, true).is_none());
+        let slot = Arc::new(tokio::sync::Mutex::new(Some(agent)));
+        let mut session = SessionState {
+            cfg: Default::default(),
+            model: None,
+            provider: None,
+            session_name: name.clone(),
+            config_file: None,
+            jobs: None,
+        };
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        for command in ["retry", "retry edit"] {
+            let retry = run_command(
+                command,
+                &mut restored,
+                &slot,
+                &mut session,
+                &Default::default(),
+                &Default::default(),
+                &tx,
+            )
+            .await;
+            assert!(retry.is_none() && restored.input.text.is_empty());
+            assert!(restored
+                .feedback_text()
+                .is_some_and(|text| text.contains("rewound")));
+        }
+        crate::agent::session::delete_exact(&name).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_or_failed_rewind_keeps_the_conversation_and_draft() {
+        let mut screen = test_screen();
+        let mut agent = stub_agent();
+        agent.history.push(crate::llm::Message::user("original"));
+        screen.transcript.push_user("original");
+        screen.last_task = Some("original".into());
+        screen.input.set_text("my draft".into());
+        screen.rewind_session(&mut agent, 1);
+        assert!(screen_text(&screen).contains("Ctrl+R") && screen_text(&screen).contains("F4"));
+        let root = std::env::temp_dir().join(format!(
+            "rewind-failure-{}-{}",
+            std::process::id(),
+            crate::agent::session::now_secs()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let cp = Arc::new(crate::tools::checkpoint::Checkpointing::new(
+            root.join("store"),
+        ));
+        cp.identify(&screen.session_name);
+        cp.open_task_epoch("original", 0, 0);
+        let path = root.join("file");
+        cp.snapshot(&path);
+        // This directory cannot be removed by the checkpoint's file restore.
+        std::fs::create_dir(&path).unwrap();
+        agent.ctx.checkpointing = Some(cp);
+        screen.rewind_session(&mut agent, 1);
+        assert!(screen_text(&screen).contains("Rewind incomplete"));
+        assert!(screen_text(&screen).contains("original"));
+        assert_eq!(agent.history.msgs_len(), 1);
+        assert_eq!(screen.input.text, "my draft");
+        assert_eq!(screen.last_task.as_deref(), Some("original"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn failed_saves_are_visible_until_a_successful_retry() {
         for saved_before in [false, true] {
@@ -388,7 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn replay_shows_one_heading_and_the_actual_tail() {
+    fn replay_keeps_early_search_hits_and_only_one_heading() {
         let mut agent = stub_agent();
         let mut screen = test_screen();
         replay_history(&mut screen, &agent);
@@ -400,9 +767,60 @@ mod tests {
         }
         replay_history(&mut screen, &agent);
         let text = screen_text(&screen);
-        assert_eq!(text.matches("sess · last 20 of 22 messages").count(), 1);
-        assert!(!text.contains("task 02"));
+        assert_eq!(text.matches("sess · 22 messages").count(), 1);
+        assert!(text.contains("task 02"));
+        assert_eq!(screen.transcript.search("task 01").len(), 1);
         assert!(text.contains("task 03") && text.contains("task 22"));
+    }
+
+    #[test]
+    fn session_search_lands_on_the_turn_not_an_earlier_tool_or_heading() {
+        use crate::llm::Message;
+        let mut agent = stub_agent();
+        let mut screen = test_screen();
+        screen.session_name = "gateway-timeout".into();
+        agent.history.push(Message::user("review"));
+        agent
+            .history
+            .push(Message::tool_result("one", "timeout", false));
+        agent.history.push(Message::assistant("timeout at gateway"));
+        for i in 0..32 {
+            agent.history.push(Message::user(format!("later {i}")));
+        }
+        replay_history(&mut screen, &agent);
+        screen.show_session_match(&agent, 1, "timeout".into());
+        let target = screen.selected_hit().unwrap();
+        assert_eq!(
+            screen.transcript.assistant_at(target),
+            Some("timeout at gateway")
+        );
+        assert_eq!(screen.search.query, "timeout");
+        screen.change_session("other".into());
+        assert!(screen.search.query.is_empty() && screen.selected_hit().is_none());
+        screen.transcript.clear();
+        screen.change_session("gateway-timeout".into());
+        replay_history(&mut screen, &agent);
+        screen.restore_reading_position();
+        assert_eq!(screen.selected_hit(), Some(target));
+        assert_eq!(screen.previous_session.as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn match_older_than_the_visible_ring_opens_the_archived_message() {
+        use crate::llm::Message;
+        let mut agent = stub_agent();
+        let mut screen = test_screen();
+        agent.history.push(Message::assistant("old recovery key"));
+        for _ in 0..super::super::transcript::MAX_ENTRIES {
+            agent.history.push(Message::user("next"));
+        }
+        replay_history(&mut screen, &agent);
+        assert!(screen.transcript.search("recovery").is_empty());
+        screen.show_session_match(&agent, 0, "recovery".into());
+        let Some(super::super::Overlay::Output(reader)) = screen.overlay else {
+            panic!("missing archived match")
+        };
+        assert_eq!(reader.query(), "recovery");
     }
 
     #[test]

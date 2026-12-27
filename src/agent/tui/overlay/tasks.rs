@@ -1,7 +1,7 @@
 //! Session task browser. Keep only task IDs in the list so nested readers
 //! can update the original receipt (for example, after a confirmed undo).
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Margin, Position, Rect};
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -11,10 +11,9 @@ use unicode_width::UnicodeWidthStr;
 use super::super::input::accepted_char;
 use super::super::theme::{sanitize_terminal, Theme};
 use super::super::transcript::{TaskReceipt, TaskStatus, Transcript};
+use super::super::ui;
 use super::super::Screen;
-use super::{
-    centred, clear_block, clip, draw_shortcuts, list::draw_filter_bar, window, Hit, Overlay,
-};
+use super::{draw_shortcuts, Hit, Overlay};
 
 #[derive(Clone, Debug, Default)]
 pub struct Tasks {
@@ -179,26 +178,17 @@ impl Tasks {
         pos: Position,
         screen: &Screen,
     ) -> Option<KeyEvent> {
-        let code = if hit.feedback.is_some_and(|r| r.contains(pos)) {
+        if hit.feedback.is_some_and(|r| r.contains(pos)) {
             return Some(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
-        } else if hit.footer.contains(pos) {
-            match super::shortcut_at(hit.footer, screen.theme, &self.keys(screen), pos.x)?.as_str()
-            {
-                "Esc" => KeyCode::Esc,
-                "Enter" => KeyCode::Enter,
-                "Ctrl+U" => return Some(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)),
-                key => KeyCode::Char(key.chars().next()?),
-            }
-        } else {
-            return None;
-        };
-        Some(KeyEvent::new(code, KeyModifiers::NONE))
+        }
+        ui::shortcut_event(hit.footer, screen.theme, &self.keys(screen), pos)
     }
 }
 
 fn task_row(receipt: &TaskReceipt, theme: Theme, selected: bool, width: usize) -> Line<'static> {
     let g = theme.glyphs;
     let (icon, color) = match &receipt.status {
+        _ if receipt.audit.rewound => (g.open_circle, theme.dim),
         TaskStatus::Cancelled => (g.open_circle, theme.warn),
         TaskStatus::Failed(_) => (g.err, theme.err),
         TaskStatus::Completed if receipt.check_failed() => (g.err, theme.err),
@@ -225,6 +215,7 @@ fn task_row(receipt: &TaskReceipt, theme: Theme, selected: bool, width: usize) -
         theme.body()
     });
     let label = match &receipt.status {
+        _ if receipt.audit.rewound => "rewound".into(),
         TaskStatus::Failed(_) => "failed".into(),
         TaskStatus::Cancelled => "cancelled".into(),
         _ if receipt.undone => "reverted".into(),
@@ -240,7 +231,7 @@ fn task_row(receipt: &TaskReceipt, theme: Theme, selected: bool, width: usize) -
         String::new()
     };
     let room = width.saturating_sub(line.width() + suffix.width());
-    let goal = clip(&one_line(&receipt.goal), room);
+    let goal = theme.clip(&one_line(&receipt.goal), room);
     let gap = room.saturating_sub(goal.width());
     line.push_span(goal);
     line.push_span(Span::styled(format!("{}{suffix}", " ".repeat(gap)), dim));
@@ -277,97 +268,122 @@ fn summary(receipt: &TaskReceipt, theme: Theme) -> Line<'static> {
 pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Tasks) -> Option<Hit> {
     let theme = screen.theme;
     let count = panel.ids.len();
-    let height = (screen.transcript.task_receipts().take(14).count().max(4) + 8) as u16;
-    let rect = centred(area, 96, height);
     let badge = if count == 0 {
         "0".to_owned()
     } else {
         format!("{} / {count}", panel.cursor + 1)
     };
-    clear_block(frame, rect, theme, "Tasks", Some(&badge));
-    let inner = rect.inner(Margin::new(1, 1));
-    if inner.is_empty() {
-        return None;
-    }
-    let row = |y| Rect {
-        y,
-        height: 1,
-        ..inner
-    };
-    let filter = if inner.height >= 4 { 2 } else { 0 };
-    let preview = if inner.height >= 8 { 3 } else { 0 };
-    if filter > 0 {
-        if panel.editing {
-            draw_filter_bar(
-                frame,
-                inner,
-                theme,
-                "Filter",
-                &panel.query,
-                "Task goal or #number",
-            );
+    let page = ui::Collection::draw(
+        frame,
+        area,
+        theme,
+        ui::ListSpec {
+            title: "Tasks",
+            meta: &badge,
+            filter: true,
+            preview: 5,
+            footer: 1,
+        },
+    );
+    if panel.editing {
+        ui::draw_field(
+            frame,
+            page.query,
+            theme,
+            "Filter",
+            &panel.query,
+            "Task goal or #number",
+        );
+    } else {
+        let hint = if panel.query.is_empty() {
+            "/ Filter by goal or #number"
         } else {
-            let hint = if panel.query.is_empty() {
-                "/ Filter by goal or #number"
-            } else {
-                &panel.query
-            };
-            frame.render_widget(
-                Paragraph::new(format!(" {hint}"))
-                    .style(Style::default().fg(theme.dim).bg(theme.header_bg)),
-                row(inner.y),
-            );
-        }
+            &panel.query
+        };
+        frame.render_widget(
+            Line::styled(
+                format!(" {hint}"),
+                Style::default().fg(theme.dim).bg(theme.header_bg),
+            ),
+            page.query,
+        );
     }
-    let footer = row(inner.bottom() - 1);
-    let list = Rect {
-        y: inner.y + filter,
-        height: inner.height - 1 - filter - preview,
-        ..inner
-    };
-    let (start, shown) = window(panel.cursor, count, list.height as usize);
-    if count == 0 && list.height > 0 {
+    let choices = ui::Choices::new(
+        page.list,
+        panel.cursor,
+        count,
+        screen.transcript.task_receipts().count(),
+    );
+    if count == 0 {
         let msg = if screen.transcript.last_task_receipt().is_none() {
             " No finished tasks in this session"
         } else {
             " No matching tasks"
         };
-        frame.render_widget(Paragraph::new(msg).style(theme.body()), row(list.y));
+        frame.render_widget(Line::styled(msg, theme.body()), ui::row(page.list, 0));
     }
-    for (offset, id) in panel.ids.iter().skip(start).take(shown).enumerate() {
+    for (i, id) in panel
+        .ids
+        .iter()
+        .enumerate()
+        .skip(choices.first)
+        .take(choices.shown)
+    {
         if let Some(receipt) = screen.transcript.task_receipt(*id) {
-            let line = task_row(
-                receipt,
-                theme,
-                start + offset == panel.cursor,
-                inner.width as usize,
+            frame.render_widget(
+                task_row(
+                    receipt,
+                    theme,
+                    i == panel.cursor,
+                    usize::from(page.list.width),
+                ),
+                choices.row(i),
             );
-            frame.render_widget(Paragraph::new(line), row(list.y + offset as u16));
         }
     }
-    if let Some(receipt) = panel.selected(&screen.transcript).filter(|_| preview > 0) {
-        let rule = theme.glyphs.hbar.repeat(inner.width as usize);
-        frame.render_widget(
-            Paragraph::new(rule).style(Style::default().fg(theme.border)),
-            row(list.bottom()),
-        );
-        let title = format!(" {}   {}", receipt.outcome(), one_line(&receipt.goal));
-        frame.render_widget(
-            Paragraph::new(clip(&title, inner.width as usize))
-                .style(theme.body().add_modifier(Modifier::BOLD)),
-            row(list.bottom() + 1),
-        );
-        frame.render_widget(
-            Paragraph::new(summary(receipt, theme)),
-            row(list.bottom() + 2),
-        );
+    if let Some(receipt) = panel
+        .selected(&screen.transcript)
+        .filter(|_| !page.detail.is_empty())
+    {
+        let mut lines = Vec::new();
+        let w = usize::from(page.detail.width);
+        let ink = match receipt.status {
+            TaskStatus::Failed(_) => theme.err,
+            TaskStatus::Cancelled => theme.warn,
+            _ if receipt.check_failed() => theme.err,
+            _ => theme.accent,
+        };
+        lines.push(Line::styled(
+            format!("Task #{}  {}", receipt.id, receipt.outcome()),
+            Style::default().fg(ink).add_modifier(Modifier::BOLD),
+        ));
+        if page.split {
+            lines.push(Line::default());
+            for part in super::wrap_identifier(&one_line(&receipt.goal), w, 4) {
+                lines.push(Line::styled(part, theme.body()));
+            }
+            lines.push(Line::default());
+        }
+        lines.push(summary(receipt, theme));
+        if let Some(failure) = receipt.status.failure() {
+            for part in super::wrap_identifier(&one_line(&failure.reason), w, 3) {
+                lines.push(Line::styled(part, Style::default().fg(theme.dim)));
+            }
+        } else if let Some(changes) = &receipt.changes {
+            for file in changes.files.iter().take(5) {
+                let path = one_line(&file.path.to_string_lossy());
+                lines.push(Line::styled(
+                    super::super::composer::directory_label(&path, w, theme.ascii()),
+                    Style::default().fg(theme.dim),
+                ));
+            }
+        }
+        frame.render_widget(Paragraph::new(lines), page.detail);
     }
-    draw_shortcuts(frame, footer, theme, &panel.keys(screen));
-    Some(Hit {
-        area: list,
-        start,
-        shown,
-        feedback: (filter > 0).then(|| row(inner.y)),
-        footer,
-    })
+    draw_shortcuts(frame, page.footer, theme, &panel.keys(screen));
+    Some(Hit::choices(
+        choices,
+        page.footer,
+        (!page.query.is_empty()).then_some(page.query),
+    ))
 }

@@ -1,0 +1,20 @@
+ K   ~/Code/kazi  /  Session                          Ctrl+R
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+ ▎                                                          
+ ▎ Quit Kazi?                                               
+ ▎                                                          
+ ▎ Your draft and 1 queued message will be lost.            
+ ▎ Saving turns on local autosave for this chat.            
+ ▎                                                          
+ ▎  Esc stay   Ctrl+S save and quit   Ctrl+C discard        
+ ▎                                                          
+                                                            
+Queue  1 paused   Review the checklist                      
+▎ ❯ Check deployment on Thursday                            
+▎                                                           
+▎ Edit · deepseek-v4.1-flash  ─────── 6.4%  Enter Send now  
+Ctrl+J new line                                             

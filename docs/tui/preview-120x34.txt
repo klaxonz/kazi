@@ -1,3 +1,14 @@
+ K   D:/tmp  /  fix-flaky-test                                                                                  Esc Back
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+session preview · gateway-retry                                                                          match 1/1 · 5/5
+                                                                                                                        
+   you                                                                                                                  
+   Check the gateway timeout                                                                                            
+                                                                                                                        
+   kazi                                                                                                                 
+   The backup model answered after 320 ms.                                                                              
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -11,14 +22,6 @@
                                                                                                                         
                                                                                                                         
                                                                                                                         
-        ╭ ◆ session preview · gateway-retry ───────────────────────────────────────────────── match 1/1 · 5/5 ╮         
-        │ you                                                                                                 │         
-        │ Check the gateway timeout                                                                           │         
-        │                                                                                                     │         
-        │ kazi                                                                                                │         
-        │ The backup model answered after 320 ms.                                                             │         
-        │ Enter resume · Ctrl+F find · c copy · F3 next · Esc back                                            │         
-        ╰─────────────────────────────────────────────────────────────────────────────────────────────────────╯         
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -28,7 +31,4 @@
                                                                                                                         
                                                                                                                         
                                                                                                                         
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
+ Enter resume   Ctrl+F find   c copy   F3 next   Esc back                                                               

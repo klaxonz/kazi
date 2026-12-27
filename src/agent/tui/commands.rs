@@ -7,7 +7,7 @@ use super::preferences::Preference;
 use super::runtime::{BackgroundEvent, Compaction};
 use super::session::{export_session, export_task, resume_session};
 use super::theme::ThemeName;
-use super::transcript::Level;
+use super::transcript::{Level, TaskStatus};
 use super::{clip, first_lines, Agent, Screen, SessionAllows, SessionState};
 use crate::tools::PermissionMode;
 
@@ -74,6 +74,147 @@ fn mcp_report(screen: &Screen, sess: &SessionState) -> String {
         out.push_str(&format!("  {nick}\n    {transport}\n    {detail}\n"));
     }
     out.trim_end().to_string()
+}
+
+impl Screen {
+    fn review_file_restore(&mut self, agent: &Agent, tasks: usize) {
+        let Some(cp) = &agent.ctx.checkpointing else {
+            self.push_notice(Level::Info, "No checkpoints · nothing to undo");
+            return;
+        };
+        match cp.preview_undo(tasks) {
+            Err(error) => self.push_notice(
+                Level::Error,
+                format!("Cannot preview file changes · {error}"),
+            ),
+            Ok(preview) if preview.epochs.is_empty() => {
+                self.push_notice(Level::Info, "No checkpoints · nothing to undo")
+            }
+            Ok(preview) => self.push_overlay(Overlay::Undo(overlay::UndoReview::new(preview))),
+        }
+    }
+
+    pub(super) fn apply_file_restore(&mut self, agent: &Agent) {
+        let Some(Overlay::Undo(panel)) = &self.overlay else {
+            return;
+        };
+        if self.busy || !panel.can_apply() {
+            return;
+        }
+        let Some(cp) = &agent.ctx.checkpointing else {
+            return;
+        };
+        let result = cp.apply_undo(&panel.preview);
+        self.close_overlay();
+        let changes = match result {
+            Err(error) => {
+                self.push_notice(Level::Error, format!("Undo stopped · {error}"));
+                return;
+            }
+            Ok(changes) => changes,
+        };
+        let mut summary = Vec::new();
+        let mut failures = Vec::new();
+        for (_, change) in &changes {
+            for (label, files) in [("Restored", &change.restored), ("Removed", &change.removed)] {
+                for file in files {
+                    summary.push(format!("{label} {}", file.display()));
+                }
+            }
+            failures.extend(
+                change
+                    .failed
+                    .iter()
+                    .map(|file| format!("Failed to restore {}", file.display())),
+            );
+        }
+        let level = if failures.is_empty() {
+            Level::Success
+        } else {
+            Level::Warn
+        };
+        if failures.is_empty() && summary.is_empty() {
+            summary.push("Skipped empty checkpoints".into());
+        }
+        summary.extend(failures);
+        summary.push("Chat history unchanged".into());
+        if summary.len() > 5 {
+            self.report("Undo file changes", summary.join("\n"));
+        } else {
+            self.push_notice(level, summary.join(" · "));
+        }
+        self.sync_undo(agent);
+        if let Err(error) = self.save_state() {
+            self.saved(Err(error));
+        }
+    }
+
+    pub(super) fn choose_branch_point(&mut self, source: &str) {
+        let snapshot = if self.busy {
+            Err(BUSY_TEXT.to_string())
+        } else {
+            crate::agent::session::load(source)
+                .map_err(|error| format!("Cannot open {source} · {error}"))
+        };
+        match snapshot {
+            Ok(file) => self.push_overlay(Overlay::Branch(overlay::BranchPoint::new(
+                source.into(),
+                file.messages,
+            ))),
+            Err(error) => {
+                if let Some(Overlay::Sessions(browser)) = &mut self.overlay {
+                    browser.show_error(error);
+                } else {
+                    self.flash(error);
+                }
+            }
+        }
+    }
+
+    pub(super) async fn create_history_branch(
+        &mut self,
+        slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
+        sess: &mut SessionState,
+        session_allows: &SessionAllows,
+    ) -> Result<(), String> {
+        if self.busy {
+            return Err(BUSY_TEXT.into());
+        }
+        {
+            let guard = slot.lock().await;
+            self.ensure_saved(guard.as_ref().ok_or_else(|| BUSY_TEXT.to_string())?)?;
+        }
+        let Some(Overlay::Branch(panel)) = self.overlay.as_ref() else {
+            return Ok(());
+        };
+        let mut reserved: Vec<_> = self.parked.keys().cloned().collect();
+        reserved.push(self.session_name.clone());
+        let selection = panel.before();
+        let draft = selection.map(|(_, text)| text.to_owned());
+        let branch = crate::agent::session::branch_snapshot(
+            &panel.source,
+            selection.map(|(index, _)| index),
+            None,
+            &reserved,
+            &panel.messages,
+        );
+        let branch = branch.map_err(|e| format!("Could not branch · {e}"))?;
+        resume_session(self, slot, sess, &branch.name)
+            .await
+            .map_err(|e| format!("Saved {} · {e}", branch.name))?;
+        session_allows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.overlay = None;
+        self.overlay_parents.clear();
+        if let Some(text) = draft {
+            self.input.set_text(text);
+            self.draft_changed();
+        }
+        self.flash(format!("Branched from {}", branch.info.parent));
+        Ok(())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -152,49 +293,16 @@ pub(super) async fn run_command(
                 },
                 (Some(id), None) => match id.parse::<u64>() {
                     Ok(id) => match table.get(id) {
-                        Some(job) => {
-                            let (tail, truncated) = job.tail(60);
-                            let mut out = format!(
-                                "#{} {}\ncommand: {}\ncwd: {}\noutput ({} bytes{}):\n{}",
-                                job.id,
-                                job.status().label(),
-                                job.command,
-                                job.cwd.display(),
-                                job.output_len(),
-                                if truncated { ", last 60 lines" } else { "" },
-                                if tail.trim().is_empty() {
-                                    "(no output yet)"
-                                } else {
-                                    &tail
-                                }
-                            );
-                            if job.is_live() {
-                                out.push_str("\n  (/jobs kill <id> stops it)");
-                            }
-                            screen.show_text(out);
-                        }
+                        Some(job) => screen.open_reader(Overlay::Output(overlay::job_reader(&job))),
                         None => screen.show_text(format!("no job #{id}")),
                     },
                     Err(_) => screen.show_text(console::usage_for("/jobs")),
                 },
                 _ => {
-                    let jobs = table.list();
-                    if jobs.is_empty() {
-                        screen.show_text(
-                            "no background jobs yet — the model starts them with run_command background=true",
-                        );
+                    if let Some(panel) = overlay::Work::jobs(&table) {
+                        screen.push_overlay(Overlay::Work(panel));
                     } else {
-                        let mut out = format!(
-                            "background jobs ({} live of {} allowed, {} total)\n",
-                            table.live(),
-                            table.capacity(),
-                            jobs.len()
-                        );
-                        for job in &jobs {
-                            out.push_str(&format!("  {}\n", crate::tools::jobs::describe(job)));
-                        }
-                        out.push_str("  (/jobs <id> shows output · /jobs kill <id> stops one)");
-                        screen.show_text(out);
+                        screen.flash("No background jobs yet");
                     }
                 }
             }
@@ -300,7 +408,7 @@ pub(super) async fn run_command(
             };
             screen.set_preference(sess, Preference::Sidebar(next));
         }
-        "exit" | "quit" => screen.quit = true,
+        "exit" | "quit" => screen.request_exit(),
         "new" | "clear" => {
             let topic = if verb_key == "new" && !arg.is_empty() {
                 Some(arg)
@@ -369,78 +477,86 @@ pub(super) async fn run_command(
         }
         "rename" => {
             if arg.is_empty() {
-                screen.show_text(format!(
-                    "current session: {}\n{}",
-                    sess.session_name,
-                    console::usage_for("/rename")
-                ));
+                screen.input.stage_command("/rename");
+                screen.focus_input();
                 return None;
             }
             let name = console::slugify(arg);
-            if name.is_empty() {
-                screen.show_text("that name has no usable characters — try letters or digits");
-                return None;
-            }
-            if name == sess.session_name {
-                screen.flash(format!("Already saving as {name}"));
-                return None;
-            }
-            if screen.parked.contains_key(&name) {
-                screen.push_notice(Level::Warn, format!("`{name}` has a draft or queued tasks. Choose another name or /resume {name}."));
+            let error = if name.is_empty() {
+                Some("Use a name with letters or numbers")
+            } else if name == sess.session_name {
+                Some("Already using this name")
+            } else if screen.parked.contains_key(&name) || super::session::name_taken(&name) {
+                Some("Name in use · choose a different name")
+            } else {
+                None
+            };
+            if let Some(error) = error {
+                if screen.input.text.is_empty() {
+                    screen.input.set_text(format!("/rename {arg}"));
+                }
+                screen.flash(error);
                 return None;
             }
             let guard = slot.lock().await;
+            let Some(agent) = guard.as_ref() else {
+                screen.flash(BUSY_TEXT);
+                return None;
+            };
             if let Err(error) = screen.save_state() {
                 screen.push_notice(Level::Error, error);
                 return None;
             }
-            if super::session::name_taken(&name) {
-                screen.push_notice(
-                    Level::Error,
-                    "That name is already in use. Choose a new name.",
-                );
-                return None;
+            let old = sess.session_name.clone();
+            let kept = super::session::name_taken(&old);
+            if kept
+                || agent.history.msgs_len() > 0
+                || screen.state.persist_queue
+                || screen.transcript.last_task_receipt().is_some()
+            {
+                if let Err(e) = crate::agent::session::save_as_new(
+                    &old,
+                    &name,
+                    agent.history.system.as_deref(),
+                    &agent.history.msgs,
+                ) {
+                    screen.push_notice(Level::Error, format!("Still saving as {old} · {e}"));
+                    return None;
+                }
             }
-            let saved = guard.as_ref().and_then(|a| {
-                (a.history.msgs_len() > 0
-                    || screen.state.persist_queue
-                    || screen.transcript.last_task_receipt().is_some())
-                .then(|| {
-                    crate::agent::session::save(&name, a.history.system.as_deref(), &a.history.msgs)
-                })
-            });
-            // the autosave key changed: future epochs (and `/rewind`) follow
-            if let Some(cp) = guard.as_ref().and_then(|a| a.ctx.checkpointing.clone()) {
+            if let Some(cp) = agent.ctx.checkpointing.as_ref() {
                 cp.identify(&name);
             }
             drop(guard);
-            let old = std::mem::replace(&mut sess.session_name, name.clone());
-            screen.session_name = name.clone();
+            sess.session_name.clone_from(&name);
+            screen.transcript.rename_heading(&old, &name);
+            if kept {
+                screen.previous_session = Some(old.clone());
+            }
+            screen.session_name.clone_from(&name);
+            screen.rewind_conflict = false;
+            let persist_queue = screen.state.persist_queue;
+            screen.state.reset_for_switch();
+            screen.state.persist_queue = persist_queue;
             screen.state.dirty = true;
             screen.queue_changed();
-            screen.save_failed = matches!(saved, Some(Err(_)));
+            screen.save_failed = false;
             if let Err(error) = screen.save_state() {
                 screen.saved(Err(error));
+                return None;
             }
-            match saved {
-                Some(Ok(path)) => screen.push_notice(
-                    Level::Success,
-                    format!(
-                        "auto-save now targets `{name}` (wrote {}) — the old `{old}` file is kept",
-                        path.display()
-                    ),
-                ),
-                Some(Err(e)) => screen.push_notice(
-                    Level::Warn,
-                    format!("auto-save now targets `{name}`, but the snapshot failed: {e}"),
-                ),
-                None => screen.push_notice(
-                    Level::Info,
-                    format!("auto-save now targets `{name}` (nothing to save yet)"),
-                ),
-            }
+            screen.flash(if kept {
+                format!("Saving as {name} · kept {old}")
+            } else {
+                format!("Saving as {name}")
+            });
+            return None;
         }
         "branch" => {
+            if arg == "--from" {
+                screen.choose_branch_point(&sess.session_name);
+                return None;
+            }
             let requested = if arg.is_empty() {
                 None
             } else {
@@ -489,12 +605,7 @@ pub(super) async fn run_command(
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
                         .clear();
-                    screen.push_notice(
-                        Level::Success,
-                        format!(
-                            "branched `{source}` → `{name}` (parent and branch time are recorded)"
-                        ),
-                    )
+                    screen.flash(format!("Branched from {source}"));
                 }
                 Err(error) => {
                     screen.push_notice(Level::Error, error);
@@ -524,11 +635,12 @@ pub(super) async fn run_command(
             screen.compaction = Some(Compaction::start(agent, force, slot, bg_tx));
         }
         "resume" | "sessions" => {
+            let previous = sess.session_name.clone();
             if arg.is_empty() {
                 screen.open_sessions(bg_tx, "");
             } else if let Err(error) = resume_session(screen, slot, sess, arg).await {
                 screen.push_notice(Level::Error, error);
-            } else {
+            } else if previous != sess.session_name {
                 session_allows
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -657,31 +769,25 @@ pub(super) async fn run_command(
             match arg.to_ascii_lowercase().as_str() {
                 "" => {
                     if allows.is_empty() {
-                        screen.push_notice(
-                            Level::Info,
-                            "no commands approved for this session (answer `a` at a prompt to add one)",
-                        );
+                        screen.flash("No commands allowed for this session");
                     } else {
-                        screen.push_notice(
-                            Level::Info,
-                            format!("{} session approval(s):", allows.len()),
-                        );
-                        let rows: Vec<String> =
-                            allows.iter().map(|cmd| first_lines(cmd, 1)).collect();
-                        for (i, cmd) in rows.iter().enumerate() {
-                            screen.push_notice(Level::Info, format!("  {}. {cmd}", i + 1));
-                        }
-                        screen.show_text("usage: /allow clear");
+                        let list = allows
+                            .iter()
+                            .map(|summary| super::theme::sanitize_terminal(summary))
+                            .collect::<Vec<_>>()
+                            .join("\n\n");
+                        screen.push_notice(Level::Info,format!("Allowed this session\n{list}\n/allow clear   Ask again for these commands"));
                     }
                 }
                 "clear" | "reset" => {
                     let n = allows.len();
                     allows.clear();
                     drop(allows);
-                    screen.push_notice(
-                        Level::Info,
-                        format!("cleared {n} session approval(s) — commands prompt again"),
-                    );
+                    screen.flash(if n == 0 {
+                        "No saved approvals"
+                    } else {
+                        "Session approvals cleared"
+                    });
                 }
                 _ => {
                     drop(allows);
@@ -701,25 +807,19 @@ pub(super) async fn run_command(
                     }
                 }
             };
-            let text = match slot.lock().await.as_ref() {
-                Some(a) => {
-                    let report = console::undo_text(a, tasks);
-                    screen.sync_undo(a);
-                    if let Err(error) = screen.save_state() {
-                        screen.saved(Err(error));
-                    }
-                    report
-                }
-                None => BUSY_TEXT.to_string(),
-            };
-            screen.show_text(text);
+            let guard = slot.lock().await;
+            if let Some(agent) = guard.as_ref() {
+                screen.review_file_restore(agent, tasks);
+            } else {
+                screen.flash(BUSY_TEXT);
+            }
         }
         "rewind" => {
             let tasks = if arg.is_empty() {
-                1
+                None
             } else {
                 match arg.parse::<usize>() {
-                    Ok(n) if n > 0 => n,
+                    Ok(n) if n > 0 => Some(n),
                     _ => {
                         screen.show_text(console::usage_for("/rewind"));
                         return None;
@@ -732,17 +832,13 @@ pub(super) async fn run_command(
                 screen.show_text(BUSY_TEXT);
                 return None;
             };
-            let text = console::rewind_text(a, tasks);
-            screen.sync_undo(a);
-            // the stored session must agree with the cut history, even if
-            // the user quits before another task autosaves
-            if let Err(error) = screen.save_now(a) {
-                screen.push_notice(Level::Warn, error);
+            if screen.rewind_conflict && tasks.is_some() {
+                screen.push_notice(Level::Warn, super::rewind::CHANGED);
+            } else if let Some(n) = tasks {
+                screen.rewind_session(a, n);
+            } else {
+                screen.open_history_review(a);
             }
-            let est = a.history.estimate_tokens();
-            drop(guard);
-            screen.show_text(text);
-            screen.est_tokens = est;
         }
         "init" => {
             let force = match arg {
@@ -772,22 +868,19 @@ pub(super) async fn run_command(
             return Some(INIT_PROMPT.to_string());
         }
         "plan" | "todos" => {
-            let mut rows = Vec::new();
-            for (content, status) in &screen.todos {
-                let mark = match status.as_str() {
-                    "completed" => "[x]",
-                    "in_progress" => "[>]",
-                    _ => "[ ]",
-                };
-                rows.push(format!("{mark} {content}"));
+            let restricted = permission.get() == PermissionMode::Plan;
+            if screen.todos.is_empty() {
+                screen.flash(if restricted {
+                    "No plan yet · Ctrl+P to change permissions"
+                } else {
+                    "No plan yet"
+                });
+            } else {
+                screen.push_overlay(Overlay::Work(overlay::Work::plan(
+                    &screen.todos,
+                    restricted,
+                )));
             }
-            if rows.is_empty() {
-                rows.push("No plan yet".into());
-            }
-            if permission.get() == PermissionMode::Plan {
-                rows.push("Press Ctrl+P or run /permission edit to enable edits".into());
-            }
-            screen.report("Plan", rows.join("\n"));
         }
         "context" => {
             let text = match slot.lock().await.as_ref() {
@@ -921,7 +1014,11 @@ pub(super) async fn run_command(
         "queue" => {
             let lower = arg.to_ascii_lowercase();
             if arg.is_empty() {
-                screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
+                if screen.queued.is_empty() {
+                    screen.flash("No follow-ups queued");
+                } else {
+                    screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
+                }
             } else if matches!(lower.as_str(), "persist on" | "persist off") {
                 let on = lower == "persist on";
                 if on
@@ -949,7 +1046,7 @@ pub(super) async fn run_command(
                 }
                 match screen.set_persistence(on) {
                     Ok(()) => screen.flash(if on {
-                        "Queue and draft saved locally · restore paused"
+                        "Draft and queue saved on this device · review before sending"
                     } else {
                         "Queue and draft kept in memory only"
                     }),
@@ -958,6 +1055,14 @@ pub(super) async fn run_command(
             } else if matches!(lower.as_str(), "resume" | "pause" | "next") {
                 if screen.queued.is_empty() {
                     screen.flash("Queue empty");
+                } else if lower == "resume"
+                    && screen
+                        .queued
+                        .front()
+                        .is_some_and(|item| item.progress.label().is_some())
+                {
+                    screen.queue_paused = true;
+                    screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
                 } else if screen.busy && lower == "next" {
                     screen.flash("Use /queue next when idle");
                 } else {
@@ -1209,25 +1314,60 @@ pub(super) async fn run_command(
             }
         }
         "retry" => {
-            if screen
-                .transcript
-                .last_task_receipt()
-                .is_some_and(|receipt| receipt.review_before_retry())
-            {
-                screen.open_task_receipt(None);
+            let edit = arg.eq_ignore_ascii_case("edit");
+            if !edit && !arg.is_empty() {
+                screen.flash(console::usage_for("/retry"));
                 return None;
             }
-            if let Some(receipt) = screen
-                .transcript
-                .last_task_receipt()
-                .filter(|r| r.audit.queued)
+            let receipt = screen.transcript.last_task_receipt();
+            if receipt.is_some_and(|task| task.audit.rewound) {
+                screen.flash("The last task was rewound. Enter a new prompt.");
+                return None;
+            }
+            if let Some(task) = receipt.filter(|task| task.pending_followup()) {
+                let Some(index) = screen.queued_attempt(task) else {
+                    screen.flash("This version is no longer in /queue");
+                    return None;
+                };
+                if edit {
+                    screen.queue_paused = true;
+                    screen.overlay = Some(Overlay::Queue(overlay::Queue::editing_item(
+                        index,
+                        &screen.queued[index],
+                    )));
+                    return None;
+                }
+            }
+            if let Some(task) = receipt.filter(|task| {
+                (task.review_before_retry() || task.check_failed())
+                    && !(edit && task.status == TaskStatus::Cancelled)
+            }) {
+                screen.open_task_receipt(Some(task.id));
+                return None;
+            }
+            if !edit {
+                if let Some(task) = receipt {
+                    return screen.retry_task(task.id, false);
+                }
+                if screen.last_task.is_none() {
+                    screen.push_notice(Level::Info, "No task to retry in this conversation");
+                }
+                return screen.last_task.clone();
+            }
+            // Restored sessions retain the original prompt in the receipt.
+            // Editing never submits it or replaces an unrelated draft.
+            if !screen.input.text.is_empty() {
+                screen.flash("Finish your draft before editing the previous prompt");
+            } else if let Some(prompt) =
+                receipt.map(|task| &task.goal).or(screen.last_task.as_ref())
             {
-                return screen.retry_task(receipt.id, false);
+                screen.input.set_text(prompt.clone());
+                screen.draft_changed();
+                screen.focus_input();
+            } else {
+                screen.flash("No previous prompt in this conversation");
             }
-            if screen.last_task.is_none() {
-                screen.push_notice(Level::Info, "No task to retry in this conversation");
-            }
-            return screen.last_task.clone();
+            return None;
         }
         other => {
             // project commands are prompts, not actions: expanding one yields

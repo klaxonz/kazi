@@ -1,12 +1,13 @@
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::KeyEvent;
 use ratatui::layout::{Position, Rect};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
+use super::super::model_switch::ModelState;
 use super::super::theme::Theme;
 use super::super::transcript::SearchHit;
-use super::super::{Screen, SwitchError};
-use super::list::{draw_list, ListFeedback, ListModal};
+use super::super::{ui, Screen, SwitchError};
+use super::list::{draw_dock, draw_list, Dock, ListFeedback, ListModal};
 use super::Hit;
 use crate::agent::console;
 
@@ -36,7 +37,7 @@ struct PickerFailure {
     detail_scroll: Option<std::cell::Cell<usize>>,
 }
 
-/// A filtered list of choices drawn as a centred modal.
+/// A filtered list of choices with an inspector for the current selection.
 #[derive(Debug, Clone)]
 pub struct Picker {
     title: String,
@@ -66,20 +67,20 @@ impl Picker {
 
     pub(in super::super) fn models(
         id: u64,
-        mut catalog: Vec<String>,
+        catalog: Vec<String>,
         current: Option<&str>,
         recent: &[String],
     ) -> Self {
         let mut all: Vec<_> = current.into_iter().map(str::to_owned).collect();
-        all.extend(
-            recent
-                .iter()
-                .filter(|id| Some(id.as_str()) != current)
-                .cloned(),
-        );
+        for id in recent {
+            if !all.contains(id) {
+                all.push(id.clone());
+            }
+        }
         let recent_count = all.len();
-        catalog.retain(|id| !all.contains(id));
-        all.append(&mut catalog);
+        all.extend(catalog);
+        let mut seen = std::collections::HashSet::new();
+        all.retain(|id| seen.insert(id.clone()));
         let mut picker = Self::new("select model", all, current);
         picker.model = Some(Box::new(ModelPicker {
             id,
@@ -107,11 +108,23 @@ impl Picker {
                 .iter()
                 .position(|row| Some(row.as_str()) == suggestion)
             {
-                self.cursor = index;
-            } else if recovery.is_some() || model.recent_count <= 1 {
-                self.toggle_catalog();
+                model.browsing = index >= model.recent_count;
+                self.cursor = index + usize::from(model.browsing && model.recent_count > 1);
+            } else if recovery.is_some() {
+                model.browsing = true;
+                self.cursor = usize::from(self.has_catalog_tabs());
             }
         }
+    }
+
+    // The active model is always first. A separate recent list only helps
+    // when it offers alternatives and excludes part of the full catalog.
+    fn has_catalog_tabs(&self) -> bool {
+        self.filter.trim().is_empty()
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|model| model.recent_count > 1 && model.recent_count < self.all.len())
     }
 
     pub(in super::super) fn selected_model(&self) -> Option<&str> {
@@ -151,44 +164,44 @@ impl Picker {
             return "F2 hide details · PgUp/PgDn scroll · Esc back".into();
         }
         let mut hints = Vec::new();
+        let selected = self.selected_model();
+        if selected.is_some() || (self.model.is_none() && !self.rows().is_empty()) {
+            hints.push("Enter select");
+        } else if self.rows().get(self.cursor).is_some() {
+            hints.push("Enter open");
+        }
         if self.failure.is_some() {
             hints.push("F2 details");
         }
-        if let Some(model) = self.model.as_ref() {
-            if let Some(chosen) = self.selected_model() {
-                if model.recovery.is_some() {
-                    hints.push(if self.current.as_deref() == Some(chosen) {
-                        "Ctrl+R retry"
-                    } else {
-                        "Ctrl+R switch & retry"
-                    });
-                }
-                hints.push("Enter select");
-                hints.push("F5 test");
-            } else if self.rows().get(self.cursor).is_some() {
-                hints.push("Enter open");
-            }
-            if self.filter.trim().is_empty() {
-                hints.push(if model.browsing {
-                    "Tab recent"
-                } else {
-                    "Tab all"
-                });
-            }
-        } else {
-            hints.extend(["↑/↓ move", "Enter select"]);
+        if let Some(chosen) = selected.filter(|_| self.recovery().is_some()) {
+            hints.push(if self.current.as_deref() == Some(chosen) {
+                "Ctrl+R retry"
+            } else {
+                "Ctrl+R switch & retry"
+            });
         }
-        let settings = self.selected_model().is_some();
-        if settings && (self.recovery().is_some() || self.failure.is_some() || width < 80) {
-            hints.push("Esc");
-            format!("{}\nF6 set default · F7 set backup", hints.join(" · "))
-        } else {
-            if settings {
-                hints.extend(["F6 default", "F7 backup"]);
-            }
-            hints.push(if width < 68 { "Esc" } else { "Esc close" });
-            hints.join(" · ")
+        if self.has_catalog_tabs() {
+            hints.push(if self.model.as_ref().is_some_and(|m| m.browsing) {
+                "Tab recent"
+            } else {
+                "Tab all"
+            });
+        } else if !self.filter.is_empty() {
+            hints.push("Ctrl+U clear");
         }
+        let exit = if width < 68 { "Esc" } else { "Esc close" };
+        if selected.is_some() {
+            let tools = "F5 test · F6 default · F7 backup";
+            // Measure the actual shortcuts, including the left inset and both
+            // separators. Keep save actions together when they need a row.
+            if hints.join(" · ").width() + tools.width() + exit.width() + 7 > usize::from(width) {
+                hints.push(exit);
+                return format!("{}\n{tools}", hints.join(" · "));
+            }
+            hints.push(tools);
+        }
+        hints.push(exit);
+        hints.join(" · ")
     }
 
     pub(in super::super) fn shortcut(
@@ -197,24 +210,7 @@ impl Picker {
         position: Position,
         theme: Theme,
     ) -> Option<KeyEvent> {
-        if !hit.footer.contains(position) {
-            return None;
-        }
-        let footer = self.footer(hit.footer.width);
-        let line = footer.lines().nth((position.y - hit.footer.y) as usize)?;
-        let key = super::shortcut_at(hit.footer, theme, line, position.x)?;
-        let code = match key.as_str() {
-            "Ctrl+R" => return Some(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)),
-            "F5" => KeyCode::F(5),
-            "F6" => KeyCode::F(6),
-            "F7" => KeyCode::F(7),
-            "F2" => KeyCode::F(2),
-            "Tab" => KeyCode::Tab,
-            "Enter" => KeyCode::Enter,
-            "Esc" => KeyCode::Esc,
-            _ => return None,
-        };
-        Some(KeyEvent::new(code, KeyModifiers::NONE))
+        ui::shortcut_event(hit.footer, theme, &self.footer(hit.footer.width), position)
     }
 
     pub(in super::super) fn model_id(&self) -> Option<u64> {
@@ -223,7 +219,7 @@ impl Picker {
 
     fn rows(&self) -> Vec<PickerRow> {
         if !self.filter.trim().is_empty() {
-            let needle = self.filter.to_lowercase();
+            let needle = self.filter.trim().to_lowercase();
             let mut matches: Vec<_> = self
                 .all
                 .iter()
@@ -236,7 +232,7 @@ impl Picker {
                 .map(|(_, i)| PickerRow::Choice(i))
                 .collect();
         }
-        match &self.model {
+        match self.model.as_ref().filter(|_| self.has_catalog_tabs()) {
             Some(model) if model.browsing => std::iter::once(PickerRow::BackToRecent)
                 .chain((0..self.all.len()).map(PickerRow::Choice))
                 .collect(),
@@ -249,13 +245,16 @@ impl Picker {
     }
 
     pub(in super::super) fn toggle_catalog(&mut self) {
-        if let Some(model) = self
-            .model
-            .as_mut()
-            .filter(|_| self.filter.trim().is_empty())
-        {
+        if !self.has_catalog_tabs() {
+            return;
+        }
+        let selected = self.rows().get(self.cursor).copied();
+        if let Some(model) = self.model.as_mut() {
             model.browsing = !model.browsing;
-            self.cursor = usize::from(model.browsing && !self.all.is_empty());
+            let first = usize::from(model.browsing);
+            self.cursor = selected
+                .and_then(|row| self.rows().iter().position(|candidate| *candidate == row))
+                .unwrap_or(first);
             self.failure = None;
         }
     }
@@ -327,8 +326,18 @@ impl Picker {
         self.failure = None;
     }
 
+    pub(in super::super) fn clear_filter(&mut self) {
+        self.filter.clear();
+        self.failure = None;
+        self.cursor =
+            usize::from(self.has_catalog_tabs() && self.model.as_ref().is_some_and(|m| m.browsing));
+    }
+
     pub fn pop_filter(&mut self) {
         self.filter.pop();
+        if self.filter.is_empty() {
+            return self.clear_filter();
+        }
         self.failure = None;
         self.cursor = 0;
     }
@@ -373,17 +382,44 @@ impl Default for Palette {
     }
 }
 
+/// An unfiltered list should start with everyday destinations. Keep the
+/// order for typed prefixes intact so completion and the selection agree.
+pub(in super::super) fn command_rows(
+    token: &str,
+    customs: &[crate::agent::custom::CustomCommand],
+) -> Vec<(String, String)> {
+    let mut rows = console::command_rows_with(token, customs);
+    if token == "/" {
+        let first = [
+            "/help",
+            "/model",
+            "/settings",
+            "/sessions",
+            "/context",
+            "/compact",
+        ];
+        rows.sort_by_key(|(command, _)| {
+            let verb = command.split_whitespace().next().unwrap_or_default();
+            first
+                .iter()
+                .position(|&name| name == verb)
+                .unwrap_or(first.len())
+        });
+    }
+    rows
+}
+
 impl Palette {
     pub fn new(customs: &[crate::agent::custom::CustomCommand]) -> Self {
         Self {
             query: String::new(),
             cursor: 0,
-            commands: console::command_rows_with("/", customs),
+            commands: command_rows("/", customs),
         }
     }
 
     pub fn rows(&self) -> Vec<(String, String)> {
-        if self.query.trim().is_empty() {
+        if self.query.trim().trim_start_matches('/').is_empty() {
             return self.commands.clone();
         }
         let needle = self.query.trim().trim_start_matches('/');
@@ -503,30 +539,89 @@ impl Search {
     }
 }
 
+impl Palette {
+    fn footer(&self, empty: bool) -> &'static str {
+        if empty {
+            "Ctrl+U clear · Esc close"
+        } else if self.query.is_empty() {
+            "Enter insert · Esc close"
+        } else {
+            "Enter insert · Ctrl+U clear · Esc close"
+        }
+    }
+
+    pub(in super::super) fn shortcut(
+        &self,
+        hit: Hit,
+        position: Position,
+        theme: Theme,
+    ) -> Option<KeyEvent> {
+        ui::shortcut_event(
+            hit.footer,
+            theme,
+            self.footer(self.rows().is_empty()),
+            position,
+        )
+    }
+}
+
+impl Search {
+    fn footer(&self, screen: &Screen, width: u16) -> &'static str {
+        let prompt = self
+            .hits
+            .get(self.cursor)
+            .and_then(|hit| screen.transcript.resolve_hit(hit))
+            .and_then(|i| screen.transcript.prompt_at(i))
+            .is_some();
+        if self.hits.is_empty() {
+            if self.query.is_empty() {
+                "Ctrl+R sessions · Esc close"
+            } else {
+                "Ctrl+R search sessions · Ctrl+U clear · Esc close"
+            }
+        } else if width >= 84 && prompt {
+            if self.query.is_empty() {
+                "Enter jump · Tab insert · Ctrl+E open · Ctrl+R sessions · Esc close"
+            } else {
+                "Enter jump · Tab insert · Ctrl+E open · Ctrl+R sessions · Ctrl+U clear · Esc close"
+            }
+        } else if width >= 68 {
+            "Enter jump · Ctrl+E open · Ctrl+R sessions · Ctrl+U clear · Esc close"
+        } else if prompt {
+            "Enter jump · Tab insert · Ctrl+E open · Esc close"
+        } else {
+            "Enter jump · Ctrl+E open · Ctrl+U clear · Esc close"
+        }
+    }
+
+    pub(in super::super) fn shortcut(
+        &self,
+        hit: Hit,
+        position: Position,
+        screen: &Screen,
+    ) -> Option<KeyEvent> {
+        ui::shortcut_event(
+            hit.footer,
+            screen.theme,
+            self.footer(screen, hit.footer.width),
+            position,
+        )
+    }
+}
+
 pub(super) fn draw_palette(f: &mut Frame, screen: Rect, theme: Theme, p: &Palette) -> Option<Hit> {
     let mut rows = p.rows();
-    super::compact_commands(&mut rows, usize::from(screen.width.saturating_sub(4)));
-    let badge = format!(
-        "{} match{}",
-        rows.len(),
-        if rows.len() == 1 { "" } else { "es" }
-    );
-    draw_list(
+    super::compact_commands(&mut rows, usize::from(screen.width));
+    draw_dock(
         f,
         screen,
         theme,
-        ListModal {
-            title: "commands",
+        Dock {
             rows: &rows,
             cursor: p.cursor,
-            filter_label: Some(theme.glyphs.prompt),
-            filter_query: &p.query,
-            filter_placeholder: "type to filter commands…",
-            badge,
-            footer: "↑/↓ move · Enter fill · Esc cancel".to_string(),
-            max_width: 96,
-            expand_clipped: false,
-            failure: None,
+            query: &p.query,
+            footer: p.footer(rows.is_empty()),
+            transcript: false,
         },
     )
 }
@@ -537,24 +632,31 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
     let rows: Vec<(String, String)> = p
         .rows()
         .iter()
-        .map(|row| match *row {
+        .enumerate()
+        .map(|(index, row)| match *row {
             PickerRow::Choice(i) => {
                 let id = &p.all[i];
                 let current = Some(id.as_str()) == p.current.as_deref();
                 let status = if let Some(model) = model {
-                    let state = ui.model_state(id).label();
+                    let state = ui.model_state(id);
                     let mut labels = Vec::new();
                     if current {
                         labels.push("current");
                     }
-                    if model.default_id.as_ref() == Some(id) {
+                    if !current && model.default_id.as_ref() == Some(id) {
                         labels.push("default");
                     }
                     if model.fallback.as_ref() == Some(id) {
                         labels.push("backup");
                     }
-                    labels.push(state);
-                    labels.join(" · ")
+                    // An untested replacement matters before retrying a failed
+                    // task. In normal browsing it would just repeat the default.
+                    if state != ModelState::Unchecked
+                        || (model.recovery.is_some() && index == p.cursor && !current)
+                    {
+                        labels.push(state.label());
+                    }
+                    labels.join(theme.separator())
                 } else if current {
                     "current".into()
                 } else {
@@ -567,32 +669,30 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
         })
         .collect();
     let (title, placeholder, badge) = if let Some(model) = model {
-        let searching = !p.filter.trim().is_empty();
-        let title = if searching {
-            "Search models"
+        let (title, count) = if !p.has_catalog_tabs() {
+            ("Models", rows.len())
         } else if model.browsing {
-            "All models"
+            ("All models", p.all.len())
         } else {
-            "Select model"
+            ("Recent models", model.recent_count)
         };
         (
             title,
-            "search provider or model…",
+            "Provider or model",
             if let Some(id) = model.recovery {
                 format!("Retry task #{id}")
             } else if model.loading {
-                "Discovering…".into()
+                format!("Loading models{}", theme.glyphs.ellipsis)
+            } else if count > 1 {
+                format!("{count} models")
             } else {
-                format!(
-                    "{} models",
-                    if searching { rows.len() } else { p.all.len() }
-                )
+                String::new()
             },
         )
     } else {
         (
             p.title.as_str(),
-            "type to filter…",
+            "Type to filter",
             format!(
                 "{} choice{}",
                 rows.len(),
@@ -601,22 +701,15 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
         )
     };
     let failure = p.failure.as_ref();
-    // Keep the border width steady as the filter changes.
-    let longest = p
-        .all
-        .iter()
-        .map(|id| UnicodeWidthStr::width(id.as_str()))
-        .max()
-        .unwrap_or(0);
-    let right_w = if model.is_some() {
-        "current · Unavailable".width()
-    } else if p.current.is_some() {
-        "current".len() + 2
+    let description = if p.selected_model().is_some() {
+        if p.recovery().is_some() {
+            Some("Enter switches. Ctrl+R switches and retries.")
+        } else {
+            Some("Enter selects for this session.")
+        }
     } else {
-        0
+        None
     };
-    let max_width = (longest + right_w + 6).clamp(96, 160) as u16;
-    let inner = super::modal_width(screen, max_width).saturating_sub(2);
     draw_list(
         f,
         screen,
@@ -625,13 +718,13 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
             title,
             rows: &rows,
             cursor: p.cursor,
-            filter_label: Some("filter:"),
+            filter_label: Some("Find"),
             filter_query: &p.filter,
             filter_placeholder: placeholder,
             badge,
-            footer: p.footer(inner),
-            max_width,
-            expand_clipped: true,
+            footer: p.footer(screen.width),
+            description,
+            unfiltered_rows: p.all.len().max(1),
             failure: failure.map(|failure| ListFeedback {
                 summary: &failure.error.summary,
                 details: failure
@@ -643,38 +736,22 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
     )
 }
 
-pub(super) fn draw_search(f: &mut Frame, screen: Rect, theme: Theme, s: &Search) -> Option<Hit> {
-    let rows: Vec<(String, String)> = s
+pub(super) fn draw_search(f: &mut Frame, screen: Rect, ui: &Screen, s: &Search) -> Option<Hit> {
+    let rows: Vec<_> = s
         .hits
         .iter()
-        .enumerate()
-        .map(|(i, hit)| (hit.preview.clone(), format!("#{}", i + 1)))
+        .map(|hit| (ui.transcript.hit_label(hit).to_owned(), hit.preview.clone()))
         .collect();
-    let badge = if s.query.trim().is_empty() {
-        "search".to_string()
-    } else {
-        format!(
-            "{} match{}",
-            rows.len(),
-            if rows.len() == 1 { "" } else { "es" }
-        )
-    };
-    draw_list(
+    draw_dock(
         f,
         screen,
-        theme,
-        ListModal {
-            title: "search",
+        ui.theme,
+        Dock {
             rows: &rows,
             cursor: s.cursor,
-            filter_label: Some("find:"),
-            filter_query: &s.query,
-            filter_placeholder: "type to search the transcript…",
-            badge,
-            footer: "Enter jump · Ctrl+E details · ↑/↓ move · Esc close".to_string(),
-            max_width: 96,
-            expand_clipped: false,
-            failure: None,
+            query: &s.query,
+            footer: s.footer(ui, screen.width),
+            transcript: true,
         },
     )
 }
@@ -700,6 +777,63 @@ mod tests {
         assert_eq!(p.activate().as_deref(), Some("gpt-4o-mini"));
         p.pop_filter();
         assert_eq!(p.filter, "");
+    }
+
+    #[test]
+    fn model_picker_never_links_to_an_empty_or_duplicate_page() {
+        for recent in [
+            vec![],
+            vec!["p/a".into()],
+            vec!["p/a".into(), "p/b".into(), "p/b".into()],
+        ] {
+            let mut picker =
+                Picker::models(1, vec!["p/a".into(), "p/b".into()], Some("p/a"), &recent);
+            picker.configure_models(None, None, None);
+            assert_eq!(
+                picker.rows(),
+                vec![PickerRow::Choice(0), PickerRow::Choice(1)]
+            );
+            picker.move_cursor(1);
+            picker.toggle_catalog();
+            assert_eq!(picker.selected_model(), Some("p/b"));
+            let footer = picker.footer(56);
+            assert!(
+                !footer.contains("Tab") && !footer.contains('\n'),
+                "{footer}"
+            );
+            for key in ["F5", "F6", "F7"] {
+                assert!(footer.contains(key));
+            }
+        }
+        let mut empty = Picker::models(1, vec![], None, &[]);
+        empty.toggle_catalog();
+        assert!(empty.rows().is_empty());
+        assert_eq!(empty.footer(76), "Esc close");
+        empty.merge_models(1, vec!["p/a".into()]);
+        assert_eq!(empty.selected_model(), Some("p/a"));
+    }
+
+    #[test]
+    fn model_picker_discovery_can_add_a_page_without_changing_the_selection() {
+        let mut picker = Picker::models(1, vec![], Some("p/a"), &["p/b".into()]);
+        picker.configure_models(None, Some(7), None);
+        picker.move_cursor(1);
+        assert_eq!(picker.selected_model(), Some("p/b"));
+        picker.merge_models(1, vec!["p/c".into()]);
+        assert_eq!(picker.selected_model(), Some("p/b"));
+        assert_eq!(picker.rows()[0], PickerRow::BackToRecent);
+        picker.toggle_catalog();
+        assert_eq!(picker.selected_model(), Some("p/b"));
+        assert!(picker.footer(96).contains("Tab all"));
+        picker.click(2);
+        assert!(picker.footer(96).contains("Tab recent"));
+        picker.click(0);
+        assert_eq!(picker.selected_model(), Some("p/a"));
+        picker.push_filter('z');
+        assert!(picker.rows().is_empty());
+        assert!(!picker.footer(96).contains("Tab"));
+        picker.clear_filter();
+        assert_eq!(picker.selected_model(), Some("p/a"));
     }
 
     #[test]

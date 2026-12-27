@@ -38,11 +38,15 @@ use super::{
 use crate::tools::checkpoint::TaskChanges;
 use crate::tools::{Approver, PermissionMode};
 
+mod background;
+
 /// Work that finishes in the background and reports back to the event loop, so
 /// the UI keeps drawing (spinner + elapsed) instead of freezing on MCP/HTTP
 /// work.
 pub(super) enum BackgroundEvent {
+    DirectoryRead(u64, Vec<String>),
     SessionsReady(u64, Box<Sessions>),
+    RecentReady(u64, Vec<super::welcome::Recent>),
     ModelTested {
         test: u64,
         picker_id: Option<u64>,
@@ -159,6 +163,14 @@ async fn launch_task(
     tx: &tokio::sync::mpsc::UnboundedSender<Pump>,
     task: String,
 ) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
+    if screen.rewind_conflict {
+        if screen.state.inflight.is_none() && screen.input.text.is_empty() {
+            screen.input.set_text(task);
+            screen.draft_changed();
+        }
+        screen.push_notice(Level::Warn, super::rewind::CHANGED);
+        return None;
+    }
     let Some(id) = screen
         .current_task
         .checked_add(1)
@@ -180,8 +192,11 @@ async fn launch_task(
     if screen.state.inflight.is_some() {
         crate::agent::console::remember_input(&task);
     }
+    screen.record_direct_task(&task);
     screen.begin_task(&task);
     screen.audit.boundary = Some((owned.history.msgs_len(), owned.history.head_dropped));
+    // Clear the previous task's flag before exposing this one to Esc.
+    owned.clear_cancel();
     let cancel = owned.cancel_token();
     let expanded = crate::agent::expand_file_refs(&task, &owned.ctx.cwd);
     // images go as message parts, not as text; anything that could not be
@@ -202,7 +217,7 @@ async fn launch_task(
         let checkpoint = owned.ctx.checkpointing.clone();
         let before = checkpoint.as_ref().and_then(|cp| cp.current_epoch());
         let command_tx = tx2.clone();
-        let task = owned.run_task_with_images(&expanded, images, |ev| {
+        let task = owned.run_prepared_task(&expanded, images, |ev| {
             let _ = tx2.send(Pump::Ev(ev));
         });
         let task = crate::tools::shell::OBSERVE_COMMANDS.scope(
@@ -289,10 +304,8 @@ pub async fn chat_loop_with_config(
         approver,
         mode,
     )?;
-    // review mode: the changeset modal answers the engine's reviewer, and
-    // stamps each ask with the task's checkpoint epoch
     let checkpointing = agent.ctx.checkpointing.clone();
-    agent.ctx.reviewer = Some(Arc::new(TuiReviewer::new(review_tx, checkpointing.clone())));
+    agent.ctx.reviewer = Some(Arc::new(TuiReviewer::new(review_tx)));
     // stamp this conversation's epochs with its autosave name, so `/rewind`
     // only ever replays tasks whose history lives in this window
     if let Some(cp) = &checkpointing {
@@ -346,8 +359,15 @@ pub async fn chat_loop_with_config(
     {
         Ok((code, saved)) => {
             match saved {
-                Some(Ok(())) => println!("\x1b[2msession saved -> {}\x1b[0m", sess.session_name),
-                Some(Err(error)) => anyhow::bail!("{error}. The latest conversation changes were not saved."),
+                Some(Ok(())) => {
+                    let name = &sess.session_name;
+                    if name.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.')) {
+                        println!("Resume this chat with\n  kazi chat --resume={name}");
+                    } else {
+                        println!("Saved {name} · Open with Ctrl+R in kazi chat");
+                    }
+                },
+                Some(Err(error)) => anyhow::bail!("{}. The latest conversation changes were not saved.",error.trim_end_matches('.')),
                 None => {}
             }
             Ok(code)
@@ -446,7 +466,9 @@ async fn run_tui(
     // is a restart, which keeps the dropdown and the help text consistent
     screen.customs = crate::agent::custom::discover(std::path::Path::new(&screen.cwd));
     screen.bell = sess.cfg.ui.bell.unwrap_or(false);
-    screen.sidebar = sess.cfg.ui.sidebar.unwrap_or(true);
+    if let Some(enabled) = sess.cfg.ui.sidebar {
+        screen.sidebar = enabled;
+    }
     // A brand-new session gets the welcome panel (drawn by the TUI whenever
     // the transcript is empty). Seeding notices here would hide it behind
     // three lines that say the same thing, so they are only written when
@@ -455,6 +477,9 @@ async fn run_tui(
         screen.push_notice(Level::Warn, hint.to_string());
     }
     replay_history(&mut screen, &agent);
+    if agent.history.msgs_len() > 0 {
+        screen.est_tokens = agent.history.estimate_tokens();
+    }
     if local_storage {
         screen.restore_state(&agent);
     }
@@ -522,10 +547,13 @@ async fn run_tui(
 
     let agent = res?;
     let saved = agent.as_ref().and_then(|agent| {
-        let result = screen
-            .save_state()
-            .and(on_session_save(&sess.session_name, agent));
-        (agent.history.msgs_len() > 0 || result.is_err()).then_some(result)
+        let result = screen.save_state().and(if screen.rewind_conflict {
+            Err("Chat changed elsewhere. Kazi left the saved version untouched".into())
+        } else {
+            on_session_save(&sess.session_name, agent)
+        });
+        (agent.history.msgs_len() > 0 || screen.state.persist_queue || result.is_err())
+            .then_some(result)
     });
     Ok((if screen.quit { 0 } else { 1 }, saved))
 }
@@ -578,7 +606,9 @@ async fn tui_inner(
     let mut current_cancel: Option<Arc<AtomicBool>> = None;
     let mut pending_mcp = false;
 
-    let mut events = EventStream::new();
+    // Owned by this alternate-screen session, including early returns.
+    let mut pane = background::PaneBackground::detect();
+    let mut events = EventStream::new().peekable();
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(200));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut jobs_tick = tokio::time::interval(std::time::Duration::from_secs(1));
@@ -614,6 +644,12 @@ async fn tui_inner(
                     .filter(|j| j.is_live()),
             );
         }
+        if let Some(Overlay::Work(panel)) = &mut screen.overlay {
+            panel.refresh(&screen.todos, sess.jobs.as_deref());
+        }
+        screen.mentions.refresh(&screen.input, bg_tx);
+        screen.refresh_recent_sessions(bg_tx);
+        pane.sync(screen.theme.canvas());
         let _ = terminal.draw(|f| screen.draw(f));
 
         tokio::select! {
@@ -623,20 +659,32 @@ async fn tui_inner(
                 screen.spinner.set(screen.spinner.get().wrapping_add(1));
                 if let Some((id, tail, started)) = &live_command {
                     let elapsed = started.elapsed().as_secs();
-                    if elapsed >= 1 {
-                        let bytes = tail.borrow().clone();
-                        screen.transcript.command_progress(id, elapsed, &String::from_utf8_lossy(&bytes));
-                    }
+                    let bytes = tail.borrow();
+                    screen.transcript.command_progress(id, elapsed, &String::from_utf8_lossy(&bytes));
                 }
             }
 
             Some(done) = background.recv() => {
                 match done {
+                    BackgroundEvent::DirectoryRead(id, entries) => screen.mentions.finish(id, entries),
+                    BackgroundEvent::RecentReady(id, rows) => screen.recent_sessions.finish(id, rows),
                     BackgroundEvent::SessionsReady(id, ready) => {
-                        if let Some(Overlay::Sessions(browser)) = &mut screen.overlay {
-                            browser.finish(id, *ready);
-                        } else if let Some(Overlay::Sessions(browser)) = screen.overlay_parents.last_mut() {
-                            browser.finish(id, *ready);
+                        let local = screen.memory_sessions();
+                        let mut parked: Vec<_> = screen.parked.keys().cloned().collect();
+                        if !screen.queued.is_empty() || !screen.input.saved_draft().0.is_empty() {
+                            parked.push(screen.session_name.clone());
+                        }
+                        let browser = match &mut screen.overlay {
+                            Some(Overlay::Sessions(browser)) => Some(browser),
+                            _ => match screen.overlay_parents.last_mut() {
+                                Some(Overlay::Sessions(browser)) => Some(browser),
+                                _ => None,
+                            }
+                        };
+                        if let Some(browser) = browser {
+                            if browser.finish(id, *ready) {
+                                browser.include_local(&screen.session_name, local, parked, screen.previous_session.as_deref());
+                            }
                         }
                     }
                     BackgroundEvent::ModelTested { test, picker_id, model, result } => {
@@ -652,7 +700,8 @@ async fn tui_inner(
                                 let slot = shared_agent.lock().await;
                                 let agent = slot.as_ref().expect("the compaction returned its agent");
                                 screen.est_tokens = agent.calibrated_est_tokens();
-                                screen.saved(on_session_save(&sess.session_name, agent));
+                                let saved=screen.save_if_current(|| on_session_save(&sess.session_name, agent));
+                                screen.saved(saved);
                                 screen.push_notice(Level::Info, note);
                             }
                             Some(Err(error)) => {
@@ -708,7 +757,7 @@ async fn tui_inner(
                     screen.audit.notes.push("Review · refreshed disk diff requires explicit overwrite".into());
                 }
                 screen.changeset_reply = Some((ask.paths, ask.reply));
-                let mut panel = overlay::Changeset::new(ask.files, ask.epoch);
+                let mut panel = overlay::Changeset::new(ask.files, (screen.current_task != 0).then_some(screen.current_task));
                 panel.conflict = ask.conflict;
                 screen.push_overlay(Overlay::Changeset(panel));
             }
@@ -719,6 +768,7 @@ async fn tui_inner(
                     ask.task = screen.current_task;
                 }
                 screen.push_approval(PendingApproval {
+            selection:None,
                     ask,
                     reason_mode: false,
                     reason: String::new(),
@@ -752,6 +802,8 @@ async fn tui_inner(
 
             maybe = rx.recv(), if runner.is_some() => match maybe {
                 Some(Pump::Command(id, tail, started)) => {
+                    screen.activity_since = Some(started);
+                    screen.transcript.command_progress(&id,0,"");
                     live_command = Some((id, tail, started));
                 },
                 Some(Pump::Ev(ev)) => {
@@ -812,7 +864,7 @@ async fn tui_inner(
                     // agent waiting on a oneshot and a modal on screen.
                     screen.deny_pending_approvals("task already finished");
                     if let Some(agent) = shared_agent.lock().await.as_ref() {
-                        let saved = screen.save_state().and(on_session_save(&sess.session_name, agent));
+                        let saved = screen.save_state().and(screen.save_if_current(|| on_session_save(&sess.session_name, agent)));
                         screen.saved(saved);
                     }
                     if screen.bell {
@@ -826,20 +878,18 @@ async fn tui_inner(
 
             maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| screen.shortcut_event(event))) {
                 Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
+                    screen.link_pointer=None;
                     log_key_event(&key);
                     screen.draft_changed();
                     if key.kind == KeyEventKind::Repeat && matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                         continue;
                     }
 
-                    // Ctrl+C always means "get me out" — even mid-approval or
-                    // with a modal open (the agent is cancelled on the way out).
-                    if key.code == KeyCode::Char('c')
-                        && key.modifiers.contains(KeyModifiers::CONTROL)
-                    {
-                        screen.quit = true;
+                    if screen.save_exit_key(&key) {
+                        if let Some(agent)=shared_agent.lock().await.as_ref(){screen.save_and_exit(agent);}
                         continue;
                     }
+                    if screen.handle_exit_key(&key, current_cancel.as_deref()) { continue; }
 
                     // 1) the approval prompt is modal
                     if screen.has_approval() {
@@ -855,7 +905,8 @@ async fn tui_inner(
                     }
 
                     // 2) an open overlay owns the keyboard
-                    if screen.overlay.is_some() {
+                    if let Some(panel) = screen.overlay.as_ref() {
+                        if !panel.accepts_key(screen.overlay_hit.get(), key, screen.theme) {continue;}
                         if screen.reader_key(key) {continue;}
                         if screen.overlay.as_mut().and_then(Overlay::reader_mut).is_some() && key.modifiers == KeyModifiers::CONTROL {
                             let preference = match key.code {
@@ -873,32 +924,45 @@ async fn tui_inner(
                         let mut accept = None;
                         let mut test_model = None;
                         let mut model_setting = None;
-                        let mut resume: Option<String> = None;
+                        let mut resume = None;
+                        let mut branch_source = None;
+                        let mut branch_commit = false;
                         let mut companion = None;
                         let mut undo_epoch = None;
+                        let mut apply_restore = false;
+                        let mut rewind_action = overlay::rewind::Action::None;
                         let mut setting = SettingsAction::None;
                         let mut receipt_action = None;
                         let mut history_action = None;
-                        let mut changeset_done: Option<(Vec<overlay::ChangesetFile>, bool)> = None;
+                        let mut changeset_done = None;
                         let queue_target = matches!(screen.overlay, Some(Overlay::Queue(_))).then(|| screen.target());
                         let body_h = screen.overlay_body.get() as usize;
-                        let page = (body_h as isize).max(1);
+                        let page = screen.overlay_hit.get().map_or(body_h, |hit| hit.shown).max(1) as isize;
                         {
                             let ov = screen.overlay.as_mut().expect("checked");
                             match ov {
                                 Overlay::Settings(panel) => setting = panel.key(key),
+                                Overlay::Work(_) => screen.work_key(key, page),
                                 Overlay::Queue(panel) => {
-                                    if key.code == KeyCode::Char('t') && panel.editor.is_none() {
-                                        if let Some(item) = screen.queued.get_mut(panel.cursor) {
+                                    let shortcut = panel.editor.is_none() && key.modifiers.is_empty()
+                                        && key.kind == KeyEventKind::Press;
+                                    let changed = |item: &super::state::FollowUp| item.target.as_ref().is_some_and(|t| Some(t) != queue_target.as_ref());
+                                    if shortcut && key.code == KeyCode::Char('t') {
+                                        if let Some(item) = screen.queued.get_mut(panel.cursor).filter(|item| changed(item)) {
                                             item.target = queue_target;
                                             screen.queue_paused = true;
+                                            screen.queue_changed();
                                         }
+                                    } else if shortcut && key.code == KeyCode::Char('p') && screen.queue_paused
+                                        && screen.queued.front().is_some_and(changed) {
+                                        panel.cursor = 0;
                                     } else {
                                         close = panel.key(key, &mut screen.queued, &mut screen.queue_paused);
-                                        if key.code == KeyCode::Char('p') && close { screen.state.step = false; }
-                                    }
-                                    if panel.editor.is_none() && matches!(key.code, KeyCode::Char('t') | KeyCode::Delete | KeyCode::Enter | KeyCode::Up | KeyCode::Down) {
-                                        screen.queue_changed();
+                                        if panel.editor.is_none() && (matches!(key.code, KeyCode::Char('p') | KeyCode::Delete | KeyCode::Enter)
+                                            || (matches!(key.code, KeyCode::Up | KeyCode::Down) && key.modifiers.contains(KeyModifiers::SHIFT))) {
+                                            if close || screen.queued.is_empty() { screen.state.step = false; }
+                                            screen.queue_changed();
+                                        }
                                     }
                                 }
                                 Overlay::Tasks(panel) => {
@@ -933,9 +997,15 @@ async fn tui_inner(
                                     KeyCode::Esc => close = true,
                                     KeyCode::Enter => {
                                         if let Some(cmd) = p.selected_command() {
-                                            screen.input.set_text(format!("{cmd} "));
+                                            screen.input.stage_command(&cmd);
+                                            screen.hints_hidden = false;
+                                            screen.cmd_sel.set(0);
                                             close = true;
                                         }
+                                    }
+                                    KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                                        p.query.clear();
+                                        p.cursor = 0;
                                     }
                                     KeyCode::Backspace => p.pop(),
                                     code => {
@@ -972,6 +1042,7 @@ async fn tui_inner(
                                         p.toggle_details();
                                     }
                                     KeyCode::Esc => close = true,
+                                    KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => p.clear_filter(),
                                     KeyCode::Backspace => p.pop_filter(),
                                     KeyCode::Enter => {
                                         accept = p.activate().map(|chosen| (p.model_id(), chosen, None));
@@ -995,6 +1066,7 @@ async fn tui_inner(
                                 },
                                 Overlay::Diff(d) => match key.code {
                                     KeyCode::Char('u' | 'U') if d.undo_epoch.is_some() && !screen.busy => {
+                                        screen.overlay_hit.set(None);
                                         d.confirm_undo = true;
                                         d.undo_notice = None;
                                     }
@@ -1009,6 +1081,29 @@ async fn tui_inner(
                                     _ => {}
                                 },
                                 Overlay::Output(_) => {}
+                                Overlay::Rewind(review) => rewind_action=review.panel.key(key),
+                                Overlay::Undo(panel) => match key.code {
+                                    KeyCode::Esc | KeyCode::Char('n' | 'N') => close = true,
+                                    KeyCode::Up => panel.step(-1),
+                                    KeyCode::Down => panel.step(1),
+                                    KeyCode::PageUp => panel.step(-page),
+                                    KeyCode::PageDown => panel.step(page),
+                                    KeyCode::Home => panel.step(isize::MIN),
+                                    KeyCode::End => panel.step(isize::MAX),
+                                    KeyCode::Char('y') if key.kind==KeyEventKind::Press && key.modifiers.is_empty() && panel.can_apply() => apply_restore = true,
+                                    _ => {}
+                                },
+                                Overlay::Branch(panel) => match key.code {
+                                    KeyCode::Esc => close = true,
+                                    KeyCode::Up => panel.step(-1),
+                                    KeyCode::Down => panel.step(1),
+                                    KeyCode::PageUp => panel.step(-page),
+                                    KeyCode::PageDown => panel.step(page),
+                                    KeyCode::Home => panel.select(0),
+                                    KeyCode::End => panel.select(usize::MAX),
+                                    KeyCode::Enter if key.modifiers.is_empty() && key.kind==KeyEventKind::Press => branch_commit=true,
+                                    _ => {}
+                                },
                                 Overlay::Sessions(s) => {
                                     if !s.handle_browser_key(key) {
                                         match key.code {
@@ -1018,7 +1113,7 @@ async fn tui_inner(
                                             KeyCode::PageDown => s.move_cursor(page),
                                             KeyCode::Esc => close = true,
                                             KeyCode::Backspace => s.pop(),
-                                            KeyCode::Enter => resume = s.selected().map(|entry| entry.name.clone()),
+                                            KeyCode::Enter => resume = s.selected().map(|entry| (entry.name.clone(), s.selected_match())),
                                             code => {
                                                 if let Some(ch) = accepted_char(&code, key.modifiers) {
                                                     s.push(ch);
@@ -1026,41 +1121,47 @@ async fn tui_inner(
                                             }
                                         }
                                     }
+                                    branch_source=s.branch_request.take();
                                     if let Some(name) = s.deleted.take() {
                                         screen.parked.remove(&name);
+                                        screen.reading_marks.remove(&name);
+                                        if screen.previous_session.as_ref()==Some(&name) {screen.previous_session=None;}
                                     }
                                 }
-                                Overlay::Changeset(c) => match key.code {
-                                    KeyCode::Up => c.move_cursor(-1),
-                                    KeyCode::Down => c.move_cursor(1),
-                                    KeyCode::PageUp => c.page(-1),
-                                    KeyCode::PageDown => c.page(1),
-                                    KeyCode::Char(' ') => c.toggle(),
-                                    KeyCode::Char('a') | KeyCode::Char('A') => c.accept_all(),
-                                    KeyCode::Char('n') | KeyCode::Char('N') => c.reject_all(),
-                                    KeyCode::Esc => {
-                                        c.reject_all();
-                                        changeset_done = Some((std::mem::take(&mut c.files), true));
+                                Overlay::Changeset(c) => {
+                                    if let Some(action) = c.key(key, screen.overlay_hit.get(), screen.theme) {
+                                        changeset_done = Some((std::mem::take(&mut c.files), action));
                                         close = true;
                                     }
-                                    KeyCode::Char('r') if c.conflict => {
-                                        // Return the selected paths for a fresh disk read. No write
-                                        // is authorized until the user chooses overwrite.
-                                        changeset_done = Some((std::mem::take(&mut c.files), false));
-                                        close = true;
-                                    }
-                                    KeyCode::Enter if !c.conflict => {
-                                        changeset_done = Some((std::mem::take(&mut c.files), false));
-                                        close = true;
-                                    }
-                                    KeyCode::Char('o') if c.conflict && key.kind == KeyEventKind::Press => {
-                                        changeset_done = Some((std::mem::take(&mut c.files), false));
-                                        close = true;
-                                    }
-                                    _ => {}
-                                },
+                                }
+                                Overlay::Search(search) if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('r') => {
+                                    let query = search.query.clone();
+                                    screen.open_sessions(bg_tx, &query);
+                                }
                                 Overlay::Search(_) => screen.search_key(key),
                             }
+                        }
+                        if rewind_action != overlay::rewind::Action::None {
+                            let mut guard=shared_agent.lock().await;
+                            if let Some(agent)=guard.as_mut() { screen.handle_history_action(agent, rewind_action,session_allows,sess); }
+                            continue;
+                        }
+                        if apply_restore {
+                            let guard=shared_agent.lock().await;
+                            if let Some(agent)=guard.as_ref() { screen.apply_file_restore(agent); }
+                            continue;
+                        }
+                        if let Some(source)=branch_source {
+                            screen.choose_branch_point(&source);
+                            continue;
+                        }
+                        if branch_commit {
+                            if let Err(error)=screen.create_history_branch(&shared_agent,sess,session_allows).await {
+                                if let Some(Overlay::Branch(panel))=&mut screen.overlay {
+                                    panel.error=Some(theme::sanitize_terminal(&error));
+                                }
+                            }
+                            continue;
                         }
                         if let Some(action) = history_action {
                             screen.apply_task_action(action);
@@ -1070,6 +1171,14 @@ async fn tui_inner(
                         match setting {
                             SettingsAction::None => {}
                             SettingsAction::Close => close = true,
+                            SettingsAction::ApplyEffort(value)=>{
+                                if !screen.busy {set_effort(screen,&shared_agent,sess,EffortChoice::Named(&value)).await;}
+                                close=true;
+                            }
+                            SettingsAction::ApplyPermission(mode) => {
+                                screen.set_permission(permission, mode);
+                                close = true;
+                            }
                             SettingsAction::Set(setting, value) => {
                                 let on = value == "on";
                                 match setting {
@@ -1190,23 +1299,22 @@ async fn tui_inner(
                                 }
                             }
                         }
-                        if let Some((files, cancelled)) = changeset_done {
+                        if let Some((files, review)) = changeset_done {
+                            use overlay::ReviewAction;
                             // hand the per-file verdict back to the agent task
                             if let Some((paths, reply)) = screen.changeset_reply.take() {
                                 // Approval is provisional until the reviewer rechecks the disk.
                                 // ToolEnd reports the actual result once per call.
-                                let note = if cancelled {
-                                    Some("the user discarded the changeset without writing any files".into())
-                                } else if key.code == KeyCode::Char('r') {
-                                    Some("reread".into())
-                                } else {
-                                    None
+                                let note = match review {
+                                    ReviewAction::Discard => Some("the user discarded the changeset without writing any files".into()),
+                                    ReviewAction::Reread => Some("reread".into()),
+                                    _ => None,
                                 };
                                 let verdicts = paths.into_iter().zip(files).map(|(path, file)| {
-                                    let action = match key.code {
-                                        KeyCode::Char('r') => "reread requested",
+                                    let action = match review {
+                                        ReviewAction::Reread => "reread requested",
                                         _ if !file.accepted => "rejected",
-                                        KeyCode::Char('o') => "overwrite approved",
+                                        ReviewAction::Overwrite => "overwrite approved",
                                         _ => "approved pending disk check",
                                     };
                                     screen.audit.notes.push(format!("Review · {action} · {}", file.path));
@@ -1215,7 +1323,8 @@ async fn tui_inner(
                                 let _ = reply.send(crate::tools::ReviewOutcome { files: verdicts, note });
                             }
                         }
-                        if let Some(prefix) = resume {
+                        if let Some((prefix, found)) = resume {
+                            let previous = sess.session_name.clone();
                             let result = if screen.busy {
                                 Err(BUSY_TEXT.to_string())
                             } else {
@@ -1223,8 +1332,20 @@ async fn tui_inner(
                             };
                             match result {
                                 Ok(()) => {
-                                    session_allows.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                    if previous != sess.session_name {
+                                        session_allows.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                    }
                                     screen.close_overlay();
+                                    // A successful switch also dismisses the originating
+                                    // in-chat search. Esc goes back to it instead.
+                                    if matches!(screen.overlay,Some(Overlay::Search(_))) {
+                                        screen.close_overlay();
+                                    }
+                                    if let Some((turn, term)) = found {
+                                        if let Some(agent) = shared_agent.lock().await.as_ref() {
+                                            screen.show_session_match(agent, turn, term);
+                                        }
+                                    }
                                 }
                                 Err(error) => {
                                     if let Some(Overlay::Sessions(browser)) = &mut screen.overlay {
@@ -1243,7 +1364,7 @@ async fn tui_inner(
                             continue;
                         }
                     }
-                    if !(key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('t' | 'o' | 'b' | 'f'))) {
+                    if !(key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('t' | 'o' | 'b' | 'f' | 'r'))) {
                         screen.highlight.set(None);
                     }
                     match (key.code, key.modifiers) {
@@ -1268,6 +1389,10 @@ async fn tui_inner(
                         _ => {}
                     }
 
+                    if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL {
+                        screen.open_sessions(bg_tx, "");
+                        continue;
+                    }
                     // 3) Ctrl+B toggles the workspace sidebar in both browse and editor modes
                     if key.code == KeyCode::Char('b')
                         && key.modifiers.contains(KeyModifiers::CONTROL)
@@ -1278,9 +1403,7 @@ async fn tui_inner(
                         continue;
                     }
 
-                    if key.code == KeyCode::Esc && screen.argument_menu().is_some() {
-                        screen.arguments = None;
-                        screen.cmd_sel.set(0);
+                    if key.code == KeyCode::Esc && !screen.browse.get() && screen.dismiss_completion() {
                         continue;
                     }
                     if key.code == KeyCode::Esc && screen.busy {
@@ -1296,6 +1419,9 @@ async fn tui_inner(
                     }
 
                     // 4) the editor
+                    if !matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                        screen.hints_hidden = false;
+                    }
                     if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::Tab | KeyCode::Enter) {
                         screen.cmd_sel.set(0);
                         screen.arguments = None;
@@ -1308,11 +1434,7 @@ async fn tui_inner(
                         KeyCode::Esc => {
                             handle_work_area_escape(screen, current_cancel.as_deref());
                         }
-                        KeyCode::Char('c')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                        {
-                            screen.quit = true;
-                        }
+
                         KeyCode::Char('k')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
@@ -1322,11 +1444,6 @@ async fn tui_inner(
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
                         {
                             screen.open_search();
-                        }
-                        KeyCode::Char('r')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                        {
-                            screen.open_sessions(bg_tx, "");
                         }
                         KeyCode::Char('t')
                             if key.modifiers.contains(KeyModifiers::CONTROL) =>
@@ -1411,6 +1528,9 @@ async fn tui_inner(
                                 }
                             }
                         }
+                        KeyCode::Tab if screen.mentions.choices(&screen.input).is_some() => {
+                            screen.accept_suggestion();
+                        }
                         KeyCode::Tab if screen.can_choose_prompt() => screen.next_prompt(),
                         KeyCode::Tab => {
                             let token = crate::agent::console::pending_command(&screen.input.text);
@@ -1427,7 +1547,9 @@ async fn tui_inner(
                                 if let Some(done) =
                                     crate::agent::console::complete_at_path(&screen.input.text, pos)
                                 {
+                                    let tail = screen.input.chars_len() - screen.input.cursor;
                                     screen.input.set_text(done);
+                                    screen.input.cursor = screen.input.chars_len().saturating_sub(tail);
                                 }
                             }
                         }
@@ -1489,8 +1611,11 @@ async fn tui_inner(
                                 screen.input.end()
                             }
                         }
+                        KeyCode::Up if key.modifiers == KeyModifiers::ALT && !screen.queued.is_empty() => {
+                            screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
+                        }
                         KeyCode::Up => {
-                            if screen.command_hints().len() > 1 {
+                            if !screen.command_hints().is_empty() {
                                 screen.move_command_sel(-1);
                             } else if screen.input.line_count() > 1 {
                                 screen.input.up();
@@ -1499,7 +1624,7 @@ async fn tui_inner(
                             }
                         }
                         KeyCode::Down => {
-                            if screen.command_hints().len() > 1 {
+                            if !screen.command_hints().is_empty() {
                                 screen.move_command_sel(1);
                             } else if screen.input.line_count() > 1 {
                                 screen.input.down();
@@ -1522,19 +1647,28 @@ async fn tui_inner(
                         code => {
                             if let Some(ch) = accepted_char(&code, key.modifiers) {
                                 screen.input.insert(ch);
+                                drain_typed_text(&mut screen.input, &mut events).await;
                             }
                         }
                     }
                 }
                 Some(Ok(CtEvent::Mouse(me))) => {
+                    screen.link_pointer = if me.kind==MouseEventKind::Moved && screen.overlay.is_none() && !screen.has_approval(){
+                        let position=Position::new(me.column,me.row);
+                        screen.composer_hits.borrow().link_at(position).map(|_|position)
+                    } else {None};
                     if screen.has_approval() {
-                        let direction = match me.kind {
-                            MouseEventKind::ScrollUp => Some(KeyCode::Up),
-                            MouseEventKind::ScrollDown => Some(KeyCode::Down),
-                            _ => None,
-                        };
-                        if let Some(code) = direction {
-                            handle_approval(screen, &ratatui::crossterm::event::KeyEvent::new(code, KeyModifiers::NONE));
+                        match me.kind {
+                            MouseEventKind::ScrollUp => screen.scroll_approval(-1),
+                            MouseEventKind::ScrollDown => screen.scroll_approval(1),
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                let position = Position::new(me.column, me.row);
+                                let viewport = screen.approval_viewport.get();
+                                if let Some(code) = screen.front_approval().and_then(|p| viewport.shortcut(p.ask.id,position)) {
+                                    handle_approval(screen, &code.into());
+                                }
+                            }
+                            _ => {}
                         }
                         continue;
                     }
@@ -1544,7 +1678,11 @@ async fn tui_inner(
                             MouseEventKind::ScrollUp => screen.overlay_scroll(-1, position),
                             MouseEventKind::ScrollDown => screen.overlay_scroll(1, position),
                             MouseEventKind::Down(MouseButton::Left) => {
-                                screen.overlay_click(position);
+                                if screen.overlay.as_ref().is_some_and(Overlay::is_docked) && screen.click_input(position) {
+                                    screen.close_overlay();
+                                } else {
+                                    screen.overlay_click(position);
+                                }
                             }
                             _ => {}
                         }
@@ -1568,11 +1706,34 @@ async fn tui_inner(
                             let action = screen.composer_hits.borrow().at(position);
                             if let Some(action) = action {
                                 match action {
+                                    ComposerAction::Example(index) => screen.insert_example(index),
+                                    ComposerAction::RecentSession(name) => {
+                                        screen.open_sessions(bg_tx, "");
+                                        if let Some(Overlay::Sessions(browser)) = &mut screen.overlay {
+                                            browser.request_selection(name);
+                                        }
+                                    }
                                     ComposerAction::Directory => {
-                                        screen.report("Working directory", screen.cwd.clone());
+                                        use unicode_width::UnicodeWidthStr;
+                                        if !screen.busy && screen.cwd.width() + 10 <= usize::from(screen.body_area.get().width) {
+                                            screen.flash(theme::sanitize_terminal(&screen.cwd).replace('\n', " "));
+                                        } else {
+                                            screen.report("Working directory", screen.cwd.clone());
+                                        }
+                                    }
+                                    ComposerAction::Effort=>{screen.overlay=Some(Overlay::Settings(super::settings::SettingsPanel::effort(sess.cfg.preset_names(),&screen.preset)));}
+                                    ComposerAction::Permissions => {
+                                        screen.overlay = Some(Overlay::Settings(super::settings::SettingsPanel::permissions(screen.mode)));
                                     }
                                     ComposerAction::Follow => screen.scroll_to_bottom(),
-                                    ComposerAction::Starter(text) => screen.input.set_text(text.into()),
+                                    ComposerAction::QueueItem(cursor) => {
+                                        if cursor < screen.queued.len() {
+                                            screen.overlay = Some(Overlay::Queue(overlay::Queue {cursor, ..Default::default()}));
+                                        }
+                                    }
+                                    ComposerAction::Link(url) => {
+                                        if me.modifiers.contains(KeyModifiers::CONTROL){screen.click_transcript(position, me.modifiers);} else {copy_text(screen, &url);}
+                                    }
                                     ComposerAction::Result(index) => screen.open_transcript_entry(index),
                                     ComposerAction::Code { entry, block, copy } => {
                                         let action = screen.code_action(entry, block, copy);
@@ -1625,6 +1786,10 @@ async fn tui_inner(
                                 search.cursor = 0;
                                 search.refresh(&screen.transcript);
                             }
+                            Some(Overlay::Palette(p)) => {
+                                p.query.push_str(&theme::sanitize_terminal(&text).replace('\n', " "));
+                                p.cursor = 0;
+                            }
                             Some(Overlay::Picker(p)) => p.paste_filter(&text),
                             Some(Overlay::Sessions(browser)) => browser.paste(&text),
                             Some(Overlay::Tasks(panel)) => panel.paste(&text, &screen.transcript),
@@ -1635,6 +1800,8 @@ async fn tui_inner(
                             }
                             None => {
                                 screen.focus_input();
+                                screen.hints_hidden = false;
+                                screen.cmd_sel.set(0);
                                 screen.arguments = None;
                                 screen.input.insert_str(&text);
                             }
@@ -1704,7 +1871,7 @@ impl Screen {
         query: &str,
     ) {
         let id = self.next_model_event_id();
-        self.overlay = Some(Overlay::Sessions(Sessions::pending(id, query)));
+        self.push_overlay(Overlay::Sessions(Sessions::pending(id, query)));
         let tx = tx.clone();
         let query = query.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -1735,23 +1902,63 @@ impl Screen {
     }
 
     pub(super) fn shortcut_event(&self, event: CtEvent) -> CtEvent {
+        if self.exit_pending() {
+            return self.exit_event(event);
+        }
         if let CtEvent::Mouse(mouse) = &event {
             let position = Position::new(mouse.column, mouse.row);
             if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !self.has_approval() {
+                if self.overlay.as_ref().is_some_and(Overlay::is_page) {
+                    if let Some(ComposerAction::Key(key)) = self.composer_hits.borrow().at(position)
+                    {
+                        if key.code == KeyCode::Esc {
+                            return CtEvent::Key(key);
+                        }
+                    }
+                }
                 if let Some(hit) = self.overlay_hit.get() {
                     let key = match &self.overlay {
+                        Some(Overlay::Changeset(panel)) => {
+                            panel.shortcut(hit, position, self.theme)
+                        }
+                        Some(Overlay::Output(view)) if !view.editing() => {
+                            super::ui::shortcut_event(
+                                hit.footer,
+                                self.theme,
+                                view.shortcuts(),
+                                position,
+                            )
+                        }
+                        Some(Overlay::Diff(d)) if !d.reader.editing() => super::ui::shortcut_event(
+                            hit.footer,
+                            self.theme,
+                            d.shortcuts(),
+                            position,
+                        ),
+                        Some(Overlay::Receipt(panel)) if !panel.reader.editing() => {
+                            panel.shortcuts(self).and_then(|keys| {
+                                super::ui::shortcut_event(hit.footer, self.theme, keys, position)
+                            })
+                        }
+                        Some(Overlay::Help(panel)) => panel.shortcut(hit, position, self.theme),
+                        Some(Overlay::Settings(panel)) => panel.shortcut(hit, position, self.theme),
+                        Some(Overlay::Palette(panel)) => panel.shortcut(hit, position, self.theme),
+                        Some(Overlay::Search(panel)) => panel.shortcut(hit, position, self),
                         Some(Overlay::Picker(picker)) => picker.shortcut(hit, position, self.theme),
                         Some(Overlay::Tasks(panel)) => panel.shortcut(hit, position, self),
+                        Some(Overlay::Work(panel)) => super::ui::shortcut_event(
+                            hit.footer,
+                            self.theme,
+                            panel.keys(),
+                            position,
+                        ),
+                        Some(Overlay::Undo(panel)) => panel.shortcut(hit, position, self.theme),
+                        Some(Overlay::Rewind(r)) => r.panel.shortcut(hit, position, self.theme),
+                        Some(Overlay::Branch(panel)) => panel.shortcut(hit, position, self.theme),
                         Some(Overlay::Sessions(browser)) => {
                             browser.shortcut(hit, position, self.theme)
                         }
-                        Some(Overlay::Queue(panel)) => panel.shortcut(
-                            hit,
-                            position,
-                            self.theme,
-                            self.queue_paused,
-                            self.queued.is_empty(),
-                        ),
+                        Some(Overlay::Queue(panel)) => panel.shortcut(hit, position, self),
                         _ => None,
                     };
                     if let Some(key) = key {
@@ -1776,6 +1983,72 @@ impl Screen {
     }
 }
 
+/// A Windows console can deliver pasted text as individual keys. Consume
+/// only the plain characters already available, without delaying a lone
+/// keystroke or taking Enter, stop, or a mouse click out of event order.
+async fn drain_typed_text<S>(
+    input: &mut super::input::Input,
+    events: &mut futures::stream::Peekable<S>,
+) where
+    S: futures::Stream<Item = std::io::Result<CtEvent>> + Unpin,
+{
+    for _ in 0..128 {
+        // Crossterm keeps the first pending reader's waker. Use the UI
+        // task's own context so a later, separate Enter still wakes it up.
+        let std::task::Poll::Ready(Some(Ok(CtEvent::Key(key)))) =
+            futures::poll!(std::pin::Pin::new(&mut *events).peek())
+        else {
+            break;
+        };
+        if key.kind != KeyEventKind::Release {
+            if !KeyModifiers::SHIFT.contains(key.modifiers) {
+                break;
+            }
+            let Some(ch) = accepted_char(&key.code, key.modifiers) else {
+                break;
+            };
+            log_key_event(key);
+            input.insert(ch);
+        }
+        // Already buffered by peek.
+        let _ = events.next().await;
+    }
+}
+
+#[tokio::test]
+async fn the_next_keystroke_wakes_the_ui_after_a_burst() {
+    use std::task::Poll;
+    let ui = futures::future::poll_fn(|cx| Poll::Ready(cx.waker().clone())).await;
+    let mut events = futures::stream::poll_fn(|cx| {
+        assert!(cx.waker().will_wake(&ui));
+        Poll::Pending
+    })
+    .peekable();
+    let mut input = super::input::Input::default();
+    drain_typed_text(&mut input, &mut events).await;
+}
+
+#[tokio::test]
+async fn typing_burst_preserves_submission_and_stop_boundaries() {
+    use ratatui::crossterm::event::KeyEvent;
+    let press = |code| CtEvent::Key(KeyEvent::new(code, KeyModifiers::NONE));
+    let keys = [
+        KeyCode::Char('a'),
+        KeyCode::Char('支'),
+        KeyCode::Enter,
+        KeyCode::Char('b'),
+        KeyCode::Esc,
+    ];
+    let mut events = futures::stream::iter(keys.map(|k| Ok(press(k)))).peekable();
+    let mut input = super::input::Input::default();
+    drain_typed_text(&mut input, &mut events).await;
+    assert_eq!(input.text, "a支");
+    assert_eq!(events.next().await.unwrap().unwrap(), press(KeyCode::Enter));
+    drain_typed_text(&mut input, &mut events).await;
+    assert_eq!(input.text, "a支b");
+    assert_eq!(events.next().await.unwrap().unwrap(), press(KeyCode::Esc));
+}
+
 pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&AtomicBool>) {
     if screen.busy {
         if !screen.cancelling {
@@ -1784,9 +2057,10 @@ pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&Atomi
             } else if let Some(flag) = cancel {
                 flag.store(true, Ordering::Relaxed);
             }
+            screen.pause_queue_after_failure();
             screen.cancelling = true;
         }
-    } else {
+    } else if !screen.transcript.is_empty() {
         screen.browse.set(true);
         let focus = if screen.reading.get().is_some() {
             screen
@@ -1874,7 +2148,7 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
         K::End => screen.scroll_to_bottom(),
         K::F(1) => screen.overlay = Some(screen.help_overlay(true)),
         K::F(3) => screen.repeat_search(key.modifiers.contains(KeyModifiers::SHIFT)),
-        K::Char('c') if ctrl => screen.quit = true,
+        K::Char('c') if ctrl => screen.request_exit(),
         _ => {}
     }
 }

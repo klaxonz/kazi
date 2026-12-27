@@ -21,11 +21,15 @@ fn approval_cannot_consume_the_rest_of_an_in_progress_draft() {
             summary: "$ cargo test".into(),
             reply: tx,
         },
+        selection: None,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,
     });
     let key = |code| ratatui::crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
+    handle_approval(&mut screen, &key(KeyCode::Down));
+    handle_approval(&mut screen, &key(KeyCode::Enter));
+    assert_eq!(screen.front_approval().unwrap().selection, None);
     for ch in "y draft".chars() {
         handle_approval(&mut screen, &key(KeyCode::Char(ch)));
     }
@@ -35,7 +39,12 @@ fn approval_cannot_consume_the_rest_of_an_in_progress_draft() {
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     ));
 
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
     handle_approval(&mut screen, &key(KeyCode::Tab));
+    handle_approval(&mut screen, &key(KeyCode::Char('y')));
+    assert!(rx.try_recv().is_err(), "the actions are not visible yet");
+    terminal.draw(|frame| screen.draw(frame)).unwrap();
     handle_approval(&mut screen, &key(KeyCode::Char('y')));
     assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
     assert_eq!(screen.input.text, "keep my draft");
@@ -54,6 +63,7 @@ fn approval_keys_answer_the_agent() {
             summary: format!("$ rm -rf build{}", "\n  more".repeat(17)),
             reply: tx,
         },
+        selection: None,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,
@@ -63,19 +73,24 @@ fn approval_keys_answer_the_agent() {
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
     terminal.draw(|frame| s.draw(frame)).unwrap();
     handle_approval(&mut s, &key(KeyCode::PageDown));
-    assert_eq!(s.front_approval().unwrap().scroll, 8);
-    handle_approval(&mut s, &key(KeyCode::Up));
-    assert_eq!(s.front_approval().unwrap().scroll, 7);
+    let page = s.approval_viewport.get().page;
+    assert!(page > 0 && page < 18);
+    assert_eq!(s.front_approval().unwrap().scroll, page);
+    s.scroll_approval(-1);
+    assert_eq!(s.front_approval().unwrap().scroll, page - 1);
     let mut narrow = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 16)).unwrap();
     narrow.draw(|frame| s.draw(frame)).unwrap();
+    let viewport = s.approval_viewport.get();
+    assert!(viewport.page > 0 && viewport.page < page);
     handle_approval(&mut s, &key(KeyCode::PageDown));
-    assert_eq!(s.front_approval().unwrap().scroll, 10);
-    for _ in 0..4 {
+    assert_eq!(s.front_approval().unwrap().scroll, page - 1 + viewport.page);
+    for _ in 0..18 {
         handle_approval(&mut s, &key(KeyCode::PageDown));
     }
-    assert_eq!(s.front_approval().unwrap().scroll, 15);
-    handle_approval(&mut s, &key(KeyCode::Up));
-    assert_eq!(s.front_approval().unwrap().scroll, 14);
+    assert_eq!(s.front_approval().unwrap().scroll, 18 - viewport.page);
+    s.scroll_approval(-1);
+    assert_eq!(s.front_approval().unwrap().scroll, 17 - viewport.page);
+    assert_eq!(s.front_approval().unwrap().selection, None);
     // `r` opens the reason line; typing + Enter denies with the reason
     handle_approval(&mut s, &key(KeyCode::Char('r')));
     assert!(s.front_approval().unwrap().reason_mode);
@@ -100,10 +115,26 @@ fn approval_keys_answer_the_agent() {
             summary: "$ ls".into(),
             reply: tx,
         },
+        selection: None,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,
     });
+    let mut tiny = ratatui::Terminal::new(ratatui::backend::TestBackend::new(12, 4)).unwrap();
+    tiny.draw(|frame| s.draw(frame)).unwrap();
+    for code in [
+        KeyCode::Char('a'),
+        KeyCode::Char('y'),
+        KeyCode::Down,
+        KeyCode::Enter,
+    ] {
+        handle_approval(&mut s, &key(code));
+        assert!(
+            rx.try_recv().is_err(),
+            "an invisible action must not grant permission"
+        );
+    }
+    terminal.draw(|frame| s.draw(frame)).unwrap();
     handle_approval(&mut s, &key(KeyCode::Char('y')));
     assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
 }
@@ -128,6 +159,7 @@ fn queued_approvals_are_answered_oldest_first() {
                 summary: "$ cargo test".into(),
                 reply: tx,
             },
+            selection: None,
             reason_mode: false,
             reason: String::new(),
             scroll: 0,
@@ -136,7 +168,31 @@ fn queued_approvals_are_answered_oldest_first() {
     assert_eq!(s.approvals.len(), 2, "the second ask must not overwrite");
 
     let key = |code| ratatui::crossterm::event::KeyEvent::new(code, KeyModifiers::NONE);
-    handle_approval(&mut s, &key(KeyCode::Char('y')));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
+    terminal.draw(|frame| s.draw(frame)).unwrap();
+    let id = s.front_approval().unwrap().ask.id;
+    let viewport = s.approval_viewport.get();
+    let rows = super::frame_rows(&terminal);
+    let y = rows
+        .iter()
+        .position(|row| row.contains("y Allow once"))
+        .unwrap();
+    let target = ratatui::layout::Position::new(
+        rows[y].chars().position(|ch| ch == 'y').unwrap() as u16,
+        y as u16,
+    );
+    assert_eq!(viewport.shortcut(id, target), Some(KeyCode::Char('y')));
+    assert_eq!(
+        viewport.shortcut(id, ratatui::layout::Position::new(53, y as u16)),
+        None
+    );
+    handle_approval(&mut s, &key(KeyCode::Enter));
+    assert!(rx1.try_recv().is_err());
+    handle_approval(&mut s, &key(KeyCode::Down));
+    assert_eq!(s.front_approval().unwrap().selection, Some('y'));
+    terminal.draw(|frame| s.draw(frame)).unwrap();
+    assert!(super::frame_rows(&terminal)[y].contains("❯ y Allow once"));
+    handle_approval(&mut s, &key(KeyCode::Enter));
     assert_eq!(
         rx1.try_recv().unwrap(),
         Decision::Allow,
@@ -145,7 +201,29 @@ fn queued_approvals_are_answered_oldest_first() {
     assert!(rx2.try_recv().is_err(), "the second prompt still waits");
     assert_eq!(s.approvals.len(), 1);
 
-    handle_approval(&mut s, &key(KeyCode::Char('n')));
+    assert_eq!(
+        viewport.shortcut(s.front_approval().unwrap().ask.id, target),
+        None
+    );
+    handle_approval(&mut s, &key(KeyCode::Char('y')));
+    assert!(
+        rx2.try_recv().is_err(),
+        "the next prompt has not been painted"
+    );
+    terminal.draw(|frame| s.draw(frame)).unwrap();
+    let mut held = key(KeyCode::Down);
+    held.kind = ratatui::crossterm::event::KeyEventKind::Repeat;
+    handle_approval(&mut s, &held);
+    handle_approval(&mut s, &key(KeyCode::Enter));
+    assert!(rx2.try_recv().is_err());
+    handle_approval(&mut s, &key(KeyCode::Up));
+    handle_approval(&mut s, &key(KeyCode::Enter));
+    assert!(s.front_approval().unwrap().reason_mode);
+    handle_approval(&mut s, &key(KeyCode::Esc));
+    assert_eq!(s.front_approval().unwrap().selection, None);
+    handle_approval(&mut s, &key(KeyCode::Up));
+    handle_approval(&mut s, &key(KeyCode::Up));
+    handle_approval(&mut s, &key(KeyCode::Enter));
     assert_eq!(rx2.try_recv().unwrap(), Decision::Deny(None));
     assert!(!s.has_approval());
 }
@@ -163,6 +241,7 @@ fn finishing_a_task_answers_its_orphaned_prompts() {
             summary: "$ rm -rf build".into(),
             reply: tx,
         },
+        selection: None,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,

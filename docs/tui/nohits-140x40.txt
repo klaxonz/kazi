@@ -1,0 +1,40 @@
+ K   D:/tmp  /  fix-flaky-test                                                                                                              
+                                                                                                                                            
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                                            
+                                                                                                                                           │
+▚ kazi                                                                                                                                     │
+The context tests run with cargo test --lib.                                                                                               │
+▎                                                                                                                                          ▐
+▎ You   Run the pinned message tests                                                                                                       ▐
+▎                                                                                                                                          ▐
+                                                                                                                                           ▐
+                                                                                                                                           ▐
+  $ Ran cargo test --lib pinned                                                                                                       140ms▐
+    │ test agent::context::tests::pinned ... ok                                                                                            ▐
+                                                                                                                                           ▐
+                                                                                                                                           ▐
+▚ kazi                                                                                                                                     ▐
+The pinned message test passed.                                                                                                            ▐
+▎                                                                                                                                          ▐
+▎ You   What happens when the window shrinks?                                                                                              ▐
+▎                                                                                                                                          ▐
+                                                                                                                                           ▐
+▚ kazi                                                                                                                                     ▐
+Pinned messages stay in the context.                                                                                                       ▐
+                                                                                                                                            
+ Find missing▏                                                                                                                              
+                                                                                                                                            
+   No matches in this chat                                                                                                                  
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+  Draft  Empty                                                                                                                              
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+ Ctrl+R search sessions   Ctrl+U clear   Esc close                                                                                          

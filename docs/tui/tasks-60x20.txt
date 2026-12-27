@@ -1,20 +1,20 @@
- › Task cancelled                                           
- › Check failed                                             
+ K   D:/tmp  /  fix-flaky-test                      Esc Back
                                                             
-▍╭ ◆ Tasks ──────────────────────────────────────── 1 / 5 ╮ 
- │ / Filter by goal or #number                            │ 
- │                                                        │ 
- │ ❯ ✓ #12  Keep pinned messages wh…      2 files   12.4s │ 
- │   ✓ #11  Isolate the failing test                11.0s │ 
- │   ✗ #10  运行回归测试             check failed   10.0s │ 
- │   ✓ #9   Explain how context tri…                 9.0s │ 
- │   ○ #8   Refactor the provider       cancelled    8.0s │ 
- │────────────────────────────────────────────────────────│ 
- │ Task complete   Keep pinned messages when compacting c…│ 
- │ 2 files changed  +8 -0   Check passed                  │ 
- │ / filter · Enter details · d diff · e export · Esc back│ 
- ╰────────────────────────────────────────────────────────╯ 
+Tasks                                                  1 / 5
+                                                            
+ / Filter by goal or #number                                
+                                                            
+ ❯ ✓ #12  Keep pinned messages when c…      2 files   12.4s 
+   ✓ #11  Isolate the failing test                    11.0s 
+   ✗ #10  运行回归测试                 check failed   10.0s 
+   ✓ #9   Explain how context trimmin…                 9.0s 
+   ○ #8   Refactor the provider           cancelled    8.0s 
                                                             
                                                             
                                                             
+  Task #12  Task complete                                   
+   2 files changed  +8 -0   Check passed                    
+  src/agent/context.rs                                      
                                                             
+                                                            
+ / filter   Enter details   d diff   e export   Esc back    

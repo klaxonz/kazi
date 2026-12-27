@@ -2,7 +2,7 @@
 //! crossterm.
 //!
 //! The workspace contains the plan, conversation and composer. Session controls
-//! share the composer's upper border. Modals own input while open.
+//! live in the page header. Overlays own input while open.
 //!
 //! `render` lays out the workspace. `transcript` and `overlay` draw the
 //! conversation and modals. `runtime` owns the terminal and dispatches input
@@ -15,10 +15,12 @@ mod approval;
 mod clipboard;
 mod commands;
 mod composer;
+mod exit;
 mod failure;
 mod highlight;
 mod input;
 mod markdown;
+mod mentions;
 mod model_switch;
 mod model_usage;
 mod overlay;
@@ -26,12 +28,14 @@ mod preferences;
 mod reader;
 mod receipt;
 mod render;
+mod rewind;
 mod runtime;
 mod session;
 mod settings;
 mod state;
 mod theme;
 mod transcript;
+mod ui;
 mod welcome;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -128,8 +132,6 @@ struct Screen {
     arguments: Option<ArgumentMenu>,
     feedback: Option<(String, std::time::Instant)>,
     reading: std::cell::Cell<Option<ReadingPosition>>,
-    model_visible: std::cell::Cell<bool>,
-    feedback_only_when_model_hidden: bool,
     /// Ring the terminal bell when a task ends (`[ui] bell = true`).
     bell: bool,
     /// The model's plan checklist: (content, status) pairs.
@@ -151,6 +153,9 @@ struct Screen {
     new_lines: std::cell::Cell<usize>,
     /// Entry the transcript search jumped to; highlighted until the next key.
     highlight: std::cell::Cell<Option<usize>>,
+    // Only populated for hits in visible text. Hidden tool results use their
+    // group highlight and open in the full reader.
+    match_query: Option<crate::agent::session::catalog::Query>,
     /// When browsing, the keyboard moves through tool cards and task receipts.
     /// The composer keeps the draft and caret until focus returns.
     browse: std::cell::Cell<bool>,
@@ -163,6 +168,7 @@ struct Screen {
     /// Composer geometry of the last frame, for click-to-caret.
     input_hit: std::cell::Cell<Option<InputHit>>,
     composer_hits: std::cell::RefCell<ComposerHits>,
+    link_pointer: Option<Position>,
     command_hit: std::cell::Cell<Option<CommandHit>>,
     body_width: std::cell::Cell<u16>,
     hit_owner: std::cell::RefCell<Vec<usize>>,
@@ -176,10 +182,13 @@ struct Screen {
     /// Follow-ups typed while a task runs; started automatically when it ends.
     queued: VecDeque<state::FollowUp>,
     queue_paused: bool,
-    parked: BTreeMap<String, (VecDeque<state::FollowUp>, Input)>,
+    parked: BTreeMap<String, session::ParkedSession>,
+    previous_session: Option<String>,
+    reading_marks: BTreeMap<String, session::ReadingMark>,
     state: state::State,
     audit: transcript::TaskAudit,
     save_failed: bool,
+    rewind_conflict: bool,
     compaction: Option<runtime::Compaction>,
     mcp_status: BTreeMap<String, runtime::McpStatus>,
     /// The last submitted task (`/retry`).
@@ -231,6 +240,7 @@ struct Screen {
     /// Overlays covered by a picker, diff, or staged review.
     overlay_parents: Vec<Overlay>,
     model_provider: Option<String>,
+    recent_sessions: welcome::RecentSessions,
     recent_models: Vec<String>,
     recent_file: Option<std::path::PathBuf>,
     model_states: BTreeMap<String, ModelState>,
@@ -240,6 +250,8 @@ struct Screen {
     task_progress: bool,
     retry_wait: Option<tokio::sync::watch::Receiver<Option<crate::llm::retry::RetryWait>>>,
     active_tools: BTreeMap<String, String>,
+    /// Time spent in the current phase, independent of wall-clock task time.
+    activity_since: Option<std::time::Instant>,
     auto_compacting: bool,
     first_token_ms: Option<u64>,
     model_event_id: u64,
@@ -250,6 +262,8 @@ struct Screen {
     overlay_body: std::cell::Cell<u16>,
     /// Highlighted row of the inline `/` dropdown.
     cmd_sel: std::cell::Cell<usize>,
+    hints_hidden: bool,
+    mentions: mentions::Mentions,
     /// Whether the adaptive right-hand workspace sidebar is enabled on wide screens.
     sidebar: bool,
     sidebar_folds: render::SidebarFolds,
@@ -257,6 +271,7 @@ struct Screen {
     mode: PermissionMode,
     theme: Theme,
     quit: bool,
+    exit_prompt: Option<exit::ExitPrompt>,
 }
 
 impl Screen {
@@ -276,6 +291,9 @@ impl Screen {
         let (provider_model, provider_endpoint) = split_provider_desc(provider_desc);
         let display_cwd = dirs::home_dir().and_then(|home| {
             let relative = std::path::Path::new(cwd).strip_prefix(home).ok()?;
+            if relative.as_os_str().is_empty() {
+                return Some("~".into());
+            }
             Some(
                 std::path::Path::new("~")
                     .join(relative)
@@ -297,8 +315,6 @@ impl Screen {
             arguments: None,
             feedback: None,
             reading: Default::default(),
-            model_visible: Default::default(),
-            feedback_only_when_model_hidden: false,
             bell: false,
             todos: Vec::new(),
             rounds: 0,
@@ -313,6 +329,7 @@ impl Screen {
             pending_scroll: Default::default(),
             new_lines: std::cell::Cell::new(0),
             highlight: std::cell::Cell::new(None),
+            match_query: None,
             browse: std::cell::Cell::new(false),
             focus: std::cell::Cell::new(None),
             search: Default::default(),
@@ -320,6 +337,7 @@ impl Screen {
             body_area: std::cell::Cell::new(Rect::new(0, 0, 0, 0)),
             input_hit: std::cell::Cell::new(None),
             composer_hits: std::cell::RefCell::default(),
+            link_pointer: None,
             command_hit: std::cell::Cell::new(None),
             body_width: std::cell::Cell::new(80),
             hit_owner: std::cell::RefCell::new(Vec::new()),
@@ -331,9 +349,12 @@ impl Screen {
             queued: VecDeque::new(),
             queue_paused: false,
             parked: BTreeMap::new(),
+            previous_session: None,
+            reading_marks: BTreeMap::new(),
             state: state::State::default(),
             audit: transcript::TaskAudit::default(),
             save_failed: false,
+            rewind_conflict: false,
             compaction: None,
             mcp_status: BTreeMap::new(),
             last_task: None,
@@ -359,6 +380,7 @@ impl Screen {
             overlay: None,
             overlay_parents: Vec::new(),
             model_provider: None,
+            recent_sessions: Default::default(),
             recent_models: Vec::new(),
             recent_file: None,
             model_states: BTreeMap::new(),
@@ -368,6 +390,7 @@ impl Screen {
             task_progress: false,
             retry_wait: None,
             active_tools: BTreeMap::new(),
+            activity_since: None,
             auto_compacting: false,
             first_token_ms: None,
             model_event_id: 0,
@@ -375,12 +398,15 @@ impl Screen {
             overlay_hit: std::cell::Cell::new(None),
             overlay_body: std::cell::Cell::new(20),
             cmd_sel: std::cell::Cell::new(0),
+            hints_hidden: false,
+            mentions: Default::default(),
             sidebar: true,
             sidebar_folds: Default::default(),
             sidebar_jobs: Vec::new(),
             mode: PermissionMode::Edit,
             theme,
             quit: false,
+            exit_prompt: None,
         }
     }
 
@@ -456,6 +482,9 @@ impl Screen {
                 }
             }
             AgentEvent::TextDelta { text } => {
+                if self.transcript.streaming().is_empty() && !text.is_empty() {
+                    self.activity_since = Some(std::time::Instant::now());
+                }
                 self.task_progress |= !text.is_empty();
                 self.transcript.append_delta(&text);
             }
@@ -464,6 +493,9 @@ impl Screen {
             }
             AgentEvent::ToolStart { id, name, summary } => {
                 self.task_progress = true;
+                if self.active_tools.is_empty() {
+                    self.activity_since = Some(std::time::Instant::now());
+                }
                 self.active_tools.insert(id.clone(), name.clone());
                 self.flush_streaming();
                 self.transcript.start_tool(id, name, summary);
@@ -478,6 +510,9 @@ impl Screen {
                 elapsed_ms,
             } => {
                 self.active_tools.remove(&id);
+                if self.active_tools.is_empty() {
+                    self.activity_since = Some(std::time::Instant::now());
+                }
                 if crate::tools::is_edit_tool(&name) {
                     let result = if is_error { "failed" } else { "completed" };
                     self.audit
@@ -485,7 +520,15 @@ impl Screen {
                         .push(format!("{name} {result} · {}", first_lines(&output, 2)));
                 }
                 self.transcript.finish_tool_with_preview(
-                    &id, &name, is_error, preview, output, diff, elapsed_ms,
+                    &id,
+                    &name,
+                    transcript::ToolReport {
+                        is_error,
+                        preview,
+                        output,
+                        diff,
+                        elapsed_ms,
+                    },
                 );
             }
             AgentEvent::TodosUpdated { items } => self.todos = items,
@@ -576,7 +619,6 @@ impl Screen {
     }
 
     fn flash(&mut self, message: impl Into<String>) {
-        self.feedback_only_when_model_hidden = false;
         self.feedback = Some((
             message.into(),
             std::time::Instant::now() + std::time::Duration::from_secs(3),
@@ -584,9 +626,6 @@ impl Screen {
     }
 
     fn feedback_text(&self) -> Option<&str> {
-        if self.feedback_only_when_model_hidden && self.model_visible.get() {
-            return None;
-        }
         self.feedback
             .as_ref()
             .filter(|(_, until)| *until > std::time::Instant::now())
@@ -618,6 +657,7 @@ impl Screen {
         self.task_progress = false;
         self.auto_compacting = false;
         self.active_tools.clear();
+        self.activity_since = None;
         self.first_token_ms = None;
         self.task_check = None;
         self.busy = true;
@@ -681,12 +721,14 @@ impl Screen {
     }
 
     fn push_overlay(&mut self, overlay: Overlay) {
+        self.overlay_hit.set(None);
         if let Some(parent) = self.overlay.replace(overlay) {
             self.overlay_parents.push(parent);
         }
     }
 
     fn close_overlay(&mut self) {
+        self.overlay_hit.set(None);
         self.overlay = self.overlay_parents.pop();
     }
 
@@ -838,7 +880,8 @@ impl Screen {
     }
 
     fn scroll_to_top(&self) {
-        self.scroll_to_entry(0);
+        // The first painted row can be the top of a question panel.
+        self.position_row(0, 0, 0);
     }
 
     fn scroll_to_entry(&self, entry: usize) {
@@ -846,14 +889,21 @@ impl Screen {
     }
 
     fn position_entry(&self, entry: usize, screen_row: usize) {
+        self.position_row(entry, self.transcript.content_offset(entry), screen_row);
+    }
+
+    fn position_row(&self, entry: usize, content: usize, screen_row: usize) {
         let entries = self.transcript.entries_len();
         let width = self.body_width.get().max(10);
         let entry = self.transcript.visible_owner(entry.min(entries));
         // Apply the requested row before the next frame clamps to the last
         // full page. Applying it afterwards would overshoot near the tail.
-        let (entry, offset) =
-            self.transcript
-                .shift_anchor(self.theme, width, (entry, 0), -(screen_row as isize));
+        let (entry, offset) = self.transcript.shift_anchor(
+            self.theme,
+            width,
+            (entry, content),
+            -(screen_row as isize),
+        );
         let prior = self
             .reading
             .get()
@@ -880,8 +930,26 @@ impl Screen {
         }));
     }
 
-    /// Completion rows for the inline `/` dropdown.
+    /// Close the innermost interaction before handling a task interruption.
+    fn dismiss_completion(&mut self) -> bool {
+        if !self.command_hints().is_empty() {
+            self.arguments = None;
+            self.cmd_sel.set(0);
+            self.hints_hidden = true;
+            return true;
+        }
+        if self.input.restore_draft() {
+            self.hints_hidden = false;
+            self.cmd_sel.set(0);
+            return true;
+        }
+        false
+    }
+
     fn command_hints(&self) -> Vec<(String, String)> {
+        if self.hints_hidden {
+            return Vec::new();
+        }
         if let Some(menu) = self.argument_menu() {
             return menu
                 .choices
@@ -889,8 +957,21 @@ impl Screen {
                 .map(|value| (value.clone(), String::new()))
                 .collect();
         }
+        if let Some(files) = self.mentions.choices(&self.input) {
+            return files
+                .iter()
+                .map(|file| (file.clone(), String::new()))
+                .collect();
+        }
         match super::console::pending_command(&self.input.text) {
-            Some(token) => super::console::command_rows_with(token, &self.customs),
+            Some(token) => {
+                let rows = overlay::command_rows(token, &self.customs);
+                if rows.len() == 1 && rows[0].0.split_whitespace().next() == Some(token) {
+                    Vec::new()
+                } else {
+                    rows
+                }
+            }
             None => Vec::new(),
         }
     }
@@ -914,6 +995,11 @@ impl Screen {
     }
 
     fn fill_command(&mut self, row: &str) {
+        if self.mentions.choices(&self.input).is_some() {
+            self.input.insert_mention(row);
+            self.cmd_sel.set(0);
+            return;
+        }
         if let Some(menu) = self.argument_menu() {
             let next = format!("{}{row} ", &menu.line[..menu.start]);
             self.input.set_text(next);
@@ -944,6 +1030,7 @@ impl Screen {
     /// TAB in command position: complete a unique prefix, extend a shared
     /// prefix, or move through the ambiguous candidates.
     fn complete_command_input(&mut self) -> bool {
+        self.hints_hidden = false;
         if super::console::pending_command(&self.input.text).is_none() {
             return false;
         }
@@ -963,6 +1050,13 @@ impl Screen {
     fn selected_suggestion(&self) -> Option<String> {
         if let Some(menu) = self.argument_menu() {
             return menu.choices.get(self.cmd_sel.get()).cloned();
+        }
+        if !self.hints_hidden {
+            if let Some(files) = self.mentions.choices(&self.input) {
+                return files
+                    .get(self.cmd_sel.get().min(files.len().saturating_sub(1)))
+                    .cloned();
+            }
         }
         let token = super::console::pending_command(&self.input.text)?;
         let rows = self.command_hints();
@@ -1065,7 +1159,11 @@ impl Screen {
         if !hit.area.contains(position) {
             return false;
         }
-        let offset = (position.y - hit.area.y) as usize;
+        let delta = position.y - hit.area.y;
+        if delta % hit.step != 0 {
+            return false;
+        }
+        let offset = usize::from(delta / hit.step);
         if offset >= hit.shown {
             return false;
         }
@@ -1074,13 +1172,23 @@ impl Screen {
             Overlay::Palette(p) => p.cursor = idx,
             Overlay::Picker(p) => p.click(idx),
             Overlay::Sessions(s) => s.select(idx),
+            Overlay::Branch(panel) => panel.select(idx),
+            Overlay::Rewind(review) => review.panel.select(idx),
             Overlay::Queue(panel) => panel.select(idx),
             Overlay::Search(s) => s.cursor = idx,
-            Overlay::Changeset(c) => c.cursor = idx,
+            Overlay::Changeset(c) => {
+                c.cursor = idx;
+                if (1..=3).contains(&(position.x - hit.area.x)) {
+                    c.toggle();
+                }
+            }
             Overlay::Settings(panel) => panel.select(idx),
             Overlay::Receipt(panel) => panel.cursor = idx,
             Overlay::Tasks(panel) => panel.select(idx),
-            Overlay::Help(_) | Overlay::Diff(_) | Overlay::Output(_) => return false,
+            Overlay::Work(panel) => panel.select(idx),
+            Overlay::Help(_) | Overlay::Diff(_) | Overlay::Output(_) | Overlay::Undo(_) => {
+                return false
+            }
         }
         true
     }
@@ -1095,6 +1203,10 @@ impl Screen {
             Overlay::Palette(p) => p.move_cursor(delta),
             Overlay::Queue(panel) => panel.step(delta, self.queued.len()),
             Overlay::Tasks(panel) => panel.step(delta),
+            Overlay::Work(panel) => panel.step(delta),
+            Overlay::Branch(panel) => panel.step(delta),
+            Overlay::Undo(panel) => panel.step(delta),
+            Overlay::Rewind(review) => review.panel.step(delta),
             Overlay::Picker(p) => {
                 let over_feedback = self
                     .overlay_hit
@@ -1110,7 +1222,16 @@ impl Screen {
             }
             Overlay::Search(s) => s.move_cursor(delta),
             Overlay::Changeset(c) => {
-                c.move_cursor(delta);
+                if self
+                    .overlay_hit
+                    .get()
+                    .and_then(|hit| hit.feedback)
+                    .is_some_and(|area| area.contains(position))
+                {
+                    c.scroll_rows(delta * 3);
+                } else {
+                    c.move_cursor(delta);
+                }
             }
             Overlay::Help(help) => help.scroll_by(delta * 3),
             Overlay::Diff(d) => d.reader.scroll_rows(delta * 3),
@@ -1172,21 +1293,9 @@ impl Screen {
     }
 }
 
-/// Clip to `n` characters (not columns) with an ellipsis.
+/// Clip to terminal columns without consuming a cell on exact fits.
 fn clip(text: &str, n: usize) -> String {
-    let n = n.max(4);
-    let mut out = String::new();
-    let mut used = 0usize;
-    for ch in text.chars() {
-        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + w > n.saturating_sub(1) {
-            out.push('…');
-            return out;
-        }
-        out.push(ch);
-        used += w;
-    }
-    out
+    ui::fit(text, n, "…")
 }
 
 /// `/theme <name>` completion (the theme list lives in the TUI, not console).

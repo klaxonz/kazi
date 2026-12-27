@@ -1,20 +1,18 @@
+ K   ~/Code/kazi  /  Session                                                                                  Ctrl+R Sessions    F2 Settings
                                                                                                                                             
-▍❯ Check the test results                                                                                                                   
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                             
- ◆ The test runner reported two failures in                                                                                                 
- ✗ Response interrupted                                                                                                                     
-   The stream ended before the reply was complete.                                                                                          
-   Review any partial output before retrying.                                                                                               
-   /model Switch model   /task Review work   › Details                                                                                      
+▎                                                                                                                                           
+▎ You   Check the test results                                                                                                              
+▎                                                                                                                                           
                                                                                                                                             
+▚ kazi                                                                                                                                      
+The test runner reported two failures in                                                                                                    
                                                                                                                                             
-                                                                                                                                            
-                                                                                                                                            
-                                                                                                                                            
-                                                                                                                                            
-                                                                                                                                            
-                                                                                                                                            
-                                                                                                                                            
+  ✗ Response interrupted                                                                                                                    
+    The stream ended before the reply was complete.                                                                                         
+    Review any partial output before retrying.                                                                                              
+    /model Switch model   /task Review work   › Details                                                                                     
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
@@ -33,8 +31,10 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
+▎                                                                                                                                           
+▎ ❯  Ask a follow-up                                                                                                                        
+▎                                                                                                                                           
+▎ Edit · magpie/deepseek-v4.1-flash  ·  high  ─────── 6.4%                                                                      / Commands  
+▎                                                                                                                                           
                                                                                                                                             
-                                                                                                                                            
-╭─ ~/Code/kazi · edit ──────────────────────────────────────────────────────────────── magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M ─╮
-│ ❯  Ask a follow-up                                                                                                                       │
-╰─ / commands · @ file ────────────────────────────────────────────────────────────────────────────────────────────────────────── F1 help ─╯
+Ctrl+K Commands    Ctrl+F Find                                                                                                  F1 Shortcuts

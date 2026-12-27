@@ -1,0 +1,12 @@
+[package]
+name = "kazi-ui-preview"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+publish = false
+
+# Design workbench only. No dependency on the agent, providers, or user config.
+[dependencies]
+ratatui = "0.29.0"
+unicode-width = "=0.2.0"
+serde_json = "1"

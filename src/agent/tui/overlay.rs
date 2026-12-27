@@ -1,15 +1,10 @@
-//! Modal overlays: command palette, list pickers, help, sessions, search, and
-//! the approval prompt.
-//!
-//! Overlays are a separate layer from the transcript on purpose: they float
-//! over the screen, own the keyboard while open, and never steal layout rows.
-//! Every list shares one renderer, so filtering/scrolling/selection behave the
-//! same everywhere.
+//! Full-page collections and readers, docked filters and focused decisions.
+//! The top view owns input. Every list publishes its actual row geometry so
+//! wheel, keyboard and mouse share both the cursor and the visible window.
 
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
@@ -17,7 +12,13 @@ use super::theme::{Theme, ThemeName};
 use super::{receipt, settings, Screen};
 
 mod approval;
+mod branch;
+pub(super) mod rewind;
+mod undo;
+pub(super) use branch::BranchPoint;
+pub(super) use undo::Review as UndoReview;
 mod choices;
+pub(super) use choices::command_rows;
 mod diff;
 mod help;
 mod list;
@@ -25,11 +26,14 @@ mod output;
 mod queue;
 mod sessions;
 mod tasks;
+mod work;
+pub(super) use work::{job_reader, Work};
 #[cfg(test)]
 mod tests;
 
 pub use approval::{approval_height, draw_approval, ApprovalView, ApprovalViewport};
 pub use choices::{fuzzy_score, Palette, Picker, Search};
+pub(super) use diff::ReviewAction;
 pub use diff::{Changeset, ChangesetFile, DiffView};
 pub use help::Help;
 #[cfg(test)]
@@ -38,6 +42,7 @@ pub use list::Hit;
 pub(super) use list::{list_row, name_column, window};
 pub(super) use output::{Action as ReaderAction, Kind as ReaderKind, OutputView};
 pub(super) use queue::Queue;
+pub(super) use sessions::age;
 pub use sessions::Sessions;
 use tasks::Tasks;
 
@@ -50,14 +55,63 @@ pub enum Overlay {
     Output(OutputView),
     Queue(Queue),
     Sessions(Sessions),
+    Branch(BranchPoint),
+    Undo(UndoReview),
+    Rewind(Box<super::rewind::HistoryReview>),
     Search(Search),
     Changeset(Changeset),
     Settings(settings::SettingsPanel),
     Receipt(receipt::ReceiptPanel),
     Tasks(Tasks),
+    Work(Work),
 }
 
 impl Overlay {
+    /// A resize can skip an entire overlay while leaving its state intact.
+    /// Only Esc may dismiss it until a fresh frame publishes its geometry.
+    pub(super) fn accepts_key(&self, hit: Option<Hit>, key: KeyEvent, theme: Theme) -> bool {
+        if key.code == KeyCode::Esc {
+            return true;
+        }
+        let Some(hit) = hit else { return false };
+        match self {
+            Self::Diff(d) if d.confirm_undo && matches!(key.code, KeyCode::Char('y' | 'Y')) => {
+                key.kind == KeyEventKind::Press
+                    && (key.modifiers - KeyModifiers::SHIFT).is_empty()
+                    && super::ui::shows_shortcut(
+                        hit.footer,
+                        theme,
+                        d.shortcuts(),
+                        KeyCode::Char('y'),
+                    )
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn is_docked(&self) -> bool {
+        matches!(self, Self::Palette(_) | Self::Search(_))
+    }
+
+    pub(super) fn is_page(&self) -> bool {
+        matches!(
+            self,
+            Self::Output(_)
+                | Self::Diff(_)
+                | Self::Receipt(_)
+                | Self::Picker(_)
+                | Self::Tasks(_)
+                | Self::Work(_)
+                | Self::Branch(_)
+                | Self::Sessions(_)
+                | Self::Settings(_)
+                | Self::Queue(_)
+                | Self::Rewind(_)
+                | Self::Changeset(_)
+                | Self::Help(_)
+        )
+    }
+
     pub(super) fn reader_mut(&mut self) -> Option<&mut OutputView> {
         match self {
             Self::Output(view) => Some(view),
@@ -71,17 +125,17 @@ impl Overlay {
 
 /// Dim the underlying frame instead of wiping it solid, so modals read as
 /// floating layers above the live conversation.
-fn dim_backdrop(f: &mut Frame, screen: Rect, theme: Theme) {
+pub(super) fn dim_backdrop(f: &mut Frame, screen: Rect, theme: Theme) {
     let buf = f.buffer_mut();
     for y in screen.y..screen.bottom() {
         for x in screen.x..screen.right() {
             if let Some(cell) = buf.cell_mut((x, y)) {
-                if theme.name == ThemeName::Mono {
-                    cell.modifier.insert(Modifier::DIM);
-                } else {
+                cell.modifier
+                    .remove(Modifier::BOLD | Modifier::UNDERLINED | Modifier::REVERSED);
+                cell.modifier.insert(Modifier::DIM);
+                if theme.name != ThemeName::Mono {
                     cell.set_fg(theme.faint);
                     cell.set_bg(theme.backdrop_bg);
-                    cell.modifier.remove(Modifier::BOLD);
                 }
             }
         }
@@ -93,29 +147,36 @@ fn dim_backdrop(f: &mut Frame, screen: Rect, theme: Theme) {
 /// a row without duplicating layout arithmetic.
 pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) -> Option<Hit> {
     let theme = ui.theme;
-    dim_backdrop(f, screen, theme);
+    if overlay.is_page() {
+        super::ui::surface(f, screen, theme, super::ui::Role::Base);
+    } else if !overlay.is_docked() {
+        dim_backdrop(f, screen, theme);
+    }
     match overlay {
         Overlay::Palette(p) => choices::draw_palette(f, screen, theme, p),
         Overlay::Picker(p) => choices::draw_picker(f, screen, ui, p),
-        Overlay::Help(h) => {
-            help::draw_help(f, screen, theme, h);
-            None
-        }
+        Overlay::Help(h) => help::draw_help(f, screen, theme, h),
         Overlay::Diff(d) => {
-            diff::draw_diff(f, screen, theme, d);
-            None
+            let (_, footer) =
+                d.reader
+                    .draw(f, screen, theme, 0, d.shortcuts(), d.undo_notice.as_deref());
+            Some(Hit::footer(footer))
         }
         Overlay::Output(view) => {
-            view.draw(f, screen, theme, 0, view.shortcuts(), None);
-            None
+            let (_, footer) = view.draw(f, screen, theme, 0, view.shortcuts(), None);
+            Some(Hit::footer(footer))
         }
+        Overlay::Undo(panel) => undo::draw(f, screen, theme, panel),
+        Overlay::Rewind(review) => rewind::draw(f, screen, theme, &review.panel),
+        Overlay::Branch(panel) => branch::draw(f, screen, theme, panel),
         Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s),
         Overlay::Queue(panel) => queue::draw(f, screen, ui, panel),
         Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c),
-        Overlay::Search(s) => choices::draw_search(f, screen, theme, s),
+        Overlay::Search(s) => choices::draw_search(f, screen, ui, s),
         Overlay::Settings(panel) => settings::draw(f, screen, ui, panel),
         Overlay::Receipt(panel) => receipt::draw(f, screen, ui, panel),
         Overlay::Tasks(panel) => tasks::draw(f, screen, ui, panel),
+        Overlay::Work(panel) => work::draw(f, screen, theme, panel),
     }
 }
 
@@ -146,118 +207,13 @@ pub(super) fn clear_block(
     title: &str,
     badge: Option<&str>,
 ) {
-    // `Clear` resets the cells inside the modal without wiping the dimmed
-    // transcript around it.
-    f.render_widget(Clear, rect);
-    f.render_widget(
-        Block::default().style(theme.body().bg(theme.panel_bg)),
-        rect,
-    );
-    let room = usize::from(rect.width.saturating_sub(6));
-    let badge = badge.filter(|text| !text.is_empty() && text.width() + 14 <= room);
-    let title = clip(
-        title.trim(),
-        room.saturating_sub(badge.map_or(0, |text| text.width() + 3)),
-    );
-    let mut block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(theme.border_set())
-        .border_style(Style::default().fg(theme.border_active))
-        .title(Span::styled(
-            format!(" {} {title} ", theme.glyphs.diamond),
-            Style::default()
-                .fg(theme.heading)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .title_alignment(Alignment::Left);
-    if let Some(badge) = badge {
-        block = block.title(
-            Line::from(Span::styled(
-                format!(" {badge} "),
-                Style::default().fg(theme.dim),
-            ))
-            .alignment(Alignment::Right),
-        );
-    }
-    f.render_widget(block, rect);
+    super::ui::sheet(f, rect, theme, title, badge.unwrap_or_default());
 }
 
-pub(super) fn draw_shortcuts(frame: &mut Frame, area: Rect, theme: Theme, text: &str) {
-    let line = shortcut_line(area, theme, text, |_, _| {});
-    frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(theme.header_bg)),
-        area,
-    );
-}
-
-fn shortcut_at(area: Rect, theme: Theme, text: &str, column: u16) -> Option<String> {
-    let mut found = None;
-    shortcut_line(area, theme, text, |range, key| {
-        if range.contains(&usize::from(column.saturating_sub(area.x))) {
-            found = Some(key.to_owned());
-        }
-    });
-    found
-}
-
-fn shortcut_line(
-    area: Rect,
-    theme: Theme,
-    text: &str,
-    mut record: impl FnMut(std::ops::Range<usize>, &str),
-) -> Line<'static> {
-    let ascii = theme.glyphs.prompt == ">";
-    let text = if ascii {
-        text.replace("↑/↓", "Up/Down").replace("↑↓", "Up/Down")
-    } else {
-        text.to_owned()
-    };
-    let mut line = Line::raw(" ");
-    let mut items = text.trim().split(" · ").peekable();
-    let last = text.rsplit(" · ").next().unwrap_or_default();
-    let width = usize::from(area.width);
-    while let Some(item) = items.next() {
-        let reserve = if items.peek().is_some() && last.starts_with("Esc") {
-            last.width() + 3
-        } else {
-            0
-        };
-        let gap = if line.width() > 1 { 3 } else { 0 };
-        if line.width() + item.width() + gap + reserve > width {
-            if item.starts_with("Esc") && line.width() + gap + 3 <= width {
-                let start = line.width() + gap;
-                record(start..start + 3, "Esc");
-                line.push_span(Span::styled(
-                    if gap > 0 { "   Esc" } else { "Esc" },
-                    theme.key_style(),
-                ));
-            }
-            continue;
-        }
-        if gap > 0 {
-            line.push_span(Span::styled(
-                if ascii { " | " } else { " · " },
-                Style::default().fg(theme.border),
-            ));
-        }
-        let (key, action) = item.split_once(' ').unwrap_or((item, ""));
-        record(line.width()..line.width() + item.width(), key);
-        line.push_span(Span::styled(
-            key.to_owned(),
-            theme.key_style().add_modifier(Modifier::BOLD),
-        ));
-        if !action.is_empty() {
-            line.push_span(Span::styled(
-                format!(" {action}"),
-                Style::default().fg(theme.dim),
-            ));
-        }
-    }
-    line
-}
+pub(super) use super::ui::draw_shortcuts;
 
 pub(super) fn compact_commands(rows: &mut [(String, String)], width: usize) {
-    let cap = width.saturating_sub(42).clamp(12, 26);
+    let cap = width.saturating_sub(43).clamp(12, 26);
     for (command, _) in rows {
         if command.width() > cap {
             if let Some(end) = command.find(' ') {
@@ -267,24 +223,7 @@ pub(super) fn compact_commands(rows: &mut [(String, String)], width: usize) {
     }
 }
 
-fn clip(s: &str, n: usize) -> String {
-    let n = n.max(4);
-    if UnicodeWidthStr::width(s) <= n {
-        return s.to_string();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for ch in s.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-        if used + w > n.saturating_sub(1) {
-            break;
-        }
-        out.push(ch);
-        used += w;
-    }
-    out.push('…');
-    out
-}
+use super::clip;
 
 /// Soft-wrap a long identifier across at most `max_lines` rows of `budget`
 /// columns, preferring `/` and `-`/`_`/`:` boundaries over mid-word splits.

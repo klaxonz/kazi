@@ -1,20 +1,20 @@
-     □ 缩小窗口，核对换行                                  │
+ K   D:/tmp  /  fix-flaky-test                        Ctrl+R
+                                                            
                                                            │
-     ▍ Tip                                                 │
-     ▍ 折叠工具后仍可搜索输出。                            │
+  ▎ Tip                                                    │
+  ▎ 折叠工具后仍可搜索输出。                               │
                                                            │
-     场景:     切换主题                                    │
-     位置:     src/agent/tui/transcript/render.rs          │
-     预期结果: 仍显示同一条消息及其附近的正文              │
+场景      位置                       预期结果              │
+────────  ─────────────────────────  ───────────────────────
+切换主题  src/agent/tui/transcript/  仍显示同一条消息及其附│
+          render.rs                  近的正文              ▐
+返回      代码块                     保留原始草稿          ▐
                                                            ▐
-     场景:     返回                                        ▐
-     位置:     代码块                                      ▐
-     预期结果: 保留原始草稿                                ▐
-                                                           ▐
-   ╭─ rust  3 lines                            Open  Copy  ▐
-   │ 1  if let Some(answer) = conversation.last() {        ▐
-   │ 2      show(answer);                                  ▐
-   ╰ 3  }                                                  ▐
-╭─ D:/tmp · edit ─ deepseek/deepseek-chat · balanced · 0% ─╮
-│ ❯  Ask a follow-up                                       │
-╰─ / commands · @ file ────────────────────────── F1 help ─╯
+╭─ rust  3 lines                                Open  Copy ▐
+│ 1  if let Some(answer) = conversation.last() {           ▐
+│ 2      show(answer);                                     ▐
+╰ 3  }                                                     ▐
+▎ ❯  Ask a follow-up                                        
+▎                                                           
+▎ Edit · deepseek-chat  ·  balanced  0%         / Commands  
+Ctrl+K Commands  Ctrl+F Find                    F1 Shortcuts

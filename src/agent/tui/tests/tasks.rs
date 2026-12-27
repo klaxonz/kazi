@@ -6,6 +6,7 @@ use ratatui::Terminal;
 use super::{frame_rows, snapshots::snap_tasks, test_screen, Screen};
 use crate::agent::tui::overlay::Overlay;
 use crate::agent::tui::theme::{Theme, ThemeName};
+use crate::agent::tui::transcript::TaskStatus;
 
 fn key(s: &mut Screen, code: KeyCode) {
     let Some(Overlay::Tasks(panel)) = &mut s.overlay else {
@@ -118,5 +119,89 @@ fn history_handles_small_screens_and_all_palettes() {
                 );
             }
         }
+    }
+}
+
+async fn retry(screen: &mut Screen, command: &str) -> Option<String> {
+    use crate::agent::tui::{commands::run_command, SessionAllows, SessionState};
+    let slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(super::stub_agent())));
+    let mut session = SessionState {
+        cfg: Default::default(),
+        provider: None,
+        model: None,
+        session_name: screen.session_name.clone(),
+        config_file: None,
+        jobs: None,
+    };
+    let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    run_command(
+        command,
+        screen,
+        &slot,
+        &mut session,
+        &SessionAllows::default(),
+        &crate::tools::Permission::default(),
+        &sender,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_prompts_can_be_edited_from_history_but_retry_still_requires_review() {
+    let mut screen = test_screen();
+    screen.current_task = 7;
+    screen.begin_task("检查配置\nand rerun the tests");
+    screen.show_task_result(TaskStatus::Cancelled, None);
+    screen.busy = false;
+    // Restored sessions have archived receipts and no in-memory last prompt.
+    screen.transcript.clear_view();
+    screen.last_task = None;
+    screen.input.set_text("keep this draft".into());
+    assert!(retry(&mut screen, "retry edit").await.is_none());
+    assert_eq!(screen.input.text, "keep this draft");
+    assert!(screen.overlay.is_none());
+    screen.input.set_text(String::new());
+    screen.state.persist_queue = true;
+    assert!(retry(&mut screen, "retry edit").await.is_none());
+    assert_eq!(screen.input.text, "检查配置\nand rerun the tests");
+    assert!(screen.overlay.is_none() && screen.draft_pending());
+    assert!(retry(&mut screen, "retry").await.is_none());
+    assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 7));
+    assert_eq!(screen.input.text, "检查配置\nand rerun the tests");
+}
+
+#[tokio::test]
+async fn retry_edit_follows_a_moved_queue_item_and_never_submits_its_old_text() {
+    let mut screen = test_screen();
+    screen.enqueue("review current changes".into());
+    screen.enqueue("next step".into());
+    let task = screen.next_queued_task().unwrap();
+    screen.current_task = 8;
+    screen.begin_task(&task);
+    screen.show_task_result(TaskStatus::Cancelled, None);
+    screen.busy = false;
+    screen.queued.swap(0, 1);
+    screen.input.set_text("unrelated draft".into());
+    assert!(retry(&mut screen, "retry edit").await.is_none());
+    let Some(Overlay::Queue(mut panel)) = screen.overlay.take() else {
+        panic!("expected the follow-up editor");
+    };
+    assert_eq!(panel.cursor, 1);
+    let editor = panel.editor.as_mut().unwrap();
+    assert_eq!(editor.text, task);
+    editor.insert_str(" carefully");
+    panel.key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        &mut screen.queued,
+        &mut screen.queue_paused,
+    );
+    assert_eq!(screen.queued[0].text, "next step");
+    assert_eq!(screen.queued[1].text, "review current changes carefully");
+    for command in ["retry", "retry edit"] {
+        assert!(retry(&mut screen, command).await.is_none());
+        assert!(screen.overlay.is_none());
+        assert!(screen.feedback_text().unwrap().contains("/queue"));
+        assert_eq!(screen.input.text, "unrelated draft");
+        assert!(screen.queue_paused && screen.state.inflight.is_none());
     }
 }

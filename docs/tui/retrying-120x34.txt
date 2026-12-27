@@ -1,12 +1,10 @@
+ K   ~/Code/kazi  /  Session                                                              Ctrl+R Sessions    F2 Settings
                                                                                                                         
-▍❯ Explain the failing test                                                                                             
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                         
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
+▎                                                                                                                       
+▎ You   Explain the failing test                                                                                        
+▎                                                                                                                       
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -27,8 +25,10 @@
                                                                                                                         
                                                                                                                         
                                                                                                                         
+▎                                                                                                                       
+▎ ❯  Queue a follow-up                                                                                                  
+▎                                                                                                                       
+▎ Edit · magpie/deepseek-v4.1-flash  ·  high  ─────── 6.4%                                                 Enter Queue  
+▎                                                                                                                       
                                                                                                                         
-                                                                                                                        
-╭─ ~/Code/kazi · edit · ⠋ Rate limited · Retry 2/3 in 8s ───────── magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M ─╮
-│ ❯  Queue a follow-up                                                                                                 │
-╰─ Esc stop ───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+⠋ Rate limited · Retry 2/3 in 8s                                                                                Esc Stop

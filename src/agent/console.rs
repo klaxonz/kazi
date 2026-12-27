@@ -44,7 +44,7 @@ pub use reports::{
     context_report, cost_report, last_tool_text, money, parse_back, status_text,
     status_text_with_cost, CostContext,
 };
-pub(super) use sessions::resume_exact;
+pub(super) use sessions::{resume_exact, rewind_session, RewindOutcome};
 pub use sessions::{
     resume_text, rewind_text, sessions_text, slugify, start_new_session, task_changes,
     undo_task_changes, undo_tasks, undo_text,

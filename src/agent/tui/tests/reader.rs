@@ -171,6 +171,8 @@ fn folded_hits_open_the_matching_output_or_patch_in_launch_order() {
     s.reader_key(key(K::Esc));
     assert_eq!(s.search.query, "unique");
     assert_eq!(s.search.cursor, 1);
+    // The reader owns the frame until Esc. Recompute the viewport on return.
+    draw(&s, 60);
     assert!(
         s.reading.get().is_none(),
         "the folded group fits without scrolling"
@@ -229,7 +231,12 @@ fn enter_on_a_streaming_search_hit_jumps_in_place_and_leaves_source_optional() {
     s.search_key(key(K::Enter));
     let page = draw(&s, 80);
     assert!(s.overlay.is_none());
-    assert!(page.lines().next().unwrap().contains("live target"));
+    let first = usize::from(s.body_area.get().y);
+    let target = page
+        .lines()
+        .position(|row| row.contains("live target"))
+        .expect("match in viewport");
+    assert!((first..=first + 3).contains(&target), "{page}");
     assert!(!page.contains("**live target**"));
     s.open_transcript_entry(s.selected_hit().unwrap());
     assert!(draw(&s, 80).contains("**live target**"));
@@ -285,11 +292,11 @@ fn code_and_multifile_diff_wrap_without_copying_chrome_or_control_sequences() {
         s.reader_key(key(K::Esc));
         let patch = format!("--- a/one\n+++ b/one\n@@ -1 +1 @@\n{}--- a/two\n+++ b/two\n@@ -4 +4 @@\n-旧\n+{}\n+\x1b[32mend_of_patch\x1b[0m\n{}", " lead\n".repeat(40), "行".repeat(180), " tail\n".repeat(40));
         s.overlay = Some(Overlay::Diff(DiffView::new("two files", patch.clone())));
-        assert!(draw(&s, width).contains("--- a/one"));
+        assert!(draw(&s, width).contains("│ one"));
         s.reader_key(key(K::Char(']')));
         let second = draw(&s, width);
         assert!(
-            second.contains("--- a/two") && second.contains("@@ -4 +4 @@"),
+            second.contains("│ two") && second.contains("@@ -4 +4 @@"),
             "{second}"
         );
         s.reader_key(key(K::Char('}')));
@@ -301,10 +308,122 @@ fn code_and_multifile_diff_wrap_without_copying_chrome_or_control_sequences() {
             patch.replace("\x1b[32m", "").replace("\x1b[0m", "")
         );
         s.reader_key(key(K::Char('[')));
-        assert!(draw(&s, width).contains("--- a/two"));
+        assert!(draw(&s, width).contains("│ two"));
         s.reader_key(key(K::Char('[')));
-        assert!(draw(&s, width).contains("--- a/one"));
+        assert!(draw(&s, width).contains("│ one"));
     }
+}
+
+#[test]
+fn short_diff_jumps_mark_the_target_without_changing_text_or_search_offsets() {
+    let mut s = test_screen();
+    let patch = "--- a/one\n+++ b/one\n@@ -98,2 +1001,3 @@ title\n-removed\n+added\n+more\n context\n--- a/two\n+++ b/two\n@@ -7 +4 @@\n-old\n+new";
+    s.overlay = Some(Overlay::Diff(DiffView::new("two files", patch)));
+    let first = draw(&s, 80);
+    for row in [
+        "      │ one",
+        "      │ @@ -98",
+        " 98 │ -removed",
+        "1001 │ +added",
+        "1002 │ +more",
+        "1003 │  context",
+        " 7 │ -old",
+        " 4 │ +new",
+    ] {
+        assert!(first.contains(row), "{row:?} missing in {first}");
+    }
+    s.reader_key(key(K::Char(']')));
+    let file = draw(&s, 80);
+    assert!(
+        file.contains("❯     │ two") && file.contains("file 2/2"),
+        "{file}"
+    );
+    s.reader_key(key(K::Char('}')));
+    let block = draw(&s, 80);
+    assert!(
+        block.contains("❯     │ @@ -7") && block.contains("hunk 2/2"),
+        "{block}"
+    );
+    s.reader_key(key(K::Char('n')));
+    assert!(draw(&s, 80).contains("❯@@ -7"));
+    s.reader_key(key(K::Char('{')));
+    assert!(draw(&s, 80).contains("❯@@ -98"));
+    find(&mut s, "context");
+    let found = draw(&s, 80);
+    assert!(found.contains("match 1/1") && !found.contains("❯@@"));
+    assert_eq!(copy_payload(&mut s), patch);
+}
+
+#[test]
+fn task_diff_folds_only_real_headers_and_reveals_original_matches() {
+    let mut s = test_screen();
+    let patch = "--- /work/app/src/a file.rs\n+++ /work/app/src/a file.rs\n@@ -7 +9 @@\n--- old\n+++ new\n--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1 @@\n+added\n--- a/old.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-removed\n--- a/from.rs\n+++ b/to.rs\n--- /work/app2/external\n+++ /work/app2/external";
+    let mut view = DiffView::for_task(1, 2, patch.to_owned(), false);
+    view.reader.set_project_root("/work/app");
+    s.overlay = Some(Overlay::Diff(view));
+    let rendered = draw(&s, 80);
+    assert_eq!(rendered.matches("src/a file.rs").count(), 1, "{rendered}");
+    assert!(!rendered.contains("/work/app/src"));
+    for row in [
+        "7 │ --- old",
+        "9 │ +++ new",
+        "Added  new.rs",
+        "Deleted  old.rs",
+        "from.rs -> to.rs",
+        "/work/app2/external",
+    ] {
+        assert!(rendered.contains(row), "{row:?} missing in {rendered}");
+    }
+    find(&mut s, "/work/app/src");
+    let matches = draw(&s, 80);
+    assert!(matches.contains("match 1/2") && matches.contains("--- /work/app/src/a file.rs"));
+    s.reader_key(key(K::F(3)));
+    assert!(draw(&s, 80).contains("match 2/2"));
+    find(&mut s, "removed");
+    assert!(!draw(&s, 80).contains("/work/app/src"));
+    assert_eq!(copy_payload(&mut s), patch);
+}
+
+#[test]
+fn narrow_diff_keeps_distinct_directories_in_the_header_after_scrolling() {
+    let mut s = test_screen();
+    let file = |dir: &str| {
+        let path = format!(
+            r"\\?\D:\repo\{}{dir}\{}shared.rs",
+            r"packages\".repeat(5),
+            r"src\core\".repeat(6)
+        );
+        format!(
+            "--- {path}\n+++ {path}\n@@ -1,30 +1,30 @@\n{}",
+            " same\n".repeat(30)
+        )
+    };
+    let patch = file("client") + &file("server");
+    let mut view = DiffView::for_task(5, 1, patch.clone(), false);
+    view.reader.set_project_root(r"D:\repo");
+    s.overlay = Some(Overlay::Diff(view));
+    let full = draw(&s, 160);
+    assert!(full.contains("│ packages/packages/"), "{full}");
+    let first = draw(&s, 60);
+    assert!(
+        first.contains("client") && first.contains("shared.rs"),
+        "{first}"
+    );
+    s.reader_key(key(K::Char(']')));
+    let second = draw(&s, 60);
+    assert!(
+        second.contains("server") && !second.contains("client"),
+        "{second}"
+    );
+    s.reader_key(key(K::PageDown));
+    let scrolled = draw(&s, 60);
+    assert!(
+        scrolled.lines().any(|line| line.contains("file 2/2")
+            && line.contains("server")
+            && line.contains("shared.rs")),
+        "{scrolled}"
+    );
+    assert_eq!(copy_payload(&mut s), patch);
 }
 
 #[test]
@@ -450,7 +569,7 @@ fn pending_patch_pages_through_a_wide_line_and_switches_files_without_changing_v
 fn report_pages_keep_the_same_source_text_during_reflow() {
     let mut s = test_screen();
     let text: String = (0..80)
-        .map(|i| format!("{}\nmarker {i:02}\n", "界".repeat(300)))
+        .map(|i| format!("section {i:02} {}\nmarker {i:02}\n", "界".repeat(300)))
         .collect();
     s.report("Long report", text.clone());
     draw(&s, 60);
@@ -466,7 +585,8 @@ fn report_pages_keep_the_same_source_text_during_reflow() {
         assert_eq!(copy_payload(&mut s), text);
     }
     s.reader_key(key(K::PageUp));
-    assert!(draw(&s, 60).contains("marker 00"));
+    let first = draw(&s, 60);
+    assert!(first.contains("section 00"), "{first}");
 }
 
 #[test]
@@ -498,4 +618,112 @@ fn task_actions_and_session_filter_survive_reader_input() {
     assert!(
         matches!(&s.overlay, Some(Overlay::Sessions(browser)) if browser.expanded.is_none() && browser.filter == "timeout" && browser.cursor == 0)
     );
+}
+
+#[test]
+fn empty_find_browses_prompts_and_only_enter_moves_the_transcript() {
+    let mut s = test_screen();
+    s.transcript.push_user("initial question");
+    s.transcript.push_assistant("one reply");
+    s.transcript.push_user("next question");
+    s.transcript.push_assistant("more words\n".repeat(40));
+    s.input.set_text("draft 草稿".into());
+    draw(&s, 60);
+    s.open_search();
+    let outline = draw(&s, 60);
+    assert!(outline.contains("Recent prompts"));
+    let Overlay::Search(q) = s.overlay.as_ref().unwrap() else {
+        panic!()
+    };
+    assert_eq!(q.hits.len(), 2);
+    assert_eq!(q.hits[0].preview, "next question");
+    let top = s.overlay_hit.get().unwrap().area.y;
+    s.search_key(key(K::Char('z')));
+    s.search_key(key(K::Enter));
+    assert!(draw(&s, 60).contains("No matches"));
+    assert_eq!(s.overlay_hit.get().unwrap().area.y, top);
+    s.search_key(ctrl('u'));
+    s.search_key(key(K::Down));
+    s.search_key(ctrl('e'));
+    assert!(draw(&s, 60).contains("initial question"));
+    s.reader_key(key(K::Esc));
+    assert!(matches!(&s.overlay,Some(Overlay::Search(q)) if q.cursor==1));
+    assert!(s.reading.get().is_none());
+    s.search_key(key(K::Enter));
+    assert_eq!(s.selected_hit(), Some(0));
+    assert_eq!(s.input.text, "draft 草稿");
+    let mut term = Terminal::new(TestBackend::new(60, 18)).unwrap();
+    term.draw(|frame| s.draw(frame)).unwrap();
+    let y = frame_rows(&term)
+        .iter()
+        .position(|r| r.contains("initial question"))
+        .unwrap() as u16;
+    assert_eq!(term.backend().buffer()[(4, y)].bg, s.theme.sel_bg);
+}
+
+#[test]
+fn find_keeps_the_match_visible_after_wide_text_and_inside_paths() {
+    let mut s = test_screen();
+    s.transcript
+        .push_assistant(format!("{}src/文件/Needle.rs", "示例/".repeat(100)));
+    s.open_search();
+    for ch in "needle".chars() {
+        s.search_key(key(K::Char(ch)));
+    }
+    for width in [26, 36, 60, 80] {
+        let mut term = Terminal::new(TestBackend::new(width, 18)).unwrap();
+        term.draw(|frame| s.draw(frame)).unwrap();
+        let y = s.overlay_hit.get().unwrap().area.y;
+        let row = &frame_rows(&term)[usize::from(y)];
+        let start = row.find("Needle").unwrap_or_else(|| panic!("{row}"));
+        let x = row[..start].width() as u16;
+        assert!(term.backend().buffer()[(x, y)]
+            .modifier
+            .contains(ratatui::style::Modifier::UNDERLINED));
+    }
+}
+
+#[test]
+fn clicking_diff_actions_and_switching_layouts_preserves_source_search_and_draft() {
+    use ratatui::crossterm::event::Event;
+    let mut s = test_screen();
+    s.input.insert_str("do not send");
+    let patch = format!("--- a/one\n+++ b/one\n@@ -1 +1 @@\n-old code\n+new code\n{}--- a/two\n+++ b/two\n@@ -54 +54 @@\n-{}\n+{}\n+review_target\n{}",
+        " earlier\n".repeat(50), "旧".repeat(200), "新".repeat(480), " later\n".repeat(50));
+    s.overlay = Some(Overlay::Diff(DiffView::new("pair", patch.clone())));
+    let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
+    let mut click = |screen: &mut Screen, label, wanted| {
+        term.draw(|f| screen.draw(f)).unwrap();
+        let event = screen.shortcut_event(super::screen::click_label(&term, label));
+        assert_eq!(event, Event::Key(wanted));
+        assert!(screen.reader_key(wanted));
+    };
+    click(&mut s, "] file", key(K::Char(']')));
+    assert!(draw(&s, 140).contains("file 2/2"));
+    click(&mut s, "[/] file", key(K::Char('[')));
+    assert!(draw(&s, 140).contains("file 1/2"));
+    click(&mut s, "n numbers", key(K::Char('n')));
+    assert!(!draw(&s, 140).contains(" 1 │"));
+    click(&mut s, "Ctrl+F find", ctrl('f'));
+    s.overlay
+        .as_mut()
+        .unwrap()
+        .reader_mut()
+        .unwrap()
+        .paste("review_target");
+    s.reader_key(key(K::Enter));
+    for w in [140, 139, 60, 210, 80, 140] {
+        let text = draw(&s, w);
+        assert_eq!(
+            text.contains("Before") && text.contains("After"),
+            w >= 140,
+            "{text}"
+        );
+        assert!(
+            text.contains("review_target") && text.contains("match 1/1"),
+            "{text}"
+        );
+        assert_eq!(copy_payload(&mut s), patch);
+    }
+    assert_eq!(s.input.text, "do not send");
 }

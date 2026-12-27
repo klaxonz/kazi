@@ -1,24 +1,24 @@
+ K   D:/tmp  /  fix-flaky-test                    Ctrl+R Sessions    F2 Settings
+                                                                                
                                                                                │
-   ╭─ rust                                                         Open  Copy  │
-   ╰ let n = compact(&mut msgs);                                               │
- › Run cargo test --lib test_6                                           300ms │
-   │ test result: ok. 12 passed; 0 failed                                      │
+  $ Ran cargo test --lib test_7                                           300ms│
+    │ test result: ok. 12 passed; 0 failed                                     │
                                                                                │
-▍❯ question 7: why does the test fail?                                         │
+▎                                                                              │
+▎ You   question 8: why does the test fail?                                    │
+▎                                                                              │
                                                                                │
- ◆ Answer 7.                                                                   │
+▚ kazi                                                                         │
+Answer 8.                                                                      │
                                                                                │
-   The compact() helper drops the pinned tail when the budget is tight, so the │
-   model loses the instructions it got at the start.                           │
+The compact() helper drops the pinned tail when the budget is tight, so the    │
+model loses the instructions it got at the start.                              │
                                                                                │
-   ╭─ rust                                                         Open  Copy  │
-   ╰ let n = compact(&mut msgs);                                               ▐
-▍› Run cargo test --lib test_7                                           300ms ▐
-   │ test result: ok. 12 passed; 0 failed                                      ▐
-                                                                               ▐
-▍❯ question 8: why does the test fail?                                         │
+╭─ rust                                                             Open  Copy ▐
+╰ let n = compact(&mut msgs);                                                  ▐
                                                                                │
- ◆ Answer 8.                                                                   │
-╭─ D:/tmp · edit · Browse ───────── deepseek/deepseek-chat · balanced · 96.6% ─╮
-│ ❯                                                                            │
-╰─ i edit · Enter preview · k prev · j next ──── e full · ↓ 42 new · Ctrl+End ─╯
+                                                                               │
+▎ ❯                                                                             
+▎                                                                               
+▎ Edit · deepseek-chat  ·  balanced  ━━━━━━─ 96.6%                              
+i edit    Enter preview    y copy                            ↓ 42 new · Ctrl+End

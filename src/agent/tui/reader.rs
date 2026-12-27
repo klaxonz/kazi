@@ -21,6 +21,9 @@ impl Screen {
     }
 
     pub(super) fn open_reader(&mut self, mut overlay: Overlay) {
+        if let Overlay::Diff(diff) = &mut overlay {
+            diff.reader.set_project_root(&self.cwd);
+        }
         if let Some(view) = overlay.reader_mut() {
             let _ = view.search(self.query());
         }
@@ -176,7 +179,12 @@ impl Screen {
             return;
         };
         let ctrl = key.modifiers == KeyModifiers::CONTROL;
+        let page = self.overlay_hit.get().map_or(1, |hit| hit.shown.max(1)) as isize;
         match key.code {
+            KeyCode::Home => search.cursor = 0,
+            KeyCode::End => search.cursor = search.hits.len().saturating_sub(1),
+            KeyCode::PageUp => search.move_cursor(-page),
+            KeyCode::PageDown => search.move_cursor(page),
             KeyCode::Up => search.move_cursor(-1),
             KeyCode::Down => search.move_cursor(1),
             KeyCode::Esc => self.close_overlay(),
@@ -187,14 +195,22 @@ impl Screen {
                     self.flash("No matches");
                 }
             }
+            KeyCode::Tab if key.modifiers.is_empty() => {
+                if let Some(prompt) = search.selected_prompt(&self.transcript) {
+                    self.close_overlay();
+                    self.focus_input();
+                    self.input.insert_str(&prompt);
+                    self.draft_changed();
+                }
+            }
             KeyCode::Enter => {
-                let index = search.selected_entry(&self.transcript);
-                self.search = std::mem::take(search);
-                self.close_overlay();
-                if let Some(index) = index {
+                if let Some(index) = search.selected_entry(&self.transcript) {
+                    self.search = std::mem::take(search);
+                    self.close_overlay();
                     self.jump_to_hit(index);
-                } else {
-                    self.flash("No matches");
+                } else if !search.hits.is_empty() {
+                    search.refresh(&self.transcript);
+                    self.flash("Message no longer available");
                 }
             }
             code => {
@@ -229,9 +245,48 @@ impl Screen {
         None
     }
 
+    pub(super) fn jump_to_session_entry(&mut self, index: usize, query: String) -> bool {
+        let hits = self.transcript.search(&query);
+        let Some(cursor) = hits
+            .iter()
+            .position(|hit| self.transcript.resolve_hit(hit) == Some(index))
+        else {
+            return false;
+        };
+        self.search = Search {
+            query,
+            hits,
+            cursor,
+        };
+        self.jump_to_hit(index);
+        true
+    }
+
     fn jump_to_hit(&mut self, index: usize) {
         let owner = self.transcript.visible_owner(index);
-        self.scroll_to_entry(owner);
+        self.match_query = None;
+        // An empty search is the recent-prompts browser. Its selection
+        // belongs to the entire question, not a zero-width text match.
+        let needle = self.search.query.trim();
+        let hit = (!needle.is_empty())
+            .then(|| Query::new(needle, false).ok())
+            .flatten()
+            .and_then(|query| {
+                let row = self.transcript.match_row(
+                    self.theme,
+                    self.body_width.get().max(10),
+                    owner,
+                    &query,
+                )?;
+                self.match_query = Some(query);
+                Some(row)
+            });
+        if let Some(row) = hit {
+            let context = usize::from(self.body_area.get().height.saturating_sub(1)).min(3);
+            self.position_row(owner, row, context.min(row));
+        } else {
+            self.scroll_to_entry(owner);
+        }
         self.highlight.set(Some(owner));
         if self.browse.get() {
             self.focus.set(Some(owner));
@@ -256,8 +311,18 @@ impl Screen {
 
 impl Search {
     pub(super) fn refresh(&mut self, transcript: &transcript::Transcript) {
-        self.hits = transcript.search(&self.query);
+        self.hits = if self.query.trim().is_empty() {
+            transcript.prompts()
+        } else {
+            transcript.search(&self.query)
+        };
         self.cursor = self.cursor.min(self.hits.len().saturating_sub(1));
+    }
+
+    fn selected_prompt(&self, transcript: &transcript::Transcript) -> Option<String> {
+        let hit = self.hits.get(self.cursor)?;
+        let index = transcript.resolve_hit(hit)?;
+        transcript.prompt_at(index).map(str::to_owned)
     }
 
     fn selected_entry(&self, transcript: &transcript::Transcript) -> Option<usize> {

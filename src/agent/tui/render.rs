@@ -1,45 +1,30 @@
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use super::composer::ComposerAction as Action;
-use super::overlay;
 use super::theme::{Theme, ThemeName};
 use super::transcript::{clip_spans, Anchor};
-use super::{clip, CommandHit, ReadingPosition, Screen};
+use super::{overlay, ui};
+use super::{CommandHit, ReadingPosition, Screen};
 
 mod sidebar;
 pub(super) use sidebar::{SidebarFolds, SidebarSection};
 
 pub(super) const QUEUE_DOCK_MIN_HEIGHT: u16 = 9;
 
-/// The sidebar needs a terminal wide enough to keep a readable conversation
-/// column beside it (design doc: >= 116 columns) and a workspace tall enough
-/// that the conversation is not a two-row slit. Height loses the sidebar first;
-/// width and height are checked separately so a short-but-wide terminal and a
-/// narrow-but-tall one both stay single-column.
-const SIDEBAR_MIN_WIDTH: u16 = 116;
-const SIDEBAR_MIN_AREA_HEIGHT: u16 = 15;
-const SIDEBAR_MIN_MAIN_HEIGHT: u16 = 10;
-const SIDEBAR_MIN_COLUMNS: u16 = 28;
-const SIDEBAR_MAX_COLUMNS: u16 = 36;
-/// Conversation columns always kept when the sidebar appears.
-const BODY_MIN_COLUMNS: u16 = 76;
-
-/// Sidebar columns for a terminal width. Wide terminals converge on 36 so the
-/// conversation keeps growing instead of the sidebar eating every new column.
-fn sidebar_width(terminal_width: u16) -> u16 {
-    (terminal_width / 4).clamp(SIDEBAR_MIN_COLUMNS, SIDEBAR_MAX_COLUMNS)
-}
-
 impl Screen {
     /// The dim remainder of a unique slash command, drawn after the caret so
     /// the command is discoverable before `Tab` is pressed.
     pub(super) fn ghost_completion(&self) -> Option<String> {
-        if self.busy || self.browse.get() || self.input.cursor != self.input.chars_len() {
+        if self.hints_hidden
+            || self.busy
+            || self.browse.get()
+            || self.input.cursor != self.input.chars_len()
+        {
             return None;
         }
         let text = crate::agent::console::pending_command(&self.input.text)?;
@@ -48,6 +33,11 @@ impl Screen {
     }
 
     pub(super) fn draw(&self, f: &mut Frame) {
+        self.draw_workspace(f);
+        self.draw_exit_prompt(f);
+    }
+
+    fn draw_workspace(&self, f: &mut Frame) {
         let area = f.area();
         self.input_hit.set(None);
         self.command_hit.set(None);
@@ -65,22 +55,49 @@ impl Screen {
             self.body_area.set(Rect::default());
             return;
         }
-        // Source replaces the conversation until Esc. Skip the hidden
-        // transcript entirely, including its click targets and scroll state.
-        if let Some(overlay::Overlay::Output(view)) = &self.overlay {
-            if view.is_page() && !self.has_approval() {
-                view.draw(
-                    f,
-                    area,
-                    self.theme,
-                    0,
-                    view.shortcuts(),
-                    self.feedback_text(),
-                );
-                return;
+        // Full pages own their scroll and hit regions. Do not reflow the
+        // hidden conversation until the reader returns to it.
+        if let Some(page) = self
+            .overlay
+            .as_ref()
+            .filter(|p| p.is_page() && !self.has_approval())
+        {
+            let header = ui::Header::new(area, false);
+            self.draw_session_heading(f, header.nav, false);
+            ui::rule(f, header.rule, self.theme);
+            self.overlay_body.set(header.body.height.saturating_sub(4));
+            self.overlay_hit
+                .set(overlay::draw(f, header.body, self, page));
+            // Notifications belong to the space between navigation and page.
+            // Never hide an actionable list item or part of a patch under one.
+            if let Some(text) = self.feedback_text() {
+                let notice = if !header.rule.is_empty() {
+                    header.rule
+                } else if header.body.y > header.nav.bottom() {
+                    Rect {
+                        y: header.nav.bottom(),
+                        ..header.nav
+                    }
+                } else {
+                    Rect::default()
+                };
+                if !notice.is_empty() {
+                    ui::surface(f, notice, self.theme, ui::Role::Base);
+                    f.render_widget(
+                        Line::styled(
+                            self.theme.clip(text, notice.width.into()),
+                            self.theme.key_style(),
+                        )
+                        .centered(),
+                        notice,
+                    );
+                }
             }
+            return;
         }
         let approval = self.front_approval().map(|pending| overlay::ApprovalView {
+            id: pending.ask.id,
+            selection: pending.selection,
             tool: &pending.ask.tool,
             summary: &pending.ask.summary,
             origin: pending.ask.origin.label(),
@@ -93,22 +110,31 @@ impl Screen {
                 .approval_draft_focus
                 .then_some(self.input.text.as_str()),
         });
-        let bordered_input = area.height >= 9 && area.width >= 20;
-        let min_input_rows = 2 + u16::from(bordered_input);
-        let (mut input_rows, draft) = if let Some(view) = &approval {
-            (overlay::approval_height(area, view), None)
-        } else {
-            let draft = self.draft(area.width, bordered_input);
-            (draft.height(), Some(draft))
-        };
-        // The sidebar replaces both single-column rails. Measure against the
-        // resulting layout so a queue at the height threshold cannot make it
-        // oscillate or force another row off the transcript.
+        let dock = self
+            .overlay
+            .as_ref()
+            .is_some_and(overlay::Overlay::is_docked);
+        let home = self.transcript.is_empty()
+            && !self.busy
+            && !self.has_approval()
+            && self.todos.is_empty()
+            && self.queued.is_empty()
+            && self.jobs_running == 0
+            && self.overlay.is_none()
+            && !self.browse.get()
+            && area.width >= 47
+            && area.height >= 16
+            && !self.input.text.trim_start().starts_with('/')
+            && self.command_hints().is_empty();
+        let header = ui::Header::new(area, home);
+        self.draw_session_heading(f, header.nav, home);
+        ui::rule(f, header.rule, self.theme);
+        let page = header.body;
         let sidebar_room = self.sidebar
-            && area.width >= SIDEBAR_MIN_WIDTH
-            && area.height >= SIDEBAR_MIN_AREA_HEIGHT
-            && area.height.saturating_sub(input_rows) >= SIDEBAR_MIN_MAIN_HEIGHT
-            && area.width.saturating_sub(sidebar_width(area.width)) >= BODY_MIN_COLUMNS;
+            && !dock
+            && approval.is_none()
+            && area.width >= ui::layout::SIDEBAR
+            && area.height >= 15;
         let files = if sidebar_room {
             self.transcript.touched_files()
         } else {
@@ -119,227 +145,192 @@ impl Screen {
                 || !files.is_empty()
                 || self.jobs_running > 0
                 || !self.queued.is_empty());
-        let plan_rows = u16::from(!show_sidebar && !self.todos.is_empty());
-        let queue_rows = u16::from(
-            !show_sidebar && !self.queued.is_empty() && area.height >= QUEUE_DOCK_MIN_HEIGHT,
-        );
-        input_rows = input_rows.min(
-            area.height
-                .saturating_sub(plan_rows + queue_rows + 1)
-                .max(min_input_rows),
-        );
-        let [main_area, queue, input] = Layout::vertical([
-            Constraint::Min(1),
-            Constraint::Length(queue_rows),
-            Constraint::Length(input_rows),
-        ])
-        .areas(area);
-        let (workspace, sidebar_area) = if show_sidebar {
-            let [ws, sb] = Layout::horizontal([
-                Constraint::Min(BODY_MIN_COLUMNS),
-                Constraint::Length(sidebar_width(area.width)),
-            ])
-            .areas(main_area);
-            (ws, Some(sb))
+        let workspace = if show_sidebar {
+            let (main, rail) = ui::layout::with_sidebar(page, area.width);
+            self.draw_sidebar(f, rail, &files);
+            main
         } else {
-            (main_area, None)
+            page
         };
-        let [plan, body] =
-            Layout::vertical([Constraint::Length(plan_rows), Constraint::Min(1)]).areas(workspace);
-
+        let footer_rows = if approval.is_some() {
+            0
+        } else {
+            ui::layout::footer_rows(area)
+        };
+        let with_status = footer_rows > 0;
+        let roomy = area.height > 24;
+        let plan_rows = u16::from(!show_sidebar && !self.todos.is_empty() && workspace.height >= 7);
+        let draft = approval
+            .is_none()
+            .then(|| self.draft(workspace.width, with_status));
+        let desired = if let Some(view) = &approval {
+            overlay::approval_height(workspace, view)
+        } else {
+            draft.as_ref().map_or(1, |d| d.height(roomy))
+        };
+        let available = workspace.height.saturating_sub(footer_rows + plan_rows + 1);
+        let queue_rows =
+            if show_sidebar || area.height < QUEUE_DOCK_MIN_HEIGHT || self.queued.is_empty() {
+                0
+            } else if available.saturating_sub(desired) >= 15 && workspace.width >= 42 {
+                self.queued.len().min(3) as u16
+            } else {
+                1
+            };
+        let input_rows = desired.min(available.saturating_sub(queue_rows)).max(1);
+        let (plan, main) = ui::layout::split(workspace, plan_rows);
+        let main_height = main
+            .height
+            .saturating_sub(input_rows + queue_rows + footer_rows);
+        let (body, dock_area) = ui::layout::split(main, main_height);
+        let (queue, editor) = ui::layout::split(dock_area, queue_rows);
+        let mut input = ui::band(editor, 0, input_rows);
         self.draw_plan(f, plan);
-        self.draw_body(f, body);
-        self.draw_queue_dock(f, queue);
-        if let Some(draft) = draft.filter(|_| self.overlay.is_none()) {
-            self.draw_input(f, input, draft, show_sidebar);
+        let suggestions = if self.overlay.is_none() && approval.is_none() && !self.browse.get() {
+            self.command_hints()
+        } else {
+            Vec::new()
+        };
+        let menu = (dock || !suggestions.is_empty())
+            .then(|| ui::Menu::new(body, (!dock).then_some(suggestions.len())));
+        self.draw_body(f, menu.map_or(body, |m| m.history));
+        if home {
+            self.draw_welcome(f, body);
         }
-        if let Some(sidebar) = sidebar_area {
-            self.draw_sidebar(f, sidebar, &files);
+        self.draw_queue_dock(f, queue);
+        if let Some(draft) = draft.filter(|_| self.overlay.is_none() || dock) {
+            self.draw_input(f, input, draft, home);
         }
         if self.overlay.is_some() || approval.is_some() {
             self.composer_hits.borrow_mut().clear();
         }
-
-        if let Some(approval) = approval {
+        if let Some(view) = approval {
+            if queue_rows == 0 && self.reading.get().is_none() && area.height >= 24 {
+                input.y = input.y.min(
+                    body.y
+                        .saturating_add(self.hit_owner.borrow().len() as u16 + 1),
+                );
+            }
             self.approval_viewport
-                .set(overlay::draw_approval(f, input, self.theme, approval));
+                .set(overlay::draw_approval(f, input, self.theme, view));
         } else if let Some(ov) = &self.overlay {
-            // the modal's inner body is roughly the screen minus its chrome;
-            // scroll handlers only need a bound, not an exact rect
             self.overlay_body.set(area.height.saturating_sub(6));
-            let hit = overlay::draw(f, area, self, ov);
-            self.overlay_hit.set(hit);
+            let bounds = if dock { body } else { area };
+            self.overlay_hit.set(overlay::draw(f, bounds, self, ov));
             if let Some(text) = self.feedback_text().filter(|_| area.height >= 10) {
-                let row = Rect::new(1, area.bottom() - 1, area.width - 2, 1);
+                let row = if dock {
+                    ui::row(workspace, workspace.height.saturating_sub(2))
+                } else {
+                    ui::bottom(workspace, 1)
+                };
                 f.render_widget(
-                    Paragraph::new(clip(text, row.width as usize))
+                    Paragraph::new(self.theme.clip(text, row.width.into()))
                         .centered()
                         .style(self.theme.key_style()),
                     row,
                 );
             }
         } else {
-            self.draw_command_hints(f, input);
+            if home {
+                self.draw_welcome_actions(f, ui::bottom(workspace, 1));
+            } else if footer_rows > 0 {
+                self.draw_status(f, ui::bottom(workspace, 1), show_sidebar);
+            }
+            if let Some(menu) = menu {
+                self.draw_command_hints(f, menu, suggestions);
+            }
         }
     }
 
-    /// The plan as a compass, not a map: how far along, and the one step that
-    /// is in flight (or next). A row per step turned a 20-row terminal into a
-    /// checklist with no conversation left; the full list is `/plan`.
+    /// Keep the current step and the completed count on one line.
     fn draw_plan(&self, f: &mut Frame, area: Rect) {
-        if area.height == 0 || self.todos.is_empty() {
+        if area.is_empty() || self.todos.is_empty() {
             return;
         }
-        let theme = self.theme;
-        let bar_bg = Style::default().bg(theme.header_bg);
         self.composer_hits
             .borrow_mut()
             .add(area, Action::Command("plan"));
-        f.render_widget(Block::default().style(bar_bg), area);
-        let done = self.todos.iter().filter(|(_, s)| s == "completed").count();
-        let total = self.todos.len();
-        let width = area.width as usize;
-        let meter_reserve = if width >= 56 { 8usize } else { 0usize };
-        let mut spans = vec![
-            Span::raw(" "),
-            Span::styled(
-                format!("{} ", theme.glyphs.diamond),
-                Style::default().fg(theme.accent),
-            ),
-            Span::styled(
-                "plan",
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(format!(" {done}/{total}"), Style::default().fg(theme.faint)),
-        ];
-        let active = self
+        let step = self
             .todos
             .iter()
-            .find(|(_, s)| s == "in_progress")
-            .or_else(|| self.todos.iter().find(|(_, s)| s != "completed"));
-        let used = spans_width(&spans);
-        if let Some((content, status)) = active {
-            let (mark, color) = if status == "in_progress" {
-                (theme.glyphs.play, theme.accent)
-            } else {
-                (theme.glyphs.open_circle, theme.faint)
-            };
-            // the count is fixed; the label gets what is left, and only if a
-            // label still means something at that width
-            let room = width.saturating_sub(used + 5 + meter_reserve);
-            if room >= 10 {
-                spans.push(Span::styled(
-                    format!("  {mark} "),
-                    Style::default().fg(color),
-                ));
-                let style = if status == "in_progress" {
-                    Style::default().fg(theme.text).add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.dim)
-                };
-                spans.push(Span::styled(clip(content, room), style));
-            }
-        } else {
-            spans.push(Span::styled(
-                format!("  {} done", theme.glyphs.ok),
-                Style::default().fg(theme.ok),
-            ));
+            .find(|(_, status)| status == "in_progress")
+            .or_else(|| self.todos.iter().find(|(_, status)| status != "completed"));
+        let mut spans = self.plan_status(area.width.into());
+        if let Some((text, status)) = step {
+            sidebar::append_preview(
+                &mut spans,
+                text,
+                status != "in_progress",
+                usize::from(area.width),
+                self.theme,
+            );
         }
-        if meter_reserve > 0 {
-            let filled = (done * 6 / total.max(1)).min(6);
-            let left_w = spans_width(&spans);
-            let gap = width.saturating_sub(left_w + 7).max(1);
-            spans.push(Span::raw(" ".repeat(gap)));
-            spans.push(Span::styled(
-                theme.glyphs.meter_fill.repeat(filled),
-                Style::default().fg(theme.ok),
-            ));
-            spans.push(Span::styled(
-                theme.glyphs.meter_empty.repeat(6 - filled),
-                Style::default().fg(theme.faint),
-            ));
-            spans.push(Span::raw(" "));
-        }
-        f.render_widget(
-            Paragraph::new(Line::from(clip_spans(spans, width))).style(bar_bg),
-            area,
-        );
+        f.render_widget(Line::from(clip_spans(spans, area.width.into())), area);
     }
 
-    /// Keep queued follow-ups visible at the boundary between the transcript
-    /// and composer. The full queue remains in `/queue`, while this one-line
-    /// dock answers what will run next.
+    /// The queue editor already shows the next message.
     fn draw_queue_dock(&self, f: &mut Frame, area: Rect) {
-        if area.height == 0 || self.queued.is_empty() {
+        if area.is_empty() || matches!(self.overlay, Some(overlay::Overlay::Queue(_))) {
             return;
         }
-        let theme = self.theme;
         let width = usize::from(area.width);
-        let ascii = theme.glyphs.prompt == ">";
-        let marker = if ascii { "->" } else { "↳" };
-        let state = if self.queue_paused {
-            "paused"
-        } else {
-            "queued"
-        };
-        let count = format!("{} {state}", self.queued.len());
-        let right = "/queue";
-        let mut spans = vec![
-            Span::styled(
-                format!(" {marker} "),
-                Style::default().fg(if self.queue_paused {
-                    theme.warn
+        let dim = Style::default().fg(self.theme.dim);
+        let mut header = self.queue_status(width);
+        if width >= 72 {
+            header.push(Span::styled("  Alt+Up manage", dim));
+        }
+        let indent = spans_width(&header);
+        for (index, item) in self.queued.iter().take(area.height.into()).enumerate() {
+            let row = Rect {
+                y: area.y + index as u16,
+                height: 1,
+                ..area
+            };
+            let (mut spans, action) = if index == 0 {
+                (std::mem::take(&mut header), Action::Command("queue"))
+            } else {
+                (
+                    vec![Span::raw(" ".repeat(indent))],
+                    Action::QueueItem(index),
+                )
+            };
+            let room = width.saturating_sub(indent + 1);
+            if room >= 10 {
+                let prefix = if self.queued.len() > 1 {
+                    format!("   {}. ", index + 1)
                 } else {
-                    theme.accent
-                }),
-            ),
-            Span::styled(count, Style::default().fg(theme.dim)),
-        ];
-        if let Some(item) = self.queued.front() {
-            let clean = super::theme::sanitize_terminal(&item.text).replace('\n', " ");
-            let used = spans_width(&spans);
-            let room = width.saturating_sub(used + right.width() + 5);
-            if room >= 4 {
-                spans.push(Span::styled("  · ", Style::default().fg(theme.border)));
-                spans.push(Span::styled(clip(&clean, room), theme.body()));
+                    "   ".into()
+                };
+                let available = room - prefix.len();
+                spans.push(Span::styled(prefix, dim));
+                spans.extend(sidebar::queue_preview(
+                    item,
+                    available,
+                    self.theme,
+                    self.theme.body(),
+                ));
             }
+            self.composer_hits.borrow_mut().add(row, action);
+            f.render_widget(Line::from(clip_spans(spans, width)), row);
         }
-        let used = spans_width(&spans);
-        if used + right.width() + 2 <= width {
-            spans.push(Span::raw(" ".repeat(width - used - right.width() - 1)));
-            spans.push(Span::styled(
-                right,
-                theme.key_style().add_modifier(Modifier::UNDERLINED),
-            ));
-        }
-        self.composer_hits
-            .borrow_mut()
-            .add(area, Action::Command("queue"));
-        f.render_widget(
-            Paragraph::new(Line::from(clip_spans(spans, width)))
-                .style(Style::default().bg(theme.header_bg)),
-            area,
-        );
     }
 
-    fn draw_body(&self, f: &mut Frame, area: Rect) {
+    fn draw_body(&self, f: &mut Frame, main: Rect) {
         let theme = self.theme;
-        let [main, bar] =
-            Layout::horizontal([Constraint::Min(10), Constraint::Length(1)]).areas(area);
         let width = main.width.max(10);
         self.body_width.set(width);
         if self.transcript.is_empty() && !self.busy {
-            self.body_area.set(area);
+            self.body_area.set(main);
             self.hit_owner.borrow_mut().clear();
             self.group_headers.borrow_mut().clear();
             self.scroll_to_bottom();
-            self.draw_welcome(f, area);
             return;
         }
         let height = usize::from(main.height);
         if height == 0 {
+            self.body_area.set(main);
+            self.hit_owner.borrow_mut().clear();
+            self.group_headers.borrow_mut().clear();
             return;
         }
         let live = self.transcript.live_rows(theme, width);
@@ -371,6 +362,105 @@ impl Screen {
                 && p.height == height
                 && p.details == self.transcript.details()
         });
+        let frozen = window.lines.len();
+        let start = if top.0 == entries { top.1 } else { 0 };
+        let fixed_hits = window.actions.iter().map(|a| (a.row, &a.hits));
+        let live_hits = live.actions.iter().filter_map(|a| {
+            let row = frozen + a.row.checked_sub(start)?;
+            (row < height).then_some((row, &a.hits))
+        });
+        for (row, actions) in fixed_hits.chain(live_hits) {
+            let mut hits = self.composer_hits.borrow_mut();
+            for (offset, width, action) in actions {
+                if !self.busy
+                    || matches!(
+                        action,
+                        Action::FailureDetails(_)
+                            | Action::Result(_)
+                            | Action::Code { .. }
+                            | Action::Link(_)
+                    )
+                {
+                    hits.add(
+                        Rect::new(main.x + offset, main.y + row as u16, *width, 1),
+                        action.clone(),
+                    );
+                }
+            }
+        }
+
+        let highlight = self.highlight.get();
+        let focus = if self.browse.get() {
+            self.focus.get()
+        } else {
+            None
+        };
+        let mut highlights = Vec::new();
+        let mut whole_row = |line: &Line<'_>, owner: usize, index: usize| {
+            if highlight != Some(owner) {
+                return false;
+            }
+            let Some(query) = &self.match_query else {
+                return true;
+            };
+            let text = line.to_string();
+            for range in query.ranges(&text) {
+                let start = text[..range.start].width().min(main.width.into()) as u16;
+                let len = text[range].width().min(usize::from(main.width - start)) as u16;
+                highlights.push(Rect::new(main.x + start, main.y + index as u16, len, 1));
+            }
+            false
+        };
+        for (index, (line, &owner)) in window.lines.iter_mut().zip(&window.owner).enumerate() {
+            if whole_row(line, owner, index) {
+                // Explicit span backgrounds (questions, code, diffs) otherwise
+                // paint over the jump highlight. Change only this frame's copy.
+                for span in &mut line.spans {
+                    span.style = span.style.patch(theme.selection());
+                }
+                line.style = line.style.patch(theme.selection());
+            }
+            if focus.is_some() && focus == Some(owner) {
+                line.style = line.style.patch(focus_style(theme));
+                if let Some(first) = line.spans.first_mut().filter(|span| span.content == " ") {
+                    *first = Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.accent));
+                }
+            }
+        }
+        // Rendering each Line applies its surface across the complete row
+        // without allocating right-padding strings for every cached turn.
+        for (i, line) in window.lines.iter().enumerate() {
+            f.render_widget(line, ui::row(main, i as u16));
+        }
+        for (i, line) in stream.iter().skip(start).take(height - frozen).enumerate() {
+            let y = main.y + (frozen + i) as u16;
+            let row = Rect {
+                y,
+                height: 1,
+                ..main
+            };
+            f.render_widget(line, row);
+            if whole_row(line, entries, frozen + i) {
+                f.buffer_mut().set_style(row, theme.selection());
+            }
+            window.owner.push(entries);
+        }
+        if let Some(pos) = self
+            .link_pointer
+            .filter(|_| self.overlay.is_none() && !self.has_approval())
+        {
+            if let Some((rect, _)) = self.composer_hits.borrow().link_at(pos) {
+                f.buffer_mut()
+                    .set_style(rect, Style::default().add_modifier(Modifier::UNDERLINED));
+            }
+        }
+        for area in highlights {
+            f.buffer_mut().set_style(area, theme.selection());
+        }
+        // Use the gap before the sidebar or share the very last terminal
+        // column with the text. Scrolling must not change line wrapping.
+        let edge = main.right().min(f.area().right() - 1);
+        let bar = Rect::new(edge, main.y, 1, main.height);
         let thumb = draw_scrollbar(f, bar, theme, above, range, pinned.map_or(0, |p| p.thumb));
         if paused {
             self.reading.set(Some(ReadingPosition {
@@ -390,61 +480,6 @@ impl Screen {
             }));
         } else {
             self.scroll_to_bottom();
-        }
-        let frozen = window.lines.len();
-        let start = if top.0 == entries { top.1 } else { 0 };
-        let fixed_hits = window.actions.iter().map(|a| (a.row, &a.hits));
-        let live_hits = live.actions.iter().filter_map(|a| {
-            let row = frozen + a.row.checked_sub(start)?;
-            (row < height).then_some((row, &a.hits))
-        });
-        for (row, actions) in fixed_hits.chain(live_hits) {
-            let mut hits = self.composer_hits.borrow_mut();
-            for &(offset, width, action) in actions {
-                if !self.busy
-                    || matches!(
-                        action,
-                        Action::FailureDetails(_) | Action::Result(_) | Action::Code { .. }
-                    )
-                {
-                    hits.add(
-                        Rect::new(main.x + offset, main.y + row as u16, width, 1),
-                        action,
-                    );
-                }
-            }
-        }
-
-        let highlight = self.highlight.get();
-        let focus = if self.browse.get() {
-            self.focus.get()
-        } else {
-            None
-        };
-        for (line, &owner) in window.lines.iter_mut().zip(&window.owner) {
-            if highlight.is_some() && highlight == Some(owner) {
-                line.style = line.style.patch(theme.selection());
-            }
-            if focus.is_some() && focus == Some(owner) {
-                line.style = line.style.patch(focus_style(theme));
-                if let Some(first) = line.spans.first_mut().filter(|span| span.content == " ") {
-                    *first = Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.accent));
-                }
-            }
-        }
-        f.render_widget(Paragraph::new(window.lines), main);
-        for (i, line) in stream.iter().skip(start).take(height - frozen).enumerate() {
-            let y = main.y + (frozen + i) as u16;
-            let row = Rect {
-                y,
-                height: 1,
-                ..main
-            };
-            f.render_widget(line, row);
-            if highlight == Some(entries) {
-                f.buffer_mut().set_style(row, theme.selection());
-            }
-            window.owner.push(entries);
         }
         *self.hit_owner.borrow_mut() = window.owner;
         self.body_area.set(main);
@@ -496,53 +531,39 @@ impl Screen {
         (entry, offset.min(rows - 1))
     }
 
-    fn draw_command_hints(&self, f: &mut Frame, input: Rect) {
-        if self.browse.get() {
-            return;
-        }
-        let mut hints = self.command_hints();
-        if hints.is_empty() {
-            return;
-        }
-        let band = input;
-        // The dropdown hangs directly above the composer in the same column.
-        let top = 1u16.min(input.y);
-        let avail = input.y.saturating_sub(top) as usize;
-        if avail == 0 {
+    fn draw_command_hints(&self, f: &mut Frame, menu: ui::Menu, mut hints: Vec<(String, String)>) {
+        let list_area = menu.choices;
+        if list_area.is_empty() || hints.is_empty() {
             return;
         }
         let theme = self.theme;
-        let framed = avail >= 4 && band.width >= 24;
-        let cap = avail.saturating_sub(if framed { 2 } else { 0 }).min(7);
         let sel = self.cmd_sel.get().min(hints.len() - 1);
-        let (first, shown) = overlay::window(sel, hints.len(), cap);
-        if shown == 0 {
-            return;
-        }
-        let height = shown as u16 + if framed { 2 } else { 0 };
-        let area = Rect {
-            x: band.x,
-            y: input.y - height,
-            width: band.width.min(72),
-            height,
-        };
-        let list_area = if framed {
-            Rect {
-                x: area.x + 1,
-                y: area.y + 1,
-                width: area.width.saturating_sub(2),
-                height: area.height.saturating_sub(2),
-            }
-        } else {
-            area
-        };
+        let (first, shown) = overlay::window(sel, hints.len(), usize::from(list_area.height));
         self.command_hit.set(Some(CommandHit {
-            area,
+            area: menu.panel,
             list: list_area,
             first,
         }));
+        menu.paint(f, theme);
         let width = usize::from(list_area.width);
-        overlay::compact_commands(&mut hints, width);
+        let file_list = self.mentions.choices(&self.input).is_some();
+        let label = if file_list {
+            "Files"
+        } else if self.argument_menu().is_some() {
+            "Argument"
+        } else {
+            "Command"
+        };
+        ui::section(
+            f,
+            ui::inset(menu.query, 1),
+            theme,
+            label,
+            &format!("{} / {}", sel + 1, hints.len()),
+        );
+        if !file_list {
+            overlay::compact_commands(&mut hints, width);
+        }
         let name_width = overlay::name_column(&hints, width);
         let lines = hints
             .iter()
@@ -550,23 +571,15 @@ impl Screen {
             .skip(first)
             .take(shown)
             .map(|(index, (cmd, help))| {
-                overlay::list_row(cmd, help, name_width, index == sel, width, theme)
+                let label = if file_list {
+                    cmd.strip_prefix('@').unwrap_or(cmd)
+                } else {
+                    cmd
+                };
+                overlay::list_row(label, help, name_width, index == sel, width, theme)
             })
             .collect::<Vec<_>>();
-        let bg = Style::default().bg(theme.panel_bg);
-        f.render_widget(Clear, area);
-        if framed {
-            let badge = format!("{}/{}", sel + 1, hints.len());
-            let title = if self.argument_menu().is_some() {
-                "Arguments"
-            } else {
-                "Commands"
-            };
-            overlay::clear_block(f, area, theme, title, Some(&badge));
-        } else {
-            f.render_widget(Block::default().style(bg), area);
-        }
-        f.render_widget(Paragraph::new(lines).style(bg), list_area);
+        f.render_widget(Paragraph::new(lines), list_area);
     }
 }
 
@@ -599,12 +612,28 @@ fn draw_scrollbar(
         "▐"
     };
     for (i, y) in (bar.y..bar.bottom()).enumerate() {
-        let (symbol, color) = if (start..start + thumb).contains(&i) {
+        let active = (start..start + thumb).contains(&i);
+        let buf = f.buffer_mut();
+        // Ratatui stores a wide character in its first cell and a blank in
+        // the second. Never put a track through either half of the glyph.
+        let x = if bar.x > buf.area.x && buf[(bar.x - 1, y)].symbol().width() > 1 {
+            bar.x - 1
+        } else {
+            bar.x
+        };
+        let cell = &mut buf[(x, y)];
+        if cell.symbol() != " " {
+            if active {
+                cell.set_style(Style::default().add_modifier(Modifier::UNDERLINED));
+            }
+            continue;
+        }
+        let (symbol, color) = if active {
             (handle, theme.accent)
         } else {
             (theme.glyphs.vbar, theme.border)
         };
-        f.buffer_mut()[(bar.x, y)].set_symbol(symbol).set_fg(color);
+        cell.set_symbol(symbol).set_fg(color);
     }
     thumb
 }
@@ -644,7 +673,7 @@ mod tests {
     use ratatui::Terminal;
 
     use super::super::tests::{frame_rows, test_screen};
-    use super::sidebar_width;
+    use super::ui::layout::sidebar_width;
 
     fn draw(screen: &crate::agent::tui::Screen, width: u16, height: u16) -> Terminal<TestBackend> {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -661,10 +690,40 @@ mod tests {
         }
     }
 
+    fn viewport(s: &super::Screen, term: &Terminal<TestBackend>) -> Vec<String> {
+        let r = s.body_area.get();
+        frame_rows(term)[usize::from(r.y)..usize::from(r.bottom())].to_vec()
+    }
+
     fn thumb(term: &Terminal<TestBackend>, x: u16, height: u16) -> Vec<u16> {
         (0..height)
             .filter(|&y| matches!(term.backend().buffer()[(x, y)].symbol(), "▐" | "#"))
             .collect()
+    }
+
+    #[test]
+    fn the_scrollbar_keeps_full_width_text_and_wide_character_tails_intact() {
+        use super::{draw_scrollbar, Modifier, Rect};
+        let mut term = Terminal::new(TestBackend::new(8, 4)).unwrap();
+        term.draw(|f| {
+            let buf = f.buffer_mut();
+            buf[(7, 0)].set_symbol("A");
+            buf[(6, 1)].set_symbol("界");
+            buf[(6, 2)].set_symbol("好");
+            buf[(7, 3)].set_symbol("Z");
+            let thumb = draw_scrollbar(f, Rect::new(7, 0, 1, 4), super::Theme::default(), 4, 4, 0);
+            assert_eq!(thumb, 2);
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        for (x, y, symbol) in [(7, 0, "A"), (6, 1, "界"), (6, 2, "好"), (7, 3, "Z")] {
+            let cell = &buf[(x, y)];
+            assert_eq!(cell.symbol(), symbol);
+            assert_eq!(cell.modifier.contains(Modifier::UNDERLINED), y >= 2);
+        }
+        for y in [1, 2] {
+            assert_eq!(buf[(7, y)].symbol(), " ");
+        }
     }
 
     #[test]
@@ -675,47 +734,49 @@ mod tests {
         }
         s.busy = true;
         let mut term = draw(&s, 80, 24);
-        let h = s.body_area.get().height;
-        let initial = thumb(&term, 79, h);
-        assert_eq!(initial.last(), Some(&(h - 1)));
+        let body = s.body_area.get();
+        let h = usize::from(body.height);
+        let scrollbar = |term: &Terminal<TestBackend>| thumb(term, body.right() - 1, body.bottom());
+        let initial = scrollbar(&term);
+        assert_eq!(initial.last(), Some(&(body.bottom() - 1)));
         assert!(initial.len() > 2);
+        let mut expected = vec!["▚ kazi".to_owned()];
+        expected.extend((0..38).map(|i| format!("row-{i:02}")));
         for step in 1..=80 {
             s.scroll_up(1);
             term.draw(|frame| s.draw(frame)).unwrap();
-            assert_eq!(thumb(&term, 79, h).len(), initial.len());
-            let first = 38usize.saturating_sub(h as usize + step);
-            assert!(frame_rows(&term)[0].contains(&format!("row-{first:02}")));
+            assert_eq!(scrollbar(&term).len(), initial.len());
+            let first = expected.len().saturating_sub(h + step);
+            assert!(viewport(&s, &term)[0].contains(&expected[first]));
         }
-        assert_eq!(thumb(&term, 79, h).first(), Some(&0));
+        assert_eq!(scrollbar(&term).first(), Some(&body.y));
         s.scroll_down(1);
         term.draw(|frame| s.draw(frame)).unwrap();
-        assert!(frame_rows(&term)[0].contains("row-01"));
+        assert!(viewport(&s, &term)[0].contains("row-00"));
         s.scroll_to_top();
         term.draw(|frame| s.draw(frame)).unwrap();
         for i in 38..90 {
             s.transcript.append_delta(&format!("row-{i:02}  \n"));
+            expected.push(format!("row-{i:02}"));
         }
         term.draw(|frame| s.draw(frame)).unwrap();
-        assert_eq!(thumb(&term, 79, h).len(), initial.len());
-        assert!(frame_rows(&term)[0].contains("row-00"));
+        assert_eq!(scrollbar(&term).len(), initial.len());
+        assert!(viewport(&s, &term)[0].contains("▚ kazi"));
         assert_eq!(s.new_lines.get(), 52);
         s.scroll_to_top();
         term.draw(|frame| s.draw(frame)).unwrap();
-        assert_eq!(thumb(&term, 79, h).len(), initial.len());
-        for page in 1..=5 {
+        assert_eq!(scrollbar(&term).len(), initial.len());
+        for page in 1..=expected.len().div_ceil(s.page_rows()) {
             s.scroll_down(s.page_rows());
             term.draw(|frame| s.draw(frame)).unwrap();
-            let first = (page * s.page_rows()).min(90 - h as usize);
-            for (i, row) in frame_rows(&term).iter().take(h as usize).enumerate() {
-                assert!(
-                    row.contains(&format!("row-{:02}", first + i)),
-                    "{page}/{i}: {row}"
-                );
+            let first = (page * s.page_rows()).min(expected.len() - h);
+            for (i, row) in viewport(&s, &term).iter().enumerate() {
+                assert!(row.contains(&expected[first + i]), "{page}/{i}: {row}");
             }
         }
         assert!(s.reading.get().is_none());
         assert_eq!(s.new_lines.get(), 0);
-        assert_eq!(thumb(&term, 79, h).last(), Some(&(h - 1)));
+        assert_eq!(scrollbar(&term).last(), Some(&(body.bottom() - 1)));
     }
 
     #[test]
@@ -729,20 +790,21 @@ mod tests {
         s.scroll_up(7);
         term.draw(|frame| s.draw(frame)).unwrap();
         let height = usize::from(s.body_area.get().height);
-        let before = frame_rows(&term);
+        let before = viewport(&s, &term);
         assert!(before[height - 1].contains("live-42"));
         s.transcript.append_delta("live-50  \n");
         s.flush_streaming();
         s.transcript.append_delta("new reply");
         term.draw(|frame| s.draw(frame)).unwrap();
-        assert_eq!(&frame_rows(&term)[..height], &before[..height]);
+        assert_eq!(&viewport(&s, &term)[..height], &before[..height]);
         assert_eq!(s.new_lines.get(), 2);
         s.scroll_to_entry(0);
         term.draw(|frame| s.draw(frame)).unwrap();
-        assert!(frame_rows(&term)[0].contains("live-00"));
+        assert!(viewport(&s, &term)[0].contains("▚ kazi"));
+        assert!(viewport(&s, &term)[1].contains("live-00"));
         s.scroll_down(usize::MAX);
         term.draw(|frame| s.draw(frame)).unwrap();
-        assert!(frame_rows(&term)[height - 1].contains("new reply"));
+        assert!(viewport(&s, &term)[height - 1].contains("new reply"));
         assert!(s.reading.get().is_none());
     }
 
@@ -763,24 +825,28 @@ mod tests {
         s.toggle_tools(24);
         let mut term = draw(&s, 80, 14);
         let height = usize::from(s.body_area.get().height);
-        assert!(frame_rows(&term)[1].starts_with("   "));
+        let expanded = viewport(&s, &term).join("\n");
+        assert!(
+            expanded.contains("file0.rs") && expanded.contains("file1.rs"),
+            "{expanded}"
+        );
         s.toggle_tools(24);
         term.draw(|frame| s.draw(frame)).unwrap();
         assert!(s.reading.get().is_none());
-        assert!(frame_rows(&term)[height - 1].contains("last line"));
+        assert!(viewport(&s, &term)[height - 1].contains("last line"));
         s.scroll_to_top();
         term.draw(|frame| s.draw(frame)).unwrap();
         s.scroll_to_entry(44);
         term.draw(|frame| s.draw(frame)).unwrap();
-        let tail = frame_rows(&term);
+        let tail = viewport(&s, &term);
         assert!(tail[0].contains("history"));
         assert!(tail[height - 1].contains("last line"));
-        assert!(tail[height - 3].contains("file9.rs"));
+        assert!(tail[height - 4].contains("file9.rs"));
         assert!(!tail.join("\n").contains("Ctrl+End"));
     }
 
     #[test]
-    fn ultrawide_transcript_and_input_use_both_edges_and_yield_only_to_the_sidebar() {
+    fn ultrawide_transcript_and_input_share_a_column_with_and_without_the_sidebar() {
         use ratatui::layout::Position;
         let mut s = test_screen();
         s.input.set_text("draft".into());
@@ -791,29 +857,48 @@ mod tests {
         s.transcript.append_delta(&text);
         let mut term = draw(&s, 270, 72);
         let area = s.body_area.get();
-        assert_eq!((area.x, area.right()), (0, 269));
+        assert_eq!((area.x, area.width), (0, 270));
         let rows = frame_rows(&term);
-        let height = usize::from(area.height);
-        assert!(rows[height - 4].starts_with(" ◆ 界"));
-        assert_eq!(rows[height - 4].matches('界').count(), 133);
-        assert_eq!(rows[height - 8].matches('界').count(), 133);
+        let bottom = usize::from(area.bottom());
+        // A 500-character double-width paragraph wraps to 3 full rows
+        // (135 characters each) and a tail in both live and committed text.
+        for end in [bottom, bottom - 4] {
+            for row in &rows[end - 4..end - 1] {
+                assert_eq!(row.find("界"), Some(usize::from(area.x)));
+                assert_eq!(row.matches('界').count(), 135);
+            }
+            assert_eq!(rows[end - 1].matches('界').count(), 95);
+        }
         assert_eq!(
-            thumb(&term, area.right(), area.height).last(),
-            Some(&(area.height - 1))
+            thumb(&term, area.right() - 1, area.bottom()).last(),
+            Some(&(area.bottom() - 1))
         );
-        assert!(s.click_input(Position::new(1, 70)));
+        let y = rows.iter().position(|row| row.contains("draft")).unwrap() as u16;
+        assert!(!s.click_input(Position::new(0, area.bottom() - 1)));
+        assert!(s.click_input(Position::new(area.x, y)));
         assert_eq!(s.input.cursor, 0);
-        assert!(s.click_input(Position::new(268, 70)));
+        assert!(!s.click_input(Position::new(area.right(), y)));
+        assert!(s.click_input(Position::new(area.right() - 1, y)));
         assert_eq!(s.input.cursor, 5);
         s.sidebar = true;
         s.jobs_running = 1;
         term.draw(|frame| s.draw(frame)).unwrap();
         let body = s.body_area.get();
-        assert_eq!((body.x, body.right()), (0, 270 - sidebar_width(270) - 1));
-        assert!(frame_rows(&term).join("\n").contains("workspace"));
-        assert!(s.click_input(Position::new(268, 70)));
+        assert_eq!((body.x, body.width), (0, 231));
+        assert_eq!(body.bottom(), area.bottom());
+        assert!(!s.click_input(Position::new(body.right(), y)));
+        assert!(s.click_input(Position::new(body.right() - 1, y)));
+        let rows = frame_rows(&term);
+        let (i, header) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.contains("Workspace"))
+            .unwrap();
+        let x = unicode_width::UnicodeWidthStr::width(header.split_once("Ctrl+B").unwrap().0);
         assert_eq!(
-            s.composer_hits.borrow().at(Position::new(268, 0)),
+            s.composer_hits
+                .borrow()
+                .at(Position::new(x as u16, i as u16)),
             Some(super::Action::ctrl('b'))
         );
     }
@@ -1030,7 +1115,7 @@ mod tests {
         );
         seed_paragraphs(&mut screen, 40);
         let mut term = draw(&screen, 120, 24);
-        assert!(frame_rows(&term).join("\n").contains("workspace"));
+        assert!(frame_rows(&term).join("\n").contains("Workspace"));
         screen.scroll_up(20);
         term.draw(|frame| screen.draw(frame)).unwrap();
         let anchor = screen.reading.get().expect("scrolled").entry;
@@ -1039,7 +1124,7 @@ mod tests {
         term.draw(|frame| screen.draw(frame)).unwrap();
         assert_eq!(screen.reading.get().unwrap().entry, anchor);
         assert_eq!(screen.new_lines.get(), 0);
-        assert!(!frame_rows(&term).join("\n").contains("workspace"));
+        assert!(!frame_rows(&term).join("\n").contains("Workspace"));
 
         screen.sidebar = true;
         term.draw(|frame| screen.draw(frame)).unwrap();
@@ -1055,6 +1140,7 @@ mod tests {
         use super::{Action, SidebarSection};
 
         let mut s = test_screen();
+        s.sidebar = true;
         s.todos = (0..20)
             .map(|i| {
                 let status = match i {
@@ -1097,19 +1183,19 @@ mod tests {
                 .borrow()
                 .at(Position::new(x as u16, y as u16))
         };
-        assert_eq!(s.body_area.get().y, 0);
-        assert_eq!(s.body_area.get().height, 12);
+        assert_eq!(s.body_area.get().y, 1);
+        assert_eq!(s.body_area.get().height, 10);
         let text = frame_rows(&term).join("\n");
-        assert_eq!(text.matches("plan 16/20").count(), 1, "{text}");
+        assert_eq!(text.matches("16 / 20").count(), 1, "{text}");
         assert_eq!(text.matches("2 paused").count(), 1, "{text}");
         assert_eq!(action(&term, &s, "step 16"), Some(Action::Command("plan")));
         assert_eq!(
             action(&term, &s, "first follow-up"),
             Some(Action::Command("queue"))
         );
-        assert_eq!(action(&term, &s, "/jobs"), Some(Action::Command("jobs")));
+        assert_eq!(action(&term, &s, "Jobs"), Some(Action::Command("jobs")));
         assert_eq!(
-            action(&term, &s, "Changes (20)"),
+            action(&term, &s, "Changes"),
             Some(Action::ToggleSidebarSection(SidebarSection::Changes))
         );
         s.sidebar_folds.toggle(SidebarSection::Plan);
@@ -1124,8 +1210,8 @@ mod tests {
             folded.contains("2 paused") && folded.contains("1 running"),
             "{folded}"
         );
-        assert_eq!(action(&term, &s, "/queue"), Some(Action::Command("queue")));
-        assert_eq!(action(&term, &s, "/plan"), Some(Action::Command("plan")));
+        assert_eq!(action(&term, &s, "Queue"), Some(Action::Command("queue")));
+        assert_eq!(action(&term, &s, "Plan"), Some(Action::Command("plan")));
         s.sidebar_folds.toggle(SidebarSection::Queue);
         term.draw(|frame| s.draw(frame)).unwrap();
         let reopened = frame_rows(&term).join("\n");
@@ -1135,28 +1221,29 @@ mod tests {
     #[test]
     fn sidebar_restores_plan_and_queue_rails_when_hidden_or_resized() {
         let mut s = test_screen();
+        s.sidebar = true;
         s.todos.push(("next action".into(), "pending".into()));
         let wide = draw(&s, 120, 24);
-        assert!(frame_rows(&wide).join("\n").contains("workspace"));
+        assert!(frame_rows(&wide).join("\n").contains("Workspace"));
         s.queued.push_back("review me".into());
         for (sidebar, width, height) in [(true, 80, 24), (true, 120, 14), (false, 120, 24)] {
             s.sidebar = sidebar;
             let term = draw(&s, width, height);
             let rows = frame_rows(&term);
-            assert!(!rows.join("\n").contains("workspace"));
-            assert!(rows[0].contains("next action"));
-            assert!(rows[usize::from(height - 4)].contains("review me"));
-            assert_eq!(rows.join("\n").matches("1 queued").count(), 1);
+            assert!(!rows.join("\n").contains("Workspace"));
+            assert!(rows[usize::from(s.body_area.get().y - 1)].contains("next action"));
+            assert!(rows[usize::from(s.body_area.get().bottom())].contains("review me"));
+            assert_eq!(rows.join("\n").matches("1 waiting").count(), 1);
         }
         s.sidebar = true;
         s.todos.clear();
         let wide = draw(&s, 120, 24);
         let text = frame_rows(&wide).join("\n");
         assert!(
-            text.contains("workspace") && text.contains("review me"),
+            text.contains("Workspace") && text.contains("review me"),
             "{text}"
         );
-        assert_eq!(text.matches("1 queued").count(), 1, "{text}");
+        assert_eq!(text.matches("1 waiting").count(), 1, "{text}");
     }
 
     #[test]
@@ -1177,19 +1264,19 @@ mod tests {
         );
 
         let wide = draw(&screen, 120, 24);
-        assert!(frame_rows(&wide).join("\n").contains("workspace"));
+        assert!(frame_rows(&wide).join("\n").contains("Workspace"));
         for (width, height) in [(80u16, 24u16), (120, 14), (160, 13)] {
             let term = draw(&screen, width, height);
             assert!(
-                !frame_rows(&term).join("\n").contains("workspace"),
+                !frame_rows(&term).join("\n").contains("Workspace"),
                 "{width}x{height} must stay single-column"
             );
         }
         let tall = draw(&screen, 120, 30);
-        assert!(frame_rows(&tall).join("\n").contains("workspace"));
+        assert!(frame_rows(&tall).join("\n").contains("Workspace"));
 
         assert_eq!(sidebar_width(120), 30);
         assert_eq!(sidebar_width(160), 36, "wide terminals cap the sidebar");
-        assert_eq!(sidebar_width(116), 29);
+        assert_eq!(sidebar_width(116), 30);
     }
 }

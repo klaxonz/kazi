@@ -125,7 +125,11 @@ fn queue_report_lists_and_drops_follow_ups() {
         let text = frame_rows(&terminal).join("\n");
         assert!(text.contains("1. first task"), "{text}");
         assert!(text.contains("2. second task"), "{text}");
-        assert!(text.contains("2 · Paused"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Queue (2)") && line.contains("Paused")),
+            "{text}"
+        );
         screen.close_overlay();
         assert!(screen.transcript.is_empty());
 
@@ -213,6 +217,10 @@ fn queue_report_lists_and_drops_follow_ups() {
                 &bg_tx,
             )
             .await;
+            if cmd == "plan" {
+                assert!(matches!(screen.overlay, Some(Overlay::Work(_))));
+                screen.work_key(ratatui::crossterm::event::KeyCode::Enter.into(), 1);
+            }
             let Some(Overlay::Output(view)) = screen.overlay.take() else {
                 panic!("{cmd}")
             };
@@ -220,6 +228,9 @@ fn queue_report_lists_and_drops_follow_ups() {
             assert!(text.contains(needle), "{cmd}: {text}");
             if cmd == "plan" {
                 assert!(text.contains("[x] write the test"));
+                screen.close_overlay();
+                assert!(matches!(screen.overlay, Some(Overlay::Work(_))));
+                screen.close_overlay();
             }
         }
     });
@@ -289,6 +300,9 @@ async fn reading_reports_and_retrying_an_empty_save_preserve_the_editor() {
     let allows = SessionAllows::default();
     let (sender, _) = tokio::sync::mpsc::unbounded_channel();
     let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    screen
+        .todos
+        .push(("Inspect test failures".into(), "in_progress".into()));
     screen.input.set_text("a draft 文本".into());
     screen.input.left();
     let cursor = screen.input.cursor;
@@ -311,12 +325,20 @@ async fn reading_reports_and_retrying_an_empty_save_preserve_the_editor() {
         )
         .await;
         terminal.draw(|frame| screen.draw(frame)).unwrap();
+        if command == "plan" {
+            assert!(matches!(screen.overlay, Some(Overlay::Work(_))));
+            screen.work_key(ratatui::crossterm::event::KeyCode::Enter.into(), 1);
+        }
         let Some(Overlay::Output(view)) = &mut screen.overlay else {
             panic!("{command}");
         };
         view.scroll_page(1);
         assert!(!view.raw().is_empty());
         screen.close_overlay();
+        if command == "plan" {
+            assert!(matches!(screen.overlay, Some(Overlay::Work(_))));
+            screen.close_overlay();
+        }
         terminal.draw(|frame| screen.draw(frame)).unwrap();
         assert_eq!(screen.input.text, "a draft 文本");
         assert_eq!(screen.input.cursor, cursor);
@@ -386,7 +408,22 @@ async fn tui_commands_cover_the_shared_command_set() {
             assert!(matches!(screen.overlay.take(), Some(Overlay::Tasks(_))));
             assert_eq!(screen_text(&screen), before);
         }
-        if matches!(cmd, "status" | "context" | "usage" | "plan") {
+        if matches!(cmd, "queue" | "plan") {
+            assert_eq!(
+                screen.feedback_text(),
+                Some(if cmd == "queue" {
+                    "No follow-ups queued"
+                } else {
+                    "No plan yet"
+                })
+            );
+            assert_eq!(screen_text(&screen), before);
+        }
+        if matches!(cmd, "status" | "context" | "usage") {
+            if cmd == "plan" {
+                assert!(matches!(screen.overlay, Some(Overlay::Work(_))));
+                screen.work_key(ratatui::crossterm::event::KeyCode::Enter.into(), 1);
+            }
             let Some(Overlay::Output(view)) = screen.overlay.take() else {
                 panic!("{cmd}")
             };
@@ -595,6 +632,64 @@ fn branch_command_switches_to_a_copy_and_clears_session_approvals() {
 }
 
 #[test]
+fn history_branch_moves_first_question_to_draft_and_keeps_source() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
+        let source = format!("branch-point-{}", std::process::id());
+        if let Some(agent) = slot.lock().await.as_mut() {
+            agent
+                .history
+                .push(crate::llm::Message::user("branch this history"));
+        }
+        let mut sess = SessionState {
+            cfg: crate::config::Config::default(),
+            provider: None,
+            model: None,
+            session_name: source.clone(),
+            config_file: None,
+            jobs: None,
+        };
+        let mut screen = test_screen();
+        screen.session_name = source.clone();
+        let allows = SessionAllows::default();
+        allows.lock().unwrap().push("cargo test".into());
+        screen
+            .save_now(slot.lock().await.as_ref().unwrap())
+            .unwrap();
+        screen.choose_branch_point(&source);
+        let Some(Overlay::Branch(panel)) = &mut screen.overlay else {
+            panic!("missing branch selector")
+        };
+        assert_eq!(panel.before(), None);
+        panel.step(-1);
+        screen
+            .create_history_branch(&slot, &mut sess, &allows)
+            .await
+            .unwrap();
+        assert!(screen.overlay.is_none());
+        assert_eq!(screen.input.text, "branch this history");
+        assert_eq!(slot.lock().await.as_ref().unwrap().history.msgs_len(), 0);
+        assert_ne!(sess.session_name, source);
+        assert_eq!(screen.session_name, sess.session_name);
+        assert!(
+            allows.lock().unwrap().is_empty(),
+            "a new branch starts with no session approvals"
+        );
+        let copy = crate::agent::session::load(&sess.session_name).unwrap();
+        assert!(copy.messages.is_empty());
+        let info = crate::agent::session::branch_info(&sess.session_name).unwrap();
+        assert_eq!(info.parent, source);
+        assert_eq!(info.parent_messages, 0);
+        let original = crate::agent::session::load(&source).unwrap();
+        assert_eq!(original.messages.len(), 1, "source history is untouched");
+
+        let _ = crate::agent::session::delete(&source);
+        let _ = crate::agent::session::delete(&sess.session_name);
+    });
+}
+
+#[test]
 fn rename_repoints_autosave_and_keeps_the_old_file() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
@@ -628,8 +723,11 @@ fn rename_repoints_autosave_and_keeps_the_old_file() {
         .await;
         assert_eq!(sess.session_name, new_name);
         assert_eq!(screen.session_name, new_name);
-        let text = screen_text(&screen);
-        assert!(text.contains("auto-save now targets"), "{text}");
+        assert_eq!(
+            screen.feedback_text(),
+            Some(format!("Saving as {new_name}").as_str())
+        );
+        assert!(!screen_text(&screen).contains(".json"));
         assert!(
             crate::agent::session::load(&new_name).is_ok(),
             "conversation snapshot written"
@@ -646,10 +744,8 @@ fn rename_repoints_autosave_and_keeps_the_old_file() {
             &bg_tx,
         )
         .await;
-        assert!(
-            screen_text(&screen).contains("current session:"),
-            "bare /rename explains the current name"
-        );
+        assert_eq!(screen.input.text, "/rename ");
+        assert_eq!(screen.session_name, new_name);
     });
 }
 
@@ -760,19 +856,29 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
             20,
         );
 
+        // A wide workspace opens when work is present unless explicitly hidden.
+        assert!(s.sidebar);
+        let mut initial = Terminal::new(TestBackend::new(140, 34)).unwrap();
+        initial.draw(|f| test_screen().draw(f)).unwrap();
+        assert!(!frame_rows(&initial).join("\n").contains("Workspace"));
+        initial.draw(|f| s.draw(f)).unwrap();
+        assert!(frame_rows(&initial).join("\n").contains("Workspace"));
         // Narrow screen (80 cols): sidebar collapses automatically
         let mut narrow = Terminal::new(TestBackend::new(80, 24)).unwrap();
         narrow.draw(|f| s.draw(f)).unwrap();
         let narrow_text = frame_rows(&narrow).join("\n");
-        assert!(!narrow_text.contains("workspace"), "{narrow_text}");
+        assert!(!narrow_text.contains("Workspace"), "{narrow_text}");
 
         // A populated sidebar shows file edits on a wide screen.
         let mut wide = Terminal::new(TestBackend::new(140, 34)).unwrap();
         wide.draw(|f| s.draw(f)).unwrap();
         let wide_text = frame_rows(&wide).join("\n");
-        assert!(wide_text.contains("workspace"), "{wide_text}");
-        assert_eq!(wide_text.matches("plan 1/2").count(), 1, "{wide_text}");
-        assert!(wide_text.contains("Changes (1)"), "{wide_text}");
+        assert!(wide_text.contains("Workspace"), "{wide_text}");
+        assert_eq!(wide_text.matches("1 / 2").count(), 1, "{wide_text}");
+        assert!(
+            wide_text.contains("Changes") && wide_text.contains("1 file"),
+            "{wide_text}"
+        );
         assert!(wide_text.contains("src/agent/tui.rs"), "{wide_text}");
 
         // `/sidebar off` hides it and persists `[ui] sidebar = false`
@@ -789,7 +895,7 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
         assert!(!s.sidebar);
         wide.draw(|f| s.draw(f)).unwrap();
         let hidden_text = frame_rows(&wide).join("\n");
-        assert!(!hidden_text.contains("workspace"), "{hidden_text}");
+        assert!(!hidden_text.contains("Workspace"), "{hidden_text}");
 
         let saved = std::fs::read_to_string(&path).unwrap();
         let parsed: crate::config::Config = toml::from_str(&saved).unwrap();
@@ -929,6 +1035,19 @@ fn retry_returns_the_last_task() {
         )
         .await;
         assert_eq!(follow.as_deref(), Some("fix the test"));
+        for (cmd, expected) in [
+            ("retry bad-option", ""),
+            ("retry edit", "fix the test"),
+            ("retry edit", "new draft"),
+        ] {
+            let follow =
+                run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+            assert!(follow.is_none());
+            assert_eq!(screen.input.text, expected);
+            if !expected.is_empty() {
+                screen.input.set_text("new draft".to_string());
+            }
+        }
     });
 }
 
@@ -947,19 +1066,22 @@ async fn retry_reviews_partial_work_and_keeps_the_draft() {
         jobs: None,
     };
     let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
-    let follow = run_command(
-        "retry",
-        &mut screen,
-        &slot,
-        &mut session,
-        &SessionAllows::default(),
-        &crate::tools::Permission::default(),
-        &sender,
-    )
-    .await;
-    assert!(follow.is_none());
-    assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 4));
-    assert_eq!(screen.input.text, "my draft");
+    for cmd in ["retry", "retry edit"] {
+        let follow = run_command(
+            cmd,
+            &mut screen,
+            &slot,
+            &mut session,
+            &SessionAllows::default(),
+            &crate::tools::Permission::default(),
+            &sender,
+        )
+        .await;
+        assert!(follow.is_none());
+        assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 4));
+        assert_eq!(screen.input.text, "my draft");
+        screen.close_overlay();
+    }
 }
 
 #[tokio::test]
@@ -1024,4 +1146,69 @@ async fn switch_and_retry_uses_the_failed_goal_only_after_a_successful_switch() 
     assert_eq!(screen.input.text, "draft");
     assert!(screen.queue_paused);
     assert_eq!(screen.queued[0].text, "follow-up");
+}
+
+#[tokio::test]
+async fn cross_launch_undo_requires_visible_preview_and_rechecks_file() {
+    use crate::tools::checkpoint::Checkpointing;
+    let dir = std::env::temp_dir().join(format!("kazi-undo-review-{}", std::process::id()));
+    let path = dir.join("release.txt");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = dir.join("checkpoints");
+    let first = Checkpointing::new(store.clone());
+    first.identify("release");
+    first.open_task_epoch("prepare notes", 0, 0);
+    first.snapshot(&path);
+    std::fs::write(&path, "draft").unwrap();
+    let mut agent = stub_agent();
+    let second = Arc::new(Checkpointing::new(store));
+    second.identify("billing");
+    agent.ctx.checkpointing = Some(second);
+    let mut screen = test_screen();
+    screen.session_name = "billing".into();
+    let slot = Arc::new(tokio::sync::Mutex::new(Some(agent)));
+    let mut sess = SessionState {
+        cfg: Default::default(),
+        provider: None,
+        model: None,
+        session_name: screen.session_name.clone(),
+        config_file: None,
+        jobs: None,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut term = Terminal::new(TestBackend::new(210, 57)).unwrap();
+    for i in 0..2 {
+        run_command(
+            "undo",
+            &mut screen,
+            &slot,
+            &mut sess,
+            &SessionAllows::default(),
+            &crate::tools::Permission::default(),
+            &tx,
+        )
+        .await;
+        let guard = slot.lock().await;
+        let agent = guard.as_ref().unwrap();
+        screen.apply_file_restore(agent);
+        assert!(path.exists());
+        term.draw(|f| screen.draw(f)).unwrap();
+        let page = frame_rows(&term).join("\n");
+        assert!(
+            page.contains("Other chat")
+                && page.contains("Previous run")
+                && page.contains("release.txt"),
+            "{page}"
+        );
+        if i == 0 {
+            std::fs::write(&path, "edited").unwrap();
+        }
+        screen.apply_file_restore(agent);
+        if i == 0 {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited");
+        }
+    }
+    assert!(!path.exists());
+    assert_eq!(screen.session_name, "billing");
+    std::fs::remove_dir_all(dir).unwrap();
 }

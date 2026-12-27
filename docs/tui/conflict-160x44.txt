@@ -1,44 +1,44 @@
+ K   D:/tmp  /  fix-flaky-test                                                                                                                       Esc Discard
                                                                                                                                                                 
-                    ╭ ◆ Conflict · disk changed · refreshed diff ────────────────────────────────────────────────────────────── 1 accepted ╮                    
-                    │ [x] src/config.rs +1 −1                                                                                              │                    
-                    │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│                    
-                    │--- src/config.rs                                                                                                     │                    
-                    │+++ src/config.rs                                                                                                     │                    
-                    │@@ -1 +1 @@                                                                                                           │                    
-                    │-const LIMIT: usize = 8;                                                                                              │                    
-                    │+const LIMIT: usize = 12;                                                                                             │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │                                                                                                                      │                    
-                    │ r reread · o overwrite selected · Esc discard                                                                        │                    
-                    │ Up/Down file · Space toggle · a all · n none                                                                         │                    
-                    ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯                    
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                                                 
+Conflict · files changed on disk                                                                                                                 1 of 1 selected
+ Reread before overwriting. Enter will not write.                                                                                                               
+                                                                                                                                                                
+ [x] src/config.rs                  +1 −1     src/config.rs                                                                                                     
+                                                Before                                                   After                                                  
+                                                  │ @@ -1 +1 @@                                                                                                 
+                                                1 │ -const LIMIT: usize = 8;                             1 │ +const LIMIT: usize = 12;                          
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                                                                
+ r reread   o overwrite selected   Esc discard                                                                                                                  
+ Space toggle   ↑↓ file                                                                                                                                         

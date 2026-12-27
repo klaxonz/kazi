@@ -1,17 +1,15 @@
- ─────────────── ◆ kazi · sess · clinepass/deepseek-v4.1-flash ──────────────── 
+ K   D:/tmp  /  Session                           Ctrl+R Sessions    F2 Settings
                                                                                 
-▍❯ 今天是什么日志                                                               
+───────────────── kazi · sess · clinepass/deepseek-v4.1-flash ──────────────────
+▎                                                                               
+▎ You   今天是什么日志                                                          
+▎                                                                               
                                                                                 
- ▸ Run 5 commands  · 4 ok  · 1 failed  · 616ms                          Expand  
-   ✗ Run wmic os get localdatetime                             failed  Details  
+▸ 5 commands  4 succeeded, 1 failed                                             
+  ✗ Command wmic os get localdatetime                              exit 1  12ms 
                                                                                 
- ◆ 今天是 2026年10月22日，星期四（当前时间约 16:12）。                          
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
+▚ kazi                                                                          
+今天是 2026年10月22日，星期四（当前时间约 16:12）。                             
                                                                                 
                                                                                 
                                                                                 
@@ -19,6 +17,8 @@
                                                                                 
                                                                                 
                                                                                 
-╭─ D:/tmp · yolo · ⠋ Generating 0s ───────────────────────── balanced · 20.6% ─╮
-│ ❯  Queue a follow-up                                                         │
-╰─ Esc stop ─────────────────────────────────────────────────── Ctrl+E result ─╯
+                                                                                
+▎ ❯  Queue a follow-up                                                          
+▎                                                                               
+▎ Auto-approve · deepseek-v4.1-flash  ·  balanced  ━────── 20.6%   Enter Queue  
+⠋ Writing a reply                                                       Esc Stop

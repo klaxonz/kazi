@@ -1,3 +1,17 @@
+ K   ~/Code/kazi  /  Session                                                                                                        Esc Back
+                                                                                                                                            
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                                            
+Sessions                                                                                                                      1 of 2 matches
+                                                                                                                                            
+ Search timeout▏                                                                                                                            
+                                                                                                                                            
+ ❯ ★ gateway-retry  Check the gateway timeout                           gateway-retry                                                       
+                                                                        D:/Code/kazi                                                        
+     review-tests   The timeout test passes with the local server.      2 messages                                                          
+                                                                                                                                            
+                                                                        You   Check the gateway timeout                                     
+                                                                        Kazi  The backup model answered after 320 ms.                       
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
@@ -10,22 +24,6 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-        ╭ ◆ sessions ────────────────────────────────────────────────────────────────────────────────────────────────── 2 sessions ╮        
-        │ filter: timeout█                                                                                                         │        
-        │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│        
-        │ ❯ ★ gateway-retry  Check the gateway timeout                      │Match · Check the gateway timeout                     │        
-        │   review-tests     The timeout test passes with the local server. │gateway-retry                                         │        
-        │                                                                   │D:/Code/kazi                                          │        
-        │                                                                   │2 messages                                            │        
-        │                                                                   │                                                      │        
-        │                                                                   │kazi: The backup model answered after 320 ms.         │        
-        │                                                                   │you: Check the gateway timeout                        │        
-        │                                                                   │                                                      │        
-        │                                                                   │                                                      │        
-        │                                                                   │                                                      │        
-        │                                                                   │                                                      │        
-        │ Enter resume · F2 star · F3 preview · Tab stars · Delete remove · Esc                                                    │        
-        ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯        
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
@@ -37,4 +35,6 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                             
+ Enter jump   F3 preview   Ctrl+U clear   F2 unstar   F4 branch   Tab stars   Delete remove   Esc close                                     

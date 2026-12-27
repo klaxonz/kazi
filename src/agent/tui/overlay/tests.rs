@@ -146,6 +146,29 @@ fn diff_view_scrolls_and_clamps() {
 }
 
 #[test]
+fn mono_reader_changes_only_the_interface_not_the_patch_or_filename() {
+    use super::super::theme::ThemeName;
+    let mut screen = super::super::tests::test_screen();
+    let patch = "@@ -1 +1 @@\n-original\n+中文 · …";
+    screen.overlay = Some(Overlay::Diff(DiffView::new("fix · path.rs", patch)));
+    let mut term = Terminal::new(TestBackend::new(90, 20)).unwrap();
+    for (name, sep) in [(ThemeName::Mono, "|"), (ThemeName::Dark, "·")] {
+        screen.theme = Theme::for_name(name);
+        term.draw(|f| screen.draw(f)).unwrap();
+        let frame = super::super::tests::frame_rows(&term).join("\n");
+        assert!(
+            frame.contains(&format!("diff {sep} fix · path.rs")),
+            "{frame}"
+        );
+        assert!(frame.contains("中文 · …"), "{frame}");
+        let Some(Overlay::Diff(view)) = &screen.overlay else {
+            unreachable!()
+        };
+        assert_eq!(view.reader.raw(), patch);
+    }
+}
+
+#[test]
 fn tool_output_reader_reaches_the_end_of_a_wide_line() {
     let mut screen = super::super::tests::test_screen();
     let output = format!("{}\x1b[31mright edge\x1b[0m", "界".repeat(600));
@@ -164,7 +187,11 @@ fn tool_output_reader_reaches_the_end_of_a_wide_line() {
     screen.reader_key(key(KeyCode::Char('w')));
     term.draw(|f| screen.draw(f)).unwrap();
     let aligned = super::super::tests::frame_rows(&term);
-    assert!(aligned[2].trim().is_empty());
+    assert_eq!(
+        aligned.iter().filter(|row| row.contains('界')).count(),
+        1,
+        "{aligned:?}"
+    );
     assert!(aligned[11].contains("Left/Right"));
     for _ in 0..output.width().div_ceil(8) {
         screen.reader_key(key(KeyCode::Right));
@@ -208,6 +235,8 @@ fn narrow_approval_keeps_decisions_and_scroll_position_visible() {
     terminal
         .draw(|frame| {
             let view = ApprovalView {
+                id: 0,
+                selection: None,
                 tool: "run_command",
                 summary: &summary,
                 origin: "task",
@@ -224,12 +253,12 @@ fn narrow_approval_keeps_decisions_and_scroll_position_visible() {
         .unwrap();
     let rows = super::super::tests::frame_rows(&terminal).join("\n");
     for label in [
-        "[y] once",
-        "[a] session",
-        "[n] deny",
-        "[r] reason",
+        "y Allow once",
+        "a Same command this session",
+        "n Deny",
+        "r Give a reason",
         "PgUp/PgDn scroll 2-",
-        "destructive",
+        "overwrite commits",
     ] {
         assert!(rows.contains(label), "{rows}");
     }
@@ -253,14 +282,127 @@ fn pending_changes_show_the_write_action_at_narrow_widths() {
     let mut term = Terminal::new(TestBackend::new(55, 16)).unwrap();
     term.draw(|f| screen.draw(f)).unwrap();
     let frame = super::super::tests::frame_rows(&term).join("\n");
-    assert!(frame.contains("Pending changes"), "{frame}");
-    assert!(frame.contains("Enter apply 1 · Esc cancel"), "{frame}");
+    assert!(frame.contains("Review changes"), "{frame}");
+    assert!(frame.contains("Enter apply 1   Esc discard"), "{frame}");
     let hit = screen.overlay_hit.get().unwrap();
     assert_eq!(hit.shown, 1);
     assert!(screen.overlay_click(hit.area.as_position()));
     assert!(
         matches!(&screen.overlay, Some(Overlay::Changeset(changes)) if changes.files[0].accepted)
     );
+}
+
+#[test]
+fn only_a_visible_unmodified_decision_can_apply_a_review() {
+    use super::{Changeset, ChangesetFile, ReviewAction};
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    let mut s = super::super::tests::test_screen();
+    let file = ChangesetFile {
+        path: "example.txt".into(),
+        added: 1,
+        removed: 1,
+        accepted: true,
+        diff: "@@ -1 +1 @@\n-before\n+after".into(),
+    };
+    let press = |s: &mut super::Screen, key| {
+        let Some(Overlay::Changeset(c)) = &mut s.overlay else {
+            unreachable!()
+        };
+        c.key(key, s.overlay_hit.get(), s.theme)
+    };
+    for (conflict, code, verdict) in [
+        (false, KeyCode::Enter, ReviewAction::Apply),
+        (true, KeyCode::Char('o'), ReviewAction::Overwrite),
+    ] {
+        let mut panel = Changeset::new(vec![file.clone()], Some(3));
+        panel.conflict = conflict;
+        s.push_overlay(Overlay::Changeset(panel));
+        let key = KeyEvent::from(code);
+        assert_eq!(press(&mut s, key), None, "not drawn");
+        for (w, h) in [(60, 20), (12, 4), (26, 12), (140, 40)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| s.draw(f)).unwrap();
+            for mods in [
+                KeyModifiers::CONTROL,
+                KeyModifiers::ALT,
+                KeyModifiers::SHIFT,
+            ] {
+                assert_eq!(press(&mut s, KeyEvent::new(code, mods)), None);
+            }
+            let mut held = key;
+            held.kind = KeyEventKind::Repeat;
+            assert_eq!(press(&mut s, held), None);
+            if conflict {
+                assert_eq!(press(&mut s, KeyCode::Enter.into()), None);
+            }
+            assert_eq!(
+                press(&mut s, key).as_ref(),
+                (w >= 60).then_some(&verdict),
+                "{w}x{h}"
+            );
+        }
+        assert_eq!(
+            press(&mut s, KeyCode::Char('r').into()),
+            conflict.then_some(ReviewAction::Reread)
+        );
+        assert_eq!(press(&mut s, KeyCode::Char('n').into()), None);
+        assert_eq!(press(&mut s, key), None);
+        assert_eq!(
+            press(&mut s, KeyCode::Esc.into()),
+            Some(ReviewAction::Discard)
+        );
+        s.close_overlay();
+    }
+}
+
+#[test]
+fn wide_review_keeps_selection_and_navigation_independent() {
+    use super::{Changeset, ChangesetFile};
+    use ratatui::layout::Position;
+    let mut screen = super::super::tests::test_screen();
+    let files = ["parser.py", "test_parser.py"]
+        .into_iter()
+        .map(|name| ChangesetFile {
+            path: name.into(),
+            added: 1,
+            removed: 0,
+            accepted: true,
+            diff: format!("@@ -0,0 +1 @@\n+{name}"),
+        })
+        .collect();
+    screen.overlay = Some(Overlay::Changeset(Changeset::new(files, Some(3))));
+    let mut term = Terminal::new(TestBackend::new(210, 57)).unwrap();
+    term.draw(|f| screen.draw(f)).unwrap();
+    let hit = screen.overlay_hit.get().unwrap();
+    let preview = hit.feedback.unwrap();
+    assert!(preview.x > hit.area.right() && preview.bottom() < hit.footer.y);
+    let rows = super::super::tests::frame_rows(&term);
+    assert!(rows
+        .iter()
+        .any(|s| s.contains("Before") && s.contains("After")));
+    assert!(screen.overlay_click(Position::new(hit.area.x + 2, hit.area.y + 1)));
+    term.draw(|f| screen.draw(f)).unwrap();
+    let frame = super::super::tests::frame_rows(&term).join("\n");
+    for label in [
+        "Task #3",
+        "1 of 2 selected",
+        "[ ] test_parser.py",
+        "+test_parser.py",
+        "Enter apply 1",
+        "Esc discard",
+    ] {
+        assert!(frame.contains(label), "{frame}");
+    }
+    screen.overlay_scroll(-1, preview.as_position());
+    assert!(
+        matches!(&screen.overlay, Some(Overlay::Changeset(c)) if c.cursor==1 && c.tally()==(1,1))
+    );
+    screen.overlay_scroll(-1, hit.area.as_position());
+    assert!(
+        matches!(&screen.overlay, Some(Overlay::Changeset(c)) if c.cursor==0 && c.tally()==(1,1))
+    );
+    term.draw(|f| screen.draw(f)).unwrap();
+    assert_eq!(screen.overlay_hit.get().unwrap().footer, hit.footer);
 }
 
 #[test]
@@ -320,7 +462,7 @@ fn model_picker_shows_full_long_names_and_expands_on_narrow_screens() {
 }
 
 #[test]
-fn modal_backdrop_dims_without_erasing_underlying_frame() {
+fn picker_owns_the_page_and_sheets_dim_the_underlying_workspace() {
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
     let theme = Theme::default();
     let p = Picker::new("select provider", vec!["deepseek".into()], Some("deepseek"));
@@ -334,6 +476,14 @@ fn modal_backdrop_dims_without_erasing_underlying_frame() {
             Rect::new(0, 0, area.width, 1),
         );
         draw(f, area, theme, &Overlay::Picker(p.clone()));
+    })
+    .unwrap();
+    let top = super::super::tests::frame_rows(&term).remove(0);
+    assert!(top.contains("select provider") && !top.contains("underlying_marker"));
+    term.draw(|f| {
+        let area = f.area();
+        f.render_widget(Paragraph::new("underlying_marker"), area);
+        super::dim_backdrop(f, area, theme);
     })
     .unwrap();
     let buf = term.backend().buffer();
@@ -367,6 +517,8 @@ fn approval_prompt_renders_keys() {
             area,
             theme,
             ApprovalView {
+                id: 0,
+                selection: None,
                 tool: "run_command",
                 summary: "$ git push --force\n  cwd: D:/Code/init/kazi",
                 origin: "sub-agent",
@@ -387,18 +539,18 @@ fn approval_prompt_renders_keys() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(text.contains("approval required"));
+    assert!(text.contains("Run this command?"));
     assert!(text.contains("git push --force"));
     // the prompt says WHICH nested run and how many are waiting
     assert!(text.contains("sub-agent"), "{text}");
     assert!(text.contains("#3"), "{text}");
     assert!(text.contains("2 waiting"), "{text}");
     // the hint adapts to the width; the keys themselves never move
-    assert!(text.contains("[y] allow once"), "{text}");
+    assert!(text.contains("y Allow once"), "{text}");
     assert!(
-        text.contains("[a] allow this command for session"),
+        text.contains("a Allow this exact command for this session"),
         "{text}"
     );
-    assert!(text.contains("[n] deny"), "{text}");
-    assert!(text.contains("[r] reason"), "{text}");
+    assert!(text.contains("n Deny"), "{text}");
+    assert!(text.contains("r Give a reason"), "{text}");
 }

@@ -253,6 +253,18 @@ impl Agent {
         &mut self,
         task: &str,
         images: Vec<crate::llm::ImagePart>,
+        on_event: impl FnMut(AgentEvent),
+    ) -> Result<String, AgentError> {
+        self.clear_cancel();
+        self.run_prepared_task(task, images, on_event).await
+    }
+
+    /// The TUI arms cancellation before spawning, so even an immediate
+    /// stop received before the first poll belongs to this task.
+    pub(super) async fn run_prepared_task(
+        &mut self,
+        task: &str,
+        images: Vec<crate::llm::ImagePart>,
         mut on_event: impl FnMut(AgentEvent),
     ) -> Result<String, AgentError> {
         let attachment_count = images.len()
@@ -282,7 +294,6 @@ impl Agent {
         self.priced = false;
         // the switch budget is per task: a new task may fall back again
         self.fallback_switches = 0;
-        self.clear_cancel();
         // every task run gets a fresh checkpoint epoch: `/undo` restores the
         // files, `/rewind` also cuts the conversation back to `boundary`
         if let Some(cp) = &self.ctx.checkpointing {
@@ -293,6 +304,9 @@ impl Agent {
 
         for round in 0..self.max_rounds {
             if self.cancelled() {
+                if round == 0 {
+                    self.history.truncate_to(boundary);
+                }
                 // a cancelled task leaves no background job behind
                 self.stop_jobs();
                 return Err(AgentError::Cancelled);

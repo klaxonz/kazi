@@ -6,12 +6,15 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
 use super::super::input::{accepted_char, Input};
-use super::super::state::{FollowUp, Progress};
-use super::super::theme::{sanitize_terminal, Theme};
+use super::super::state::FollowUp;
+use super::super::state::Progress;
+use super::super::theme::sanitize_terminal;
+use super::super::ui;
 use super::super::Screen;
-use super::{centred, clear_block, draw_shortcuts, window, Hit};
+use super::{draw_shortcuts, Hit};
 
 #[derive(Clone, Debug, Default)]
 pub struct Queue {
@@ -20,51 +23,66 @@ pub struct Queue {
 }
 
 impl Queue {
-    fn actions(&self, paused: bool, empty: bool) -> &'static str {
-        if let Some(input) = &self.editor {
-            if input.text.trim().is_empty() {
-                "Empty task · Esc cancel"
-            } else {
-                "Enter save · Ctrl+J newline · Esc cancel"
-            }
-        } else if empty {
-            "Esc close"
-        } else if paused {
-            "Enter edit · p resume · t use current · Esc close"
-        } else {
-            "Enter edit · p pause · t use current · Esc close"
+    pub(in crate::agent::tui) fn editing_item(index: usize, item: &FollowUp) -> Self {
+        let mut editor = Input::default();
+        editor.text.clone_from(&item.text);
+        editor.cursor = editor.chars_len();
+        Self {
+            cursor: index,
+            editor: Some(editor),
         }
     }
 
-    pub fn shortcut(
-        &self,
-        hit: Hit,
-        position: Position,
-        theme: Theme,
-        paused: bool,
-        empty: bool,
-    ) -> Option<KeyEvent> {
-        if !hit.footer.contains(position) {
-            return None;
+    // Drawing and mouse hit testing must use the same actions, including
+    // boundaries where only one direction of movement is possible.
+    fn actions(&self, screen: &Screen) -> Vec<&'static str> {
+        if let Some(input) = &self.editor {
+            return vec![if input.text.trim().is_empty() {
+                "Ctrl+J new line · Esc cancel"
+            } else {
+                "Enter save · Ctrl+J new line · Esc cancel"
+            }];
         }
-        let text = if position.y == hit.footer.y {
-            self.actions(paused, empty)
+        let Some(item) = screen.queued.get(self.cursor) else {
+            return vec!["Esc close"];
+        };
+        let current = screen.target();
+        let changed = |item: &FollowUp| item.target.as_ref().is_some_and(|t| t != &current);
+        let head = &screen.queued[0];
+        let first = if !screen.queue_paused {
+            "p pause · Enter edit · Delete remove · Esc close"
+        } else if self.cursor != 0 && (changed(head) || head.progress != Progress::Pending) {
+            "p review #1 · Enter edit · Delete remove · Esc close"
+        } else if changed(head) {
+            "Enter edit · Delete remove · Esc close"
+        } else if head.progress != Progress::Pending {
+            "p retry #1 · Enter edit · Delete remove · Esc close"
         } else {
-            REORDER
+            "p resume · Enter edit · Delete remove · Esc close"
         };
-        let key = super::shortcut_at(hit.footer, theme, text, position.x)?;
-        let code = match key.as_str() {
-            "Enter" => KeyCode::Enter,
-            "Esc" => KeyCode::Esc,
-            "p" => KeyCode::Char('p'),
-            "t" => KeyCode::Char('t'),
-            "Delete" => KeyCode::Delete,
-            "Ctrl+J" => return Some(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL)),
-            "Shift+Up" => return Some(KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT)),
-            "Shift+Down" => return Some(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)),
-            _ => return None,
-        };
-        Some(KeyEvent::new(code, KeyModifiers::NONE))
+        let mut rows = vec![first];
+        if changed(item) {
+            rows.push("t use current settings for this message");
+        }
+        if screen.queued.len() > 1 {
+            rows.push(if self.cursor == 0 {
+                "Down next · Shift+Down move down"
+            } else if self.cursor + 1 == screen.queued.len() {
+                "Up previous · Shift+Up move up"
+            } else {
+                "Shift+Up move up · Shift+Down move down"
+            });
+        }
+        rows
+    }
+
+    pub fn shortcut(&self, hit: Hit, position: Position, screen: &Screen) -> Option<KeyEvent> {
+        ui::shortcut_event(
+            hit.footer,
+            screen.theme,
+            &self.actions(screen).join("\n"),
+            position,
+        )
     }
 
     pub fn select(&mut self, index: usize) {
@@ -87,16 +105,36 @@ impl Queue {
         tasks: &mut VecDeque<FollowUp>,
         paused: &mut bool,
     ) -> bool {
+        if key.kind == KeyEventKind::Release {
+            return false;
+        }
         if let Some(input) = self.editor.as_mut() {
             match key.code {
                 KeyCode::Esc => self.editor = None,
-                KeyCode::Enter if !input.text.trim().is_empty() => {
-                    tasks[self.cursor].text = std::mem::take(&mut input.text);
-                    tasks[self.cursor].progress = Progress::Pending;
-                    tasks[self.cursor].last_attempt = None;
+                KeyCode::Enter
+                    if key.kind == KeyEventKind::Press && !input.text.trim().is_empty() =>
+                {
+                    let Some(item) = tasks.get_mut(self.cursor) else {
+                        return false;
+                    };
+                    if item.text != input.text {
+                        item.text = std::mem::take(&mut input.text);
+                        item.progress = Progress::Pending;
+                        item.last_attempt = None;
+                    }
                     self.editor = None;
                 }
                 KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => input.newline(),
+                KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                    input.kill_to_start()
+                }
+                KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => input.delete_word(),
+                KeyCode::Char('z') if key.modifiers == KeyModifiers::CONTROL => {
+                    input.undo();
+                }
+                KeyCode::Char('y') if key.modifiers == KeyModifiers::CONTROL => {
+                    input.redo();
+                }
                 KeyCode::Backspace => input.backspace(),
                 KeyCode::Delete => input.delete(),
                 KeyCode::Left => input.left(),
@@ -123,23 +161,31 @@ impl Queue {
                     tasks.swap(previous, self.cursor);
                 }
             }
-            KeyCode::Enter => {
-                let mut editor = Input::default();
-                editor.set_text(tasks[self.cursor].text.clone());
-                self.editor = Some(editor);
+            KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                *self = Self::editing_item(self.cursor, &tasks[self.cursor]);
             }
-            KeyCode::Delete if key.kind == KeyEventKind::Press => {
+            KeyCode::Delete if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
                 tasks.remove(self.cursor);
                 self.step(0, tasks.len());
                 if tasks.is_empty() {
                     *paused = false;
                 }
             }
-            KeyCode::Char('p') if key.kind == KeyEventKind::Press => {
+            KeyCode::Char('p') if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+                if *paused && self.cursor != 0 && tasks[0].progress != Progress::Pending {
+                    self.cursor = 0;
+                    return false;
+                }
                 *paused = !*paused;
                 return !*paused;
             }
             _ => {}
+        }
+        if tasks
+            .front()
+            .is_some_and(|item| item.progress != Progress::Pending)
+        {
+            *paused = true;
         }
         false
     }
@@ -186,146 +232,328 @@ fn edit_cancel_reorder_pause_resume_and_remove() {
     assert!(panel.key(key(KeyCode::Esc), &mut tasks, &mut paused));
 }
 
-const REORDER: &str = "Shift+Up earlier · Shift+Down later · Delete remove";
-
 pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue) -> Option<Hit> {
     let theme = screen.theme;
     let count = screen.queued.len();
-    let state = if screen.queue_paused {
-        "Paused"
-    } else {
-        "Held while open"
-    };
-    let editing = panel.editor.is_some();
-    let storage = if screen.state.persist_queue {
-        " · saved"
-    } else {
-        ""
-    };
-    let badge = format!("{count} · {state}{storage}");
-    let height = if editing {
-        15
-    } else {
-        count.clamp(3, 12) as u16 + 7
-    };
-    let rect = centred(area, 92, height.min(area.height.saturating_sub(2)));
-    clear_block(
-        frame,
-        rect,
-        theme,
-        if editing { "Edit follow-up" } else { "Queue" },
-        Some(&badge),
-    );
-    if rect.height < 6 || rect.width < 10 {
+    if area.width < 12 || area.height < 4 {
         return None;
     }
-    let width = rect.width - 4;
-    let row = |index| Rect::new(rect.x + 2, rect.y + index, width, 1);
+    let actions = panel.actions(screen);
+    let current = screen.target();
     let target = screen
         .queued
         .get(panel.cursor)
-        .and_then(|q| q.target.as_ref());
-    let model = target.map_or_else(
-        || {
-            screen
-                .active_model_id()
-                .unwrap_or_else(|| screen.provider_model.clone())
-        },
-        |t| {
-            sanitize_terminal(&format!(
-                "{} · {} · {} · {}",
-                t.model, t.preset, t.permission, t.cwd
-            ))
+        .and_then(|q| q.target.as_ref())
+        .unwrap_or(&current);
+    let changed = count > 0 && target != &current;
+    let state = if count == 0 {
+        ""
+    } else if screen.queue_paused {
+        "Paused"
+    } else if screen
+        .queued
+        .front()
+        .and_then(|item| item.target.as_ref())
+        .is_some_and(|t| t != &current)
+    {
+        "Check message 1"
+    } else if screen.busy {
+        "After current task"
+    } else {
+        "Starts on close"
+    };
+    let title = if panel.editor.is_some() {
+        format!("Edit message {} of {count}", panel.cursor + 1)
+    } else if count == 0 {
+        "Queue".into()
+    } else {
+        format!("Queue ({count})")
+    };
+    let page = ui::Collection::draw(
+        frame,
+        area,
+        theme,
+        ui::ListSpec {
+            title: &title,
+            meta: state,
+            filter: false,
+            preview: if count == 0 {
+                0
+            } else if changed {
+                8
+            } else {
+                5
+            },
+            footer: actions.len() as u16,
         },
     );
-    let model_lines = super::wrap_identifier(&format!("To  {model}"), width as usize, 2);
-    let model_rows = model_lines
-        .len()
-        .min(rect.height.saturating_sub(5) as usize);
-    for (index, line) in model_lines.iter().take(model_rows).enumerate() {
+    let list = page.list;
+    let width = page.detail.width.max(6);
+    let editor = panel
+        .editor
+        .as_ref()
+        .map(|input| input.visual_rows(usize::from(list.width.saturating_sub(5)).max(1)));
+    let ascii = theme.glyphs.prompt == ">";
+    let sep = if ascii { " | " } else { " · " };
+    let mut details = Vec::new();
+    if count > 0 {
+        if editor.is_none() && panel.cursor == 0 && screen.queued[0].progress != Progress::Pending {
+            details.push((
+                "Retrying #1 may repeat work. Only #1 will run.".into(),
+                theme.warn,
+            ));
+        }
+        if target == &current {
+            let settings =
+                sanitize_terminal(&format!("{}{sep}{}", target.preset, target.permission));
+            let room = usize::from(width).saturating_sub(settings.width() + sep.width());
+            let model = super::list::clip_middle(
+                &sanitize_terminal(&target.model),
+                room,
+                theme.glyphs.ellipsis,
+            );
+            details.push((format!("{model}{sep}{settings}"), theme.dim));
+        } else {
+            // Retargeting can change permissions. Show both values before t.
+            details.push(("Queued settings -> current settings".into(), theme.warn));
+            for (field, old, new) in [
+                ("Model", &target.model, &current.model),
+                ("Preset", &target.preset, &current.preset),
+                ("Permission", &target.permission, &current.permission),
+                ("Folder", &target.cwd, &current.cwd),
+            ] {
+                if old != new {
+                    let budget = usize::from(width.saturating_sub(16));
+                    let clip = |value: &str, room| {
+                        super::list::clip_middle(
+                            &sanitize_terminal(value),
+                            room,
+                            theme.glyphs.ellipsis,
+                        )
+                    };
+                    let old = clip(old, (budget / 2).max(budget.saturating_sub(new.width())));
+                    let new = clip(new, budget.saturating_sub(old.width()));
+                    details.push((format!("{field:<12}{old} -> {new}"), theme.text));
+                }
+            }
+        }
+    }
+    let mut detail = page.detail;
+    if !detail.is_empty() && page.split {
+        let heading = format!("Message {} of {count}", panel.cursor + 1);
         frame.render_widget(
-            Paragraph::new(line.as_str()).style(Style::default().fg(theme.accent)),
-            row(1 + index as u16),
+            Line::styled(heading, theme.heading_style()),
+            ui::row(detail, 0),
+        );
+        detail = ui::band(detail, 2, detail.height);
+    }
+    let notes = details.len() as u16;
+    for (index, (text, color)) in details.into_iter().enumerate() {
+        frame.render_widget(
+            Line::styled(text, Style::default().fg(color)),
+            ui::row(detail, index as u16),
         );
     }
-    let top = 1 + model_rows as u16;
-    let footer_rows = if rect.height >= 8 && !editing && count > 0 {
-        2
-    } else {
-        1
-    };
-    let bottom = rect.height - 1 - footer_rows;
-    let available = usize::from(bottom - top);
-    let footer = Rect {
-        height: footer_rows,
-        ..row(bottom)
-    };
+    if let Some(item) = screen
+        .queued
+        .get(panel.cursor)
+        .filter(|_| page.split && editor.is_none())
+    {
+        let text = sanitize_terminal(&item.text);
+        let target = ui::band(detail, notes + 1, detail.height);
+        frame.render_widget(
+            Paragraph::new(text).wrap(ratatui::widgets::Wrap { trim: false }),
+            target,
+        );
+    }
+    let footer = page.footer;
+    for (i, text) in actions.iter().enumerate() {
+        draw_shortcuts(frame, ui::row(footer, i as u16), theme, text);
+    }
     let hit = Hit {
         area: Rect::default(),
+        step: 1,
         start: 0,
         shown: 0,
         feedback: None,
         footer,
     };
-    draw_shortcuts(
-        frame,
-        row(bottom),
-        theme,
-        panel.actions(screen.queue_paused, count == 0),
-    );
-    if footer_rows == 2 {
-        draw_shortcuts(frame, row(bottom + 1), theme, REORDER);
+    if list.is_empty() {
+        return Some(hit);
     }
-    if let Some(input) = &panel.editor {
-        let (lines, caret, column) = input.visual_rows(usize::from(width - 1));
-        let first = (caret + 1).saturating_sub(available);
-        for (index, line) in lines.iter().skip(first).take(available).enumerate() {
+    if let Some((lines, caret, column)) = editor {
+        ui::surface(frame, list, theme, ui::Role::Field);
+        ui::rail(frame, list, theme, theme.accent);
+        let inner = ui::inset(list, 2);
+        let first = (caret + 1).saturating_sub(usize::from(inner.height));
+        if panel
+            .editor
+            .as_ref()
+            .is_some_and(|input| input.text.is_empty())
+        {
             frame.render_widget(
-                Paragraph::new(line.as_str()).style(theme.body()),
-                row(top + index as u16),
+                Line::styled(" Type a message", Style::default().fg(theme.faint)),
+                ui::row(inner, 0),
             );
         }
+        for (index, line) in lines
+            .iter()
+            .skip(first)
+            .take(inner.height as usize)
+            .enumerate()
+        {
+            if !line.is_empty() {
+                frame.render_widget(
+                    Line::styled(line.as_str(), theme.body()),
+                    ui::row(inner, index as u16),
+                );
+            }
+        }
         frame.set_cursor_position(Position::new(
-            rect.x + 2 + (column as u16).min(width - 1),
-            rect.y + top + (caret - first) as u16,
+            inner.x + (column as u16).min(inner.width.saturating_sub(1)),
+            inner.y + (caret - first) as u16,
         ));
         return Some(hit);
     }
     if count == 0 {
-        frame.render_widget(
-            Paragraph::new("No follow-ups queued").style(theme.body()),
-            row(top),
-        );
+        frame.render_widget(Line::styled(" Queue empty", theme.body()), ui::row(list, 0));
         return Some(hit);
     }
-    let (start, shown) = window(panel.cursor, count, available);
-    for (index, task) in screen.queued.iter().enumerate().skip(start).take(shown) {
+    let window = ui::Choices::new(list, panel.cursor, count, count);
+    for (index, task) in screen
+        .queued
+        .iter()
+        .enumerate()
+        .skip(window.first)
+        .take(window.shown)
+    {
         let selected = index == panel.cursor;
-        let marker = if selected { theme.glyphs.prompt } else { " " };
         let text = sanitize_terminal(&task.text).replace('\n', " / ");
-        let status = match task.progress {
-            Progress::Failed => "Failed · ",
-            Progress::Interrupted | Progress::Running => "Interrupted · ",
-            Progress::Pending => "",
-        };
-        let line = format!("{marker} {}. {status}{text}", index + 1);
-        let style = if selected {
-            theme.selection()
+        let status = task.progress.label().unwrap_or_default();
+        let label = format!("{}. {text}", index + 1);
+        let w = usize::from(list.width);
+        let left = w.saturating_sub(if status.is_empty() {
+            4
         } else {
-            theme.body()
-        };
+            status.width() + 6
+        });
         frame.render_widget(
-            Paragraph::new(Line::styled(super::clip(&line, width as usize), style)),
-            row(top + (index - start) as u16),
+            ui::list_row(&label, status, left, selected, w, theme),
+            window.row(index),
         );
     }
-    Some(Hit {
-        area: Rect {
-            height: shown as u16,
-            ..row(top)
-        },
-        start,
-        shown,
-        ..hit
-    })
+    Some(Hit::choices(window, footer, None))
+}
+
+#[test]
+fn editing_a_failed_item_only_resets_the_attempt_after_a_real_change() {
+    let mut screen = crate::agent::tui::tests::test_screen();
+    screen.enqueue("first".into());
+    screen.enqueue("second".into());
+    let item = &mut screen.queued[1];
+    item.progress = Progress::Failed;
+    item.last_attempt = Some(7);
+    let target = item.target.clone();
+    let mut queue = Queue::editing_item(1, item);
+    let mut paused = true;
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    queue.key(key(KeyCode::Enter), &mut screen.queued, &mut paused);
+    assert_eq!(screen.queued[1].last_attempt, Some(7));
+    assert_eq!(screen.queued[1].progress, Progress::Failed);
+    queue.key(key(KeyCode::Enter), &mut screen.queued, &mut paused);
+    queue.key(
+        KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        &mut screen.queued,
+        &mut paused,
+    );
+    queue.key(key(KeyCode::Enter), &mut screen.queued, &mut paused);
+    assert!(queue.editor.is_some());
+    assert_eq!(screen.queued[1].text, "second");
+    queue.key(key(KeyCode::Char('p')), &mut screen.queued, &mut paused);
+    queue.key(key(KeyCode::Enter), &mut screen.queued, &mut paused);
+    assert_eq!(screen.queued[0].text, "first");
+    assert_eq!(screen.queued[1].text, "p");
+    assert_eq!(screen.queued[1].target, target);
+    assert_eq!(screen.queued[1].progress, Progress::Pending);
+    assert_eq!(screen.queued[1].last_attempt, None);
+    assert!(paused);
+}
+
+#[test]
+fn short_queues_fit_their_content_and_click_the_actions_they_show() {
+    use crate::agent::tui::tests::{frame_rows, test_screen};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    for (width, height) in [(60, 20), (210, 57)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut render = |screen: &Screen, panel: &Queue, label: &str, expected: KeyEvent| {
+            let mut hit = None;
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    hit = draw(frame, area, screen, panel);
+                })
+                .unwrap();
+            let rows = frame_rows(&terminal);
+            let (y, line) = rows
+                .iter()
+                .enumerate()
+                .find(|(_, row)| row.contains(label))
+                .unwrap();
+            let x = line[..line.find(label).unwrap()].width() + label.width() - 1;
+            let click = Position::new(x as u16, y as u16);
+            assert_eq!(panel.shortcut(hit.unwrap(), click, screen), Some(expected));
+            rows.join("\n")
+        };
+        let mut screen = test_screen();
+        screen.enqueue("first".into());
+        let mut panel = Queue::default();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let one = render(&screen, &panel, "p pause", key(KeyCode::Char('p')));
+        assert!(!one.contains("Shift+") && !one.contains("use current"));
+        assert!(one.lines().filter(|line| !line.trim().is_empty()).count() <= 7);
+        screen.enqueue("second".into());
+        screen.queue_paused = true;
+        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT);
+        let two = render(&screen, &panel, "move down", down);
+        assert!(two.contains("p resume") && !two.contains("move up"));
+        assert!(two.lines().filter(|line| !line.trim().is_empty()).count() <= 9);
+        panel.key(down, &mut screen.queued, &mut screen.queue_paused);
+        let last = render(&screen, &panel, "remove", key(KeyCode::Delete));
+        assert!(last.contains("move up") && !last.contains("move down"));
+        let p = key(KeyCode::Char('p'));
+        screen.queued[0].progress = Progress::Interrupted;
+        render(&screen, &panel, "review #1", p);
+        assert!(!panel.key(p, &mut screen.queued, &mut screen.queue_paused));
+        assert!(screen.queue_paused && panel.cursor == 0);
+        let retry = render(&screen, &panel, "retry #1", p);
+        assert!(retry.contains("may repeat work") && !retry.contains("p resume"));
+        assert!(panel.key(p, &mut screen.queued, &mut screen.queue_paused));
+        assert!(!screen.queue_paused);
+        screen.queue_paused = true;
+        screen.queued[0].progress = Progress::Pending;
+        panel.select(1);
+        screen.queued[0].target.as_mut().unwrap().permission = "different".into();
+        render(&screen, &panel, "review #1", key(KeyCode::Char('p')));
+        panel.select(0);
+        let mismatch = render(
+            &screen,
+            &panel,
+            "use current settings",
+            key(KeyCode::Char('t')),
+        );
+        assert!(mismatch.contains("Permission  different ->") && !mismatch.contains("p resume"));
+        panel.key(
+            key(KeyCode::Enter),
+            &mut screen.queued,
+            &mut screen.queue_paused,
+        );
+        let editing = render(
+            &screen,
+            &panel,
+            "new line",
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        );
+        assert!(editing.contains("Enter save") && !editing.contains("Delete remove"));
+    }
 }

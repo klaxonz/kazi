@@ -44,6 +44,9 @@ impl ReceiptAction {
         screen: &Screen,
     ) -> Option<&'static str> {
         match self {
+            Self::Retry | Self::FixCheck | Self::Undo if receipt.audit.rewound => {
+                Some("Rewound · view only")
+            }
             Self::Undo if receipt.undone => Some("Already undone"),
             Self::Undo
                 if receipt
@@ -58,12 +61,28 @@ impl ReceiptAction {
             Self::Undo | Self::Retry | Self::FixCheck if screen.busy => {
                 Some("Available when work finishes")
             }
+            Self::Retry if receipt.pending_followup() => match screen.queued_attempt(receipt) {
+                Some(0) => None,
+                Some(_) => Some("Review order in /queue"),
+                None => Some("No longer in /queue"),
+            },
             _ => None,
         }
     }
 }
 
 impl ReceiptPanel {
+    pub(super) fn shortcuts(&self, screen: &Screen) -> Option<&'static str> {
+        let receipt = screen.transcript.task_receipt(self.id)?;
+        let actions = Self::actions(receipt);
+        let action = actions.get(self.cursor.min(actions.len().saturating_sub(1)))?;
+        Some(if action.unavailable(receipt, screen).is_some() {
+            "↑↓ move · Ctrl+F find · c copy · PgUp/PgDn · Esc back"
+        } else {
+            "↑↓ move · Enter select · Ctrl+F find · c copy · Esc back"
+        })
+    }
+
     fn new(receipt: &TaskReceipt) -> Self {
         use std::fmt::Write;
         let id = receipt.id;
@@ -94,7 +113,9 @@ impl ReceiptPanel {
         } else {
             text.push_str("No configured check ran");
         }
-        if receipt.review_before_retry() {
+        if receipt.audit.rewound {
+            text.push_str("\nRewound · original task record");
+        } else if receipt.review_before_retry() {
             text.push_str("\nRunning again may repeat earlier actions.");
         }
         Self {
@@ -110,6 +131,17 @@ impl ReceiptPanel {
 
     pub(super) fn actions(receipt: &TaskReceipt) -> &'static [ReceiptAction] {
         use ReceiptAction::{Audit, Changes, Continue, Details, FixCheck, Retry, Undo};
+        if receipt.audit.rewound {
+            return match (
+                receipt.status.failure().is_some(),
+                receipt.changes.is_some(),
+            ) {
+                (true, true) => &[Details, Changes, Audit, Continue],
+                (true, false) => &[Details, Audit, Continue],
+                (false, true) => &[Changes, Audit, Continue],
+                (false, false) => &[Audit, Continue],
+            };
+        }
         match (
             receipt.status.failure().is_some(),
             receipt.changes.is_some(),
@@ -146,12 +178,8 @@ pub(super) fn draw(
     let theme = screen.theme;
     let actions = ReceiptPanel::actions(receipt);
     let selected = panel.cursor.min(actions.len() - 1);
-    let keys = if actions[selected].unavailable(receipt, screen).is_some() {
-        "↑↓ move · Ctrl+F find · c copy · PgUp/PgDn · Esc back"
-    } else {
-        "↑↓ move · Enter select · Ctrl+F find · c copy · Esc back"
-    };
-    let (list, _) = panel
+    let keys = panel.shortcuts(screen)?;
+    let (list, footer) = panel
         .reader
         .draw(f, area, theme, actions.len() as u16, keys, None);
     let action_height = list.height;
@@ -189,11 +217,12 @@ pub(super) fn draw(
         );
     }
     Some(Hit {
+        step: 1,
         area: list,
         start,
         shown: action_height as usize,
         feedback: None,
-        footer: Rect::default(),
+        footer,
     })
 }
 
@@ -250,14 +279,15 @@ impl Screen {
         else {
             return;
         };
-        let title = format!("Task {id} · Error details");
+        let title = format!("Task {id}");
         let diagnostic = failure.diagnostic();
         let raw = if failure.details.is_empty() {
             diagnostic.clone()
         } else {
             failure.details.clone()
         };
-        let view = super::overlay::OutputView::diagnostic(title, raw, diagnostic);
+        let view = super::overlay::OutputView::diagnostic(title, raw, diagnostic)
+            .subtitle("Error details");
         self.open_reader(super::overlay::Overlay::Output(view));
     }
 

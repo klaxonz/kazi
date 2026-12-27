@@ -1,13 +1,11 @@
+ K   ~/Code/kazi  /  Session                      Ctrl+R Sessions    F2 Settings
                                                                                 
-▍❯ Which command checks the library?                                            
+▎                                                                               
+▎ You   Which command checks the library?                                       
+▎                                                                               
                                                                                 
- ◆ Run cargo test --lib from the project directory.                             
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
+▚ kazi                                                                          
+Run cargo test --lib from the project directory.                                
                                                                                 
                                                                                 
                                                                                 
@@ -19,6 +17,8 @@
                                                                                 
                                                                                 
                                                                                 
-╭─ ~/Code/kazi · edit ──── magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M ─╮
-│ ❯ Check the CLI too                                                          │
-╰─ Enter send · Ctrl+J newline ─────────────────────────────────────── Copied ─╯
+                                                                                
+▎ ❯ Check the CLI too                                                           
+▎                                                                               
+▎ Edit · deepseek-v4.1-flash  ·  high  ─────── 6.4%                 Enter Send  
+Ctrl+J new line                                                           Copied

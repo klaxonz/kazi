@@ -1,3 +1,21 @@
+ K   D:/tmp  /  fix-flaky-test                                                              Esc Back
+                                                                                                    
+────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                    
+Settings                                                                                Session only
+                                                                                                    
+ Agent            Current             In chat                                                       
+ ❯ Provider       magpie              /provider                                                     
+   Model          auto/deepseek-      /model         Provider                                       
+                  v4.1-flash                                                                        
+   Reasoning      balanced            Shift+Tab      magpie                                         
+   Permissions    Edit                Ctrl+P                                                        
+                                                     Uses the new provider's default model          
+ Interface                                                                                          
+   Theme          Dark                Ctrl+T         /provider  in chat                             
+   Tool previews  Compact             Ctrl+O                                                        
+   Sidebar        On                  Ctrl+B                                                        
+   Task bell      Off                                                                               
                                                                                                     
                                                                                                     
                                                                                                     
@@ -6,25 +24,7 @@
                                                                                                     
                                                                                                     
                                                                                                     
-            ╭ ◆ settings ──────────────────────────────────────────────────────────────╮            
-            │ Agent                                                      Chat shortcut │            
-            │ ❯ Provider       magpie                                    /provider     │            
-            │   Model          auto/deepseek-v4.1-flash                  /model        │            
-            │   Effort         balanced                                  Shift+Tab     │            
-            │   Permissions    edit                                      Ctrl+P        │            
-            │ Interface                                                                │            
-            │   Theme          dark                                      Ctrl+T        │            
-            │   Tool previews  Compact                                   Ctrl+O        │            
-            │   Sidebar        On                                        Ctrl+B        │            
-            │   Bell           Off                                                     │            
-            │ Session only                                                             │            
-            │ ↑/↓ move · Enter edit · Esc close                                        │            
-            ╰──────────────────────────────────────────────────────────────────────────╯            
                                                                                                     
+────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                     
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
+ ↑/↓ move   Enter open   Esc close                                                                  

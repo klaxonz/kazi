@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::*;
 use crate::agent::tui::failure::Failure;
 use crate::agent::tui::session::{export_task, resume_session, SessionState};
-use crate::agent::tui::tests::{stub_agent, test_screen};
+use crate::agent::tui::tests::{screen_text, stub_agent, test_screen};
 use crate::agent::tui::TuiReviewer;
 use crate::tools::checkpoint::{Checkpointing, StagedChange};
 use crate::tools::{apply_reviewed, ReviewOutcome, ReviewedFile, Reviewer};
@@ -12,6 +12,210 @@ fn named(label: &str) -> Screen {
     let mut screen = test_screen();
     screen.session_name = format!("kazi-{label}-{}", std::process::id());
     screen
+}
+
+fn session_view(screen: &Screen) -> SessionState {
+    SessionState {
+        cfg: Default::default(),
+        provider: None,
+        model: None,
+        session_name: screen.session_name.clone(),
+        config_file: None,
+        jobs: None,
+    }
+}
+
+#[tokio::test]
+async fn unsent_sessions_round_trip_without_creating_files_or_auto_running() {
+    let mut screen = named("local-only");
+    let original = screen.session_name.clone();
+    let first_queue = screen.state_path("queue.json").unwrap();
+    let mut agent = stub_agent();
+    screen.restore_state(&agent);
+    screen.input.set_text("draft 草稿".into());
+    screen.input.left();
+    let cursor = screen.input.cursor;
+    screen.enqueue("unsent first".into());
+    screen.input.stage_command("/resume");
+    screen.ensure_saved(&agent).unwrap();
+    let second = format!("{original}-second");
+    screen.change_session(second.clone());
+    screen.restore_state(&agent);
+    assert!(screen.input.text.is_empty() && screen.queued.is_empty());
+    assert_eq!(screen.memory_sessions(), std::slice::from_ref(&original));
+    screen.input.set_text("second draft".into());
+    agent
+        .history
+        .push(crate::llm::Message::user("second history"));
+    let mut sess = session_view(&screen);
+    let slot = Arc::new(tokio::sync::Mutex::new(Some(agent)));
+    resume_session(&mut screen, &slot, &mut sess, &original)
+        .await
+        .unwrap();
+    assert_eq!(screen.input.text, "draft 草稿");
+    assert_eq!(screen.input.cursor, cursor);
+    assert_eq!(screen.queued[0].text, "unsent first");
+    assert!(screen.queue_paused && screen.next_queued_task().is_none());
+    assert!(slot.lock().await.as_ref().unwrap().history.msgs.is_empty());
+    assert_eq!(screen.memory_sessions(), std::slice::from_ref(&second));
+    resume_session(&mut screen, &slot, &mut sess, &second)
+        .await
+        .unwrap();
+    assert_eq!(screen.input.text, "second draft");
+    assert!(screen.queued.is_empty());
+    assert_eq!(
+        slot.lock().await.as_ref().unwrap().history.msgs[0].text(),
+        "second history"
+    );
+    assert!(!first_queue.exists() && !screen.state_path("queue.json").unwrap().exists());
+    assert!(!super::super::session::name_taken(&original));
+    assert!(!super::super::session::name_taken(&second));
+    screen.parked.remove(&original);
+    assert!(screen.memory_sessions().is_empty());
+}
+
+#[tokio::test]
+async fn reopening_the_current_session_keeps_the_live_view_and_queue() {
+    let mut screen = named("same-session");
+    let mut agent = stub_agent();
+    screen.restore_state(&agent);
+    screen.save_now(&agent).unwrap();
+    agent
+        .history
+        .push(crate::llm::Message::user("newer than file"));
+    screen.transcript.push_user("newer than file");
+    screen.input.set_text("not saved".into());
+    screen.input.left();
+    screen.enqueue("still waiting".into());
+    screen.state.step = true;
+    let mut sess = session_view(&screen);
+    let slot = Arc::new(tokio::sync::Mutex::new(Some(agent)));
+    let name = screen.session_name.clone();
+    resume_session(&mut screen, &slot, &mut sess, &name)
+        .await
+        .unwrap();
+    assert_eq!(screen.input.saved_draft(), ("not saved", 8));
+    assert!(screen.state.step && !screen.queue_paused);
+    assert_eq!(screen.queued[0].text, "still waiting");
+    assert!(!screen.transcript.is_empty());
+    assert_eq!(slot.lock().await.as_ref().unwrap().history.msgs.len(), 1);
+    session::delete_exact(&name).unwrap();
+}
+
+#[tokio::test]
+async fn disk_sessions_keep_private_drafts_separate_from_saved_queues_and_deletion() {
+    let mut screen = named("private-return");
+    let original = screen.session_name.clone();
+    let saved = format!("{original}-saved");
+    let agent = stub_agent();
+    screen.restore_state(&agent);
+    screen.save_now(&agent).unwrap();
+    screen.input.set_text("only in memory".into());
+    let mut sess = session_view(&screen);
+    let slot = Arc::new(tokio::sync::Mutex::new(Some(agent)));
+    session::save(&saved, None, &[]).unwrap();
+    resume_session(&mut screen, &slot, &mut sess, &saved)
+        .await
+        .unwrap();
+    assert!(screen.parked.contains_key(&original) && screen.memory_sessions().is_empty());
+    screen.input.set_text("saved separately".into());
+    screen.enqueue("on disk".into());
+    screen.set_persistence(true).unwrap();
+    resume_session(&mut screen, &slot, &mut sess, &original)
+        .await
+        .unwrap();
+    assert_eq!(screen.input.text, "only in memory");
+    assert!(screen.queued.is_empty() && !screen.state.persist_queue);
+    assert!(!screen.parked.contains_key(&saved));
+    assert!(!screen.state_path("queue.json").unwrap().exists());
+    resume_session(&mut screen, &slot, &mut sess, &saved)
+        .await
+        .unwrap();
+    assert_eq!(screen.input.text, "saved separately");
+    assert!(screen.state.persist_queue && screen.queue_paused);
+    assert_eq!(screen.queued[0].text, "on disk");
+    session::delete_exact(&original).unwrap();
+    // A vanished disk row cannot become a local session or resolve to its sibling.
+    assert!(resume_session(&mut screen, &slot, &mut sess, &original)
+        .await
+        .is_err());
+    assert_eq!(screen.session_name, saved);
+    assert_eq!(screen.input.text, "saved separately");
+    assert_eq!(screen.queued[0].text, "on disk");
+    assert!(screen.memory_sessions().is_empty());
+    session::delete_exact(&saved).unwrap();
+}
+
+#[test]
+fn an_external_queue_neither_replaces_nor_persists_a_parked_private_draft() {
+    let mut local = named("private-collision");
+    let agent = stub_agent();
+    local.restore_state(&agent);
+    let name = local.session_name.clone();
+    local.input.set_text("unsaved text".into());
+    local.enqueue("private follow-up".into());
+    local.ensure_saved(&agent).unwrap();
+    local.change_session(format!("{name}-other"));
+
+    let mut external = named("private-collision");
+    external.restore_state(&agent);
+    external.enqueue("saved follow-up".into());
+    external.set_persistence(true).unwrap();
+    let path = external.state_path("queue.json").unwrap();
+    let saved = std::fs::read(&path).unwrap();
+
+    local.change_session(name);
+    local.restore_state(&agent);
+    assert_eq!(local.input.text, "unsaved text");
+    assert_eq!(local.queued[0].text, "private follow-up");
+    assert!(local.queue_paused && !local.state.persist_queue);
+    local.enqueue("keep this private too".into());
+    local.save_state().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+    external.set_persistence(false).unwrap();
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn restored_draft_keeps_the_caret_and_is_not_an_undo_step() {
+    let agent = stub_agent();
+    let mut screen = named("draft-caret");
+    screen.restore_state(&agent);
+    screen.input.set_text("未发\n草稿".into());
+    screen.input.left();
+    screen.input.stage_command("/queue");
+    screen.set_persistence(true).unwrap();
+    let mut opened = named("draft-caret");
+    opened.restore_state(&agent);
+    assert_eq!(opened.input.saved_draft(), ("未发\n草稿", 4));
+    opened.input.undo();
+    assert_eq!(opened.input.saved_draft(), ("未发\n草稿", 4));
+    opened.input.insert('新');
+    assert_eq!(opened.input.text, "未发\n草新稿");
+    opened.flash("temporary");
+    assert!(screen_text(&opened).contains("Draft restored"));
+    assert!(!screen_text(&opened).contains("未发"));
+    assert!(!opened.queue_paused && opened.next_queued_task().is_none());
+    let path = opened.state_path("queue.json").unwrap();
+    opened.set_persistence(false).unwrap();
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_retry_in_the_middle_pauses_before_and_after_the_attempt() {
+    let mut screen = test_screen();
+    screen.enqueue("pending".into());
+    screen.enqueue("interrupted".into());
+    screen.enqueue("later".into());
+    screen.queued[1].progress = Progress::Interrupted;
+    assert_eq!(screen.next_queued_task().as_deref(), Some("pending"));
+    screen.finish_queued(&TaskStatus::Completed);
+    assert!(screen.queue_paused && screen.next_queued_task().is_none());
+    screen.queue_paused = false;
+    assert_eq!(screen.next_queued_task().as_deref(), Some("interrupted"));
+    screen.finish_queued(&TaskStatus::Completed);
+    assert!(screen.queue_paused && screen.next_queued_task().is_none());
+    assert_eq!(screen.queued[0].text, "later");
 }
 
 #[tokio::test]
@@ -32,14 +236,7 @@ async fn saved_queue_restores_paused_with_draft_and_retries_failed_head() {
     assert_eq!(screen.next_queued_task().as_deref(), Some("first"));
     let mut recovered = test_screen();
     recovered.state.enabled = true;
-    let mut sess = SessionState {
-        cfg: Default::default(),
-        provider: None,
-        model: None,
-        session_name: recovered.session_name.clone(),
-        config_file: None,
-        jobs: None,
-    };
+    let mut sess = session_view(&recovered);
     let slot = Arc::new(tokio::sync::Mutex::new(Some(agent)));
     resume_session(&mut recovered, &slot, &mut sess, &screen.session_name)
         .await
@@ -48,6 +245,10 @@ async fn saved_queue_restores_paused_with_draft_and_retries_failed_head() {
     assert_eq!(recovered.input.cursor, cursor);
     assert!(recovered.next_queued_task().is_none());
     assert_eq!(recovered.queued[0].progress, Progress::Interrupted);
+    let notice = screen_text(&recovered);
+    assert!(notice.contains("Draft restored") && notice.contains("Queue paused"));
+    assert!(notice.contains("Interrupted") && notice.contains("/queue"));
+    assert!(!notice.contains("draft 草稿") && !notice.contains("later"));
     recovered.queue_paused = false;
     recovered.preset = "different".into();
     assert!(recovered.next_queued_task().is_none());
@@ -81,6 +282,40 @@ async fn saved_queue_restores_paused_with_draft_and_retries_failed_head() {
     after.set_persistence(false).unwrap();
     assert!(!path.exists());
     session::delete_exact(&screen.session_name).unwrap();
+}
+
+#[test]
+fn completed_follow_up_can_still_be_explicitly_repeated() {
+    let mut screen = test_screen();
+    screen.enqueue("summarize".into());
+    let task = screen.next_queued_task().unwrap();
+    screen.current_task = 1;
+    screen.begin_task(&task);
+    screen.show_task_result(TaskStatus::Completed, None);
+    screen.busy = false;
+    assert!(screen.queued.is_empty());
+    assert_eq!(screen.retry_task(1, false).as_deref(), Some("summarize"));
+}
+
+#[test]
+fn removing_a_failed_follow_up_disables_receipt_and_model_retries() {
+    use crate::agent::tui::receipt::ReceiptAction;
+    let mut screen = test_screen();
+    screen.enqueue("original".into());
+    screen.enqueue("later".into());
+    let task = screen.next_queued_task().unwrap();
+    screen.current_task = 1;
+    screen.begin_task(&task);
+    screen.show_task_result(TaskStatus::Cancelled, None);
+    screen.busy = false;
+    screen.queued.pop_front();
+    let receipt = screen.transcript.task_receipt(1).unwrap();
+    assert!(ReceiptAction::Retry.unavailable(receipt, &screen).is_some());
+    assert!(screen.retry_task(1, false).is_none());
+    assert!(screen.retry_task(1, true).is_none());
+    assert_eq!(screen.queued.len(), 1);
+    assert_eq!(screen.queued[0].text, "later");
+    assert!(screen.queue_paused && screen.state.inflight.is_none());
 }
 
 #[test]
@@ -126,7 +361,7 @@ async fn discarded_conflict_keeps_external_edits_and_creates_no_checkpoint() {
         after: "proposed".into(),
     }];
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let reviewer = TuiReviewer::new(tx, Some(cp.clone()));
+    let reviewer = TuiReviewer::new(tx);
     let user = async {
         let initial = rx.recv().await.unwrap();
         initial
@@ -219,6 +454,7 @@ fn queue_save_failure_leaves_first_item_paused_before_execution() {
     assert!(screen.next_queued_task().is_none());
     assert!(screen.queue_paused && screen.state.inflight.is_none());
     assert_eq!(screen.queued.front().unwrap().text, "must not run");
+    assert_eq!(screen.queued[0].progress, Progress::Pending);
     std::fs::remove_dir(&path).unwrap();
     screen.save_state().unwrap();
     let mut after = named("unwritable-queue");
@@ -247,7 +483,7 @@ async fn review_refreshes_external_edits_and_archives_the_approved_diff() {
         after: "edited\n".into(),
     }];
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let reviewer = TuiReviewer::new(tx, Some(cp.clone()));
+    let reviewer = TuiReviewer::new(tx);
     let review = reviewer.review_current(&root, &mut batch);
     let user = async {
         for round in 0..3 {
@@ -347,4 +583,61 @@ fn review_conflicts_stop_the_whole_selection_and_preserve_external_files() {
     assert!(results[0].is_ok() && results[1].is_err());
     assert_eq!(std::fs::read_to_string(&first).unwrap(), "planned");
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn interrupted_direct_task_recovers_only_with_persistence_and_never_runs_on_its_own() {
+    let agent = stub_agent();
+    let mut live = named("interrupted-direct");
+    live.restore_state(&agent);
+    live.record_direct_task("unrecorded");
+    let path = live.state_path("queue.json").unwrap();
+    assert!(!path.exists());
+    live.finish_queued(&TaskStatus::Completed);
+    live.set_persistence(true).unwrap();
+    live.record_direct_task("check release");
+    assert!(live.state.inflight.is_none());
+    live.input.set_text("unsent text".into());
+    live.enqueue("send later".into());
+    live.save_state().unwrap();
+    assert_eq!(pending_label(&live.session_name), Some("Interrupted"));
+    let mut after = named("interrupted-direct");
+    after.restore_state(&agent);
+    assert_eq!(after.queued[0].text, "check release");
+    assert_eq!(after.queued[0].progress, Progress::Interrupted);
+    assert_eq!(after.queued[1].text, "send later");
+    assert_eq!(after.input.text, "unsent text");
+    assert!(after.queue_paused && after.next_queued_task().is_none());
+    live.finish_queued(&TaskStatus::Completed);
+    live.save_state().unwrap();
+    assert_eq!(pending_label(&live.session_name), Some("Paused"));
+    live.set_persistence(false).unwrap();
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn active_exit_offer_saves_draft_and_cursor_to_discoverable_session() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let agent = stub_agent();
+    let mut current = named("exit-draft");
+    current.restore_state(&agent);
+    current.input.set_text("draft only".into());
+    current.input.left();
+    current.request_exit();
+    let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert!(!current.save_exit_key(&save));
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(210, 57)).unwrap();
+    term.draw(|f| current.draw(f)).unwrap();
+    assert!(current.save_exit_key(&save));
+    current.save_and_exit(&agent);
+    assert!(current.quit);
+    assert!(session::load(&current.session_name)
+        .unwrap()
+        .messages
+        .is_empty());
+    assert_eq!(pending_label(&current.session_name), Some("Draft"));
+    let mut reopened = named("exit-draft");
+    reopened.restore_state(&agent);
+    assert_eq!(reopened.input.saved_draft(), ("draft only", 9));
+    session::delete_exact(&current.session_name).unwrap();
 }

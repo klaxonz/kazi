@@ -1,9 +1,7 @@
-                                                            
-▍❯ Explain the failing test                                 
-                                                            
+ K   ~/Code/kazi  /  Session                          Ctrl+R
                                                             
                                                             
-                                                            
+▎ You   Explain the failing test                            
                                                             
                                                             
                                                             
@@ -15,6 +13,8 @@
                                                             
                                                             
                                                             
-╭─ ~/Code/kazi · edit · ⠋ Retry 2/3 in 8s ─── high · 6.4% ─╮
-│ ❯  Queue a follow-up                                     │
-╰─ Esc stop ───────────────────────────────────────────────╯
+                                                            
+▎ ❯  Queue a follow-up                                      
+▎                                                           
+▎ Edit · deepseek-v4.1-flash  ·  high  6.4%    Enter Queue  
+⠋ Rate limited · Retry 2/3 in 8s                    Esc Stop

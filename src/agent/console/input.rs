@@ -65,8 +65,8 @@ pub fn remember_input(line: &str) {
 /// replacements)`. Directories gain a trailing `/` so completion can continue;
 /// dotfiles only show up when the user typed a leading dot.
 pub fn at_path_completions(line: &str, pos: usize) -> Option<(usize, Vec<String>)> {
-    let head = &line[..pos.min(line.len())];
-    let token_start = head.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
+    let head = line.get(..pos.min(line.len()))?;
+    let token_start = head.trim_end_matches(|ch: char| !ch.is_whitespace()).len();
     let partial = head[token_start..].strip_prefix('@')?;
     if partial.contains(char::is_whitespace) {
         return None;
@@ -129,7 +129,12 @@ pub fn complete_at_path(line: &str, pos: usize) -> Option<String> {
     if replacement == current {
         return None;
     }
-    Some(format!("{}{}", &line[..start], replacement))
+    Some(format!(
+        "{}{}{}",
+        &line[..start],
+        replacement,
+        &line[pos.min(line.len())..]
+    ))
 }
 
 #[cfg(test)]
@@ -173,6 +178,12 @@ mod tests {
         assert_eq!(
             complete_at_path(&line, line.len()),
             Some(format!("read @{base}{sep}alp"))
+        );
+
+        let mid = format!("检查　@{base}{sep}bet now");
+        assert_eq!(
+            complete_at_path(&mid, mid.len() - 4),
+            Some(format!("检查　@{base}{sep}beta.txt now"))
         );
 
         // directories keep the separator so completion can continue

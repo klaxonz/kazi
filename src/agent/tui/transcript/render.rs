@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use std::cell::Ref;
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
@@ -60,6 +60,8 @@ pub(super) struct Slot {
     body: Option<usize>,
     /// One set per actionable row, before viewport clipping.
     actions: Vec<RowActions>,
+    /// Measured independently of the first member's optional expanded output.
+    group_rows: usize,
 }
 
 impl Slot {
@@ -68,6 +70,7 @@ impl Slot {
             stamp: 0,
             latest: false,
             body: None,
+            group_rows: 0,
             actions: Vec::new(),
         }
     }
@@ -181,7 +184,7 @@ impl Transcript {
 
     pub(in crate::agent::tui) fn live_rows(&self, theme: Theme, width: u16) -> Ref<'_, LiveRows> {
         let ascii = theme.glyphs.prompt == ">";
-        let gap = !self.streaming.is_empty() && self.ends_with_tool();
+        let gap = !self.streaming.is_empty() && self.reply_gap(self.entries.len());
         let entry = self.appended;
         if self.live.borrow().as_ref().is_none_or(|cached| {
             (
@@ -195,7 +198,13 @@ impl Transcript {
             let (mut rows, mut actions) = if self.streaming.trim().is_empty() {
                 (Vec::new(), Vec::new())
             } else {
-                answer_lines(&self.streaming, theme, width as usize, entry)
+                answer_lines(
+                    &self.streaming,
+                    theme,
+                    width as usize,
+                    entry,
+                    self.starts_reply(self.entries.len()),
+                )
             };
             if gap && !rows.is_empty() {
                 rows.insert(0, Line::default());
@@ -214,6 +223,32 @@ impl Transcript {
             });
         }
         Ref::map(self.live.borrow(), |cache| cache.as_ref().unwrap())
+    }
+
+    /// A search hit is indexed by entry, but a single answer can span many
+    /// pages. Only lay out the selected entry, never the whole conversation.
+    pub(in crate::agent::tui) fn match_row(
+        &self,
+        theme: Theme,
+        width: u16,
+        entry: usize,
+        query: &crate::agent::session::catalog::Query,
+    ) -> Option<usize> {
+        let matches = |line: &Line<'_>| query.matches(&line.to_string());
+        if entry == self.entries.len() {
+            return self.live_rows(theme, width).rows.iter().position(matches);
+        }
+        let (lines, _, _) = self.entry_lines(
+            entry,
+            theme,
+            usize::from(width),
+            self.details.get(),
+            self.latest_index() == Some(entry),
+        );
+        lines
+            .iter()
+            .position(matches)
+            .map(|row| row + usize::from(self.gap_before(entry)))
     }
 
     /// Block rows (separator plus body) of one entry, measured on first use.
@@ -322,7 +357,7 @@ impl Transcript {
             layout.prefix.push(0);
             let mut total = 0;
             let latest = self.latest_index();
-            let columns = usize::from(width).saturating_sub(3).max(1);
+            let columns = usize::from(width).max(1);
             for (i, slot) in layout.slots.iter().enumerate() {
                 if self.entry_visible(i) {
                     let height = slot
@@ -331,8 +366,17 @@ impl Transcript {
                             slot.stamp == self.stamps[i] && slot.latest == (latest == Some(i))
                         })
                         .unwrap_or_else(|| match &self.entries[i] {
-                            Entry::User { text } => 2 + estimated_plain_rows(text, columns),
-                            Entry::Assistant { text } => estimated_plain_rows(text, columns),
+                            Entry::User { text } => {
+                                1 + usize::from(width >= 72)
+                                    + estimated_plain_rows(
+                                        text,
+                                        columns.saturating_sub(question_inset(columns) + 1).max(1),
+                                    )
+                            }
+                            Entry::Assistant { text } => {
+                                usize::from(self.starts_reply(i))
+                                    + estimated_plain_rows(text, columns)
+                            }
                             _ => 1,
                         });
                     total += height + usize::from(self.gap_before(i));
@@ -404,7 +448,7 @@ impl Transcript {
                     .get(&index)
                     .is_none_or(|cached| cached.stamp != stamp || cached.latest != latest);
                 if missing {
-                    let (lines, _) =
+                    let (lines, _, _) =
                         self.entry_lines(index, theme, usize::from(width), details, latest);
                     self.note_render();
                     let epoch = cache.epoch.wrapping_add(1);
@@ -460,14 +504,7 @@ impl Transcript {
                 // The live process and its tail are part of the folded
                 // header. A click there must never open the first call's
                 // unrelated result, even after scrolling past the title.
-                let header_rows = match &self.entries[index] {
-                    _ if !self.is_group_folded(index) || body == 1 => 1,
-                    Entry::Tool(card) if ToolOutcome::of(card).is_failure() => self
-                        .group_summary(index)
-                        .and_then(|summary| summary.current)
-                        .map_or(1, |current| 2 + tool::live_rows(current).count()),
-                    _ => body,
-                };
+                let header_rows = layout.slots[index].group_rows;
                 let start = base + gap.saturating_sub(row);
                 let end = base + (gap + header_rows).saturating_sub(row);
                 out.group_headers.extend(start..end.min(rows));
@@ -528,7 +565,7 @@ impl Transcript {
             slot.body.is_none() || slot.stamp != self.stamps[index] || slot.latest != latest_flag
         };
         if fresh {
-            let (lines, actions) = self.entry_lines(
+            let (lines, actions, group_rows) = self.entry_lines(
                 index,
                 theme,
                 usize::from(width),
@@ -543,6 +580,7 @@ impl Transcript {
                 slot.latest = latest_flag;
                 slot.body = Some(lines.len());
                 slot.actions = actions;
+                slot.group_rows = group_rows;
             }
             self.store_lines(layout, theme.name, index, stamp, latest_flag, lines);
         }
@@ -610,8 +648,11 @@ impl Transcript {
             .retain(|index, _| *index + CACHE_SLACK >= low && *index <= high + CACHE_SLACK);
     }
 
-    /// A prose entry after a run of tool cards starts with one blank row. The
-    /// blank belongs to the entry's block so anchors never point between rows.
+    /// Consecutive assistant chunks form one reply, including the live tail.
+    fn starts_reply(&self, index: usize) -> bool {
+        index == 0 || !matches!(self.entries[index - 1], Entry::Assistant { .. })
+    }
+
     fn previous_visible(&self, index: usize) -> Option<usize> {
         let mut previous = index;
         while previous > 0 {
@@ -623,13 +664,37 @@ impl Transcript {
         None
     }
 
+    /// Jump to content, not the separator. The prompt's first blank row
+    /// belongs to the user block, other gaps sit outside their entries.
+    pub(in crate::agent::tui) fn content_offset(&self, index: usize) -> usize {
+        usize::from(
+            index < self.entries.len()
+                && (matches!(self.entries[index], Entry::User { .. }) || self.gap_before(index)),
+        )
+    }
+
+    fn reply_gap(&self, index: usize) -> bool {
+        self.previous_visible(index).is_some_and(|previous| {
+            matches!(self.entries[previous], Entry::Tool(_) | Entry::User { .. })
+        })
+    }
+
     fn gap_before(&self, index: usize) -> bool {
         let entry = &self.entries[index];
-        if !self.entry_visible(index) || matches!(entry, Entry::Tool(_) | Entry::User { .. }) {
+        if !self.entry_visible(index) || matches!(entry, Entry::User { .. }) {
             return false;
         }
-        self.previous_visible(index)
-            .is_some_and(|previous| matches!(self.entries[previous], Entry::Tool(_)))
+        if matches!(entry, Entry::Assistant { .. }) {
+            return self.reply_gap(index);
+        }
+        self.previous_visible(index).is_some_and(|previous| {
+            let prev = &self.entries[previous];
+            if matches!(entry, Entry::Tool(_)) {
+                matches!(prev, Entry::Assistant { .. } | Entry::User { .. })
+            } else {
+                matches!(prev, Entry::Tool(_))
+            }
+        })
     }
 
     #[cfg(test)]
@@ -643,22 +708,19 @@ impl Transcript {
         let mut owner: Vec<usize> = Vec::new();
         let mut starts: Vec<usize> = Vec::with_capacity(self.entries.len());
         let details = self.details.get();
-        let mut after_tool = false;
         let latest = self.latest_index();
-        for (idx, entry) in self.entries.iter().enumerate() {
+        for idx in 0..self.entries.len() {
             if !self.entry_visible(idx) {
                 starts.push(out.len());
                 continue;
             }
-            let is_tool = matches!(entry, Entry::Tool(_));
-            if after_tool && !is_tool && !matches!(entry, Entry::User { .. }) {
+            if self.gap_before(idx) {
                 out.push(Line::default());
                 owner.push(usize::MAX);
             }
-            after_tool = is_tool;
             starts.push(out.len());
             let before = out.len();
-            let (lines, _) = self.entry_lines(idx, theme, width, details, latest == Some(idx));
+            let (lines, _, _) = self.entry_lines(idx, theme, width, details, latest == Some(idx));
             out.extend(lines);
             owner.extend(std::iter::repeat_n(idx, out.len() - before));
         }
@@ -670,8 +732,14 @@ impl Transcript {
     }
 }
 
-fn margin(width: usize) -> usize {
-    usize::from(width >= 15)
+fn question_inset(width: usize) -> usize {
+    if width >= 45 {
+        8
+    } else if width >= 18 {
+        6
+    } else {
+        2
+    }
 }
 
 fn estimated_plain_rows(text: &str, columns: usize) -> usize {
@@ -686,13 +754,14 @@ fn answer_lines(
     theme: Theme,
     width: usize,
     entry: usize,
+    starts_reply: bool,
 ) -> (Vec<Line<'static>>, Vec<RowActions>) {
-    let gutter = if width >= 15 { 3 } else { 0 };
+    let heading = usize::from(starts_reply);
     let mut actions = Vec::new();
-    let mut rows = markdown::render(text, theme, width - gutter, |header| {
+    let (mut rows, links) = markdown::render(text, theme, width, |header| {
         let hit = |col, copy| {
             (
-                (gutter + col) as u16,
+                col as u16,
                 4,
                 ComposerAction::Code {
                     entry,
@@ -702,50 +771,58 @@ fn answer_lines(
             )
         };
         actions.push(RowActions {
-            row: header.row,
+            row: header.row + heading,
             hits: vec![hit(header.open, false), hit(header.copy, true)],
         });
     });
-    if gutter > 0 {
-        let mut first = true;
-        for row in &mut rows {
-            if row.width() == 0 {
-                continue;
-            }
-            let prefix = if first {
-                first = false;
-                Span::styled(
-                    format!(" {} ", theme.glyphs.diamond),
-                    Style::default().fg(theme.accent_alt),
-                )
-            } else {
-                Span::raw(" ".repeat(gutter))
-            };
-            row.spans.insert(0, prefix);
-        }
+    for link in links {
+        actions.push(RowActions {
+            row: link.row + heading,
+            hits: vec![(
+                link.col as u16,
+                link.width as u16,
+                ComposerAction::Link(link.url),
+            )],
+        });
+    }
+    if starts_reply && !rows.is_empty() {
+        rows.insert(
+            0,
+            Line::styled(theme.glyph("▚ kazi", "* kazi"), theme.heading_style()),
+        );
     }
     (rows, actions)
 }
 
-/// Carry the tint to the edge of each question, including wrapped rows.
-fn tint_question(rows: &mut [Line<'static>], theme: Theme, indent: usize, width: usize) {
-    let bg = theme.surface(theme.user, 14);
-    for line in rows {
-        let pad = width.saturating_sub(indent + line.width());
-        for span in &mut line.spans {
-            span.style = Style::default().bg(bg).patch(span.style);
-        }
-        if indent > 0 {
-            line.spans.insert(
-                0,
-                Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.user)),
-            );
-        }
-        if pad > 0 && bg != Color::Reset {
-            line.spans
-                .push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
-        }
+/// A full-width surface uses the same display cells for selection and search
+/// as the underlying text. Blank caps need no padding strings in the cache.
+fn question(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
+    let pad = question_inset(width);
+    let mark = Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.user));
+    let surface = Style::default().bg(theme.panel_bg);
+    let mut lead = vec![mark.clone()];
+    if pad >= 6 {
+        lead.push(Span::styled(
+            " You",
+            theme.body().add_modifier(Modifier::BOLD),
+        ));
     }
+    lead.push(Span::raw(
+        " ".repeat(pad.saturating_sub(super::text::spans_width(&lead))),
+    ));
+    let rest = vec![mark.clone(), Span::raw(" ".repeat(pad.saturating_sub(1)))];
+    let mut rows = wrap_plain(text, theme.body(), width.saturating_sub(1), lead, rest);
+    for line in &mut rows {
+        line.style = surface;
+    }
+    if width >= 72 {
+        let cap = Line::from(mark).style(surface);
+        rows.insert(0, cap.clone());
+        rows.push(cap);
+    } else {
+        rows.insert(0, Line::default());
+    }
+    rows
 }
 
 /// Render one entry's rows (without the separator that may precede it).
@@ -758,47 +835,40 @@ impl Transcript {
         width: usize,
         details: bool,
         latest: bool,
-    ) -> (Vec<Line<'static>>, Vec<RowActions>) {
+    ) -> (Vec<Line<'static>>, Vec<RowActions>, usize) {
+        let mut group_rows = 0;
         let mut lines = Vec::new();
         let out = &mut lines;
         let mut actions = Vec::new();
         let entry = &self.entries[index];
-        let indent = margin(width);
+        let indent = 0;
         let inner = width.saturating_sub(indent);
         match entry {
-            Entry::User { text } => {
-                let prompt = Style::default().fg(theme.user).add_modifier(Modifier::BOLD);
-                let mut rows = wrap_plain(
-                    text,
-                    theme.body(),
-                    inner.saturating_sub(1),
-                    vec![Span::styled(theme.glyphs.prompt, prompt), Span::raw(" ")],
-                    vec![Span::raw("  ")],
-                );
-                tint_question(&mut rows, theme, indent, width);
-                out.push(Line::default());
-                out.extend(rows);
-                out.push(Line::default());
-            }
+            Entry::User { text } => out.extend(question(text, theme, width)),
             Entry::Assistant { text } => {
                 let id = self.appended - self.entries.len() + index;
-                return answer_lines(text, theme, width, id);
+                let (lines, actions) =
+                    answer_lines(text, theme, width, id, self.starts_reply(index));
+                return (lines, actions, 0);
             }
             Entry::Tool(card) => {
                 let card_indent = indent + 2 * usize::from(self.group_start(index).is_some());
                 match self.tool_view(index) {
-                    ToolView::Hidden => return (lines, actions),
+                    ToolView::Hidden => return (lines, actions, group_rows),
                     ToolView::Card => {
                         let compact = self.group_start(index).is_some();
                         tool::render(card, theme, width, details, compact, card_indent, out);
                     }
                     ToolView::GroupHead { folded } => {
                         if let Some(summary) = self.group_summary(index) {
-                            tool::render_group_head(&summary, theme, width, indent, folded, out);
+                            actions.extend(tool::render_group_head(
+                                &summary, theme, width, indent, folded, details, out,
+                            ));
                         }
+                        group_rows = out.len();
                         if folded {
                             if !ToolOutcome::of(card).is_failure() {
-                                return (lines, actions);
+                                return (lines, actions, group_rows);
                             }
                             tool::render_group_failure(card, theme, width, indent, out);
                         } else {
@@ -852,7 +922,7 @@ impl Transcript {
             Entry::Rule { label } => {
                 // measure the label in columns, not bytes: a rule whose label has
                 // a `·` or an em dash used to overflow the row and wrap
-                let label_text = format!(" {} {label} ", theme.glyphs.diamond);
+                let label_text = format!(" {label} ");
                 let room = inner.saturating_sub(UnicodeWidthStr::width(label_text.as_str()));
                 let side = room / 2;
                 let bar_style = Style::default().fg(theme.border);
@@ -860,17 +930,13 @@ impl Transcript {
                     vec![
                         Span::raw(" ".repeat(indent)),
                         Span::styled(theme.glyphs.hbar.repeat(side), bar_style),
-                        Span::styled(
-                            format!(" {} ", theme.glyphs.diamond),
-                            Style::default().fg(theme.accent),
-                        ),
-                        Span::styled(format!("{label} "), Style::default().fg(theme.dim)),
+                        Span::styled(label_text, Style::default().fg(theme.dim)),
                         Span::styled(theme.glyphs.hbar.repeat(room - side), bar_style),
                     ],
                     width,
                 )));
             }
         }
-        (lines, actions)
+        (lines, actions, group_rows)
     }
 }

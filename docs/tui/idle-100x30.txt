@@ -1,30 +1,30 @@
+~/Code/kazi  /  New session                                           Ctrl+R Sessions    F2 Settings
+                                                                                                    
+                                                                               ⣀⣀⣤⣴⢶⣾⡿⢟⣫⠽⣛⠭⣒⠤⣀      
+                             ⢖⣢⠤⣀                                      ⢀⣀⣠⣤⣶⣶⣿⣿⡿⣛⡭⢖⡫⢕⡪⢕⡢⢍⠢⢍⠢⢕⠢⣑⠢⡀   
+██                      ██   ⠭⣒⡭⢖⡫⢕⣢⠤⣀                          ⢀⣀⣤⣤⣶⣶⣿⣿⣿⣿⡿⡽⣿⠿⣓⠭⣒⠬⡑⠬⡒⢌⡒⢌⠢⢍⠢⣉⠢⡑⠤⡑⢌⠒⢄ 
+██  ▄▄▄ ▄▄▄▄▄▄  ▄▄▄▄▄▄▄ ▄▄   ⠭⢕⡪⢕⡪⠵⣒⠭⣒⡭⢕⣢⠤⣀⡀              ⣀⣤⣤⣶⣾⣿⣿⣿⢿⣿⣯⣟⣿⣟⣾⣟⠿⢝⠢⣑⠢⣑⠢⡑⠬⡑⢌⠒⢌⠢⣉⠢⡑⢄⡑⢌⠢⢌⠢⡑⠤⡑
+██▄██▀   ▄▄▄███    ▄██▀ ██   ⡫⢕⡪⠵⣚⠭⣒⡫⠵⣚⡭⢖⣫⡵⢞⣫⡵⢖⣢⡤⢄⣀⡀ ⢀⣠⣴⣾⣿⣿⣿⣿⢿⣿⣷⣯⣯⣟⣟⣿⣾⣿⡞⢏⠢⢍⠢⣉⠢⡑⠤⡑⢌⠒⢌⠢⡉⠢⡑⢄⠑⢌⠢⣈⠢⡑⢄⡑⢌⠢⢌
+██▀██▄  ██▀  ██  ▄██▀   ██   ⣪⠵⣚⡭⢖⣫⡵⢞⣫⣵⠾⣫⣵⣾⢟⣵⣾⡿⣫⣾⣿⣫⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⠿⠿⠛⠋⠁ ⠈⠢⢍⠢⡑⠤⡑⢌⠒⢌⠢⡉⠢⡑⢌⠑⢌⠢⣉⠢⡑⢄⡑⢌⠢⢌⠢⣑⠢
+██  ▀██ ▀██▄███ ███▄▄▄▄ ██   ⠶⣛⣵⣾⢟⣭⣾⣿⣿⣵⣿⣿⣿⣷⣿⣿⣿⣿⣿⣿⣿⣿⠿⠿⠿⠛⠛⠛⠋⠉⠉⠉             ⠑⢌⠒⢌⠢⡉⠢⡑⢌⡑⢌⠢⣉⠢⡑⠤⡑⢌⡒⢌⠢⢍⠢⣑⠢⣑
+                             ⣿⣿⣿⣿⣿⣿⣿⣿⡿⠿⠿⠿⠛⠛⠛⠉⠉⠉⠁                            ⠉⠢⡑⠬⡑⢌⠢⢌⠢⣑⠢⡑⠬⡑⠬⡒⢌⡒⢍⣒⢭⣲⣿⣳
+v0.29.0                      ⠉⠉⠉⠁                                             ⠈⠑⢌⡒⢍⡢⢍⡢⢕⡪⢕⡪⢕⣪⡵⣚⣭⣶⣿⣷⡿⠿
+                                                                                 ⠈⠑⠪⠵⣪⣵⣾⣯⣾⠿⠿⠚⠛⠉⠉⠁   
+                                                                                                    
+Recent sessions                                                                          View all  ›
+                                                                                                    
+★  fix-flaky-test         Isolate a shared test directory                                    12m ago
+·  context-budget         Keep pinned messages on compaction                                  2h ago
+·  gateway-retry          Review the timeout policy                                        Yesterday
                                                                                                     
                                                                                                     
                                                                                                     
                                                                                                     
                                                                                                     
+▎                                                                                                   
+▎ ❯  What should we work on?                                                                        
+▎                                                                                                   
+▎ Edit · magpie/deepseek-v4.1-flash  ·  high  ─────── 6.4%                             Tab Example  
+▎                                                                                                   
                                                                                                     
-                                                                                                    
-                        ██  ▄█▀   kazi  v0.29.0                                                     
-                        ██▄█▀                                                                       
-                        ██▀█▄     fix-flaky-test                                                    
-                        ██  ▀█▄   /Users/dev/Code/kazi                                              
-                                                                                                    
-                        Try a prompt  ─────────────────────────  Tab to fill                        
-                         ›  Explain the layout of this project                                      
-                         ›  Review my changes for potential bugs                                    
-                         ›  Show me how to run the tests                                            
-                                                                                                    
-                                                                                                    
-                        Ctrl+R Sessions         F2 Settings         F1 Help                         
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-╭─ ~/Code/kazi · edit ──────────────────────── magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M ─╮
-│ ❯  Ask about this project or describe a task                                                     │
-╰─ / commands · @ file ─────────────────────────────────────────────────────────── Ctrl+K palette ─╯
+/ Commands    @ Files                                                                   F1 Shortcuts

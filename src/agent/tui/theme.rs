@@ -7,8 +7,8 @@
 //! widgets ask for "the accent" or "the error colour" instead of hard-coding
 //! `Color::Cyan` in twenty places.
 
+use super::ui::tokens::{self, Role};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::symbols::border;
 
 /// Named theme, as typed in `/theme` or config.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,13 +43,7 @@ impl ThemeName {
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Dark => "dark",
-            Self::Light => "light",
-            Self::Nord => "nord",
-            Self::Solarized => "solarized",
-            Self::Mono => "mono",
-        }
+        tokens::NAMES[self as usize]
     }
 
     /// Every name, for `/theme` completion and error hints.
@@ -93,10 +87,6 @@ pub struct Glyphs {
     pub block_end: &'static str,
     /// Opens a separate view for the selected item.
     pub open: &'static str,
-    /// Brand mark (welcome hero, session bar accent).
-    pub diamond: &'static str,
-    /// Status dot (permission mode, composer state).
-    pub dot: &'static str,
     /// In-progress step marker (plan rail).
     pub play: &'static str,
     /// Not-started step marker (plan rail).
@@ -107,10 +97,6 @@ pub struct Glyphs {
     pub user_bar: &'static str,
     /// Top-left corner for framed code blocks.
     pub rail_top: &'static str,
-    /// Filled cell of a compact usage meter.
-    pub meter_fill: &'static str,
-    /// Empty cell of a compact usage meter.
-    pub meter_empty: &'static str,
 }
 
 const UNICODE: Glyphs = Glyphs {
@@ -123,15 +109,11 @@ const UNICODE: Glyphs = Glyphs {
     ellipsis: "…",
     block_end: "╰",
     open: "›",
-    diamond: "◆",
-    dot: "●",
     play: "▶",
     open_circle: "○",
     warn_tri: "▲",
-    user_bar: "▍",
+    user_bar: "▎",
     rail_top: "╭",
-    meter_fill: "▰",
-    meter_empty: "▱",
 };
 
 const ASCII: Glyphs = Glyphs {
@@ -144,26 +126,11 @@ const ASCII: Glyphs = Glyphs {
     ellipsis: "...",
     block_end: "+",
     open: ">",
-    diamond: "*",
-    dot: "o",
     play: ">",
     open_circle: "o",
     warn_tri: "^",
     user_bar: "|",
     rail_top: "+",
-    meter_fill: "#",
-    meter_empty: "-",
-};
-
-const ASCII_BORDER: border::Set = border::Set {
-    top_left: "+",
-    top_right: "+",
-    bottom_left: "+",
-    bottom_right: "+",
-    vertical_left: "|",
-    vertical_right: "|",
-    horizontal_top: "-",
-    horizontal_bottom: "-",
 };
 
 /// The full palette for one theme.
@@ -195,7 +162,7 @@ pub struct Theme {
     pub sel_bg: Color,
     pub sel_fg: Color,
     pub header_bg: Color,
-    /// Elevated surface for cards (composer, sidebar, welcome card, status bar).
+    /// Elevated surface for messages, sidebars and previews.
     pub panel_bg: Color,
     /// Dimmed scrim behind open modal overlays.
     pub backdrop_bg: Color,
@@ -216,209 +183,83 @@ impl Default for Theme {
 
 impl Theme {
     pub fn for_name(name: ThemeName) -> Self {
-        match name {
-            ThemeName::Dark => Self::dark(),
-            ThemeName::Light => Self::light(),
-            ThemeName::Nord => Self::nord(),
-            ThemeName::Solarized => Self::solarized(),
-            ThemeName::Mono => Self::mono(),
+        use Role::*;
+        let ink = |role: Role| {
+            if name == ThemeName::Mono {
+                Color::Reset
+            } else {
+                tokens::resolve(role as u8, name as usize)
+            }
+        };
+        Self {
+            name,
+            glyphs: if name == ThemeName::Mono {
+                ASCII
+            } else {
+                UNICODE
+            },
+            text: ink(Text),
+            dim: ink(Sub),
+            faint: ink(Muted),
+            accent: ink(Focus),
+            accent_alt: ink(Info),
+            border: ink(Rule),
+            border_active: ink(Focus),
+            user: ink(Sub),
+            tool: ink(Info),
+            ok: ink(Good),
+            err: ink(Bad),
+            warn: ink(Warn),
+            add: ink(Good),
+            del: ink(Bad),
+            code: ink(Info),
+            code_bg: ink(Panel),
+            heading: ink(Focus),
+            link: ink(Info),
+            quote: ink(Muted),
+            key: ink(Focus),
+            sel_bg: ink(Selected),
+            sel_fg: ink(Text),
+            header_bg: ink(Field),
+            panel_bg: ink(Panel),
+            backdrop_bg: ink(Base),
+            keyword: ink(Focus),
+            ty: ink(Info),
+            func: ink(Info),
+            string: ink(Good),
+            comment: ink(Muted),
+            number: ink(Warn),
+            constant: ink(Warn),
         }
     }
 
-    fn dark() -> Self {
-        Self {
-            name: ThemeName::Dark,
-            glyphs: UNICODE,
-            text: Color::Rgb(0xec, 0xed, 0xf6),
-            dim: Color::Rgb(0xac, 0xb1, 0xc8),
-            faint: Color::Rgb(0x90, 0x97, 0xb1),
-            accent: Color::Rgb(0xba, 0xa7, 0xff),
-            accent_alt: Color::Rgb(0x74, 0xe0, 0xd3),
-            border: Color::Rgb(0x42, 0x47, 0x60),
-            border_active: Color::Rgb(0x88, 0x7a, 0xcb),
-            user: Color::Rgb(0xba, 0xa7, 0xff),
-            tool: Color::Rgb(0x85, 0xcb, 0xff),
-            ok: Color::Rgb(0x79, 0xe3, 0xa6),
-            err: Color::Rgb(0xff, 0x8c, 0x99),
-            warn: Color::Rgb(0xff, 0xc4, 0x76),
-            add: Color::Rgb(0x79, 0xe3, 0xa6),
-            del: Color::Rgb(0xff, 0x8c, 0x99),
-            code: Color::Rgb(0x91, 0xe1, 0xdb),
-            code_bg: Color::Rgb(0x16, 0x19, 0x26),
-            heading: Color::Rgb(0xce, 0xbe, 0xff),
-            link: Color::Rgb(0x85, 0xcb, 0xff),
-            quote: Color::Rgb(0xac, 0xb1, 0xc8),
-            key: Color::Rgb(0x86, 0xdf, 0xd8),
-            sel_bg: Color::Rgb(0x3d, 0x35, 0x62),
-            sel_fg: Color::Rgb(0xfd, 0xf9, 0xff),
-            header_bg: Color::Rgb(0x23, 0x26, 0x39),
-            panel_bg: Color::Rgb(0x1b, 0x1e, 0x2e),
-            backdrop_bg: Color::Rgb(0x0a, 0x0b, 0x12),
-            keyword: Color::Rgb(0xc5, 0xb2, 0xff),
-            ty: Color::Rgb(0x91, 0xe1, 0xdb),
-            func: Color::Rgb(0x85, 0xcb, 0xff),
-            string: Color::Rgb(0xa4, 0xe2, 0xb2),
-            comment: Color::Rgb(0x90, 0x97, 0xb1),
-            number: Color::Rgb(0xff, 0xc4, 0x76),
-            constant: Color::Rgb(0xff, 0xaf, 0xd8),
+    pub fn color(self, role: Role) -> Color {
+        if self.name == ThemeName::Mono {
+            Color::Reset
+        } else {
+            tokens::resolve(role as u8, self.name as usize)
         }
     }
 
-    fn light() -> Self {
-        Self {
-            name: ThemeName::Light,
-            glyphs: UNICODE,
-            text: Color::Rgb(0x23, 0x24, 0x39),
-            dim: Color::Rgb(0x50, 0x55, 0x70),
-            faint: Color::Rgb(0x63, 0x68, 0x80),
-            accent: Color::Rgb(0x62, 0x40, 0xb9),
-            accent_alt: Color::Rgb(0x00, 0x6d, 0x69),
-            border: Color::Rgb(0xc3, 0xc5, 0xda),
-            border_active: Color::Rgb(0x87, 0x70, 0xc7),
-            user: Color::Rgb(0x62, 0x40, 0xb9),
-            tool: Color::Rgb(0x0b, 0x62, 0x9b),
-            ok: Color::Rgb(0x15, 0x80, 0x3d),
-            err: Color::Rgb(0xdc, 0x26, 0x26),
-            warn: Color::Rgb(0xb4, 0x53, 0x09),
-            add: Color::Rgb(0x15, 0x80, 0x3d),
-            del: Color::Rgb(0xdc, 0x26, 0x26),
-            code: Color::Rgb(0x0e, 0x74, 0x90),
-            code_bg: Color::Rgb(0xed, 0xef, 0xf7),
-            heading: Color::Rgb(0x54, 0x37, 0x99),
-            link: Color::Rgb(0x25, 0x63, 0xeb),
-            quote: Color::Rgb(0x64, 0x74, 0x8b),
-            key: Color::Rgb(0x00, 0x65, 0x61),
-            sel_bg: Color::Rgb(0xe2, 0xdb, 0xfc),
-            sel_fg: Color::Rgb(0x2e, 0x19, 0x63),
-            header_bg: Color::Rgb(0xe9, 0xe9, 0xf6),
-            panel_bg: Color::Rgb(0xf1, 0xf2, 0xfa),
-            backdrop_bg: Color::Rgb(0xe1, 0xe2, 0xed),
-            keyword: Color::Rgb(0x7c, 0x3a, 0xed),
-            ty: Color::Rgb(0x25, 0x63, 0xeb),
-            func: Color::Rgb(0x02, 0x84, 0xc7),
-            string: Color::Rgb(0x15, 0x80, 0x3d),
-            comment: Color::Rgb(0x63, 0x68, 0x80),
-            number: Color::Rgb(0xb4, 0x53, 0x09),
-            constant: Color::Rgb(0xb4, 0x53, 0x09),
+    pub fn ascii(self) -> bool {
+        self.glyphs.prompt == ">"
+    }
+
+    pub fn glyph(self, normal: &'static str, ascii: &'static str) -> &'static str {
+        if self.ascii() {
+            ascii
+        } else {
+            normal
         }
     }
 
-    fn nord() -> Self {
-        Self {
-            name: ThemeName::Nord,
-            glyphs: UNICODE,
-            text: Color::Rgb(0xd8, 0xde, 0xe9),
-            dim: Color::Rgb(0x7b, 0x85, 0x98),
-            faint: Color::Rgb(0x61, 0x6e, 0x88),
-            accent: Color::Rgb(0x88, 0xc0, 0xd0),
-            accent_alt: Color::Rgb(0xb4, 0x8e, 0xad),
-            border: Color::Rgb(0x43, 0x4c, 0x5e),
-            border_active: Color::Rgb(0x81, 0xa1, 0xc1),
-            user: Color::Rgb(0x88, 0xc0, 0xd0),
-            tool: Color::Rgb(0x8f, 0xbc, 0xbb),
-            ok: Color::Rgb(0xa3, 0xbe, 0x8c),
-            err: Color::Rgb(0xbf, 0x61, 0x6a),
-            warn: Color::Rgb(0xeb, 0xcb, 0x8b),
-            add: Color::Rgb(0xa3, 0xbe, 0x8c),
-            del: Color::Rgb(0xbf, 0x61, 0x6a),
-            code: Color::Rgb(0x8f, 0xbc, 0xbb),
-            code_bg: Color::Rgb(0x2b, 0x30, 0x3b),
-            heading: Color::Rgb(0xb4, 0x8e, 0xad),
-            link: Color::Rgb(0x88, 0xc0, 0xd0),
-            quote: Color::Rgb(0x7b, 0x85, 0x98),
-            key: Color::Rgb(0xeb, 0xcb, 0x8b),
-            sel_bg: Color::Rgb(0x3b, 0x42, 0x52),
-            sel_fg: Color::Rgb(0xec, 0xef, 0xf4),
-            header_bg: Color::Rgb(0x23, 0x28, 0x31),
-            panel_bg: Color::Rgb(0x26, 0x2b, 0x36),
-            backdrop_bg: Color::Rgb(0x1e, 0x22, 0x2a),
-            keyword: Color::Rgb(0xb4, 0x8e, 0xad),
-            ty: Color::Rgb(0x8f, 0xbc, 0xbb),
-            func: Color::Rgb(0x88, 0xc0, 0xd0),
-            string: Color::Rgb(0xa3, 0xbe, 0x8c),
-            comment: Color::Rgb(0x61, 0x6e, 0x88),
-            number: Color::Rgb(0xd0, 0x87, 0x70),
-            constant: Color::Rgb(0xd0, 0x87, 0x70),
-        }
+    /// Keep display punctuation separate from paths, pasted text and reports.
+    pub fn separator(self) -> &'static str {
+        self.glyph(" · ", " | ")
     }
 
-    fn solarized() -> Self {
-        Self {
-            name: ThemeName::Solarized,
-            glyphs: UNICODE,
-            text: Color::Rgb(0x58, 0x6e, 0x75),
-            dim: Color::Rgb(0x65, 0x7b, 0x83),
-            faint: Color::Rgb(0x93, 0xa1, 0xa1),
-            accent: Color::Rgb(0x26, 0x8b, 0xd2),
-            accent_alt: Color::Rgb(0x6c, 0x71, 0xc4),
-            border: Color::Rgb(0xd3, 0xcb, 0xb7),
-            border_active: Color::Rgb(0x26, 0x8b, 0xd2),
-            user: Color::Rgb(0x26, 0x8b, 0xd2),
-            tool: Color::Rgb(0x2a, 0xa1, 0x98),
-            ok: Color::Rgb(0x85, 0x99, 0x00),
-            err: Color::Rgb(0xdc, 0x32, 0x2f),
-            warn: Color::Rgb(0xb5, 0x89, 0x00),
-            add: Color::Rgb(0x85, 0x99, 0x00),
-            del: Color::Rgb(0xdc, 0x32, 0x2f),
-            code: Color::Rgb(0x2a, 0xa1, 0x98),
-            code_bg: Color::Rgb(0xee, 0xe8, 0xd5),
-            heading: Color::Rgb(0x6c, 0x71, 0xc4),
-            link: Color::Rgb(0x26, 0x8b, 0xd2),
-            quote: Color::Rgb(0x93, 0xa1, 0xa1),
-            key: Color::Rgb(0xb5, 0x89, 0x00),
-            sel_bg: Color::Rgb(0xe4, 0xdd, 0xc8),
-            sel_fg: Color::Rgb(0x07, 0x36, 0x42),
-            header_bg: Color::Rgb(0xee, 0xe8, 0xd5),
-            panel_bg: Color::Rgb(0xf5, 0xef, 0xdc),
-            backdrop_bg: Color::Rgb(0xe6, 0xdf, 0xcb),
-            keyword: Color::Rgb(0x6c, 0x71, 0xc4),
-            ty: Color::Rgb(0x26, 0x8b, 0xd2),
-            func: Color::Rgb(0x26, 0x8b, 0xd2),
-            string: Color::Rgb(0x85, 0x99, 0x00),
-            comment: Color::Rgb(0x93, 0xa1, 0xa1),
-            number: Color::Rgb(0xb5, 0x89, 0x00),
-            constant: Color::Rgb(0xcb, 0x4b, 0x16),
-        }
-    }
-
-    fn mono() -> Self {
-        let c = Color::Reset;
-        Self {
-            name: ThemeName::Mono,
-            glyphs: ASCII,
-            text: c,
-            dim: c,
-            faint: c,
-            accent: c,
-            accent_alt: c,
-            border: c,
-            border_active: c,
-            user: c,
-            tool: c,
-            ok: c,
-            err: c,
-            warn: c,
-            add: c,
-            del: c,
-            code: c,
-            code_bg: c,
-            heading: c,
-            link: c,
-            quote: c,
-            key: c,
-            sel_bg: c,
-            sel_fg: c,
-            header_bg: c,
-            panel_bg: c,
-            backdrop_bg: c,
-            keyword: c,
-            ty: c,
-            func: c,
-            string: c,
-            comment: c,
-            number: c,
-            constant: c,
-        }
+    pub fn clip(self, text: &str, width: usize) -> String {
+        super::ui::fit(text, width, self.glyphs.ellipsis)
     }
 
     /// Main body text style.
@@ -497,23 +338,13 @@ impl Theme {
             };
         }
         if line.starts_with("@@") {
-            base.bg(self.surface(self.accent, 10))
+            base.bg(self.sel_bg)
         } else if line.starts_with('+') {
-            base.bg(self.surface(self.add, 14))
+            base.bg(self.color(Role::AddBg))
         } else if line.starts_with('-') {
-            base.bg(self.surface(self.del, 14))
+            base.bg(self.color(Role::DelBg))
         } else {
             base
-        }
-    }
-
-    /// Box-drawing border set matching the active glyph mode (rounded Unicode
-    /// by default, plain `+ - |` ASCII under `mono` or `KAZI_ASCII=1`).
-    pub fn border_set(self) -> border::Set {
-        if self.glyphs.prompt == ">" {
-            ASCII_BORDER
-        } else {
-            border::ROUNDED
         }
     }
 
@@ -544,28 +375,12 @@ impl Theme {
         }
     }
 
-    /// Leave the base layer continuous with the terminal's padding. Light
-    /// palettes need an explicit paper color for their dark foregrounds.
     pub fn canvas(self) -> Color {
-        match self.name {
-            ThemeName::Light | ThemeName::Solarized => self.palette_base(),
-            ThemeName::Dark | ThemeName::Nord | ThemeName::Mono => Color::Reset,
-        }
-    }
-
-    // The terminal's default background has no RGB value we can blend with.
-    fn palette_base(self) -> Color {
-        match self.name {
-            ThemeName::Dark => Color::Rgb(0x10, 0x12, 0x1d),
-            ThemeName::Light => Color::Rgb(0xfc, 0xfc, 0xff),
-            ThemeName::Nord => Color::Rgb(0x20, 0x24, 0x2e),
-            ThemeName::Solarized => Color::Rgb(0xfd, 0xf6, 0xe3),
-            ThemeName::Mono => Color::Reset,
-        }
+        self.color(Role::Base)
     }
 
     pub fn surface(self, base: Color, amount: u16) -> Color {
-        let Color::Rgb(red, green, blue) = self.palette_base() else {
+        let Color::Rgb(red, green, blue) = self.canvas() else {
             return Color::Reset;
         };
         match base {
@@ -695,6 +510,47 @@ mod tests {
             t.syn(Syn::Comment),
             Style::default().add_modifier(Modifier::DIM)
         );
+    }
+
+    #[test]
+    fn labels_and_results_stay_legible_on_their_surfaces() {
+        fn luminance(color: Color) -> f64 {
+            let Color::Rgb(r, g, b) = color else {
+                panic!("expected RGB")
+            };
+            let linear = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        for name in ThemeName::ALL.into_iter().filter(|n| *n != ThemeName::Mono) {
+            let t = Theme::for_name(name);
+            let check = |ink, paper| {
+                let (a, b) = (luminance(ink), luminance(paper));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                assert!(ratio >= 4.5, "{name:?} {ink:?} on {paper:?}: {ratio:.2}");
+            };
+            for bg in [t.canvas(), t.panel_bg, t.header_bg, t.code_bg] {
+                for ink in [
+                    t.text, t.dim, t.faint, t.key, t.heading, t.accent, t.ok, t.warn, t.err,
+                    t.comment,
+                ] {
+                    check(ink, bg);
+                }
+            }
+            check(t.sel_fg, t.sel_bg);
+            check(t.text, t.panel_bg);
+            check(t.color(Role::OnFocus), t.accent);
+            check(t.warn, t.color(Role::WarnBg));
+            check(t.err, t.color(Role::DelBg));
+            check(t.add, t.color(Role::AddBg));
+            check(t.del, t.color(Role::DelBg));
+        }
     }
 
     #[test]

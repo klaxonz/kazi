@@ -241,6 +241,9 @@ impl Query {
 
     pub(crate) fn snippet(&self, line: &str, width: usize) -> Option<String> {
         let found = self.0.find(line)?;
+        if line.chars().take(width + 1).count() <= width {
+            return Some(line.to_owned());
+        }
         let start = line[..found.start()]
             .char_indices()
             .rev()

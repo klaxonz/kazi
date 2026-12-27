@@ -1,12 +1,10 @@
-                                                            
-▍❯ Which command checks the library?                        
-                                                            
- ◆ Run cargo test --lib from the project directory.         
+ K   ~/Code/kazi  /  Session                          Ctrl+R
                                                             
                                                             
+▎ You   Which command checks the library?                   
                                                             
-                                                            
-                                                            
+▚ kazi                                                      
+Run cargo test --lib from the project directory.            
                                                             
                                                             
                                                             
@@ -15,6 +13,8 @@
                                                             
                                                             
                                                             
-╭─ ~/Code/kazi · edit ─────────────────────── high · 6.4% ─╮
-│ ❯ Check the CLI too                                      │
-╰─ Enter send · Ctrl+J newline ─────────────────── Copied ─╯
+                                                            
+▎ ❯ Check the CLI too                                       
+▎                                                           
+▎ Edit · deepseek-v4.1-flash  ·  high  6.4%     Enter Send  
+Ctrl+J new line                                       Copied

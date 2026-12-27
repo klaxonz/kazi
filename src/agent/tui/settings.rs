@@ -2,15 +2,19 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::{Margin, Rect};
+#[cfg(test)]
+use ratatui::crossterm::event::KeyModifiers;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+use ratatui::layout::{Position, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use super::overlay::{centred, clear_block, wrap_identifier, Hit};
+use super::overlay::{wrap_identifier, Hit};
 use super::theme::{Theme, ThemeName};
+use super::ui;
 use super::Screen;
 use crate::tools::PermissionMode;
 
@@ -25,10 +29,12 @@ pub(super) enum Setting {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SettingsAction {
+    ApplyEffort(String),
     None,
     Close,
     Command(String),
     Set(Setting, String),
+    ApplyPermission(PermissionMode),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,12 +61,12 @@ impl Row {
         match self {
             Self::Provider => "Provider",
             Self::Model => "Model",
-            Self::Effort => "Effort",
+            Self::Effort => "Reasoning",
             Self::Edit(Setting::Approvals) => "Permissions",
             Self::Edit(Setting::Theme) => "Theme",
             Self::Edit(Setting::ToolOutput) => "Tool previews",
             Self::Edit(Setting::Sidebar) => "Sidebar",
-            Self::Edit(Setting::Bell) => "Bell",
+            Self::Edit(Setting::Bell) => "Task bell",
         }
     }
 
@@ -93,11 +99,48 @@ impl Row {
 
     fn display_value(self, value: &str) -> &str {
         match (self, value) {
+            (Self::Edit(Setting::Approvals), "plan") => "Plan",
+            (Self::Edit(Setting::Approvals), "edit") => "Edit",
+            (Self::Edit(Setting::Approvals), "review") => "Review",
+            (Self::Edit(Setting::Approvals), "read-only") => "Read-only",
+            (Self::Edit(Setting::Approvals), "yolo") => "YOLO",
+            (Self::Edit(Setting::Theme), "dark") => "Dark",
+            (Self::Edit(Setting::Theme), "light") => "Light",
+            (Self::Edit(Setting::Theme), "nord") => "Nord",
+            (Self::Edit(Setting::Theme), "solarized") => "Solarized",
+            (Self::Edit(Setting::Theme), "mono") => "Mono",
             (Self::Edit(Setting::ToolOutput), "on") => "Detailed",
             (Self::Edit(Setting::ToolOutput), "off") => "Compact",
             (Self::Edit(Setting::Sidebar | Setting::Bell), "on") => "On",
             (Self::Edit(Setting::Sidebar | Setting::Bell), "off") => "Off",
             _ => value,
+        }
+    }
+
+    fn is_toggle(self) -> bool {
+        matches!(
+            self,
+            Self::Edit(Setting::ToolOutput | Setting::Sidebar | Setting::Bell)
+        )
+    }
+
+    fn hint(self, choice: Option<&str>) -> &'static str {
+        match self {
+            Self::Provider => "Uses the new provider's default model",
+            Self::Model => "Choose a model for this chat",
+            Self::Effort => "Choose a reasoning preset",
+            Self::Edit(Setting::Approvals) => match choice.and_then(PermissionMode::parse) {
+                Some(PermissionMode::Plan) => "Plan only. No edits or commands.",
+                Some(PermissionMode::ReadOnly) => "Read files. No edits or commands.",
+                Some(PermissionMode::Review) => "Review edits before saving. Confirm commands.",
+                Some(PermissionMode::Edit) => "Apply edits immediately. Confirm commands.",
+                Some(PermissionMode::Yolo) => "No prompts for edits or commands.",
+                None => "Choose what needs approval",
+            },
+            Self::Edit(Setting::Theme) => "Change the color scheme",
+            Self::Edit(Setting::ToolOutput) => "Show more or less tool output",
+            Self::Edit(Setting::Sidebar) => "Needs 116 columns and 15 rows",
+            Self::Edit(Setting::Bell) => "Ring when a task finishes",
         }
     }
 
@@ -136,6 +179,7 @@ struct ChoiceMenu {
 #[derive(Debug, Clone)]
 pub(super) struct SettingsPanel {
     config_backed: bool,
+    direct: bool,
     presets: Vec<String>,
     cursor: usize,
     menu: Option<ChoiceMenu>,
@@ -156,6 +200,7 @@ impl SettingsPanel {
     pub(super) fn new(config_backed: bool, presets: Vec<String>) -> Self {
         Self {
             config_backed,
+            direct: false,
             presets,
             cursor: 0,
             menu: None,
@@ -166,8 +211,72 @@ impl SettingsPanel {
         }
     }
 
+    pub(super) fn effort(presets: Vec<String>, current: &str) -> Self {
+        let mut panel = Self::new(false, presets);
+        panel.direct = true;
+        panel.cursor = ROWS
+            .iter()
+            .position(|r| *r == Row::Effort)
+            .expect("effort row");
+        let mut values = panel.current.get();
+        values[panel.cursor] = panel.presets.iter().position(|v| v == current);
+        panel.current.set(values);
+        panel.activate();
+        panel
+    }
+
+    pub(super) fn permissions(mode: PermissionMode) -> Self {
+        let mut panel = Self {
+            direct: true,
+            cursor: ROWS
+                .iter()
+                .position(|&row| row == Row::Edit(Setting::Approvals))
+                .expect("permissions row"),
+            ..Self::new(false, Vec::new())
+        };
+        let mut values = panel.current.get();
+        values[panel.cursor] = PermissionMode::ALL.iter().position(|&m| m == mode);
+        panel.current.set(values);
+        panel.activate();
+        panel
+    }
+
     pub(super) fn set_feedback(&mut self, feedback: String) {
         self.feedback = Some(feedback);
+    }
+
+    fn shortcuts(&self, width: u16) -> &'static str {
+        let wide = width >= 42;
+        if self.direct && wide {
+            "↑/↓ move · Enter apply · Esc cancel"
+        } else if self.direct {
+            "Enter apply · Esc cancel"
+        } else if self.menu.is_some() {
+            if wide {
+                "↑/↓ move · Enter apply · Esc back"
+            } else {
+                "Enter apply · Esc back"
+            }
+        } else if ROWS[self.cursor].is_toggle() {
+            if wide {
+                "↑/↓ move · Space toggle · Esc close"
+            } else {
+                "Space toggle · Esc close"
+            }
+        } else if wide {
+            "↑/↓ move · Enter open · Esc close"
+        } else {
+            "Enter open · Esc close"
+        }
+    }
+
+    pub(super) fn shortcut(&self, hit: Hit, position: Position, theme: Theme) -> Option<KeyEvent> {
+        ui::shortcut_event(
+            hit.footer,
+            theme,
+            self.shortcuts(hit.footer.width),
+            position,
+        )
     }
 
     pub(super) fn move_cursor(&mut self, delta: isize) {
@@ -201,11 +310,18 @@ impl SettingsPanel {
     pub(super) fn key(&mut self, key: KeyEvent) -> SettingsAction {
         match key.code {
             KeyCode::Esc => {
-                if self.menu.take().is_none() {
+                if self.direct || self.menu.take().is_none() {
                     return SettingsAction::Close;
                 }
             }
-            KeyCode::Enter => return self.activate(),
+            KeyCode::Enter if key.kind == KeyEventKind::Press => return self.activate(),
+            KeyCode::Char(' ')
+                if key.kind == KeyEventKind::Press
+                    && self.menu.is_none()
+                    && ROWS[self.cursor].is_toggle() =>
+            {
+                return self.activate();
+            }
             KeyCode::Up => self.move_cursor(-1),
             KeyCode::Down => self.move_cursor(1),
             KeyCode::PageUp => self.move_cursor(-(self.page.get() as isize)),
@@ -222,14 +338,22 @@ impl SettingsPanel {
         let current = self.current.get()[self.cursor];
         if let Some(menu) = self.menu.take() {
             if Some(menu.cursor) == current {
-                return SettingsAction::None;
+                return if self.direct {
+                    SettingsAction::Close
+                } else {
+                    SettingsAction::None
+                };
             }
             let value = row
                 .choices(&self.presets)
                 .nth(menu.cursor)
                 .expect("valid choice");
             return match row {
+                Row::Effort if self.direct => SettingsAction::ApplyEffort(value.to_owned()),
                 Row::Effort => SettingsAction::Command(format!("/effort {value}")),
+                Row::Edit(Setting::Approvals) if self.direct => {
+                    SettingsAction::ApplyPermission(PermissionMode::ALL[menu.cursor])
+                }
                 Row::Edit(setting) => SettingsAction::Set(setting, value.to_string()),
                 Row::Provider | Row::Model => unreachable!("picker rows have no choice menu"),
             };
@@ -237,6 +361,15 @@ impl SettingsPanel {
         match row {
             Row::Provider => SettingsAction::Command("/provider".into()),
             Row::Model => SettingsAction::Command("/model".into()),
+            Row::Edit(setting) if row.is_toggle() => {
+                self.feedback = None;
+                let value = match current.and_then(|i| row.choices(&self.presets).nth(i)) {
+                    Some("on") => "off",
+                    Some("off") => "on",
+                    _ => return SettingsAction::None,
+                };
+                SettingsAction::Set(setting, value.into())
+            }
             Row::Effort | Row::Edit(_) => {
                 let len = row.choices(&self.presets).count();
                 if len > 0 {
@@ -254,8 +387,12 @@ impl SettingsPanel {
 
 const LABEL_X: u16 = 3;
 const VALUE_X: u16 = 18;
-const SHORTCUT_WIDTH: u16 = 13;
+const SHORTCUT_WIDTH: u16 = 9;
 const MIN_WIDTH_WITH_SHORTCUTS: u16 = 46;
+
+fn value_x(width: u16) -> u16 {
+    width.saturating_sub(9).clamp(9, VALUE_X)
+}
 
 fn value_width(width: u16) -> u16 {
     let reserved = if width >= MIN_WIDTH_WITH_SHORTCUTS {
@@ -263,11 +400,12 @@ fn value_width(width: u16) -> u16 {
     } else {
         0
     };
-    width.saturating_sub(VALUE_X + reserved + 1)
+    width.saturating_sub(value_x(width) + reserved + 1)
 }
 
 #[derive(Debug)]
 enum RootLine<'a> {
+    Spacer,
     Heading(&'static str),
     Value {
         index: usize,
@@ -279,7 +417,7 @@ enum RootLine<'a> {
 impl RootLine<'_> {
     fn owner(&self) -> Option<usize> {
         match self {
-            Self::Heading(_) => None,
+            Self::Spacer | Self::Heading(_) => None,
             Self::Value { index, .. } => Some(*index),
         }
     }
@@ -360,7 +498,7 @@ fn draw_focus(
                 Style::default().add_modifier(Modifier::BOLD),
             );
         }
-        (Style::default(), Style::default())
+        (theme.key_style(), theme.body())
     } else {
         (theme.body(), Style::default().fg(theme.dim))
     }
@@ -368,16 +506,25 @@ fn draw_focus(
 
 fn draw_root_line(f: &mut Frame, area: Rect, theme: Theme, row: &RootLine<'_>, focus: usize) {
     match row {
+        RootLine::Spacer => {}
         RootLine::Heading(title) => {
             cell(f, area, 1, area.width, title, theme.heading_style());
             if *title == "Agent" && area.width >= MIN_WIDTH_WITH_SHORTCUTS {
+                cell(
+                    f,
+                    area,
+                    value_x(area.width),
+                    7,
+                    "Current",
+                    Style::default().fg(theme.dim),
+                );
                 let x = area.width - SHORTCUT_WIDTH - 1;
                 cell(
                     f,
                     area,
                     x,
                     SHORTCUT_WIDTH,
-                    "Chat shortcut",
+                    "In chat",
                     Style::default().fg(theme.dim),
                 );
             }
@@ -389,32 +536,33 @@ fn draw_root_line(f: &mut Frame, area: Rect, theme: Theme, row: &RootLine<'_>, f
         } => {
             let row = ROWS[*index];
             let selected = *index == focus;
+            let value_x = value_x(area.width);
             let (text_style, hint_style) = draw_focus(f, area, theme, selected, !*continued);
             if !continued {
                 cell(
                     f,
                     area,
                     LABEL_X,
-                    VALUE_X - LABEL_X - 2,
+                    value_x - LABEL_X - 1,
                     row.label(),
-                    text_style,
+                    if selected {
+                        text_style.add_modifier(Modifier::BOLD)
+                    } else {
+                        hint_style
+                    },
                 );
                 if area.width >= MIN_WIDTH_WITH_SHORTCUTS {
                     let x = area.width - SHORTCUT_WIDTH - 1;
                     cell(f, area, x, SHORTCUT_WIDTH, row.shortcut(), hint_style);
                 }
             }
-            cell(f, area, VALUE_X, value_width(area.width), text, text_style);
+            cell(f, area, value_x, value_width(area.width), text, text_style);
         }
     }
 }
 
 fn single_row(area: Rect, offset: usize) -> Rect {
     Rect::new(area.x, area.y + offset as u16, area.width, 1)
-}
-
-fn list_height(height: u16) -> u16 {
-    height - u16::from(height >= 2) - u16::from(height >= 3)
 }
 
 fn window(total: usize, capacity: usize, focus: Range<usize>) -> Range<usize> {
@@ -434,43 +582,53 @@ pub(super) fn draw(
     if area.width < 3 || area.height < 3 {
         return None;
     }
-    let margin = Margin::new(1, 1);
     let theme = screen.theme;
     let row = ROWS[panel.cursor];
-    let max_height = if area.height >= 12 {
-        area.height - 2
+    let title = if panel.direct && row == Row::Effort {
+        "Reasoning preset".to_owned()
+    } else if panel.direct {
+        "Permissions".into()
+    } else if panel.menu.is_some() {
+        format!("Settings  /  {}", row.label())
     } else {
-        area.height
+        "Settings".into()
     };
-    let mut rect = centred(area, 76, max_height);
-    let width = rect.width - 2;
-    let model_lines = usize::from(list_height(rect.height - 2)).clamp(1, 3);
-    let rows = if panel.menu.is_none() {
-        root_lines(screen, panel, value_width(width), model_lines)
+    let layout = ui::Collection::draw(
+        f,
+        area,
+        theme,
+        ui::ListSpec {
+            title: &title,
+            meta: row.scope(panel.config_backed),
+            filter: false,
+            preview: if area.height < 20 && panel.menu.is_none() {
+                2
+            } else {
+                4
+            },
+            footer: 1,
+        },
+    );
+    let list = layout.list;
+    let width = list.width;
+    let capacity = usize::from(list.height);
+    if capacity == 0 {
+        return None;
+    }
+    let mut rows = if panel.menu.is_none() {
+        root_lines(screen, panel, value_width(width), capacity.clamp(1, 3))
     } else {
         Vec::new()
     };
+    if !rows.is_empty() && rows.len() < capacity {
+        if let Some(index) = rows
+            .iter()
+            .position(|row| matches!(row, RootLine::Heading("Interface")))
+        {
+            rows.insert(index, RootLine::Spacer);
+        }
+    }
     let total = panel.menu.as_ref().map_or(rows.len(), |menu| menu.len);
-    let height = (total + 4).min(usize::from(rect.height)) as u16;
-    rect.y += (rect.height - height) / 2;
-    rect.height = height;
-    let separator = if theme.glyphs.prompt == ">" {
-        " / "
-    } else {
-        " · "
-    };
-    let title = panel
-        .menu
-        .as_ref()
-        .map(|_| format!("settings{separator}{}", row.label()));
-    clear_block(f, rect, theme, title.as_deref().unwrap_or("settings"), None);
-
-    let inner = rect.inner(margin);
-    let list = Rect {
-        height: list_height(inner.height),
-        ..inner
-    };
-    let capacity = usize::from(list.height);
     let range = if let Some(menu) = &panel.menu {
         let current = row
             .choices(&panel.presets)
@@ -521,51 +679,99 @@ pub(super) fn draw(
         }
         range
     };
-    panel.page.set(range.len().max(1));
+    let page = if panel.menu.is_some() {
+        range.len()
+    } else {
+        rows[range.clone()]
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row,
+                    RootLine::Value {
+                        continued: false,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    panel.page.set(page.max(1));
 
-    let style = Style::default().fg(theme.dim);
-    let feedback_replaces_footer = inner.height == 2 && panel.feedback.is_some();
-    if inner.height >= 3 || feedback_replaces_footer {
-        let text = panel
-            .feedback
-            .as_deref()
-            .unwrap_or_else(|| row.scope(panel.config_backed));
-        cell(
-            f,
-            single_row(inner, capacity),
-            1,
-            width.saturating_sub(2),
-            text,
-            style,
-        );
-    }
-    if inner.height >= 2 && !feedback_replaces_footer {
-        let text = match (panel.menu.is_some(), width >= 37) {
-            (false, true) => "↑/↓ move · Enter edit · Esc close",
-            (true, true) => "↑/↓ move · Enter apply · Esc back",
-            (false, false) => "Enter edit · Esc close",
-            (true, false) => "Enter apply · Esc back",
+    let choice = panel
+        .menu
+        .as_ref()
+        .and_then(|menu| row.choices(&panel.presets).nth(menu.cursor));
+    let preview = layout.detail;
+    let available = usize::from(preview.width);
+    if !preview.is_empty() {
+        let mut lines = Vec::new();
+        let value = choice.unwrap_or_else(|| row.value(screen));
+        if let Some(message) = &panel.feedback {
+            for line in wrap_identifier(message, available, 3) {
+                lines.push(Line::styled(line, Style::default().fg(theme.warn)));
+            }
+            if layout.split {
+                lines.push(Line::default());
+            }
+        }
+        if layout.split {
+            lines.push(Line::styled(row.label(), theme.heading_style()));
+            lines.push(Line::default());
+            let value =
+                super::theme::sanitize_terminal(row.display_value(value)).replace('\n', " ");
+            for part in wrap_identifier(&value, available, 4) {
+                lines.push(Line::styled(
+                    part,
+                    theme.body().add_modifier(Modifier::BOLD),
+                ));
+            }
+            lines.push(Line::default());
+        }
+        let hint = row.hint(Some(value));
+        let ink = if row == Row::Edit(Setting::Approvals) && value == "yolo" {
+            theme.warn
+        } else {
+            theme.dim
         };
-        super::overlay::draw_shortcuts(
-            f,
-            single_row(inner, usize::from(inner.height - 1)),
-            theme,
-            text,
-        );
+        for part in wrap_identifier(hint, available, 3) {
+            lines.push(Line::styled(part, Style::default().fg(ink)));
+        }
+        if layout.split && !row.shortcut().is_empty() {
+            lines.push(Line::default());
+            lines.push(Line::styled(
+                format!("{}  in chat", row.shortcut()),
+                Style::default().fg(theme.faint),
+            ));
+        }
+        if row == Row::Edit(Setting::Theme) && layout.split {
+            let palette = Theme::for_name(ThemeName::parse(value).unwrap_or(theme.name));
+            lines.push(Line::default());
+            lines.push(
+                Line::from(vec![
+                    Span::styled(" Focus ", palette.heading_style()),
+                    Span::styled(" + Added ", palette.diff_row_style("+")),
+                    Span::styled(" - Removed ", palette.diff_row_style("-")),
+                ])
+                .style(palette.body().bg(palette.canvas())),
+            );
+        }
+        f.render_widget(Paragraph::new(lines), preview);
     }
+    let footer = layout.footer;
+    super::overlay::draw_shortcuts(f, footer, theme, panel.shortcuts(footer.width));
     Some(Hit {
+        step: 1,
         area: list,
         start: range.start,
         shown: range.len(),
         feedback: None,
-        footer: Rect::default(),
+        footer,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use ratatui::backend::TestBackend;
-    use ratatui::crossterm::event::KeyModifiers;
     use ratatui::Terminal;
 
     use super::*;
@@ -590,6 +796,42 @@ mod tests {
 
     fn key(panel: &mut SettingsPanel, code: KeyCode) -> SettingsAction {
         panel.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn effort_label_previews_the_current_preset_before_applying() {
+        let mut panel = SettingsPanel::effort(
+            vec!["fast".into(), "balanced".into(), "deep".into()],
+            "balanced",
+        );
+        assert_eq!(panel.menu.as_ref().unwrap().cursor, 1);
+        assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::Close);
+        assert_eq!(key(&mut panel, KeyCode::Down), SettingsAction::None);
+        assert_eq!(
+            key(&mut panel, KeyCode::Enter),
+            SettingsAction::ApplyEffort("deep".into())
+        );
+    }
+
+    #[test]
+    fn permission_label_opens_on_the_actual_mode_and_cancel_has_no_effect() {
+        for &mode in PermissionMode::ALL.iter() {
+            let mut panel = SettingsPanel::permissions(mode);
+            assert_eq!(
+                PermissionMode::ALL[panel.menu.as_ref().unwrap().cursor],
+                mode
+            );
+            assert_eq!(key(&mut panel, KeyCode::Enter), SettingsAction::Close);
+            let mut panel = SettingsPanel::permissions(mode);
+            key(&mut panel, KeyCode::Down);
+            assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::Close);
+        }
+        let mut panel = SettingsPanel::permissions(PermissionMode::ALL[0]);
+        key(&mut panel, KeyCode::Down);
+        assert_eq!(
+            key(&mut panel, KeyCode::Enter),
+            SettingsAction::ApplyPermission(PermissionMode::ALL[1])
+        );
     }
 
     #[test]
@@ -624,25 +866,133 @@ mod tests {
     }
 
     #[test]
-    fn short_scrolled_view_maps_clicks_and_esc_backs_out_of_a_choice() {
-        let screen = screen();
+    fn short_scrolled_view_maps_clicks_and_toggles_without_a_submenu() {
+        let mut screen = screen();
+        screen.sidebar = true;
         let mut panel = SettingsPanel::new(true, vec!["balanced".into(), "custom".into()]);
         let mut terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
         key(&mut panel, KeyCode::End);
         let hit = paint(&mut terminal, &screen, &panel);
         assert!(hit.start > 0);
-        panel.select(hit.start); // Sidebar, one row above the selected Bell.
-        assert_eq!(key(&mut panel, KeyCode::Enter), SettingsAction::None);
-        paint(&mut terminal, &screen, &panel);
-        key(&mut panel, KeyCode::Down);
-        assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::None);
-        assert_eq!(key(&mut panel, KeyCode::Enter), SettingsAction::None);
-        paint(&mut terminal, &screen, &panel);
-        key(&mut panel, KeyCode::Down);
+        let sidebar = (hit.area.y..hit.area.bottom())
+            .find(|&y| {
+                (hit.area.x..hit.area.right())
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("Sidebar")
+            })
+            .expect("sidebar visible above the selected bell");
+        panel.select(hit.start + usize::from(sidebar - hit.area.y));
         assert_eq!(
             key(&mut panel, KeyCode::Enter),
             SettingsAction::Set(Setting::Sidebar, "off".into())
         );
+        assert!(panel.menu.is_none());
+        let repeat =
+            KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert_eq!(panel.key(repeat), SettingsAction::None);
+        screen.sidebar = false;
+        panel.set_feedback("Previous save failed".into());
+        paint(&mut terminal, &screen, &panel);
+        assert_eq!(
+            key(&mut panel, KeyCode::Char(' ')),
+            SettingsAction::Set(Setting::Sidebar, "on".into())
+        );
+        assert!(panel.feedback.is_none());
         assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::Close);
+    }
+
+    #[test]
+    fn permissions_preview_requires_apply_and_escape_preserves_current_mode() {
+        let mut screen = screen();
+        screen.mode = PermissionMode::Edit;
+        let mut panel = SettingsPanel::default();
+        let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+        panel.move_cursor(3);
+        paint(&mut terminal, &screen, &panel);
+        assert_eq!(key(&mut panel, KeyCode::Enter), SettingsAction::None);
+        key(&mut panel, KeyCode::End);
+        let hit = paint(&mut terminal, &screen, &panel);
+        let buffer = terminal.backend().buffer();
+        let warning = (hit.area.bottom()..hit.footer.y)
+            .find(|&y| {
+                (hit.area.x..hit.area.right())
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .contains("No prompts")
+            })
+            .expect("YOLO needs a visible warning above the actions");
+        assert!(
+            (hit.area.x..hit.area.right()).any(|x| buffer[(x, warning)].fg == screen.theme.warn)
+        );
+        assert_eq!(key(&mut panel, KeyCode::Char(' ')), SettingsAction::None);
+        assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::None);
+        assert_eq!(key(&mut panel, KeyCode::Enter), SettingsAction::None);
+        assert_eq!(panel.menu.as_ref().unwrap().cursor, 1);
+        key(&mut panel, KeyCode::Down);
+        assert_eq!(
+            key(&mut panel, KeyCode::Enter),
+            SettingsAction::Set(Setting::Approvals, "review".into())
+        );
+        assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::Close);
+    }
+
+    #[test]
+    fn settings_at_sixty_columns_keep_values_in_one_row_and_actions_in_the_footer() {
+        let mut screen = screen();
+        screen.provider_model = "auto/deepseek-v4.1-flash".into();
+        let mut panel = SettingsPanel::new(true, vec!["balanced".into()]);
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        let hit = paint(&mut terminal, &screen, &panel);
+        let rows = |term: &Terminal<TestBackend>| -> Vec<String> {
+            (0..20)
+                .map(|y| {
+                    (0..60)
+                        .map(|x| term.backend().buffer()[(x, y)].symbol())
+                        .collect()
+                })
+                .collect()
+        };
+        let initial = rows(&terminal);
+        let model = initial.iter().find(|line| line.contains("/model")).unwrap();
+        assert!(model.contains(screen.provider_model.as_str()));
+        assert!(initial[0].contains("Session only"));
+        assert!(
+            initial[usize::from(hit.area.bottom())..usize::from(hit.footer.y)]
+                .iter()
+                .any(|line| line.contains("default model"))
+        );
+        assert!(initial[usize::from(hit.footer.y)].contains("Enter open"));
+        key(&mut panel, KeyCode::End);
+        let hit = paint(&mut terminal, &screen, &panel);
+        let bell = rows(&terminal);
+        assert!(bell[0].contains("Saves to config"));
+        assert!(
+            bell[usize::from(hit.area.bottom())..usize::from(hit.footer.y)]
+                .iter()
+                .any(|line| line.contains("Ring when"))
+        );
+        assert!(bell[usize::from(hit.footer.y)].contains("Space toggle"));
+        assert_eq!(panel.page.get(), ROWS.len());
+    }
+
+    #[test]
+    fn footer_actions_use_visible_hit_targets() {
+        let mut screen = screen();
+        screen.bell = false;
+        let mut panel = SettingsPanel::default();
+        let mut terminal = Terminal::new(TestBackend::new(36, 16)).unwrap();
+        key(&mut panel, KeyCode::End);
+        let hit = paint(&mut terminal, &screen, &panel);
+        let click = |offset: u16| Position::new(hit.footer.x + offset, hit.footer.y);
+        assert_eq!(panel.shortcut(hit, click(0), screen.theme), None);
+        let toggle = panel.shortcut(hit, click(8), screen.theme).unwrap();
+        assert_eq!(toggle.code, KeyCode::Char(' '));
+        assert_eq!(
+            panel.key(toggle),
+            SettingsAction::Set(Setting::Bell, "on".into())
+        );
+        let esc = panel.shortcut(hit, click(17), screen.theme).unwrap();
+        assert_eq!(panel.key(esc), SettingsAction::Close);
     }
 }

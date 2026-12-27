@@ -1,34 +1,34 @@
-   ╰ let n = compact(&mut msgs);                                                                                       │
- › Run cargo test --lib test_5                                                                                   300ms │
-   │ test result: ok. 12 passed; 0 failed                                                                              │
+ K   D:/tmp  /  fix-flaky-test                                                            Ctrl+R Sessions    F2 Settings
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+start.                                                                                                                 │
                                                                                                                        │
-▍❯ question 6: why does the test fail?                                                                                 │
+╭─ rust                                                                                                     Open  Copy │
+╰ let n = compact(&mut msgs);                                                                                          │
                                                                                                                        │
- ◆ Answer 6.                                                                                                           │
                                                                                                                        │
-   The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at  │
-   the start.                                                                                                          │
+  $ Ran cargo test --lib test_7                                                                                   300ms│
+    │ test result: ok. 12 passed; 0 failed                                                                             │
                                                                                                                        │
-   ╭─ rust                                                                                                 Open  Copy  │
-   ╰ let n = compact(&mut msgs);                                                                                       │
- › Run cargo test --lib test_6                                                                                   300ms │
-   │ test result: ok. 12 passed; 0 failed                                                                              │
+▎                                                                                                                      │
+▎ You   question 8: why does the test fail?                                                                            │
+▎                                                                                                                      │
                                                                                                                        │
-▍❯ question 7: why does the test fail?                                                                                 │
+▚ kazi                                                                                                                 │
+Answer 8.                                                                                                              │
                                                                                                                        │
- ◆ Answer 7.                                                                                                           ▐
+The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the │
+start.                                                                                                                 ▐
                                                                                                                        ▐
-   The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at  ▐
-   the start.                                                                                                          ▐
-                                                                                                                       ▐
-   ╭─ rust                                                                                                 Open  Copy  ▐
-   ╰ let n = compact(&mut msgs);                                                                                       ▐
-▍› Run cargo test --lib test_7                                                                                   300ms ▐
-   │ test result: ok. 12 passed; 0 failed                                                                              │
+╭─ rust                                                                                                     Open  Copy ▐
+╰ let n = compact(&mut msgs);                                                                                          │
                                                                                                                        │
-▍❯ question 8: why does the test fail?                                                                                 │
                                                                                                                        │
- ◆ Answer 8.                                                                                                           │
-╭─ D:/tmp · edit · Browse ────────────────────────────────────── deepseek/deepseek-chat · balanced · 96.6%  58k / 60k ─╮
-│ ❯                                                                                                                    │
-╰─ i edit · Enter preview · k prev · j next ─────────────────────────────────── y copy · e full · ↓ 42 new · Ctrl+End ─╯
+▎                                                                                                                       
+▎ ❯                                                                                                                     
+▎                                                                                                                       
+▎ Edit · deepseek/deepseek-chat  ·  balanced  ━━━━━━─ 96.6%                                                             
+▎                                                                                                                       
+                                                                                                                        
+i edit    Enter preview    y copy                                                                    ↓ 42 new · Ctrl+End

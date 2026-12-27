@@ -280,11 +280,11 @@ pub enum Decision {
 }
 
 /// Stable key used for session-scoped approval memory: the WHOLE approval
-/// summary (command + cwd), whitespace-normalized. Keying on the first token
+/// summary (command + cwd). Keep spaces within arguments intact. Keying on the first token
 /// made "always" a per-binary yolo — approving `git log` silently cleared
 /// `git push --force` for the rest of the session too.
 pub fn approval_key(summary: &str) -> String {
-    summary.split_whitespace().collect::<Vec<_>>().join(" ")
+    summary.trim().to_owned()
 }
 
 /// Interactive gate for potentially-impactful actions (`run_command`).
@@ -954,10 +954,15 @@ mod tests {
     fn approval_key_is_the_whole_command() {
         assert_eq!(
             approval_key("$ git status --short\n  cwd: /tmp"),
-            "$ git status --short cwd: /tmp"
+            "$ git status --short\n  cwd: /tmp"
         );
         assert_eq!(approval_key(" $ cargo test"), "$ cargo test");
         assert_eq!(approval_key(""), "");
+        assert_ne!(approval_key("$ echo 'a  b'"), approval_key("$ echo 'a b'"));
+        assert_ne!(
+            approval_key("$ echo a\necho b"),
+            approval_key("$ echo a echo b")
+        );
         // one session approval must never cover a different command
         assert_ne!(
             approval_key("$ git log"),

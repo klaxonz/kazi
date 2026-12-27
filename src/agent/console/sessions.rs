@@ -244,20 +244,42 @@ pub fn undo_text(agent: &Agent, tasks: usize) -> String {
     out
 }
 
+pub(in crate::agent) enum RewindOutcome {
+    NoCheckpoint,
+    Failed(String),
+    Rewound {
+        oldest_epoch: u64,
+        summary: String,
+        report: String,
+    },
+}
+
+pub fn rewind_text(agent: &mut Agent, tasks: usize) -> String {
+    match rewind_session(agent, tasks) {
+        RewindOutcome::NoCheckpoint => "No checkpoints left for this session in this run.".into(),
+        RewindOutcome::Failed(error) => error,
+        RewindOutcome::Rewound { report, .. } => report,
+    }
+}
+
 /// `/rewind [n]` — replay the newest n checkpointed tasks of THIS
 /// conversation AND cut the history back to where the oldest of them began,
 /// so the disk and the model's memory agree on what happened. Unlike
 /// `/undo` this needs the agent's history, so it refuses while a task runs.
-pub fn rewind_text(agent: &mut Agent, tasks: usize) -> String {
+pub(in crate::agent) fn rewind_session(agent: &mut Agent, tasks: usize) -> RewindOutcome {
     let Some(cp) = agent.ctx.checkpointing.clone() else {
-        return "no checkpoints in this session".to_string();
+        return RewindOutcome::NoCheckpoint;
     };
     let replayed = match cp.rewind_conversation(tasks) {
         Ok(replayed) => replayed,
-        Err(e) => return format!("rewind failed: {e}"),
+        Err(e) => {
+            return RewindOutcome::Failed(format!(
+                "Rewind failed. Chat kept. Some files may have changed.\n{e}"
+            ))
+        }
     };
     if replayed.is_empty() {
-        return "nothing to rewind — no checkpointed task of this conversation is left".to_string();
+        return RewindOutcome::NoCheckpoint;
     }
     let restored: usize = replayed.iter().map(|(_, _, d)| d.restored.len()).sum();
     let removed: usize = replayed.iter().map(|(_, _, d)| d.removed.len()).sum();
@@ -267,7 +289,7 @@ pub fn rewind_text(agent: &mut Agent, tasks: usize) -> String {
         replayed.len()
     );
     if failed > 0 {
-        out.push_str(&format!(", {failed} failed"));
+        out = format!("Rewind incomplete. Chat kept.\n{restored} restored, {removed} removed, {failed} failed");
     }
     for (epoch, meta, done) in &replayed {
         out.push_str(&format!(
@@ -288,13 +310,14 @@ pub fn rewind_text(agent: &mut Agent, tasks: usize) -> String {
         }
     }
     if failed > 0 {
-        out.push_str("\n  (failed files stay undoable — /undo retries them)");
+        out.push_str("\nReview the files before retrying /rewind.");
+        return RewindOutcome::Failed(out);
     }
     // the cut: back to where the OLDEST rewound task began, translated
     // through whatever the context budget dropped from the head since.
     // Within one launch the translation is exact; anything older never
     // reaches this point (the launch id in the meta filters it out).
-    let (_, oldest, _) = replayed.last().expect("checked non-empty");
+    let (oldest_epoch, oldest, _) = replayed.last().expect("checked non-empty");
     let boundary = oldest.boundary.saturating_sub(
         agent
             .history
@@ -302,10 +325,24 @@ pub fn rewind_text(agent: &mut Agent, tasks: usize) -> String {
             .saturating_sub(oldest.head_dropped),
     );
     let cut = agent.history.truncate_to(boundary);
+    agent.reset_context_ledger();
     out.push_str(&format!(
         "\nconversation cut back {cut} message(s) — the next round no longer knows the rewound tasks"
     ));
-    out
+    let count = replayed.len();
+    let noun = if count == 1 { "task" } else { "tasks" };
+    let mut summary = format!("Rewound {count} {noun}");
+    for (number, action) in [(restored, "restored"), (removed, "removed")] {
+        if number > 0 {
+            let noun = if number == 1 { "file" } else { "files" };
+            summary.push_str(&format!(" · {number} {noun} {action}"));
+        }
+    }
+    RewindOutcome::Rewound {
+        oldest_epoch: *oldest_epoch,
+        summary,
+        report: out,
+    }
 }
 
 #[cfg(test)]

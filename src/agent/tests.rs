@@ -717,6 +717,21 @@ async fn denied_command_isolated_other_tools_still_run() {
 }
 
 #[tokio::test]
+async fn stop_before_first_poll_keeps_the_next_turn_clean() {
+    let mut a = agent_with(vec![LlmResponse {
+        content: Some("ready".into()),
+        ..Default::default()
+    }]);
+    let before = a.history.msgs_len();
+    a.clear_cancel();
+    a.cancel_token().store(true, Ordering::Relaxed);
+    let out = a.run_prepared_task("cancel this", Vec::new(), |_| {}).await;
+    assert!(matches!(out, Err(AgentError::Cancelled)));
+    assert_eq!(a.history.msgs_len(), before);
+    assert_eq!(a.run_task("continue", |_| {}).await.unwrap(), "ready");
+}
+
+#[tokio::test]
 async fn cancel_token_stops_the_task_between_rounds() {
     let script = vec![
         LlmResponse {

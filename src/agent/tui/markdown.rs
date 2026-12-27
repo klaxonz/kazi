@@ -13,8 +13,10 @@
 //! All blocks use the available transcript width. A table that cannot fit
 //! its columns stacks one field per line instead of squeezing them.
 
+use std::sync::Arc;
+
 use ratatui::layout::Alignment;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -29,14 +31,81 @@ pub(super) struct CodeHeader {
     pub copy: usize,
 }
 
+/// Terminal cells before the transcript adds its gutter. A wrapped title
+/// has one hit per visible segment, all sharing the exact destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct LinkHit {
+    pub row: usize,
+    pub col: usize,
+    pub width: usize,
+    pub url: Arc<str>,
+}
+
+#[derive(Default)]
+struct LinkTargets(Vec<Arc<str>>);
+
+impl LinkTargets {
+    // Span styles survive wrapping and table alignment. Reserve the unused
+    // underline color during this render only, then strip it before drawing.
+    fn style(&mut self, url: &str, base: Style, theme: &Theme) -> Option<Style> {
+        let (scheme, rest) = url.split_once("://")?;
+        if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+            || rest.is_empty()
+            || url.contains(char::is_whitespace)
+            || self.0.len() >= 1 << 24
+            || !reqwest::Url::parse(url).is_ok_and(|parsed| parsed.has_host())
+        {
+            return None;
+        }
+        let [_, r, g, b] = (self.0.len() as u32).to_be_bytes();
+        self.0.push(Arc::from(url));
+        let style = base.fg(theme.link).underline_color(Color::Rgb(r, g, b));
+        Some(if theme.name == ThemeName::Mono {
+            style.add_modifier(Modifier::UNDERLINED)
+        } else {
+            style.remove_modifier(Modifier::UNDERLINED)
+        })
+    }
+
+    fn finish(self, lines: &mut [Line<'static>]) -> Vec<LinkHit> {
+        let mut hits = Vec::new();
+        if self.0.is_empty() {
+            return hits;
+        }
+        for (row, line) in lines.iter_mut().enumerate() {
+            let mut col = 0;
+            for span in &mut line.spans {
+                let width = span.width();
+                if let Some(Color::Rgb(r, g, b)) = span.style.underline_color {
+                    let id = u32::from_be_bytes([0, r, g, b]) as usize;
+                    if let Some(url) = self.0.get(id) {
+                        span.style.underline_color = None;
+                        if width > 0 {
+                            hits.push(LinkHit {
+                                row,
+                                col,
+                                width,
+                                url: url.clone(),
+                            });
+                        }
+                    }
+                }
+                col += width;
+            }
+        }
+        hits
+    }
+}
+
 /// Render assistant markdown into terminal lines for a given body width.
 pub(super) fn render(
     text: &str,
     theme: Theme,
     width: usize,
     mut on_code: impl FnMut(CodeHeader),
-) -> Vec<Line<'static>> {
+) -> (Vec<Line<'static>>, Vec<LinkHit>) {
     let width = width.max(12);
+    let mut links = LinkTargets::default();
     // never let a stray control byte (ANSI colour from a pasted log, CRLF...)
     // reach the terminal unescaped
     let clean = super::theme::sanitize_terminal(text);
@@ -116,7 +185,9 @@ pub(super) fn render(
                     vec![Span::raw("  ")],
                 )
             };
-            out.extend(wrap_inline(title, theme, width, style, first, rest));
+            out.extend(wrap_inline(
+                title, theme, width, style, first, rest, &mut links,
+            ));
             if level == 1 {
                 out.push(Line::default());
             } else if src.get(i + 1).is_some_and(|line| line.trim().is_empty()) {
@@ -129,7 +200,7 @@ pub(super) fn render(
         }
         // ---- table -------------------------------------------------------
         if i + 1 < src.len() && is_table_row(t) && is_table_rule(src[i + 1]) {
-            let (rendered, consumed) = render_table(&src[i..], theme, width);
+            let (rendered, consumed) = render_table(&src[i..], theme, width, &mut links);
             out.extend(rendered);
             i += consumed;
             continue;
@@ -139,7 +210,7 @@ pub(super) fn render(
             if previous_item.is_some() {
                 out.push(Line::default());
             }
-            i += render_quote(&src[i..], &mut out, theme, width);
+            i += render_quote(&src[i..], &mut out, theme, width, &mut links);
             continue;
         }
         // ---- list item ---------------------------------------------------
@@ -171,7 +242,7 @@ pub(super) fn render(
                     } else {
                         theme.glyphs.open_circle
                     };
-                    Span::styled(format!("{indent}{mark} "), theme.key_style())
+                    Span::styled(format!("{indent}{mark} "), Style::default().fg(theme.dim))
                 }
                 Marker::Number(n) => Span::styled(format!("{indent}{n}. "), theme.heading_style()),
                 Marker::Todo(done) => {
@@ -192,7 +263,15 @@ pub(super) fn render(
             } else {
                 theme.body()
             };
-            let lines = wrap_inline(&body, theme, width, style, vec![bullet], cont_prefix);
+            let lines = wrap_inline(
+                &body,
+                theme,
+                width,
+                style,
+                vec![bullet],
+                cont_prefix,
+                &mut links,
+            );
             let wrapped = lines.len() > 1;
             if previous_item.is_some_and(|(level, long)| level == depth && (long || wrapped)) {
                 out.push(Line::default());
@@ -235,13 +314,15 @@ pub(super) fn render(
             theme.body(),
             Vec::new(),
             Vec::new(),
+            &mut links,
         ));
     }
 
     while !out.is_empty() && last_is_blank(&out) {
         out.pop();
     }
-    out
+    let hits = links.finish(&mut out);
+    (out, hits)
 }
 
 /// Keep the full marker. A four-backtick example may contain triple fences.
@@ -360,7 +441,13 @@ fn heading(t: &str) -> Option<(usize, &str)> {
 
 /// A quoted blank line separates paragraphs. A GitHub alert marker is only
 /// special on a line of its own at the start of the quote.
-fn render_quote(src: &[&str], out: &mut Vec<Line<'static>>, theme: Theme, width: usize) -> usize {
+fn render_quote(
+    src: &[&str],
+    out: &mut Vec<Line<'static>>,
+    theme: Theme,
+    width: usize,
+    links: &mut LinkTargets,
+) -> usize {
     let first = src[0].trim_start()[1..].trim();
     let alert = match first {
         "[!NOTE]" => Some(("Note", theme.tool)),
@@ -388,6 +475,7 @@ fn render_quote(src: &[&str], out: &mut Vec<Line<'static>>, theme: Theme, width:
             title,
             rail.clone(),
             rail.clone(),
+            links,
         ));
         i += 1;
         theme.body()
@@ -412,6 +500,7 @@ fn render_quote(src: &[&str], out: &mut Vec<Line<'static>>, theme: Theme, width:
                     style,
                     rail.clone(),
                     rail.clone(),
+                    links,
                 ));
                 body.clear();
                 gap = true;
@@ -426,7 +515,15 @@ fn render_quote(src: &[&str], out: &mut Vec<Line<'static>>, theme: Theme, width:
         i += 1;
     }
     if !body.is_empty() {
-        out.extend(wrap_inline(&body, theme, width, style, rail.clone(), rail));
+        out.extend(wrap_inline(
+            &body,
+            theme,
+            width,
+            style,
+            rail.clone(),
+            rail,
+            links,
+        ));
     }
     i
 }
@@ -682,31 +779,77 @@ fn table_cells(line: &str) -> Vec<String> {
     cells
 }
 
-fn table_cell_style(theme: Theme, header: bool) -> Style {
-    if header {
-        let style = Style::default()
-            .fg(theme.accent)
-            .add_modifier(Modifier::BOLD);
-        if theme.name == ThemeName::Mono {
-            style
-        } else {
-            style.bg(theme.surface(theme.accent, 10))
-        }
-    } else {
-        theme.body()
+type CellSpans = Vec<Span<'static>>;
+
+/// Common score columns include pairs such as "104 / 47". A column with
+/// mixed prose and numbers stays left-aligned unless the author says otherwise.
+fn table_number(text: &str) -> bool {
+    fn number(s: &str) -> bool {
+        let value = s
+            .trim()
+            .trim_start_matches(['+', '-', '−', '#', '$'])
+            .trim_end_matches('%');
+        value.bytes().any(|b| b.is_ascii_digit())
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'.'))
+            && value.matches('.').count() <= 1
+    }
+    match text.split_once('/') {
+        Some((a, b)) => number(a) && number(b),
+        None => number(text),
     }
 }
 
-type CellSpans = Vec<Span<'static>>;
+/// Leave short fields intact. For a long list, size a prose column for
+/// typical rows plus some headroom, so one outlier wraps within its own cell.
+fn table_widths(
+    header: &[CellSpans],
+    body: &[Vec<CellSpans>],
+    numeric: &[bool],
+    width: usize,
+) -> Option<Vec<usize>> {
+    let budget = width.checked_sub(2 * header.len().saturating_sub(1))?;
+    let mut widths = Vec::with_capacity(header.len());
+    let mut minimums = Vec::with_capacity(header.len());
+    for (c, label) in header.iter().enumerate() {
+        let mut sizes: Vec<_> = body.iter().map(|row| spans_width(&row[c])).collect();
+        let mut natural = sizes.iter().copied().max().unwrap_or(0);
+        if !numeric[c] && sizes.len() >= 6 {
+            let index = (sizes.len() - 1) * 9 / 10;
+            let typical = *sizes.select_nth_unstable(index).1;
+            natural = natural.min((typical + typical / 2).max(36));
+        }
+        let preferred = natural.max(spans_width(label)).max(1);
+        widths.push(preferred);
+        minimums.push(preferred.min(if numeric[c] { 14 } else { 10 }));
+    }
+    let minimum: usize = minimums.iter().sum();
+    let mut spare = budget.checked_sub(minimum)?;
+    let mut demand = widths.iter().sum::<usize>() - minimum;
+    if demand > spare {
+        // Divide remaining space in proportion to the extra text in each
+        // column, carrying any rounding remainder to the next column.
+        for (size, floor) in widths.iter_mut().zip(minimums) {
+            let extra = *size - floor;
+            if extra > 0 {
+                let share = spare * extra / demand;
+                *size = floor + share;
+                spare -= share;
+                demand -= extra;
+            }
+        }
+    }
+    Some(widths)
+}
 
-/// Render a markdown table; returns the lines and how many source rows were
-/// consumed (header + rule + body rows).
-///
-/// A grid is only drawn when every column fits at its natural width; cells
-/// keep their inline styling and are never cut. Otherwise each row becomes a
-/// stack of `header: value` fields that wrap like prose, so a narrow terminal
-/// loses columns instead of characters.
-fn render_table(src: &[&str], theme: Theme, width: usize) -> (Vec<Line<'static>>, usize) {
+/// Only stack records when even the minimum useful columns cannot fit.
+fn render_table(
+    src: &[&str],
+    theme: Theme,
+    width: usize,
+    links: &mut LinkTargets,
+) -> (Vec<Line<'static>>, usize) {
     let header = table_cells(src[0]);
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut i = 2;
@@ -717,12 +860,15 @@ fn render_table(src: &[&str], theme: Theme, width: usize) -> (Vec<Line<'static>>
     let cols = header
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0));
-    // Measure the *rendered* cells: inline markers disappear and links grow,
-    // so the source text is not a safe width.
+    if cols.saturating_mul(3).saturating_sub(2) > width {
+        return (stacked_table(&header, &rows, theme, width, links), i);
+    }
+    // Measure the displayed title of each link, not its Markdown target.
+    let head_style = theme.body().add_modifier(Modifier::BOLD);
     let header_spans: Vec<CellSpans> = (0..cols)
         .map(|c| {
             let cell = header.get(c).map(String::as_str).unwrap_or("");
-            inline_spans(cell, table_cell_style(theme, true), &theme)
+            inline_spans(cell, head_style, &theme, links)
         })
         .collect();
     let body_spans: Vec<Vec<CellSpans>> = rows
@@ -731,92 +877,128 @@ fn render_table(src: &[&str], theme: Theme, width: usize) -> (Vec<Line<'static>>
             (0..cols)
                 .map(|c| {
                     let cell = row.get(c).map(String::as_str).unwrap_or("");
-                    inline_spans(cell, table_cell_style(theme, false), &theme)
+                    inline_spans(cell, theme.body(), &theme, links)
                 })
                 .collect()
         })
         .collect();
-    let mut widths = vec![3usize; cols];
-    for (c, cell) in header_spans.iter().enumerate() {
-        widths[c] = widths[c].max(spans_width(cell));
-    }
-    for row in &body_spans {
-        for (c, cell) in row.iter().enumerate() {
-            widths[c] = widths[c].max(spans_width(cell));
-        }
-    }
-    let grid_width = widths.iter().sum::<usize>() + cols.saturating_sub(1) * 3 + 2;
-    if grid_width > width {
-        return (stacked_table(&header, &rows, theme, width), i);
-    }
-
-    let alignments: Vec<_> = table_cells(src[1])
-        .iter()
-        .map(|rule| match (rule.starts_with(':'), rule.ends_with(':')) {
-            (true, true) => Alignment::Center,
-            (false, true) => Alignment::Right,
-            _ => Alignment::Left,
+    let numeric: Vec<_> = (0..cols)
+        .map(|c| {
+            let mut seen = false;
+            for row in &body_spans {
+                let joined: String;
+                let text = if let [span] = row[c].as_slice() {
+                    span.content.as_ref()
+                } else {
+                    joined = row[c].iter().map(|span| span.content.as_ref()).collect();
+                    &joined
+                };
+                if matches!(text.trim(), "" | "-" | "–" | "—") {
+                    continue;
+                }
+                if !table_number(text) {
+                    return false;
+                }
+                seen = true;
+            }
+            seen
         })
         .collect();
-    let mut out = Vec::with_capacity(body_spans.len() + 2);
-    let head = table_cell_style(theme, true);
-    out.push(grid_row(header_spans, &widths, &alignments, theme, head));
-    let cross = if theme.glyphs.hbar == "-" { "-" } else { "┼" };
-    let separator = format!("{}{cross}{}", theme.glyphs.hbar, theme.glyphs.hbar);
+    let Some(widths) = table_widths(&header_spans, &body_spans, &numeric, width) else {
+        return (stacked_table(&header, &rows, theme, width, links), i);
+    };
+
+    let rules = table_cells(src[1]);
+    let alignments: Vec<_> = (0..cols)
+        .map(|c| {
+            let rule = rules.get(c).map_or("", String::as_str);
+            match (rule.starts_with(':'), rule.ends_with(':')) {
+                (true, true) => Alignment::Center,
+                (true, false) => Alignment::Left,
+                (false, true) => Alignment::Right,
+                _ if numeric[c] => Alignment::Right,
+                _ => Alignment::Left,
+            }
+        })
+        .collect();
+    let mut out = grid_row(
+        header_spans,
+        &header,
+        &widths,
+        &alignments,
+        theme,
+        head_style,
+        links,
+    );
     let rule: String = widths
         .iter()
         .map(|w| theme.glyphs.hbar.repeat(*w))
         .collect::<Vec<_>>()
-        .join(separator.as_str());
-    out.push(Line::styled(
-        format!("  {rule}"),
-        Style::default().fg(theme.border),
-    ));
-    let stripe = theme.body().bg(theme.surface(theme.accent, 5));
-    for (n, row) in body_spans.into_iter().enumerate() {
-        let base = if n % 2 == 1 && theme.name != ThemeName::Mono {
-            stripe
-        } else {
-            theme.body()
-        };
-        out.push(grid_row(row, &widths, &alignments, theme, base));
+        .join("  ");
+    out.push(Line::styled(rule, Style::default().fg(theme.border)));
+    for (mut cells, source) in body_spans.into_iter().zip(&rows) {
+        // Keep repeated indices and measurements subordinate to the text.
+        for (cell, is_number) in cells.iter_mut().zip(&numeric) {
+            if *is_number {
+                for span in cell.iter_mut().filter(|s| s.style == theme.body()) {
+                    span.style = span.style.fg(theme.dim);
+                }
+            }
+        }
+        out.extend(grid_row(
+            cells,
+            source,
+            &widths,
+            &alignments,
+            theme,
+            theme.body(),
+            links,
+        ));
     }
     (out, i)
 }
 
 fn grid_row(
     cells: Vec<CellSpans>,
+    source: &[String],
     widths: &[usize],
     alignments: &[Alignment],
     theme: Theme,
     base: Style,
-) -> Line<'static> {
-    let mut spans = vec![Span::raw("  ")];
-    for (c, mut cell) in cells.into_iter().enumerate() {
-        if c > 0 {
-            spans.push(Span::styled(
-                format!(" {} ", theme.glyphs.vbar),
-                base.fg(theme.border),
-            ));
-        }
-        let pad = widths[c] - spans_width(&cell);
-        let left = match alignments.get(c) {
-            Some(Alignment::Right) => pad,
-            Some(Alignment::Center) => pad / 2,
-            _ => 0,
+    links: &mut LinkTargets,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::default()];
+    let mut column = 0usize;
+    for (c, cell) in cells.into_iter().enumerate() {
+        let parts = if spans_width(&cell) <= widths[c] {
+            vec![Line::from(cell)]
+        } else {
+            wrap_inline(&source[c], theme, widths[c], base, vec![], vec![], links)
         };
-        if left > 0 {
-            spans.push(Span::styled(" ".repeat(left), base));
+        for (index, part) in parts.into_iter().enumerate() {
+            if index == lines.len() {
+                lines.push(Line::default());
+            }
+            let used = part.width();
+            if used == 0 {
+                continue;
+            }
+            let line = &mut lines[index];
+            let spare = widths[c].saturating_sub(used);
+            let inset = match alignments[c] {
+                Alignment::Right => spare,
+                Alignment::Center => spare / 2,
+                Alignment::Left => 0,
+            };
+            let padding = (column + inset).saturating_sub(line.width());
+            if padding > 0 {
+                line.push_span(" ".repeat(padding));
+            }
+            line.spans.extend(part.spans);
         }
-        for span in &mut cell {
-            span.style = base.patch(span.style);
-        }
-        spans.extend(cell);
-        if left < pad {
-            spans.push(Span::styled(" ".repeat(pad - left), base));
-        }
+        column += widths[c] + 2;
     }
-    Line::from(spans)
+    lines
 }
 
 /// One record per source row: `header: value` lines, wrapped with the value
@@ -827,10 +1009,9 @@ fn stacked_table(
     rows: &[Vec<String>],
     theme: Theme,
     width: usize,
+    links: &mut LinkTargets,
 ) -> Vec<Line<'static>> {
-    let label_style = Style::default()
-        .fg(theme.accent)
-        .add_modifier(Modifier::BOLD);
+    let label_style = theme.heading_style();
     let value_style = theme.body();
     let mut out: Vec<Line<'static>> = Vec::new();
 
@@ -842,8 +1023,9 @@ fn stacked_table(
                 theme,
                 width,
                 label_style,
-                vec![Span::raw("  ")],
-                vec![Span::raw("  ")],
+                vec![],
+                vec![],
+                links,
             ));
         }
         return out;
@@ -851,37 +1033,38 @@ fn stacked_table(
 
     let labels: Vec<_> = header
         .iter()
-        .map(|s| inline_spans(s, label_style, &theme))
+        .map(|s| inline_spans(s, label_style, &theme, links))
         .collect();
     let label_width = labels
         .iter()
         .map(|s| spans_width(s))
-        .filter(|w| (w + 4) * 2 <= width)
+        .filter(|w| (w + 2) * 2 <= width)
         .max()
         .unwrap_or(0);
     for (r, row) in rows.iter().enumerate() {
         if r > 0 {
             out.push(Line::default());
         }
-        for (c, cell) in row.iter().enumerate() {
+        for c in 0..row.len().max(header.len()) {
+            let cell = row.get(c).map_or("", String::as_str);
             let label = header.get(c).map(|s| s.trim()).unwrap_or("");
             if label.is_empty() && cell.trim().is_empty() {
                 continue;
             }
-            let lead = 4 + label_width;
+            let lead = 2 + label_width;
             if label.is_empty() {
                 out.extend(wrap_inline(
                     cell,
                     theme,
                     width,
                     value_style,
-                    vec![Span::raw("  ")],
-                    vec![Span::raw("  ")],
+                    vec![],
+                    vec![],
+                    links,
                 ));
-            } else if spans_width(&labels[c]) <= label_width {
-                let mut first = vec![Span::raw("  ")];
-                first.extend_from_slice(&labels[c]);
-                let padding = label_width - spans_width(&labels[c]) + 1;
+            } else if let Some(spans) = labels.get(c).filter(|s| spans_width(s) <= label_width) {
+                let mut first = spans.clone();
+                let padding = label_width - spans_width(spans) + 1;
                 first.push(Span::styled(
                     format!(":{}", " ".repeat(padding)),
                     Style::default().fg(theme.dim),
@@ -893,6 +1076,7 @@ fn stacked_table(
                     value_style,
                     first,
                     vec![Span::raw(" ".repeat(lead))],
+                    links,
                 ));
             } else {
                 // A tag wider than half the column would leave no room for
@@ -903,16 +1087,18 @@ fn stacked_table(
                     theme,
                     width,
                     label_style,
-                    vec![Span::raw("  ")],
-                    vec![Span::raw("  ")],
+                    vec![],
+                    vec![],
+                    links,
                 ));
                 out.extend(wrap_inline(
                     cell,
                     theme,
                     width,
                     value_style,
-                    vec![Span::raw("    ")],
-                    vec![Span::raw("    ")],
+                    vec![Span::raw("  ")],
+                    vec![Span::raw("  ")],
+                    links,
                 ));
             }
         }
@@ -938,7 +1124,12 @@ fn join_prose(body: &mut String, next: &str) {
     body.push_str(next);
 }
 
-fn inline_spans(text: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
+fn inline_spans(
+    text: &str,
+    base: Style,
+    theme: &Theme,
+    links: &mut LinkTargets,
+) -> Vec<Span<'static>> {
     let mut out: Vec<Span<'static>> = Vec::new();
     let chars: Vec<char> = text.chars().collect();
     let mut buf = String::new();
@@ -971,11 +1162,9 @@ fn inline_spans(text: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
                 // invisible link followed by a duplicate URL.
                 let bare = label.trim().is_empty();
                 let shown = if bare { url.clone() } else { label };
-                out.push(Span::styled(
-                    shown,
-                    base.fg(theme.link).add_modifier(Modifier::UNDERLINED),
-                ));
-                if !bare && !url.is_empty() {
+                let web = links.style(&url, base, theme);
+                out.push(Span::styled(shown, web.unwrap_or(base)));
+                if web.is_none() && !bare && !url.is_empty() {
                     out.push(Span::styled(
                         format!(" ({url})"),
                         Style::default().fg(theme.faint),
@@ -989,12 +1178,9 @@ fn inline_spans(text: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
         if chars[i] == '<' {
             if let Some(close) = chars[i + 1..].iter().position(|c| *c == '>') {
                 let inside: String = chars[i + 1..i + 1 + close].iter().collect();
-                if inside.starts_with("http://") || inside.starts_with("https://") {
+                if let Some(style) = links.style(&inside, base, theme) {
                     flush!();
-                    out.push(Span::styled(
-                        inside,
-                        base.fg(theme.link).add_modifier(Modifier::UNDERLINED),
-                    ));
+                    out.push(Span::styled(inside, style));
                     i += close + 2;
                     continue;
                 }
@@ -1008,7 +1194,7 @@ fn inline_spans(text: &str, base: Style, theme: &Theme) -> Vec<Span<'static>> {
                     flush!();
                     let inner: String = chars[i + marker.len()..end].iter().collect();
                     let bold = base.add_modifier(Modifier::BOLD);
-                    let mut sub = inline_spans(&inner, bold, theme);
+                    let mut sub = inline_spans(&inner, bold, theme, links);
                     out.append(&mut sub);
                     i = end + marker.len();
                     bold_done = true;
@@ -1090,27 +1276,32 @@ fn find_marker(chars: &[char], from: usize, marker: &str) -> Option<usize> {
 
 /// `[label](url)` at `start`; returns `(label, url, next_index)`.
 ///
-/// Parentheses inside the URL are balanced (`…/Foo_(bar)`), so wiki and
-/// spec links keep their whole target instead of spilling a stray `)`.
+/// Balance both sides, e.g. `[Music [video]](https://example.org/Foo_(bar))`.
 fn parse_link(chars: &[char], start: usize) -> Option<(String, String, usize)> {
-    let close = (start + 1..chars.len()).find(|i| chars[*i] == ']')?;
+    fn matching(chars: &[char], from: usize, open: char, close: char) -> Option<usize> {
+        let mut depth = 0usize;
+        let mut escaped = false;
+        for (i, &ch) in chars.iter().enumerate().skip(from) {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                depth += 1;
+            } else if ch == close {
+                if depth == 0 {
+                    return Some(i);
+                }
+                depth -= 1;
+            }
+        }
+        None
+    }
+    let close = matching(chars, start + 1, '[', ']')?;
     if chars.get(close + 1) != Some(&'(') {
         return None;
     }
-    let mut depth = 0usize;
-    let mut end = None;
-    for (i, ch) in chars.iter().enumerate().skip(close + 2) {
-        match *ch {
-            '(' => depth += 1,
-            ')' if depth == 0 => {
-                end = Some(i);
-                break;
-            }
-            ')' => depth -= 1,
-            _ => {}
-        }
-    }
-    let end = end?;
+    let end = matching(chars, close + 2, '(', ')')?;
     let label: String = chars[start + 1..close].iter().collect();
     let url: String = chars[close + 2..end].iter().collect();
     Some((label, url, end + 1))
@@ -1156,8 +1347,9 @@ fn wrap_inline(
     base: Style,
     first_prefix: Vec<Span<'static>>,
     cont_prefix: Vec<Span<'static>>,
+    links: &mut LinkTargets,
 ) -> Vec<Line<'static>> {
-    let spans = inline_spans(text, base, &theme);
+    let spans = inline_spans(text, base, &theme, links);
     let first_room = width.saturating_sub(spans_width(&first_prefix));
     if spans_width(&spans) <= first_room {
         let mut line = first_prefix;
@@ -1219,7 +1411,7 @@ mod tests {
     use super::*;
 
     fn render(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
-        super::render(text, theme, width, |_| {})
+        super::render(text, theme, width, |_| {}).0
     }
 
     fn plain(lines: &[Line<'static>]) -> Vec<String> {
@@ -1268,12 +1460,52 @@ mod tests {
     }
 
     #[test]
-    fn link_shows_label_and_url() {
-        let theme = Theme::default();
-        let out = render("see [docs](https://example.com/x) now", theme, 80);
-        let text = all_text(&out);
-        assert!(text.contains("docs"));
-        assert!(text.contains("https://example.com/x"));
+    fn web_links_show_only_the_title_and_preserve_each_destination() {
+        for name in ThemeName::ALL {
+            let theme = Theme::for_name(name);
+            let (out, hits) = super::render(
+                "界[文档](https://example.org/a) [文档](http://example.org/b?q=1#top)",
+                theme,
+                80,
+                |_| {},
+            );
+            assert_eq!(plain(&out), ["界文档 文档"]);
+            assert_eq!(hits.len(), 2);
+            for (hit, (col, url)) in hits.iter().zip([
+                (2, "https://example.org/a"),
+                (7, "http://example.org/b?q=1#top"),
+            ]) {
+                assert_eq!((hit.row, hit.col, hit.width), (0, col, 4));
+                assert_eq!(hit.url.as_ref(), url);
+            }
+            for span in &out[0].spans {
+                assert_eq!(span.style.underline_color, None);
+                if span.content == "文档" {
+                    assert_eq!(span.style.fg, Some(theme.link));
+                    assert_eq!(
+                        span.style.add_modifier.contains(Modifier::UNDERLINED),
+                        name == ThemeName::Mono
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bare_addresses_and_non_web_targets_remain_visible() {
+        let (out, hits) = super::render(
+            "[](https://example.org/a) <https://example.org/b> https://example.org/c [code](src/lib.rs) [mail](mailto:x@y.org)",
+            Theme::default(),
+            160,
+            |_| {},
+        );
+        assert_eq!(
+            plain(&out),
+            ["https://example.org/a https://example.org/b https://example.org/c code (src/lib.rs) mail (mailto:x@y.org)"]
+        );
+        assert_eq!(hits[0].url.as_ref(), "https://example.org/a");
+        assert_eq!(hits[1].url.as_ref(), "https://example.org/b");
+        assert!(hits.iter().all(|hit| hit.url.starts_with("https://")));
     }
 
     #[test]
@@ -1422,11 +1654,68 @@ mod tests {
         let theme = Theme::default();
         let md = "| name | value |\n|---|---|\n| a | 1 |\n| bb | 22 |";
         let out = render(md, theme, 40);
-        let text = all_text(&out);
-        assert!(text.contains("name"));
-        assert!(text.contains("│"));
-        assert!(text.contains("bb"));
-        assert!(text.contains("22"));
+        assert_eq!(
+            plain(&out),
+            ["name  value", "────  ─────", "a         1", "bb       22"]
+        );
+        assert!(out[0].spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert!(out
+            .iter()
+            .flat_map(|row| &row.spans)
+            .all(|span| span.style.bg.is_none()));
+    }
+
+    #[test]
+    fn table_scores_align_right_and_markdown_alignment_wins() {
+        let md = "| # | Name | Score | Rate |\n|---|:---:|---|:---|\n| **1** | AA | 8 / 2 | 5% |\n| 25 | ABCD | 104 / 47 | 12.5% |";
+        let rows = plain(&render(md, Theme::default(), 80));
+        assert_eq!(rows.len(), 4);
+        assert!(rows[2].starts_with(" 1  ")); // numeric rank
+        assert!(rows[3].starts_with("25  "));
+        assert_eq!(rows[2].find("AA"), Some(5)); // explicitly centred
+        assert_eq!(rows[3].find("ABCD"), Some(4));
+        assert_eq!(rows[2].find("8 / 2"), Some(13));
+        assert_eq!(rows[3].find("104 / 47"), Some(10));
+        assert_eq!(rows[2].find("5%"), rows[3].find("12.5%")); // explicitly left
+    }
+
+    #[test]
+    fn one_long_link_in_a_news_table_wraps_without_stretching_the_list() {
+        let mut md = String::from("| # | Title | Points / comments |\n|---|---|---|\n");
+        let outlier = "x".repeat(148);
+        for i in 1..=25 {
+            let title = if i == 12 {
+                outlier.clone()
+            } else {
+                format!("Compiler notes {i}")
+            };
+            md.push_str(&format!(
+                "| {i} | [{title}](https://example.org/story/{i}) | 104 / 47 |\n"
+            ));
+        }
+        for width in [54, 76, 204] {
+            let (out, links) = super::render(&md, Theme::default(), width, |_| {});
+            let text = all_text(&out);
+            assert!(!text.contains("https://"), "{text}");
+            assert_eq!(text.matches("Title").count(), 1, "{text}");
+            assert_eq!(text.matches("104 / 47").count(), 25, "{text}");
+            assert!(out.len() <= 32, "{text}");
+            assert!(out.iter().all(|row| row.width() <= width.min(80)));
+            let rows = plain(&out);
+            let mut wrapped = String::new();
+            for hit in &links {
+                assert_eq!(hit.col, 4);
+                let title = &rows[hit.row][hit.col..hit.col + hit.width];
+                if hit.url.ends_with("/12") {
+                    wrapped.push_str(title);
+                } else {
+                    let id = title.strip_prefix("Compiler notes ").unwrap();
+                    assert_eq!(&*hit.url, format!("https://example.org/story/{id}"));
+                }
+            }
+            assert_eq!(wrapped, outlier);
+            assert_eq!(links.len(), out.len() - 2);
+        }
     }
 
     #[test]
@@ -1503,10 +1792,20 @@ mod tests {
     fn narrow_tables_stack_without_losing_cells() {
         let theme = Theme::default();
         let md = "| 名称 | 说明 |\n|---|---|\n| alpha | 这是一段很长很长需要折行的说明文字 |\n| beta | 短 |";
-        let out = render(md, theme, 30);
+        let grid = render(md, theme, 30);
+        let rows = plain(&grid);
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert!(grid.iter().all(|line| line.width() <= 30));
+        assert!(rows[2].starts_with("alpha  "));
+        assert!(rows[3].starts_with("       "));
+        assert_eq!(
+            rows[2..].concat().replace(' ', ""),
+            "alpha这是一段很长很长需要折行的说明文字beta短"
+        );
+        let out = render(md, theme, 12);
         for line in &out {
             assert!(
-                line.width() <= 30,
+                line.width() <= 12,
                 "stacked line is {} wide: {line:?}",
                 line.width()
             );
@@ -1549,40 +1848,58 @@ mod tests {
     fn long_links_wrap_without_losing_characters() {
         let theme = Theme::default();
         let url = format!("https://example.com/{}", "segment".repeat(12));
-        let out = render(&format!("see [the docs]({url}) now"), theme, 40);
+        let (out, hits) = super::render(&format!("see [the docs]({url}) now"), theme, 40, |_| {});
         for line in &out {
             assert!(line.width() <= 40, "link line too wide: {line:?}");
         }
-        let joined: String = plain(&out).join("");
-        assert!(joined.starts_with("see the docs"), "{joined}");
-        assert!(joined.contains(&url), "url lost while wrapping: {joined}");
-        assert!(joined.ends_with("now"), "{joined}");
-        assert_eq!(joined.matches("segment").count(), 12, "{joined}");
-        let label: String = out
-            .iter()
-            .flat_map(|line| &line.spans)
-            .filter(|span| {
-                span.style.fg == Some(theme.link)
-                    && span.style.add_modifier.contains(Modifier::UNDERLINED)
-            })
-            .map(|span| span.content.as_ref())
-            .collect();
-        assert_eq!(label, "the docs");
+        assert_eq!(plain(&out), ["see the docs now"]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url.as_ref(), url);
+        assert_eq!((hits[0].col, hits[0].width), (4, 8));
+
+        let (out, hits) = super::render(&format!("<{url}>"), theme, 40, |_| {});
+        assert!(out.len() > 1 && out.iter().all(|line| line.width() <= 40));
+        assert_eq!(plain(&out).join(""), url);
+        assert_eq!(hits.len(), out.len());
+        for (row, hit) in hits.iter().enumerate() {
+            assert_eq!((hit.row, hit.col, hit.width), (row, 0, out[row].width()));
+            assert_eq!(hit.url.as_ref(), url);
+        }
+    }
+
+    #[test]
+    fn wrapped_title_hits_exclude_the_list_marker_and_continuation_indent() {
+        let (out, hits) = super::render(
+            "- [文档文档文档文档文档](https://example.org/中文)",
+            Theme::default(),
+            12,
+            |_| {},
+        );
+        assert_eq!(out.len(), 3);
+        assert_eq!(hits.len(), 3);
+        for (row, hit) in hits.iter().enumerate() {
+            assert_eq!((hit.row, hit.col, hit.width), (row, 4, [8, 8, 4][row]));
+            assert_eq!(hit.url.as_ref(), "https://example.org/中文");
+            assert!(Arc::ptr_eq(&hit.url, &hits[0].url));
+        }
     }
 
     #[test]
     fn link_target_keeps_balanced_parentheses() {
         let theme = Theme::default();
-        let out = render(
-            "see [wiki](https://en.wikipedia.org/wiki/Foo_(bar)) now",
+        let (out, hits) = super::render(
+            "see [wiki [video]](https://en.wikipedia.org/wiki/Foo_(bar)) now",
             theme,
             120,
+            |_| {},
         );
-        assert!(
-            all_text(&out).contains("wiki (https://en.wikipedia.org/wiki/Foo_(bar)) now"),
-            "{:?}",
-            plain(&out)
+        assert_eq!(plain(&out), ["see wiki [video] now"]);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            hits[0].url.as_ref(),
+            "https://en.wikipedia.org/wiki/Foo_(bar)"
         );
+        assert_eq!((hits[0].col, hits[0].width), (4, 12));
     }
 
     #[test]
@@ -1656,7 +1973,7 @@ mod tests {
             !text.contains(['│', '─', '┼']),
             "mono leaked unicode frames: {text}"
         );
-        assert!(text.contains(" | "), "{text}");
+        assert!(text.contains("a  b\n-  -\n1  2"), "{text}");
         assert!(text.contains("rust"), "{text}");
         assert!(text.contains('+'), "{text}");
     }
@@ -1705,7 +2022,8 @@ mod tests {
         for name in ThemeName::ALL {
             for width in [12, 23, 24, 35, 36, 80] {
                 let mut headers = Vec::new();
-                let lines = super::render(md, Theme::for_name(name), width, |h| headers.push(h));
+                let (lines, _) =
+                    super::render(md, Theme::for_name(name), width, |h| headers.push(h));
                 assert!(lines.iter().all(|line| line.width() <= width));
                 let text = all_text(&lines);
                 let body = text.replace(['│', '|', '\n', ' '], "");
@@ -1756,14 +2074,15 @@ mod tests {
         let md = "| ID | item | count |\n|---|:---:|---:|\n|| a\\|b | 1 |\n| 2 | 长标签 | 1024 |";
         let lines = render(md, theme, 40);
         let text = plain(&lines);
-        assert!(text[2].starts_with("      │  a|b"), "{text:?}");
+        assert!(text[2].starts_with("     a|b"), "{text:?}");
         assert!(text[2].ends_with('1') && text[3].ends_with("1024"));
         assert_eq!(text[2].width(), text[3].width());
         assert!(lines[3]
             .spans
             .iter()
-            .any(|s| s.content == "1024" && s.style.bg.is_some()));
-        let narrow = plain(&render(md, theme, 20));
+            .any(|s| s.content == "1024" && s.style.bg.is_none()));
+        assert_eq!(plain(&render(md, theme, 20)), text);
+        let narrow = plain(&render(md, theme, 14));
         let col = |value: &str| {
             let row = narrow.iter().find(|row| row.contains(value)).unwrap();
             row[..row.find(value).unwrap()].width()
@@ -1782,12 +2101,12 @@ mod tests {
         assert_eq!(
             plain(&lines),
             [
-                "  ▍ Warning",
-                "  ▍ first",
-                "  ▍ ",
-                "  ▍ second",
+                "  ▎ Warning",
+                "  ▎ first",
+                "  ▎ ",
+                "  ▎ second",
                 "",
-                "  ▍ [!OTHER] keep"
+                "  ▎ [!OTHER] keep"
             ]
         );
         assert!(lines[0]

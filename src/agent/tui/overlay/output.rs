@@ -8,14 +8,19 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+use super::super::highlight::{Highlighter, Lang};
 use super::super::input::accepted_char;
 use super::super::markdown;
 use super::super::theme::{sanitize_terminal, Theme};
-use super::{centred, clear_block, draw_shortcuts, modal_width};
+use super::super::ui::{
+    self,
+    comparison::{self, Projection, Side},
+};
+use super::draw_shortcuts;
 use crate::agent::session::catalog::Query;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,18 +48,63 @@ struct Layout {
     wrap: bool,
     height: usize,
     rows: Vec<Row>,
+    columns: Option<Projection>,
 }
 
 impl Layout {
-    fn top(&self, offset: usize) -> usize {
-        self.rows
-            .partition_point(|row| row.bytes.start <= offset)
-            .saturating_sub(1)
-            .min(self.rows.len().saturating_sub(self.height))
+    fn len(&self) -> usize {
+        self.columns
+            .as_ref()
+            .map_or(self.rows.len(), Projection::len)
     }
 
-    fn reflow(&mut self, text: &str, width: usize, wrap: bool) {
-        if self.width == width && self.wrap == wrap {
+    fn at(&self, index: usize) -> Option<&Row> {
+        let index = match &self.columns {
+            Some(columns) => columns.anchor(index)?,
+            None => index,
+        };
+        self.rows.get(index)
+    }
+
+    fn top(&self, offset: usize) -> usize {
+        let source = self
+            .rows
+            .partition_point(|row| row.bytes.start <= offset)
+            .saturating_sub(1);
+        let visual = self.columns.as_ref().map_or(source, |c| c.position(source));
+        visual.min(self.len().saturating_sub(self.height))
+    }
+
+    fn paint(&self, area: Rect, top: usize, mut draw: impl FnMut(Rect, &Row, Side)) {
+        if let Some(columns) = &self.columns {
+            columns.paint(area, top, |rect, index, side| {
+                draw(rect, &self.rows[index], side)
+            });
+        } else {
+            for (i, row) in self
+                .rows
+                .iter()
+                .skip(top)
+                .take(area.height.into())
+                .enumerate()
+            {
+                draw(ui::row(area, i as u16), row, Side::Full);
+            }
+        }
+    }
+
+    fn reflow(
+        &mut self,
+        text: &str,
+        width: usize,
+        wrap: bool,
+        headers: &[FileHeader],
+        comparison: Option<&[usize]>,
+    ) {
+        if self.width == width
+            && self.wrap == wrap
+            && self.columns.is_some() == comparison.is_some()
+        {
             return;
         }
         self.width = width;
@@ -62,7 +112,22 @@ impl Layout {
         self.rows.clear();
         let mut start = 0;
         let limit = if wrap { width } else { usize::MAX };
+        let mut folded = headers.iter().filter(|h| !h.expanded).peekable();
         for (index, line) in text.lines().enumerate() {
+            // A folded pair occupies one row but keeps both original byte ranges.
+            if let Some(header) = folded.peek().filter(|h| h.bytes.contains(&start)) {
+                if header.bytes.start == start {
+                    self.rows.push(Row {
+                        bytes: header.bytes.clone(),
+                        line_start: start,
+                        number: index + 1,
+                    });
+                } else {
+                    folded.next();
+                }
+                start += line.len() + 1;
+                continue;
+            }
             let mut part = start;
             for row in super::super::source_rows(line, limit) {
                 self.rows.push(Row {
@@ -74,6 +139,234 @@ impl Layout {
             }
             start += line.len() + 1;
         }
+        self.columns = comparison.map(|numbers| {
+            Projection::new(self.rows.len(), |index| {
+                let row = &self.rows[index];
+                let side = if numbers.get(row.number - 1).copied().unwrap_or_default() == 0 {
+                    Side::Full
+                } else {
+                    match text.as_bytes().get(row.line_start) {
+                        Some(b'-') => Side::Old,
+                        Some(b'+') => Side::New,
+                        Some(b' ') => Side::Both,
+                        _ => Side::Full,
+                    }
+                };
+                (row.number, side)
+            })
+        });
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FileHeader {
+    bytes: Range<usize>,
+    old: String,
+    new: String,
+    distinct: usize,
+    expanded: bool,
+}
+
+fn display_path(path: &str) -> String {
+    if let Some(server) = path.strip_prefix(r"\\?\UNC\") {
+        return format!("//{}", server.replace('\\', "/"));
+    }
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    if cfg!(windows) || path.starts_with(r"\\") || path.as_bytes().get(1) == Some(&b':') {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
+}
+
+impl FileHeader {
+    fn new(bytes: Range<usize>, old: &str, new: &str) -> Self {
+        let git = (old.starts_with("a/") || old == "/dev/null")
+            && (new.starts_with("b/") || new == "/dev/null");
+        Self {
+            bytes,
+            old: display_path(if git {
+                old.strip_prefix("a/").unwrap_or(old)
+            } else {
+                old
+            }),
+            new: display_path(if git {
+                new.strip_prefix("b/").unwrap_or(new)
+            } else {
+                new
+            }),
+            distinct: 0,
+            expanded: false,
+        }
+    }
+
+    fn path(&self) -> &str {
+        if self.new == "/dev/null" {
+            &self.old
+        } else {
+            &self.new
+        }
+    }
+
+    fn basename(&self) -> &str {
+        self.path().rsplit('/').next().unwrap_or_default()
+    }
+
+    fn name(&self, width: usize, dots: &str) -> String {
+        let path = self.path();
+        if path.width() > width && self.distinct > 0 {
+            let tail = &path[self.distinct..];
+            let room = width.saturating_sub(dots.width() + 1);
+            return format!("{dots}/{}", super::list::clip_middle(tail, room, dots));
+        }
+        super::list::clip_middle(path, width, dots)
+    }
+
+    fn label(&self, width: usize, dots: &str) -> String {
+        let prefix = if self.old == "/dev/null" {
+            "Added  "
+        } else if self.new == "/dev/null" {
+            "Deleted  "
+        } else if self.old != self.new {
+            let room = width.saturating_sub(4);
+            let left = (room / 2).max(room.saturating_sub(self.new.width()));
+            let old = super::list::clip_middle(&self.old, left, dots);
+            let new = self.name(room.saturating_sub(old.width()), dots);
+            return format!("{old} -> {new}");
+        } else {
+            ""
+        };
+        format!(
+            "{prefix}{}",
+            self.name(width.saturating_sub(prefix.width()), dots)
+        )
+    }
+}
+
+/// Indexed once per patch. Zero means a header or metadata with no source line.
+/// Byte offsets stay in the undecorated text for searching and reflow.
+#[derive(Debug, Default)]
+struct DiffIndex {
+    numbers: Vec<usize>,
+    before: Vec<usize>,
+    files: Vec<usize>,
+    headers: Vec<FileHeader>,
+    hunks: Vec<usize>,
+    digits: usize,
+}
+
+use super::super::ui::patch::hunk_range;
+
+fn diff_index(text: &str) -> DiffIndex {
+    let mut index = DiffIndex::default();
+    let git = text.lines().any(|line| line.starts_with("diff --git "));
+    let (mut old, mut new) = (0usize..0, 0usize..0);
+    for line in text.lines() {
+        let offset = line.as_ptr() as usize - text.as_ptr() as usize;
+        // A deletion and addition can themselves look like ---/+++ headers.
+        // Trust a live hunk unless a truncated excerpt starts another file.
+        let pair = line.starts_with("--- ")
+            && text[offset + line.len()..].starts_with("\n+++ ")
+            && ((old.is_empty() && new.is_empty())
+                || ((old.len(), new.len()) != (1, 1)
+                    && text[offset..]
+                        .lines()
+                        .nth(2)
+                        .is_some_and(|s| s.starts_with("@@ "))));
+        let previous = old.start;
+        let number = if line.starts_with("diff --git ") || pair {
+            if pair {
+                let next = &text[offset + line.len() + 1..];
+                let next = next.lines().next().unwrap_or_default();
+                let end = offset + line.len() + 1 + next.len();
+                index
+                    .headers
+                    .push(FileHeader::new(offset..end, &line[4..], &next[4..]));
+            }
+            if !git || !pair {
+                index.files.push(offset);
+            }
+            (old, new) = (0..0, 0..0);
+            0
+        } else if let Some(header) = line.strip_prefix("@@ ") {
+            let mut fields = header.split_ascii_whitespace();
+            old = fields
+                .next()
+                .and_then(|s| hunk_range(s, '-'))
+                .unwrap_or_default();
+            new = fields
+                .next()
+                .and_then(|s| hunk_range(s, '+'))
+                .unwrap_or_default();
+            index.hunks.push(offset);
+            0
+        } else {
+            match line.as_bytes().first() {
+                Some(b'-') => old.next(),
+                Some(b'+') => new.next(),
+                Some(b' ') => {
+                    old.next();
+                    new.next()
+                }
+                _ => None,
+            }
+            .unwrap_or_default()
+        };
+        index.numbers.push(number);
+        index.before.push(if number != 0 && line.starts_with(' ') {
+            previous
+        } else {
+            number
+        });
+    }
+    index.digits = index
+        .numbers
+        .iter()
+        .chain(&index.before)
+        .max()
+        .map_or(2, |n| n.to_string().len().max(2));
+    index
+}
+
+fn gutter_label(
+    row: &Row,
+    numbers: &[usize],
+    digits: usize,
+    theme: Theme,
+    target: bool,
+) -> Span<'static> {
+    let first = row.line_start == row.bytes.start;
+    let number = numbers.get(row.number - 1).copied().unwrap_or(row.number);
+    let label = if first && number > 0 {
+        number.to_string()
+    } else {
+        String::new()
+    };
+    let marker = if first && target {
+        theme.glyphs.prompt
+    } else {
+        " "
+    };
+    let style = if target {
+        theme.key_style().add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.faint)
+    };
+    Span::styled(
+        format!("{marker}{label:>digits$} {} ", theme.glyphs.vbar),
+        style,
+    )
+}
+
+fn diff_style(source: &str, number: usize, theme: Theme) -> Style {
+    if number == 0
+        && (source.starts_with("diff --git ")
+            || source.starts_with("--- ")
+            || source.starts_with("+++ "))
+    {
+        theme.heading_style().add_modifier(Modifier::UNDERLINED)
+    } else {
+        theme.diff_row_style(source)
     }
 }
 
@@ -83,20 +376,36 @@ impl Layout {
 pub(super) struct PatchPreview {
     file: Option<usize>,
     clean: Option<String>,
+    numbers: Vec<usize>,
+    before: Vec<usize>,
+    digits: usize,
     layout: Layout,
     offset: usize,
 }
 
 impl PatchPreview {
     pub(super) fn page(&mut self, direction: isize) {
+        self.scroll_rows(direction.saturating_mul(self.layout.height as isize));
+    }
+
+    pub(super) fn range(&self) -> (usize, usize, usize) {
+        let total = self.layout.len();
+        if total == 0 || self.layout.height == 0 {
+            return (0, 0, total);
+        }
+        let top = self.layout.top(self.offset);
+        (top + 1, (top + self.layout.height).min(total), total)
+    }
+
+    pub(super) fn scroll_rows(&mut self, delta: isize) {
         let height = self.layout.height;
-        let max = self.layout.rows.len().saturating_sub(height);
+        let max = self.layout.len().saturating_sub(height);
         let index = self
             .layout
             .top(self.offset)
-            .saturating_add_signed(direction * height as isize)
+            .saturating_add_signed(delta)
             .min(max);
-        if let Some(row) = self.layout.rows.get(index) {
+        if let Some(row) = self.layout.at(index) {
             self.offset = row.bytes.start;
         }
     }
@@ -117,24 +426,48 @@ impl PatchPreview {
                 .chars()
                 .any(|ch| ch.is_control() && ch != '\n')
                 .then(|| sanitize_terminal(raw));
+            let source = diff_index(self.clean.as_deref().unwrap_or(raw));
+            self.digits = source.digits;
+            self.numbers = source.numbers;
+            self.before = source.before;
         }
         let text = self.clean.as_deref().unwrap_or(raw);
-        self.layout
-            .reflow(text, usize::from(area.width).max(1), true);
+        let split = comparison::enabled(f.area(), area);
+        let area = if split {
+            comparison::header(f, ui::row(area, 0), theme);
+            ui::band(area, 1, area.height)
+        } else {
+            area
+        };
+        let gutter = if usize::from(area.width) >= self.digits + 10 {
+            self.digits + 4
+        } else {
+            0
+        };
+        let width = comparison::content_width(area.width, split, gutter);
+        self.layout.reflow(
+            text,
+            width,
+            true,
+            &[],
+            split.then_some(self.numbers.as_slice()),
+        );
         self.layout.height = area.height as usize;
         let top = self.layout.top(self.offset);
-        let rows: Vec<_> = self
-            .layout
-            .rows
-            .iter()
-            .skip(top)
-            .take(self.layout.height)
-            .map(|row| {
-                let style = theme.diff_row_style(&text[row.line_start..]);
-                Line::styled(&text[row.bytes.clone()], style)
-            })
-            .collect();
-        f.render_widget(Paragraph::new(rows), area);
+        self.layout.paint(area, top, |rect, row, side| {
+            let style = diff_style(&text[row.line_start..], self.numbers[row.number - 1], theme);
+            let mut line = Line::default();
+            if gutter > 0 {
+                let nums = if side == Side::Old {
+                    &self.before
+                } else {
+                    &self.numbers
+                };
+                line.push_span(gutter_label(row, nums, self.digits, theme, false));
+            }
+            line.push_span(Span::styled(&text[row.bytes.clone()], style));
+            f.render_widget(line.style(style), rect);
+        });
     }
 }
 
@@ -157,8 +490,10 @@ pub(in crate::agent::tui) enum Action {
 
 #[derive(Debug, Clone)]
 pub(in crate::agent::tui) struct OutputView {
-    title: String,
+    // Keep heading parts separate so ASCII mode never rewrites the payload.
+    title: Vec<String>,
     kind: Kind,
+    language: Lang,
     raw: String,
     display: Option<String>,
     offset: usize,
@@ -166,10 +501,14 @@ pub(in crate::agent::tui) struct OutputView {
     column: Option<usize>,
     columns: usize,
     numbers: bool,
+    source_numbers: Vec<usize>,
+    before: Vec<usize>,
+    jump_target: Option<usize>,
     digits: usize,
     layout: RefCell<Layout>,
     find: Find,
     sections: Vec<usize>,
+    headers: Vec<FileHeader>,
     hunks: Vec<usize>,
     body: Cell<Rect>,
 }
@@ -189,44 +528,46 @@ impl OutputView {
         Self::document(title, raw, Kind::Tool)
     }
 
+    pub(in crate::agent::tui) fn subtitle(mut self, text: &str) -> Self {
+        self.title.push(sanitize_terminal(text));
+        self
+    }
+
     pub(in crate::agent::tui) fn document(title: String, raw: String, kind: Kind) -> Self {
         let display = raw
             .chars()
             .any(|ch| ch.is_control() && ch != '\n')
             .then(|| sanitize_terminal(&raw));
         let text = display.as_deref().unwrap_or(&raw);
-        let mut sections = Vec::new();
-        let mut hunks = Vec::new();
+        let DiffIndex {
+            numbers: source_numbers,
+            before,
+            files: mut sections,
+            headers,
+            hunks,
+            mut digits,
+        } = if kind == Kind::Diff {
+            diff_index(text)
+        } else {
+            DiffIndex::default()
+        };
         let mut columns = 0;
-        let mut count = 0usize;
-        if matches!(kind, Kind::Code | Kind::Diff | Kind::Tool) {
-            let mut start = 0;
-            let git =
-                kind == Kind::Diff && text.lines().any(|line| line.starts_with("diff --git "));
-            for line in text.lines() {
-                count += 1;
-                if kind == Kind::Tool {
-                    columns = columns.max(line.width());
-                } else if kind == Kind::Diff {
-                    if line.starts_with("diff --git ")
-                        || (!git
-                            && line.starts_with("--- ")
-                            && text[start + line.len()..].starts_with("\n+++ "))
-                    {
-                        sections.push(start);
-                    } else if line.starts_with("@@") {
-                        hunks.push(start);
-                    }
-                }
-                start += line.len() + 1;
-            }
+        if kind == Kind::Tool {
+            columns = text
+                .lines()
+                .map(UnicodeWidthStr::width)
+                .max()
+                .unwrap_or_default();
+        } else if kind == Kind::Code {
+            digits = text.lines().count().to_string().len().max(2);
         } else if kind == Kind::Answer {
             for (_, code) in markdown::fenced_blocks(text) {
                 sections.push(code.as_ptr() as usize - text.as_ptr() as usize);
             }
         }
         Self {
-            title: sanitize_terminal(&title),
+            title: vec![sanitize_terminal(&title)],
+            language: Lang::Plain,
             kind,
             raw,
             display,
@@ -234,10 +575,14 @@ impl OutputView {
             column: None,
             columns,
             numbers: matches!(kind, Kind::Code | Kind::Diff),
-            digits: count.to_string().len().max(2),
+            digits,
+            source_numbers,
+            before,
+            jump_target: None,
             layout: RefCell::default(),
             find: Find::default(),
             sections,
+            headers,
             hunks,
             body: Cell::default(),
         }
@@ -245,6 +590,49 @@ impl OutputView {
 
     pub(in crate::agent::tui) fn raw(&self) -> &str {
         &self.raw
+    }
+
+    pub(in crate::agent::tui) fn set_project_root(&mut self, cwd: &str) {
+        let root = display_path(cwd);
+        for header in &mut self.headers {
+            header.distinct = 0;
+            for path in [&mut header.old, &mut header.new] {
+                if path == "/dev/null" {
+                    continue;
+                }
+                if let Ok(relative) = std::path::Path::new(path).strip_prefix(&root) {
+                    if !relative.as_os_str().is_empty()
+                        && !relative
+                            .components()
+                            .any(|c| c == std::path::Component::ParentDir)
+                    {
+                        *path = relative.to_string_lossy().into_owned();
+                    }
+                }
+            }
+        }
+        // Neighbours in lexical order share the longest directory prefix.
+        // Preserve the first distinguishing directory when clipping a deep path.
+        let mut order: Vec<_> = (0..self.headers.len()).collect();
+        order.sort_unstable_by_key(|&i| (self.headers[i].basename(), self.headers[i].path()));
+        for pair in order.windows(2) {
+            let a = &self.headers[pair[0]];
+            let b = &self.headers[pair[1]];
+            if a.basename() != b.basename() || a.path() == b.path() {
+                continue;
+            }
+            let shared = a
+                .path()
+                .split_inclusive('/')
+                .zip(b.path().split_inclusive('/'))
+                .take_while(|(l, r)| l == r)
+                .map(|(dir, _)| dir.len())
+                .sum();
+            for &index in pair {
+                let distinct = &mut self.headers[index].distinct;
+                *distinct = (*distinct).max(shared);
+            }
+        }
     }
 
     pub(in crate::agent::tui) fn query(&self) -> &str {
@@ -256,13 +644,14 @@ impl OutputView {
     }
 
     pub(in crate::agent::tui) fn scroll_rows(&mut self, delta: isize) {
+        self.jump_target = None;
         let layout = self.layout.borrow();
-        let max = layout.rows.len().saturating_sub(layout.height);
+        let max = layout.len().saturating_sub(layout.height);
         let next = layout
             .top(self.offset)
             .saturating_add_signed(delta)
             .min(max);
-        if let Some(row) = layout.rows.get(next) {
+        if let Some(row) = layout.at(next) {
             self.offset = row.bytes.start;
         }
     }
@@ -306,6 +695,7 @@ impl OutputView {
     }
 
     fn locate(&mut self, index: usize) {
+        self.jump_target = None;
         self.find.current = index;
         self.offset = self.find.hits[index].start;
         if self.column.is_some() {
@@ -332,6 +722,17 @@ impl OutputView {
             hits,
             ..Find::default()
         };
+        for header in &mut self.headers {
+            let hits = &self.find.hits;
+            let next = hits.partition_point(|hit| hit.end <= header.bytes.start);
+            let expanded = hits
+                .get(next)
+                .is_some_and(|hit| hit.start < header.bytes.end);
+            if header.expanded != expanded {
+                header.expanded = expanded;
+                self.layout.get_mut().width = 0;
+            }
+        }
         if !self.find.hits.is_empty() {
             self.locate(0);
         } else if !query.is_empty() {
@@ -357,11 +758,11 @@ impl OutputView {
 
     pub(in crate::agent::tui) fn code(lang: &str, code: &str, index: usize, total: usize) -> Self {
         let label = if lang.is_empty() { "text" } else { lang };
-        Self::document(
-            format!("Code · {label} · {}/{total}", index + 1),
-            code.to_owned(),
-            Kind::Code,
-        )
+        let mut view = Self::document("Code".into(), code.to_owned(), Kind::Code)
+            .subtitle(label)
+            .subtitle(&format!("{}/{total}", index + 1));
+        view.language = Lang::parse(lang);
+        view
     }
 
     fn open_code(&self) -> Action {
@@ -451,6 +852,9 @@ impl OutputView {
                             % starts.len()
                     };
                     self.offset = starts[index];
+                    if self.kind == Kind::Diff {
+                        self.jump_target = Some(self.offset);
+                    }
                 }
             }
             _ => return Action::Pass,
@@ -461,14 +865,10 @@ impl OutputView {
     fn style(&self, row: &Row, theme: Theme) -> Style {
         let source = &self.text()[row.line_start..];
         match self.kind {
-            Kind::Diff
-                if source.starts_with("diff --git ")
-                    || source.starts_with("--- ")
-                    || source.starts_with("+++ ") =>
-            {
-                theme.heading_style().add_modifier(Modifier::UNDERLINED)
+            Kind::Diff if self.jump_target == Some(row.line_start) => {
+                theme.selection().add_modifier(Modifier::BOLD)
             }
-            Kind::Diff => theme.diff_row_style(source),
+            Kind::Diff => diff_style(source, self.source_numbers[row.number - 1], theme),
             Kind::Diagnostic if row.number == 1 => theme.heading_style().fg(theme.err),
             Kind::Task if row.number == 1 => {
                 let color = if source.starts_with("Task complete") {
@@ -491,25 +891,46 @@ impl OutputView {
         }
     }
 
-    fn paint_row<'a>(&'a self, row: &Row, theme: Theme, width: usize, gutter: usize) -> Line<'a> {
+    fn paint_row<'a>(
+        &'a self,
+        row: &Row,
+        theme: Theme,
+        width: usize,
+        gutter: usize,
+        side: Side,
+        lexer: &mut Highlighter,
+    ) -> Line<'a> {
         let mut line = Line::default();
         let style = self.style(row, theme);
         if gutter > 0 {
-            let label = if self.numbers {
-                let number = if row.line_start == row.bytes.start {
-                    row.number.to_string()
-                } else {
-                    String::new()
-                };
-                format!(
-                    " {number:>digits$} {} ",
-                    theme.glyphs.vbar,
-                    digits = self.digits
-                )
+            let target = self.jump_target == Some(row.line_start);
+            if self.numbers && gutter > 1 {
+                line.push_span(gutter_label(
+                    row,
+                    if side == Side::Old {
+                        &self.before
+                    } else {
+                        &self.source_numbers
+                    },
+                    self.digits,
+                    theme,
+                    target,
+                ));
+            } else if target && row.bytes.start == row.line_start {
+                line.push_span(Span::styled(theme.glyphs.prompt, theme.key_style()));
             } else {
-                " ".into()
-            };
-            line.push_span(Span::styled(label, Style::default().fg(theme.faint)));
+                line.push_span(" ");
+            }
+        }
+        if !self.headers.is_empty() && self.text()[row.bytes.clone()].contains('\n') {
+            if let Ok(i) = self
+                .headers
+                .binary_search_by_key(&row.line_start, |h| h.bytes.start)
+            {
+                let label = self.headers[i].label(width, theme.glyphs.ellipsis);
+                line.push_span(Span::styled(label, style));
+                return line.style(style);
+            }
         }
         let mut range = row.bytes.clone();
         if self.column.is_some() && self.columns > width {
@@ -530,6 +951,31 @@ impl OutputView {
                 column = next;
             }
         }
+        // A token and a search hit can each straddle the other. Slice both
+        // by the same display byte offsets, leaving the clipboard untouched.
+        if self.language == Lang::Plain {
+            self.append_text(&mut line, range, style, theme);
+        } else {
+            let mut start = range.start;
+            for token in lexer.line(&self.text()[range], &theme) {
+                let end = start + token.content.len();
+                self.append_text(&mut line, start..end, token.style, theme);
+                start = end;
+            }
+        }
+        if style.bg.is_some() {
+            line = line.style(style);
+        }
+        line
+    }
+
+    fn append_text<'a>(
+        &'a self,
+        line: &mut Line<'a>,
+        range: Range<usize>,
+        style: Style,
+        theme: Theme,
+    ) {
         let first = self.find.hits.partition_point(|hit| hit.end <= range.start);
         let mut pos = range.start;
         for (index, hit) in self
@@ -557,10 +1003,6 @@ impl OutputView {
         if pos < range.end {
             line.push_span(Span::styled(&self.text()[pos..range.end], style));
         }
-        if style.bg.is_some() {
-            line = line.style(style);
-        }
-        line
     }
 
     pub(in crate::agent::tui) fn over_body(&self, position: ratatui::layout::Position) -> bool {
@@ -583,8 +1025,37 @@ impl OutputView {
         }
     }
 
-    pub(in crate::agent::tui) fn is_page(&self) -> bool {
-        matches!(self.kind, Kind::Answer | Kind::Code | Kind::Tool)
+    fn diff_title(&self, rect: Rect, badge: &str, theme: Theme, title: &str) -> Option<String> {
+        if self.headers.is_empty() || (self.offset == 0 && self.jump_target.is_none()) {
+            return None;
+        }
+        let section = self.section();
+        let start = *self.sections.get(section)?;
+        let i = self.headers.partition_point(|h| h.bytes.start < start);
+        let header = self.headers.get(i)?;
+        if self
+            .sections
+            .get(section + 1)
+            .is_some_and(|&next| header.bytes.start >= next)
+        {
+            return None;
+        }
+        // Match clear_block's badge budget before shortening the path in the middle.
+        let mut room = usize::from(rect.width.saturating_sub(6));
+        if badge.width() + 14 <= room {
+            room -= badge.width() + 3;
+        }
+        let prefix = title.strip_suffix(" changes").unwrap_or(title);
+        let prefix = if prefix.width() + 23 <= room {
+            prefix
+        } else {
+            "diff"
+        };
+        let name = header.name(
+            room.saturating_sub(prefix.width() + 3),
+            theme.glyphs.ellipsis,
+        );
+        Some(format!("{prefix}{}{name}", theme.separator()))
     }
 
     /// Return space for task actions between the document and its footer.
@@ -597,61 +1068,71 @@ impl OutputView {
         keys: &str,
         notice: Option<&str>,
     ) -> (Rect, Rect) {
-        let page = self.is_page();
-        let max_width = if self.kind == Kind::Diff { 160 } else { 103 };
-        let inner = if page {
-            screen.width
-        } else {
-            modal_width(screen, max_width).saturating_sub(2)
+        let ahead = if screen.height >= 12 { 2 } else { 1 };
+        let footer = ui::bottom(screen, 1);
+        let actions = actions.min(screen.height.saturating_sub(ahead + 2));
+        let notices = notice.map_or_else(Vec::new, |s| {
+            super::wrap_identifier(s, usize::from(screen.width), 3)
+        });
+        let notice_count =
+            (notices.len() as u16).min(screen.height.saturating_sub(ahead + actions + 2));
+        let gap = u16::from(screen.height >= 16);
+        let reserved = ahead + 1 + gap + actions + notice_count;
+        let panel = ui::band(screen, ahead, screen.height.saturating_sub(reserved));
+        let role = match self.kind {
+            Kind::Tool | Kind::Answer => ui::Role::Base,
+            Kind::Diagnostic => ui::Role::WarnBg,
+            _ => ui::Role::Panel,
         };
-        let gutter = if self.numbers {
+        ui::surface(f, panel, theme, role);
+        // Plain source and command output use the same edges as the header.
+        // Keep internal padding on tinted diagnostics and patch panels.
+        let inner = if role == ui::Role::Base || panel.width < 34 {
+            panel
+        } else {
+            ui::inset(panel, 2)
+        };
+        let dual = self.kind == Kind::Diff && comparison::enabled(f.area(), inner);
+        let body = if dual {
+            comparison::header(f, ui::row(inner, 0), theme);
+            ui::band(inner, 1, inner.height)
+        } else {
+            inner
+        };
+        let gutter = if self.numbers && body.width as usize >= self.digits + 6 {
             self.digits + 4
         } else {
             usize::from(self.kind != Kind::Tool)
         };
-        let width = (inner as usize).saturating_sub(gutter).max(1);
+        let width = comparison::content_width(body.width, dual, gutter);
         let mut layout = self.layout.borrow_mut();
-        layout.reflow(self.text(), width, self.column.is_none());
-        let total = layout.rows.len();
-        let notices = notice
-            .filter(|_| !page)
-            .map_or_else(Vec::new, |s| super::wrap_identifier(s, width, 3));
-        let inset = u16::from(!page);
-        let max_height = if page {
-            screen.height
-        } else {
-            screen.height.saturating_sub(2).max(6).min(screen.height)
-        };
-        let actions = actions.min(max_height.saturating_sub(4));
-        let notice_count = (notices.len() as u16).min(max_height.saturating_sub(4 + actions));
-        let reserved = 2 + inset + actions + notice_count;
-        let rect = if page {
-            screen
-        } else {
-            let height = (total.clamp(2, u16::MAX as usize) as u16)
-                .saturating_add(reserved)
-                .min(max_height);
-            centred(screen, max_width, height)
-        };
-        let body = Rect::new(
-            rect.x + inset,
-            rect.y + 1,
-            inner,
-            rect.height.saturating_sub(reserved),
+        layout.reflow(
+            self.text(),
+            width,
+            self.column.is_none(),
+            &self.headers,
+            dual.then_some(self.source_numbers.as_slice()),
         );
+        let total = layout.len();
         self.body.set(body);
         layout.height = body.height as usize;
         let top = layout.top(self.offset);
         let end = (top + layout.height).min(total);
-        let badge = if !self.find.hits.is_empty() {
+        let sep = theme.separator();
+        let badge = if let Some(target) = self.jump_target {
+            match self.hunks.binary_search(&target) {
+                Ok(hunk) => format!("hunk {}/{}", hunk + 1, self.hunks.len()),
+                Err(_) => format!("file {}/{}", self.section() + 1, self.sections.len()),
+            }
+        } else if !self.find.hits.is_empty() {
             format!(
-                "match {}/{} · {end}/{total}",
+                "match {}/{}{sep}{end}/{total}",
                 self.find.current + 1,
                 self.find.hits.len()
             )
         } else if self.kind == Kind::Diff && self.sections.len() > 1 {
             format!(
-                "file {}/{} · {end}/{total}",
+                "file {}/{}{sep}{end}/{total}",
                 self.section() + 1,
                 self.sections.len()
             )
@@ -660,49 +1141,19 @@ impl OutputView {
         } else {
             String::new()
         };
-        if page {
-            let header = Rect { height: 1, ..rect };
-            let room = usize::from(inner.saturating_sub(3));
-            let badge = if badge.width() + 8 <= room {
-                badge.as_str()
-            } else {
-                ""
-            };
-            let title = super::clip(
-                notice.unwrap_or(&self.title),
-                room.saturating_sub(badge.width()),
-            );
-            f.render_widget(
-                Paragraph::new(format!(" {title}"))
-                    .style(theme.heading_style().bg(theme.header_bg)),
-                header,
-            );
-            if !badge.is_empty() {
-                f.render_widget(
-                    Line::styled(format!("{badge} "), theme.key_style()).right_aligned(),
-                    header,
-                );
-            }
-        } else {
-            clear_block(f, rect, theme, &self.title, Some(&badge));
-        }
-        let list = Rect::new(body.x, body.bottom(), inner, actions);
-        let footer = Rect::new(body.x, rect.bottom().saturating_sub(1 + inset), inner, 1);
+        let title = self.title.join(sep);
+        let title = self
+            .diff_title(screen, &badge, theme, &title)
+            .unwrap_or(title);
+        ui::section(f, ui::row(screen, 0), theme, &title, &badge);
+        let list = Rect::new(panel.x, panel.bottom(), panel.width, actions);
         if !body.is_empty() {
-            let background = if matches!(self.kind, Kind::Answer | Kind::Tool) {
-                theme.canvas()
-            } else {
-                theme.code_bg
-            };
-            f.render_widget(
-                Block::default().style(Style::default().bg(background)),
-                body,
-            );
-            let lines: Vec<_> = layout.rows[top..end]
-                .iter()
-                .map(|row| self.paint_row(row, theme, width, gutter))
-                .collect();
-            f.render_widget(Paragraph::new(lines), body);
+            let mut lexer = Highlighter::new(self.language);
+            layout.paint(body, top, |rect, row, side| {
+                let budget = usize::from(rect.width).saturating_sub(gutter).max(1);
+                let line = self.paint_row(row, theme, budget, gutter, side, &mut lexer);
+                f.render_widget(line, rect);
+            });
         }
         for (index, line) in notices.into_iter().take(notice_count as usize).enumerate() {
             f.render_widget(
@@ -714,7 +1165,7 @@ impl OutputView {
             );
         }
         if let Some(draft) = &self.find.editing {
-            let mut remaining = inner.saturating_sub(9) as usize;
+            let mut remaining = footer.width.saturating_sub(9) as usize;
             let mut start = draft.len();
             for (i, ch) in draft.char_indices().rev() {
                 let Some(left) = remaining.checked_sub(ch.width().unwrap_or(0)) else {
@@ -725,7 +1176,7 @@ impl OutputView {
             }
             let prompt = format!(" Find: {}", &draft[start..]);
             f.set_cursor_position((
-                footer.x + (prompt.width() as u16).min(inner.saturating_sub(1)),
+                footer.x + (prompt.width() as u16).min(footer.width.saturating_sub(1)),
                 footer.y,
             ));
             f.render_widget(Paragraph::new(prompt).style(theme.key_style()), footer);
@@ -733,5 +1184,49 @@ impl OutputView {
             draw_shortcuts(f, footer, theme, keys);
         }
         (list, footer)
+    }
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn marker_like_source_lines_and_missing_final_newlines_keep_their_coordinates() {
+        let text = "--- a/x\n+++ b/x\n@@ -77 +88 @@\n--- old\n+++ new\n\\ No newline at end of file\n@@ -0,0 +99,2 @@\n+a\n+b\n@@ -100,1 +0,0 @@\n-c";
+        let parsed = diff_index(text);
+        assert_eq!(parsed.files, [0]);
+        assert_eq!(parsed.numbers, [0, 0, 0, 77, 88, 0, 0, 99, 100, 0, 100]);
+    }
+
+    #[test]
+    fn patch_preview_range_tracks_wrapped_rows_and_resets_when_the_file_changes() {
+        let mut preview = PatchPreview::default();
+        let mut term = Terminal::new(TestBackend::new(28, 3)).unwrap();
+        let text = format!("@@ -60 +70 @@\n-old\n+{}", "x".repeat(40));
+        assert_eq!(preview.range(), (0, 0, 0));
+        let mut draw = |pane: &mut PatchPreview, index, raw: &str| {
+            term.draw(|f| {
+                let area = f.area();
+                pane.draw(f, area, Theme::default(), index, raw);
+            })
+            .unwrap();
+            crate::agent::tui::tests::frame_rows(&term)
+        };
+        let rows = draw(&mut preview, 0, &text);
+        assert_eq!(preview.range(), (1, 3, 4));
+        assert!(rows[0].starts_with("    │ @@"));
+        assert!(rows[1].starts_with(" 60 │ -old"));
+        assert!(rows[2].starts_with(" 70 │ +x"));
+        preview.scroll_rows(1);
+        assert_eq!(preview.range(), (2, 4, 4));
+        assert!(draw(&mut preview, 0, &text)[2].starts_with("    │ x"));
+        preview.page(-1);
+        assert_eq!(preview.range(), (1, 3, 4));
+        preview.page(1);
+        let rows = draw(&mut preview, 1, "@@ -0,0 +1234 @@\n+added");
+        assert_eq!(preview.range(), (1, 2, 2));
+        assert!(rows[1].starts_with(" 1234 │ +added"));
     }
 }

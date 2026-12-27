@@ -1,20 +1,41 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Line;
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::layout::{Position, Rect};
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
 use super::super::theme::{sanitize_terminal, Theme};
-use super::list::{
-    draw_filter_bar, draw_list, list_row, name_column, window, ListFeedback, ListModal,
-};
-use super::{
-    centred, clear_block, clip, modal_width, wrap_identifier, Hit, OutputView, ReaderKind,
-};
+use super::super::ui;
+use super::{clip, Hit, OutputView, ReaderKind};
 use crate::agent::session;
+
+mod layout;
+
+#[derive(Debug, Clone)]
+struct Excerpt {
+    turn: usize,
+    text: String,
+    matched: std::ops::Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DeleteTarget {
+    name: String,
+    memory_only: bool,
+    unsent: bool,
+}
+
+impl DeleteTarget {
+    fn actions(&self) -> &'static str {
+        if self.memory_only {
+            "Enter discard · Esc cancel"
+        } else {
+            "Enter delete · Esc cancel"
+        }
+    }
+}
 
 /// Saved-session browser (`Ctrl+R`, bare `/resume`).
 #[derive(Debug, Clone, Default)]
@@ -22,15 +43,24 @@ pub struct Sessions {
     pub rows: Vec<session::SessionSummary>,
     pub filter: String,
     pub cursor: usize,
-    confirm_delete: Option<String>,
+    confirm_delete: Option<DeleteTarget>,
+    confirmation_clipped: Cell<bool>,
     pub deleted: Option<String>,
+    pub(in crate::agent::tui) branch_request: Option<String>,
     feedback: Option<String>,
+    notice: Option<String>,
+    all_focus: Option<String>,
     pub preview: String,
     loading: Option<u64>,
+    initial_selection: Option<String>,
     preview_for: Option<String>,
     turns: BTreeMap<String, Vec<(crate::llm::Role, String)>>,
     previews: BTreeMap<String, String>,
-    snippets: BTreeMap<String, String>,
+    snippets: BTreeMap<String, Excerpt>,
+    current: String,
+    memory_only: BTreeSet<String>,
+    parked: BTreeSet<String>,
+    pending: BTreeMap<String, &'static str>,
     results: Option<Vec<usize>>,
     pattern_error: Option<String>,
     favorites: BTreeSet<String>,
@@ -101,8 +131,14 @@ impl Sessions {
         }
     }
 
-    pub fn finish(&mut self, id: u64, mut ready: Self) {
+    pub(in crate::agent::tui) fn request_selection(&mut self, name: String) {
+        self.initial_selection = Some(name);
+    }
+
+    pub fn finish(&mut self, id: u64, mut ready: Self) -> bool {
         if self.loading == Some(id) {
+            let feedback = ready.feedback.take();
+            ready.initial_selection = self.initial_selection.take();
             ready.favorites_only = self.favorites_only;
             if ready.filter != self.filter {
                 ready.filter = std::mem::take(&mut self.filter);
@@ -110,22 +146,151 @@ impl Sessions {
             } else {
                 ready.select(0);
             }
+            ready.feedback = feedback;
             *self = ready;
+            true
+        } else {
+            false
         }
     }
 
-    fn footer(&self) -> &'static str {
-        if self.confirm_delete.is_some() {
-            "Enter delete · Esc cancel"
-        } else if let Some(reader) = &self.expanded {
-            reader.shortcuts()
-        } else if self.loading.is_some() {
-            "Esc close"
-        } else if self.favorites_only {
-            "Enter resume · F2 unstar · F3 preview · Tab all · Delete remove · Esc"
-        } else {
-            "Enter resume · F2 star · F3 preview · Tab stars · Delete remove · Esc"
+    pub(in crate::agent::tui) fn include_local(
+        &mut self,
+        current: &str,
+        memory_only: Vec<String>,
+        parked: Vec<String>,
+        previous: Option<&str>,
+    ) {
+        self.current = current.to_owned();
+        self.pending.remove(current);
+        self.parked = parked.into_iter().collect();
+        let changed = !memory_only.is_empty() || !self.memory_only.is_empty();
+        self.rows
+            .retain(|row| !self.memory_only.contains(&row.name));
+        self.memory_only = memory_only.into_iter().collect();
+        for row in &self.rows {
+            self.memory_only.remove(&row.name);
         }
+        if !self.memory_only.is_empty() {
+            self.rows
+                .extend(self.memory_only.iter().map(|name| session::SessionSummary {
+                    name: name.clone(),
+                    messages: 0,
+                    topic: None,
+                    cwd: None,
+                    saved_at: 0,
+                }));
+        }
+        let feedback = self.feedback.take();
+        if changed {
+            self.filter_changed();
+        }
+        if self.filter.trim().is_empty() {
+            let requested = self.initial_selection.take();
+            let last = requested
+                .as_deref()
+                .or(previous)
+                .filter(|&name| name != current)
+                .and_then(|name| self.matching_rows().position(|row| row.name == name))
+                .or_else(|| self.matching_rows().position(|row| row.name != current))
+                .unwrap_or(0);
+            self.select(last);
+        }
+        self.feedback = feedback;
+    }
+
+    pub(in crate::agent::tui) fn selected_match(&self) -> Option<(usize, String)> {
+        let found = self.snippets.get(&self.selected()?.name)?;
+        Some((found.turn, found.text[found.matched.clone()].to_owned()))
+    }
+
+    fn is_memory_only(&self, name: &str) -> bool {
+        self.memory_only.contains(name)
+    }
+
+    fn can_branch(&self, name: &str) -> bool {
+        !self.is_memory_only(name) && self.turns.contains_key(name)
+    }
+
+    fn deletion_target(&self) -> Option<DeleteTarget> {
+        let name = &self.selected()?.name;
+        (name != &self.current).then(|| DeleteTarget {
+            name: name.clone(),
+            memory_only: self.is_memory_only(name),
+            unsent: self.parked.contains(name) || self.pending.contains_key(name),
+        })
+    }
+
+    fn footer(&self, width: u16, multiline: bool) -> String {
+        if let Some(target) = &self.confirm_delete {
+            return if self.confirmation_clipped.get() {
+                "Esc cancel"
+            } else {
+                target.actions()
+            }
+            .into();
+        }
+        if let Some(reader) = &self.expanded {
+            return reader.shortcuts().into();
+        }
+        if self.loading.is_some() {
+            return "Esc close".into();
+        }
+        let mut first = Vec::new();
+        let mut second = Vec::new();
+        let selected = self.selected();
+        if let Some(row) = selected {
+            first.push(if self.snippets.contains_key(&row.name) {
+                "Enter jump"
+            } else if row.name == self.current {
+                "Enter return"
+            } else {
+                "Enter resume"
+            });
+            if !self.is_memory_only(&row.name) {
+                if !self.preview.is_empty() {
+                    first.push("F3 preview");
+                }
+                second.push(if self.favorites.contains(&row.name) {
+                    "F2 unstar"
+                } else {
+                    "F2 star"
+                });
+                if self.can_branch(&row.name) {
+                    second.push("F4 branch");
+                }
+            }
+        }
+        if !self.filter.is_empty() {
+            first.push("Ctrl+U clear");
+        }
+        if self.favorites_only || self.rows.len() > self.memory_only.len() {
+            second.push(if self.favorites_only {
+                "Tab all"
+            } else {
+                "Tab stars"
+            });
+        }
+        if let Some(row) = selected.filter(|row| row.name != self.current) {
+            second.push(if self.is_memory_only(&row.name) {
+                "Delete discard"
+            } else {
+                "Delete remove"
+            });
+        }
+        first.push("Esc close");
+        let primary = first.join(" · ");
+        let secondary = second.join(" · ");
+        if multiline
+            && !secondary.is_empty()
+            && primary.width() + secondary.width() + 4 > usize::from(width)
+        {
+            return format!("{primary}\n{secondary}");
+        }
+        first.pop();
+        first.extend(second);
+        first.push("Esc close");
+        first.join(" · ")
     }
 
     pub fn shortcut(&self, hit: Hit, position: Position, theme: Theme) -> Option<KeyEvent> {
@@ -137,19 +302,8 @@ impl Sessions {
         {
             return None;
         }
-        let key = super::shortcut_at(hit.footer, theme, self.footer(), position.x)?;
-        let code = match key.as_str() {
-            "Ctrl+F" => return Some(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL)),
-            "c" => KeyCode::Char('c'),
-            "F2" => KeyCode::F(2),
-            "F3" => KeyCode::F(3),
-            "Tab" => KeyCode::Tab,
-            "Enter" => KeyCode::Enter,
-            "Esc" => KeyCode::Esc,
-            "Delete" => KeyCode::Delete,
-            _ => return None,
-        };
-        Some(KeyEvent::new(code, KeyModifiers::NONE))
+        let footer = self.footer(hit.footer.width, hit.footer.height > 1);
+        ui::shortcut_event(hit.footer, theme, &footer, position)
     }
 
     pub fn search(filter: &str) -> Self {
@@ -167,7 +321,15 @@ impl Sessions {
             Ok(Vec::new())
         };
         match records {
-            Ok(records) => Self::from_records(records, filter, session::favorites()),
+            Ok(records) => {
+                let mut browser = Self::from_records(records, filter, session::favorites());
+                for row in &browser.rows {
+                    if let Some(label) = super::super::state::pending_label(&row.name) {
+                        browser.pending.insert(row.name.clone(), label);
+                    }
+                }
+                browser
+            }
             Err(error) => {
                 let mut browser = Self::default();
                 browser.show_error(error.to_string());
@@ -220,14 +382,37 @@ impl Sessions {
                 Ok(matcher) => {
                     for (index, row) in self.rows.iter().enumerate() {
                         let snippet = self.turns.get(&row.name).and_then(|turns| {
-                            turns
-                                .iter()
-                                .flat_map(|(_, text)| text.lines())
-                                .find_map(|line| matcher.snippet(line, 64))
+                            turns.iter().enumerate().find_map(|(turn, (_, text))| {
+                                text.lines().find_map(|line| {
+                                    let hit = matcher.ranges(line).next()?;
+                                    let start = line[..hit.start]
+                                        .char_indices()
+                                        .rev()
+                                        .nth(128)
+                                        .map_or(0, |(i, _)| i);
+                                    let end = line[hit.end..]
+                                        .char_indices()
+                                        .nth(128)
+                                        .map_or(line.len(), |(i, _)| hit.end + i);
+                                    let mut prefix = sanitize_terminal(&line[start..hit.start]);
+                                    if start > 0 {
+                                        prefix.insert(0, '…');
+                                    }
+                                    let matched = sanitize_terminal(&line[hit.clone()]);
+                                    let mut suffix = sanitize_terminal(&line[hit.end..end]);
+                                    if end < line.len() {
+                                        suffix.push('…');
+                                    }
+                                    Some(Excerpt {
+                                        turn,
+                                        matched: prefix.len()..prefix.len() + matched.len(),
+                                        text: format!("{prefix}{matched}{suffix}"),
+                                    })
+                                })
+                            })
                         });
                         if let Some(snippet) = snippet {
-                            self.snippets
-                                .insert(row.name.clone(), sanitize_terminal(&snippet));
+                            self.snippets.insert(row.name.clone(), snippet);
                         } else if !matcher.matches(&row.name)
                             && !row
                                 .cwd
@@ -249,6 +434,11 @@ impl Sessions {
                 }
                 Err(error) => self.pattern_error = Some(sanitize_terminal(&error)),
             }
+            if pattern.is_none() {
+                if let Some(exact) = matches.iter().position(|&i| self.rows[i].name == query) {
+                    matches[..=exact].rotate_right(1);
+                }
+            }
             self.results = Some(matches);
         }
         self.preview_for = None;
@@ -259,21 +449,52 @@ impl Sessions {
         let Some(name) = self.selected().map(|row| row.name.clone()) else {
             return;
         };
+        if self.is_memory_only(&name) {
+            return;
+        }
         let enabled = !self.favorites.contains(&name);
         if let Err(error) = session::set_favorite(&name, enabled) {
             self.show_error(format!("Could not save favorite · {error}"));
             return;
         }
         if enabled {
-            self.favorites.insert(name);
+            self.favorites.insert(name.clone());
         } else {
             self.favorites.remove(&name);
+            if self.favorites_only {
+                self.all_focus = Some(name.clone());
+            }
         }
         let last = self.matching_rows().count().saturating_sub(1);
         self.select(self.cursor.min(last));
+        let status = if enabled { "Starred" } else { "Unstarred" };
+        self.notice = Some(format!("{status} {}", sanitize_terminal(&name)));
+    }
+
+    fn restore_selection(&mut self, name: Option<&str>) {
+        let index = name
+            .and_then(|name| self.matching_rows().position(|row| row.name == name))
+            .unwrap_or(0);
+        self.select(index);
+    }
+
+    fn toggle_starred(&mut self) {
+        let mut active = self.selected().map(|row| row.name.clone());
+        if self.favorites_only {
+            active = active.or_else(|| self.all_focus.take());
+        } else {
+            self.all_focus = active.clone();
+        }
+        self.favorites_only = !self.favorites_only;
+        self.restore_selection(active.as_deref());
     }
 
     pub fn handle_browser_key(&mut self, key: KeyEvent) -> bool {
+        if key.kind == KeyEventKind::Release
+            || (key.code == KeyCode::Enter && key.kind != KeyEventKind::Press)
+        {
+            return true;
+        }
         if self.confirm_delete.is_some() {
             return self.handle_delete_key(key);
         }
@@ -284,7 +505,26 @@ impl Sessions {
             return key.code != KeyCode::Enter;
         }
         match key.code {
-            KeyCode::F(2) if key.kind == KeyEventKind::Press => self.toggle_favorite(),
+            KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
+                let active = self.selected().map(|row| row.name.clone());
+                self.filter.clear();
+                self.filter_changed();
+                self.restore_selection(active.as_deref());
+            }
+            KeyCode::Home => self.select(0),
+            KeyCode::End => {
+                let last = self.matching_rows().count().saturating_sub(1);
+                self.select(last);
+            }
+            KeyCode::F(2) if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+                self.toggle_favorite()
+            }
+            KeyCode::F(4) if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+                self.branch_request = self
+                    .selected()
+                    .filter(|row| self.can_branch(&row.name))
+                    .map(|row| row.name.clone());
+            }
             KeyCode::F(3) if key.kind == KeyEventKind::Press && !self.preview.is_empty() => {
                 let Some(row) = self.selected() else {
                     return true;
@@ -310,17 +550,14 @@ impl Sessions {
                 if text.is_empty() {
                     text.clone_from(&self.preview);
                 }
-                let mut reader = OutputView::document(
-                    format!("session preview · {}", row.name),
-                    text,
-                    ReaderKind::Session,
-                );
+                let mut reader =
+                    OutputView::document("session preview".into(), text, ReaderKind::Session)
+                        .subtitle(&row.name);
                 let _ = reader.search(&self.filter);
                 self.expanded = Some(Box::new(reader));
             }
-            KeyCode::Tab if key.kind == KeyEventKind::Press => {
-                self.favorites_only = !self.favorites_only;
-                self.select(0);
+            KeyCode::Tab if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+                self.toggle_starred()
             }
             _ => return self.handle_delete_key(key),
         }
@@ -345,7 +582,7 @@ impl Sessions {
         }
         let name = selected.map(|row| row.name.clone());
         let mut preview = String::new();
-        if let Some(row) = selected {
+        if let Some(row) = selected.filter(|row| !self.is_memory_only(&row.name)) {
             if let Some(cached) = self.previews.get(&row.name) {
                 preview = cached.clone();
             } else {
@@ -371,7 +608,9 @@ impl Sessions {
             }
         }
         if let Some(found) = name.as_deref().and_then(|name| self.snippets.get(name)) {
-            preview.insert_str(0, &format!("Match · {found}\n"));
+            if !preview.contains(&found.text) {
+                preview.insert_str(0, &format!("Match · {}\n", found.text));
+            }
         }
         self.preview_for = name;
         self.preview = sanitize_terminal(&preview);
@@ -382,7 +621,10 @@ impl Sessions {
         let indices = self.results.as_deref();
         (0..indices.map_or(self.rows.len(), |items| items.len()))
             .map(move |index| &self.rows[indices.map_or(index, |items| items[index])])
-            .filter(|row| !self.favorites_only || self.favorites.contains(&row.name))
+            .filter(|row| {
+                !self.favorites_only
+                    || (self.favorites.contains(&row.name) && !self.is_memory_only(&row.name))
+            })
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
@@ -391,14 +633,26 @@ impl Sessions {
             return;
         }
         let last = self.matching_rows().count().saturating_sub(1);
-        let cursor = (self.cursor.min(last) as isize + delta).clamp(0, last as isize) as usize;
+        let cursor = self.cursor.saturating_add_signed(delta).min(last);
+        let stopped = cursor == self.cursor && delta != 0;
         self.select(cursor);
+        if stopped && self.confirm_delete.is_none() {
+            self.notice = Some(
+                if delta > 0 {
+                    "Last session"
+                } else {
+                    "First session"
+                }
+                .into(),
+            );
+        }
     }
 
     pub fn select(&mut self, cursor: usize) {
         if self.confirm_delete.is_none() {
             self.cursor = cursor;
             self.feedback = None;
+            self.notice = None;
             self.refresh_preview();
         }
     }
@@ -419,6 +673,7 @@ impl Sessions {
 
     pub fn show_error(&mut self, error: String) {
         self.expanded = None;
+        self.notice = None;
         self.feedback = Some(sanitize_terminal(&error));
     }
 
@@ -432,12 +687,23 @@ impl Sessions {
         }
         match key.code {
             KeyCode::Delete if self.confirm_delete.is_none() => {
-                self.confirm_delete = self.selected().map(|row| row.name.clone());
+                self.confirm_delete = self.deletion_target();
+                // A second event can arrive before the confirmation is drawn.
+                self.confirmation_clipped.set(true);
+                self.notice = None;
+                self.feedback = None;
+                if self.confirm_delete.is_none() && self.selected().is_some() {
+                    self.show_error("Switch sessions before deleting the current one.".into());
+                }
             }
             KeyCode::Esc => self.confirm_delete = None,
-            KeyCode::Enter => {
-                if let Some(name) = self.confirm_delete.take() {
-                    self.delete(&name);
+            KeyCode::Enter if !self.confirmation_clipped.get() => {
+                if let Some(target) = self.confirm_delete.take() {
+                    if self.deletion_target().as_ref() == Some(&target) {
+                        self.delete(&target.name);
+                    } else {
+                        self.show_error("The selection changed. Nothing was deleted.".into());
+                    }
                 }
             }
             _ => {}
@@ -448,10 +714,24 @@ impl Sessions {
     fn delete(&mut self, name: &str) {
         // A session may disappear after the list was opened. Use the exact
         // file name so a unique prefix match cannot delete another session.
-        let result = session::delete_exact(name);
+        if name == self.current {
+            return;
+        }
+        let memory_only = self.is_memory_only(name);
+        let result = if memory_only {
+            Ok(())
+        } else {
+            session::delete_exact(name)
+        };
         match result {
             Ok(()) => {
                 self.deleted = Some(name.to_owned());
+                if self.all_focus.as_deref() == Some(name) {
+                    self.all_focus = None;
+                }
+                self.memory_only.remove(name);
+                self.parked.remove(name);
+                self.pending.remove(name);
                 let cursor = self.cursor;
                 self.rows.retain(|row| row.name != name);
                 self.turns.remove(name);
@@ -462,6 +742,8 @@ impl Sessions {
                 self.filter_changed();
                 let last = self.matching_rows().count().saturating_sub(1);
                 self.select(cursor.min(last));
+                let action = if memory_only { "Discarded" } else { "Deleted" };
+                self.notice = Some(format!("{action} {}", sanitize_terminal(name)));
             }
             Err(error) => self.show_error(format!("Could not delete `{name}`. {error}")),
         }
@@ -492,22 +774,28 @@ fn preview_turns<'a>(
     branch: Option<&session::BranchInfo>,
     turns: impl Iterator<Item = (crate::llm::Role, &'a str)>,
 ) -> String {
-    let cwd = sanitize_terminal(cwd.unwrap_or("(working directory unknown)"));
-    let mut out = format!("{name}\n{}\n{} messages\n", clip(&cwd, 54), count);
+    let cwd = sanitize_terminal(cwd.unwrap_or("Folder unknown"));
+    let mut out = format!(
+        "{name}\n{cwd}\n{count} message{}\n",
+        if count == 1 { "" } else { "s" }
+    );
     if let Some(branch) = branch {
         out.push_str(&format!(
-            "branch of {} · {} message{} at the branch · branched {}\n",
+            "From {} · {} message{} copied · {}\n",
             clip(&sanitize_terminal(&branch.parent), 40),
             branch.parent_messages,
             if branch.parent_messages == 1 { "" } else { "s" },
             age(branch.branched_at)
         ));
     }
-    let mut shown = 0usize;
-    for (role, text) in turns {
-        if shown >= 6 {
-            break;
-        }
+    let recent: Vec<_> = turns
+        .filter(|(role, text)| {
+            matches!(role, crate::llm::Role::User | crate::llm::Role::Assistant)
+                && !text.trim().is_empty()
+        })
+        .take(6)
+        .collect();
+    for &(role, text) in recent.iter().rev() {
         let label = match role {
             crate::llm::Role::User => "you",
             crate::llm::Role::Assistant => "kazi",
@@ -532,15 +820,14 @@ fn preview_turns<'a>(
             }
             out.push_str(&clip(line.trim(), 56));
         }
-        shown += 1;
     }
-    if shown == 0 {
-        out.push_str("\n(no user/assistant messages yet)");
+    if recent.is_empty() {
+        out.push_str("\nNo messages yet");
     }
     out
 }
 
-fn age(saved_at: u64) -> String {
+pub(in crate::agent::tui) fn age(saved_at: u64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -561,8 +848,9 @@ pub(super) fn draw_sessions(
     s: &Sessions,
 ) -> Option<Hit> {
     if let Some(reader) = &s.expanded {
-        let (_, footer) = reader.draw(f, screen, theme, 0, s.footer(), None);
+        let (_, footer) = reader.draw(f, screen, theme, 0, reader.shortcuts(), None);
         return Some(Hit {
+            step: 1,
             area: Rect::default(),
             start: 0,
             shown: 0,
@@ -570,221 +858,7 @@ pub(super) fn draw_sessions(
             footer,
         });
     }
-    let count = s.matching_rows().count();
-    let (base, cap) = window(s.cursor, count, usize::from(screen.height).max(1));
-    let rows: Vec<(String, String)> = s
-        .matching_rows()
-        .skip(base)
-        .take(cap)
-        .map(|entry| {
-            let meta = s.snippets.get(&entry.name).cloned().unwrap_or_else(|| {
-                let mut meta = format!(
-                    "{} msg{} · {}",
-                    entry.messages,
-                    if entry.messages == 1 { "" } else { "s" },
-                    age(entry.saved_at)
-                );
-                if let Some(branch) = s.branches.get(&entry.name) {
-                    meta.push_str(&format!(
-                        " · branch of {} · {} msgs at branch · {}",
-                        clip(&branch.parent, 24),
-                        branch.parent_messages,
-                        age(branch.branched_at)
-                    ));
-                }
-                meta.push_str(" · ");
-                meta.push_str(entry.topic.as_deref().unwrap_or("(no messages)"));
-                meta
-            });
-            let name = if s.favorites.contains(&entry.name) {
-                format!("★ {}", entry.name)
-            } else {
-                entry.name.clone()
-            };
-            (
-                sanitize_terminal(&name),
-                sanitize_terminal(&meta).replace(['\n', '\r'], " "),
-            )
-        })
-        .collect();
-    let badge = format!("{} session{}", count, if count == 1 { "" } else { "s" });
-    let confirmation = s
-        .confirm_delete
-        .as_ref()
-        .map(|name| format!("Delete session `{}`?", sanitize_terminal(name)));
-    let modal = ListModal {
-        title: if s.loading.is_some() {
-            "loading sessions"
-        } else if s.favorites_only {
-            "favorites"
-        } else {
-            "sessions"
-        },
-        rows: &rows,
-        cursor: s.cursor.saturating_sub(base),
-        filter_label: Some("filter:"),
-        filter_query: &s.filter,
-        filter_placeholder: "search messages, name or folder…",
-        badge,
-        footer: s.footer().into(),
-        max_width: 124,
-        expand_clipped: false,
-        failure: confirmation
-            .as_deref()
-            .or(s.pattern_error.as_deref())
-            .or(s.feedback.as_deref())
-            .map(|summary| ListFeedback {
-                summary,
-                details: None,
-            }),
-    };
-    let mut hit = if screen.width >= 100 && !s.preview.is_empty() {
-        draw_sessions_with_preview(f, screen, theme, modal, &s.preview)
-    } else {
-        draw_list(f, screen, theme, modal)
-    }?;
-    hit.start += base;
-    Some(hit)
-}
-
-/// Sessions browser with a preview pane on wide terminals: the list keeps its
-/// measured width and the selected session's tail is readable without opening
-/// it first.
-fn draw_sessions_with_preview(
-    f: &mut Frame,
-    screen: Rect,
-    theme: Theme,
-    modal: ListModal<'_>,
-    preview: &str,
-) -> Option<Hit> {
-    let width = modal_width(screen, modal.max_width).saturating_sub(4) as usize;
-    let feedback_lines = modal.failure.as_ref().map_or_else(Vec::new, |failure| {
-        failure
-            .summary
-            .lines()
-            .flat_map(|line| wrap_identifier(line, width, 3))
-            .take(3)
-            .map(|line| Line::raw(format!(" {line}")))
-            .collect::<Vec<_>>()
-    });
-    let height = (modal.rows.len() + 6 + feedback_lines.len())
-        .clamp(16, screen.height.saturating_sub(2).max(16) as usize) as u16;
-    let rect = centred(screen, modal.max_width, height);
-    clear_block(f, rect, theme, modal.title, Some(&modal.badge));
-    let inner = Rect {
-        x: rect.x + 1,
-        y: rect.y + 1,
-        width: rect.width.saturating_sub(2),
-        height: rect.height.saturating_sub(2),
-    };
-    let show_filter = inner.height >= 6 && modal.filter_label.is_some();
-    if show_filter {
-        draw_filter_bar(
-            f,
-            inner,
-            theme,
-            modal.filter_label.unwrap_or("filter:"),
-            modal.filter_query,
-            modal.filter_placeholder,
-        );
-    }
-    let filter_h = if show_filter { 2 } else { 0 };
-    let feedback_h = (feedback_lines.len() as u16).min(inner.height.saturating_sub(filter_h + 2));
-    let body_area = Rect {
-        y: inner.y + filter_h,
-        height: inner.height.saturating_sub(filter_h + feedback_h + 1),
-        ..inner
-    };
-    let list_w = ((body_area.width as usize * 55) / 100).max(28) as u16;
-    let list_w = list_w.min(body_area.width.saturating_sub(12));
-    let [list, preview_area] =
-        Layout::horizontal([Constraint::Length(list_w), Constraint::Min(10)]).areas(body_area);
-
-    let visible = list.height as usize;
-    let (start, shown) = window(modal.cursor, modal.rows.len(), visible);
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(shown);
-    let name_w = name_column(modal.rows, list.width as usize);
-    for (i, (left, right)) in modal.rows.iter().enumerate().skip(start).take(shown) {
-        lines.push(list_row(
-            left,
-            right,
-            name_w,
-            i == modal.cursor,
-            list.width as usize,
-            theme,
-        ));
-    }
-    if modal.rows.is_empty() {
-        lines.push(Line::styled(
-            "  (no matches)",
-            Style::default().fg(theme.warn),
-        ));
-    }
-    f.render_widget(Paragraph::new(lines), list);
-
-    // preview pane, separated by a left border
-    let divider = Block::default()
-        .borders(Borders::LEFT)
-        .border_style(Style::default().fg(theme.border));
-    let preview_inner = divider.inner(preview_area);
-    f.render_widget(divider, preview_area);
-    let preview_lines: Vec<Line<'static>> = preview
-        .lines()
-        .take(preview_inner.height as usize)
-        .map(|line| {
-            let style = if line.starts_with("you:") {
-                Style::default().fg(theme.user)
-            } else if line.starts_with("kazi:") {
-                Style::default().fg(theme.text)
-            } else if line.starts_with(' ') {
-                Style::default().fg(theme.dim)
-            } else {
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD)
-            };
-            Line::styled(clip(line, preview_inner.width as usize), style)
-        })
-        .collect();
-    f.render_widget(Paragraph::new(preview_lines), preview_inner);
-
-    let feedback =
-        (feedback_h > 0).then(|| Rect::new(inner.x, body_area.bottom(), inner.width, feedback_h));
-    if let Some(area) = feedback {
-        f.render_widget(
-            Paragraph::new(feedback_lines).style(Style::default().fg(theme.err)),
-            area,
-        );
-    }
-
-    if inner.height > 0 {
-        super::draw_shortcuts(
-            f,
-            Rect {
-                x: inner.x,
-                y: inner.bottom().saturating_sub(1),
-                width: inner.width,
-                height: 1,
-            },
-            theme,
-            &modal.footer,
-        );
-    }
-    Some(Hit {
-        area: Rect {
-            height: visible as u16,
-            ..list
-        },
-        start,
-        shown,
-        feedback,
-        footer: Rect::new(
-            inner.x,
-            inner.bottom().saturating_sub(1),
-            inner.width,
-            inner.height.min(1),
-        ),
-    })
+    layout::draw(f, screen, theme, s)
 }
 
 #[cfg(test)]
@@ -808,6 +882,233 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn branch_uses_the_visible_row_and_the_same_footer_click_at_each_width() {
+        for width in [60, 80, 120, 210] {
+            let mut browser = Sessions::sample();
+            browser.move_cursor(1);
+            let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+            let mut hit = None;
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    hit = draw_sessions(frame, area, Theme::default(), &browser);
+                })
+                .unwrap();
+            let rows = frame_rows(&terminal);
+            let (row, col) = rows
+                .iter()
+                .enumerate()
+                .find_map(|(y, text)| {
+                    let start = text.find("F4 branch")?;
+                    Some((y as u16, text[..start].width() as u16 + 8))
+                })
+                .unwrap();
+            let branch = browser
+                .shortcut(hit.unwrap(), Position::new(col, row), Theme::default())
+                .unwrap();
+            assert_eq!(branch, key(KeyCode::F(4)));
+            assert!(browser.handle_browser_key(branch));
+            assert_eq!(
+                browser.branch_request.take().as_deref(),
+                Some("review-tests")
+            );
+            browser.handle_browser_key(KeyEvent::new_with_kind(
+                KeyCode::F(4),
+                KeyModifiers::NONE,
+                KeyEventKind::Repeat,
+            ));
+            browser.handle_browser_key(KeyEvent::new(KeyCode::F(4), KeyModifiers::ALT));
+            assert!(browser.branch_request.is_none());
+            browser.handle_browser_key(key(KeyCode::Delete));
+            browser.handle_browser_key(branch);
+            assert!(browser.branch_request.is_none());
+            assert!(!draw_text(&browser, width).contains("F4 branch"));
+        }
+    }
+
+    #[test]
+    fn filtering_and_starred_view_follow_the_selected_name() {
+        let mut browser = Sessions::sample();
+        browser.favorites.insert("review-tests".into());
+        browser.select(1);
+        browser.handle_browser_key(key(KeyCode::Tab));
+        assert_eq!(browser.selected().unwrap().name, "review-tests");
+        let view = draw_text(&browser, 60);
+        assert!(
+            view.contains("Starred sessions") && view.contains("2 of 2 matches"),
+            "{view}"
+        );
+        browser.handle_browser_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        browser.handle_browser_key(key(KeyCode::Tab));
+        assert_eq!(browser.selected().unwrap().name, "review-tests");
+        assert!(browser.filter.is_empty());
+        assert!(draw_text(&browser, 60).contains("F2 unstar"));
+    }
+
+    #[test]
+    fn discard_requires_a_visible_and_unchanged_target_then_selects_its_neighbor() {
+        let mut browser = Sessions::default();
+        let prefix = "review-".repeat(15);
+        let names: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .map(|id| format!("{prefix}{id}"))
+            .collect();
+        browser.include_local("active", names.clone(), names.clone(), Some(&names[1]));
+        browser.handle_browser_key(key(KeyCode::Delete));
+        browser.handle_browser_key(key(KeyCode::Enter));
+        assert!(browser.deleted.is_none(), "cannot confirm before rendering");
+        let mut tiny = Terminal::new(TestBackend::new(30, 8)).unwrap();
+        tiny.draw(|frame| {
+            let area = frame.area();
+            draw_sessions(frame, area, Theme::default(), &browser);
+        })
+        .unwrap();
+        browser.handle_browser_key(key(KeyCode::Enter));
+        assert!(browser.deleted.is_none());
+        let text = draw_text(&browser, 60);
+        assert!(
+            text.contains("Enter discard") && text.contains("draft and queued messages"),
+            "{text}"
+        );
+        browser.rows.swap(0, 1);
+        browser.handle_browser_key(key(KeyCode::Enter));
+        assert!(browser.deleted.is_none());
+        assert!(draw_text(&browser, 60).contains("Nothing was deleted"));
+        browser.rows.swap(0, 1);
+        browser.handle_browser_key(key(KeyCode::Delete));
+        assert!(draw_text(&browser, 60).contains("Enter discard"));
+        browser.handle_browser_key(key(KeyCode::Enter));
+        assert_eq!(browser.deleted.as_deref(), Some(names[1].as_str()));
+        assert_eq!(browser.selected().unwrap().name, names[2]);
+        assert!(draw_text(&browser, 60).contains("Discarded"));
+        assert!(browser.rows.iter().any(|row| row.name == names[0]));
+    }
+
+    #[test]
+    fn saved_session_confirmation_discloses_parked_work_and_blocks_a_retarget() {
+        let mut browser = Sessions::sample();
+        browser.include_local("other", vec![], vec!["gateway-retry".into()], None);
+        browser.handle_browser_key(key(KeyCode::Delete));
+        let view = draw_text(&browser, 60);
+        assert!(
+            view.contains("gateway-retry") && view.contains("tasks, draft and queue"),
+            "{view}"
+        );
+        browser.current = "gateway-retry".into();
+        browser.handle_browser_key(key(KeyCode::Enter));
+        assert!(browser.deleted.is_none() && browser.confirm_delete.is_none());
+        assert!(draw_text(&browser, 60).contains("Nothing was deleted"));
+    }
+
+    #[test]
+    fn local_drafts_are_name_only_and_delete_never_targets_the_current_session() {
+        let mut browser = Sessions::pending(42, "");
+        let ready = Sessions {
+            rows: vec![summary("active"), summary("other")],
+            ..Sessions::default()
+        };
+        assert!(!browser.finish(41, Sessions::default()));
+        assert!(browser.finish(42, ready));
+        browser.include_local(
+            "active",
+            vec!["draft".into(), "other".into()],
+            vec!["draft".into(), "other".into()],
+            Some("draft"),
+        );
+        assert_eq!(browser.selected().unwrap().name, "draft");
+        assert_eq!(browser.rows.len(), 3);
+        assert!(!browser.is_memory_only("other"));
+        assert!(browser.preview.is_empty());
+        for width in [60, 210] {
+            let view = draw_text(&browser, width);
+            assert!(
+                view.contains("Current") && view.contains("Unsent"),
+                "{view}"
+            );
+            assert!(!view.contains("F2 ") && !view.contains("F3 "), "{view}");
+        }
+        browser.handle_browser_key(key(KeyCode::F(3)));
+        assert!(browser.expanded.is_none());
+        browser.handle_browser_key(key(KeyCode::Delete));
+        assert!(draw_text(&browser, 60).contains("Discard unsent work"));
+        browser.handle_browser_key(key(KeyCode::Esc));
+        assert!(browser.deleted.is_none());
+        browser.handle_browser_key(key(KeyCode::Delete));
+        assert!(draw_text(&browser, 60).contains("Enter discard"));
+        browser.handle_browser_key(key(KeyCode::Enter));
+        assert_eq!(browser.deleted.as_deref(), Some("draft"));
+        assert_eq!(browser.rows.len(), 2);
+        browser.handle_browser_key(key(KeyCode::Home));
+        browser.handle_browser_key(key(KeyCode::Delete));
+        assert!(browser.confirm_delete.is_none());
+        assert!(!draw_text(&browser, 60).contains("Delete remove"));
+        browser.include_local("active", vec![], vec![], Some("missing"));
+        assert_eq!(browser.selected().unwrap().name, "other");
+    }
+
+    #[test]
+    fn search_exposes_the_literal_body_match_and_its_surrounding_turns() {
+        use crate::llm::Role;
+        let mut browser = Sessions::default();
+        browser.rows.push(summary("retry"));
+        browser.turns.insert(
+            "retry".into(),
+            vec![
+                (Role::User, "previous question".into()),
+                (
+                    Role::Assistant,
+                    format!(
+                        "{}\n{}Error-428 near end",
+                        "old".repeat(100),
+                        "汉".repeat(90)
+                    ),
+                ),
+                (Role::User, "following question".into()),
+            ],
+        );
+        browser.paste("--regex error-[0-9]+");
+        assert_eq!(browser.selected_match(), Some((1, "Error-428".into())));
+        let wide = draw_text(&browser, 210);
+        assert!(wide.find("previous question").unwrap() < wide.find("following question").unwrap());
+        assert_eq!(wide.matches("Error-428").count(), 2, "{wide}");
+        assert!(draw_text(&browser, 60).contains("Error-428"));
+        browser.paste("not-here");
+        let empty = draw_text(&browser, 60);
+        assert!(
+            empty.contains("No sessions match") && empty.contains("Ctrl+U clear"),
+            "{empty}"
+        );
+        assert!(!empty.contains("Enter resume") && !empty.contains("F3 preview"));
+        browser.handle_browser_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+        assert!(browser.filter.is_empty() && browser.selected_match().is_none());
+    }
+
+    #[test]
+    fn distinguish_similar_names_and_prioritize_an_exact_lookup() {
+        let name = |id| format!("project-migration-run-{id}-same-long-shared-name-suffix");
+        let mut browser = Sessions {
+            rows: vec![
+                summary(&name("alpha")),
+                summary(&name("bravo")),
+                summary("project"),
+            ],
+            ..Sessions::default()
+        };
+        browser.paste("project");
+        assert_eq!(browser.selected().unwrap().name, "project");
+        for width in [60, 210] {
+            let view = draw_text(&browser, width);
+            assert!(view.contains("alpha") && view.contains("bravo"), "{view}");
+        }
+        browser.handle_browser_key(key(KeyCode::End));
+        assert_eq!(browser.cursor, 2);
+        browser.move_cursor(1);
+        assert!(draw_text(&browser, 60).contains("Last session"));
+        browser.handle_browser_key(key(KeyCode::Home));
+        assert_eq!(browser.cursor, 0);
     }
 
     #[test]
@@ -1023,7 +1324,7 @@ mod tests {
             text.contains(&format!("Delete session `{name}`?")),
             "{text}"
         );
-        assert!(text.contains("Enter delete · Esc cancel"), "{text}");
+        assert!(text.contains("Enter delete   Esc cancel"), "{text}");
         assert_eq!(s.selected().unwrap().name, name);
 
         assert!(s.handle_delete_key(key(KeyCode::Esc)));
@@ -1046,6 +1347,7 @@ mod tests {
         s.filter_changed();
 
         s.handle_delete_key(key(KeyCode::Delete));
+        assert!(draw_text(&s, 60).contains("Enter delete"));
         std::fs::remove_file(stale_path).unwrap();
         s.handle_delete_key(key(KeyCode::Enter));
         let other_survived = other_path.exists();
@@ -1054,6 +1356,7 @@ mod tests {
 
         s.select(1);
         s.handle_delete_key(key(KeyCode::Delete));
+        assert!(draw_text(&s, 60).contains("Enter delete"));
         s.handle_delete_key(key(KeyCode::Enter));
         let other_deleted = !other_path.exists();
         let _ = std::fs::remove_file(other_path);
@@ -1084,7 +1387,7 @@ mod tests {
         for width in [60, 120] {
             let text = draw_text(&s, width);
             assert!(text.contains("Could not read this session"), "{text}");
-            assert!(text.contains("filter: d"), "{text}");
+            assert!(text.contains("Search d"), "{text}");
             if width == 120 {
                 assert!(text.contains("active preview"), "{text}");
             }
@@ -1111,38 +1414,12 @@ mod tests {
         assert!(preview.contains("found the race"), "{preview}");
         let _ = session::delete(&name);
 
-        let rows = vec![("demo".to_string(), "2 msgs · just now".to_string())];
-        let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
-        term.draw(|f| {
-            let area = f.area();
-            let _ = draw_sessions_with_preview(
-                f,
-                area,
-                Theme::default(),
-                ListModal {
-                    title: "sessions",
-                    rows: &rows,
-                    cursor: 0,
-                    filter_label: Some("filter:"),
-                    filter_query: "",
-                    filter_placeholder: "type…",
-                    badge: "1 session".into(),
-                    footer: "↑/↓ · Enter open".into(),
-                    max_width: 124,
-                    expand_clipped: false,
-                    failure: None,
-                },
-                "demo\nD:/work/demo\nyou: fix the test",
-            );
-        })
-        .unwrap();
-        let text: String = term
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let browser = Sessions {
+            rows: vec![summary("demo")],
+            preview: "demo\nD:/work/demo\nyou: fix the test".into(),
+            ..Sessions::default()
+        };
+        let text = draw_text(&browser, 120);
         assert!(text.contains("D:/work/demo"), "{text}");
         assert!(text.contains("fix the test"), "{text}");
     }
@@ -1179,12 +1456,12 @@ mod tests {
         assert!(
             browser
                 .preview
-                .contains(&format!("branch of {source} · 2 messages at the branch")),
+                .contains(&format!("From {source} · 2 messages copied")),
             "{}",
             browser.preview
         );
         let text = draw_text(&browser, 120);
-        assert!(text.contains(&format!("branch of {source}")), "{text}");
+        assert!(text.contains(&format!("From {source}")), "{text}");
         assert!(text.contains("shared history"), "{text}");
 
         session::delete_exact(&source).unwrap();

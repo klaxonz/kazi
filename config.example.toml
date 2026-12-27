@@ -47,7 +47,7 @@ provider = "deepseek"
 # theme = "dark"                   # dark | light | nord | solarized | mono (the TUI's /theme changes this line)
 # details = false                  # use detailed tool previews (Ctrl+O or /details)
 # bell = false                     # ring the terminal when a task finishes
-# sidebar = true                   # show file edits and jobs on wide terminals (Ctrl+B / /sidebar toggles)
+# sidebar = false                  # hide the automatic workspace at 116+ columns (Ctrl+B or /sidebar)
 
 # [mcp]
 # Local MCP (Model Context Protocol) servers; their tools join the catalog as

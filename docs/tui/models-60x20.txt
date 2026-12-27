@@ -1,20 +1,20 @@
+ K   ~/kazi  /  Session                             Esc Back
                                                             
-▍❯ 你好                                                     
+Recent models                                  Retry task #1
                                                             
- ╭ ◆ Select model ───────────────────────── Retry task #1 ╮ 
- │ filter: █ search provider or model…                    │ 
- │────────────────────────────────────────────────────────│ 
- │   magpie/cl…deepseek-v4.1-flash  current · Unavailable │ 
- │ ❯ magpie/au…deepseek-v4.1-flash  backup · Ready        │ 
- │   local/qwen3                    Ready                 │ 
- │   Browse all models                                    │ 
- │                                                        │ 
- │────────────────────────────────────────────────────────│ 
- │ magpie/auto/deepseek-v4.1-flash                        │ 
- │ Ctrl+R switch & retry · Enter select · F5 test · Esc   │ 
- │ F6 set default · F7 set backup                         │ 
- ╰────────────────────────────────────────────────────────╯ 
+ Find ▏ Provider or model                                   
+                                                            
+   magpie/clin…s/deepseek-v4.1-flash  current · Unavailable 
+ ❯ magpie/auto/deepseek-v4.1-flash    backup · Ready        
+   local/qwen3                        Ready                 
+   Browse all models                                        
                                                             
                                                             
                                                             
+  magpie/auto/deepseek-v4.1-flash                           
+  backup · Ready                                            
+  Enter switches. Ctrl+R switches and retries.              
                                                             
+                                                            
+ Enter select   Ctrl+R switch & retry   Tab all   Esc       
+ F5 test   F6 default   F7 backup                           

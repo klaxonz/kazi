@@ -1,3 +1,17 @@
+ K   ~/Code/kazi  /  Session                                                                Esc Back
+                                                                                                    
+────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                    
+Queue (2)                                                                                     Paused
+                                                                                                    
+ ❯ 1. Check the parser on Windows.  Interrupted                                                     
+                                                                                                    
+   2. Summarize changes for the release notes.       Message 1 of 2                                 
+                                                                                                    
+                                                     Retrying #1 may repeat work. Only #1 will run  
+                                                     magpie/re…epseek-v4.1-flash · balanced · edit  
+                                                                                                    
+                                                     Check the parser on Windows.                   
                                                                                                     
                                                                                                     
                                                                                                     
@@ -8,23 +22,9 @@
                                                                                                     
                                                                                                     
                                                                                                     
-    ╭ ◆ Queue ───────────────────────────────────────────────────────────── 2 · Paused · saved ╮    
-    │ To  magpie/remote-magpie/auto/deepseek-v4.1-flash · balanced · edit · /Users/dev/Code/   │    
-    │ kazi                                                                                     │    
-    │ ❯ 1. Interrupted · Check the parser on Windows.                                          │    
-    │   2. Summarize changes for the release notes.                                            │    
-    │                                                                                          │    
-    │                                                                                          │    
-    │  Enter edit · p resume · t use current · Esc close                                       │    
-    │  Shift+Up earlier · Shift+Down later · Delete remove                                     │    
-    ╰──────────────────────────────────────────────────────────────────────────────────────────╯    
                                                                                                     
                                                                                                     
+────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                     
-                                                                                                    
-                                                                                                    
-                                                                                                    
- ↳ 2 paused  · Check the parser on Windows.                                                  /queue 
-                                                                                                    
-                                                                                                    
-                                                                                                    
+ p retry #1   Enter edit   Delete remove   Esc close                                                
+ Down next   Shift+Down move down                                                                   

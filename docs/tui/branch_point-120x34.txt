@@ -1,0 +1,34 @@
+ K   ~/Code/kazi  /  Session                                                                                    Esc Back
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+Branch from gateway-retry                                                                              Choose a question
+                                                                                                                        
+   1  Check gateway retry limits                                                                                        
+                                                                                                                        
+❯  2  Verify the timeout in payments                          Keep 1 turn · Edit question 2 before sending.             
+                                                              Original chat and files stay unchanged.                   
+   3  Compare fallback regions                                                                                          
+                                                              Verify the timeout in payments                            
+      Continue after the last message                                                                                   
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+ Up previous   Down next   Enter branch   Esc back                                                                      

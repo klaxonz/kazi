@@ -100,7 +100,7 @@ pub struct UiCfg {
     pub details: Option<bool>,
     /// Ring the terminal bell when a task finishes (default false).
     pub bell: Option<bool>,
-    /// Show the workspace sidebar on wide terminals (`Ctrl+B` / `/sidebar` toggles; default true).
+    /// Show the workspace sidebar on wide terminals (`Ctrl+B` / `/sidebar` toggles, default true).
     pub sidebar: Option<bool>,
 }
 

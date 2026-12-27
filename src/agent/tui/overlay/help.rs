@@ -1,21 +1,24 @@
 use std::cell::Cell;
 
-use ratatui::layout::Rect;
+use ratatui::crossterm::event::KeyEvent;
+use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use super::super::theme::Theme;
+use super::super::ui;
 use super::super::wrap_ranges;
-use super::{centred, clear_block};
+use super::Hit;
 use crate::agent::console;
 
 /// Key bindings shown by the help overlay and the footer hint.
 pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Enter", "send the task (queues while the agent is busy)"),
+    ("Alt+Up", "manage queued tasks without losing your draft"),
     ("Ctrl+J", "insert a newline"),
     ("/", "show slash command suggestions"),
-    ("Ctrl+K", "open the command palette"),
+    ("Ctrl+K", "find a command and keep your draft"),
     ("Tab on welcome", "fill or cycle through example tasks"),
     (
         "Enter on /...",
@@ -32,10 +35,11 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ("Ctrl+B", "toggle the workspace sidebar on wide terminals"),
     (
         "Ctrl+F",
-        "find in the transcript or reader · Enter search · Ctrl+U clear",
+        "find in chat · Enter jump · Tab insert prompt",
     ),
-    ("Ctrl+R", "browse saved sessions"),
+    ("Ctrl+R", "switch sessions or search across chats from Find"),
     ("F2 / F3 / Tab", "sessions · star / preview / favorites"),
+    ("F4 in sessions", "branch from a question or the end of a chat"),
     ("F5 / F6 / F7", "models · test / set default / set backup"),
     ("Ctrl+T", "cycle the colour theme"),
     ("Ctrl+E", "read a search hit or open the latest tool result"),
@@ -77,7 +81,7 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
     ),
     (
         "Esc",
-        "interrupt work, close a panel, or switch between input and browsing",
+        "close suggestions or a panel first, then stop work or switch focus",
     ),
     (
         "j / k · g / G",
@@ -88,7 +92,8 @@ pub const KEY_BINDINGS: &[(&str, &str)] = &[
         "Enter / i",
         "browse: toggle a tool preview or open a diff or task / type",
     ),
-    ("Ctrl+C", "quit and save the session"),
+    ("Ctrl+C", "stop the running task or quit when idle"),
+    ("Ctrl+D", "delete the next character or quit on empty input"),
     (
         "y / a / n",
         "approval: once / same command this session / deny",
@@ -123,61 +128,70 @@ impl Help {
     }
 }
 
-pub(super) fn draw_help(f: &mut Frame, screen: Rect, theme: Theme, help: &Help) {
-    let rect = centred(screen, 100, screen.height.saturating_sub(4).max(8));
-    let (title, keys) = if help.shortcuts {
-        (
-            "help · shortcuts",
-            "Tab commands · PgUp/PgDn scroll · Esc close",
-        )
+impl Help {
+    fn keys(&self) -> &'static str {
+        if self.shortcuts {
+            "Tab commands · PgUp/PgDn scroll · Esc close"
+        } else {
+            "Tab shortcuts · PgUp/PgDn scroll · Esc close"
+        }
+    }
+
+    pub(in super::super) fn shortcut(&self, hit: Hit, pos: Position, t: Theme) -> Option<KeyEvent> {
+        ui::shortcut_event(hit.footer, t, self.keys(), pos)
+    }
+}
+
+pub(super) fn draw_help(f: &mut Frame, screen: Rect, theme: Theme, help: &Help) -> Option<Hit> {
+    let title = if help.shortcuts {
+        "Keyboard shortcuts"
     } else {
-        (
-            "help · commands",
-            "Tab shortcuts · PgUp/PgDn scroll · Esc close",
-        )
+        "Commands"
     };
-    let inner = Rect {
-        x: rect.x + 1,
-        y: rect.y + 1,
-        width: rect.width.saturating_sub(2),
-        height: rect.height.saturating_sub(3),
-    };
+    let page = ui::Collection::draw(
+        f,
+        screen,
+        theme,
+        ui::ListSpec {
+            title,
+            meta: "",
+            filter: false,
+            preview: 0,
+            footer: 1,
+        },
+    );
+    let inner = page.list;
     let mut body = help_lines(theme, help.shortcuts);
     if !help.shortcuts {
         body.extend(help.extra.iter().cloned());
     }
-    // Wrap here rather than in `Paragraph`: a wrapped description must hang
-    // under its own column (a continuation starting at the border reads as a
-    // different command), and the scroll bound has to count real rows —
-    // otherwise the last screenful is unreachable.
-    let body = wrap_help(body, inner.width as usize);
+    let body = wrap_help(body, inner.width.saturating_sub(1) as usize);
     let max = body.len().saturating_sub(inner.height as usize);
     help.limit.set(max);
     let off = help.scroll.min(max);
     let end = (off + usize::from(inner.height)).min(body.len());
-    clear_block(
+    ui::section(
         f,
-        rect,
+        ui::row(screen, 0),
         theme,
         title,
-        Some(&format!("{end}/{}", body.len())),
+        &format!("{end}/{}", body.len()),
     );
-    let visible: Vec<Line<'static>> = body
+    let visible: Vec<_> = body
         .into_iter()
         .skip(off)
         .take(usize::from(inner.height))
         .collect();
     f.render_widget(Paragraph::new(visible), inner);
-    super::draw_shortcuts(
-        f,
-        Rect {
-            y: inner.bottom(),
-            height: 1,
-            ..inner
-        },
-        theme,
-        keys,
-    );
+    super::draw_shortcuts(f, page.footer, theme, help.keys());
+    Some(Hit {
+        area: Rect::default(),
+        start: 0,
+        shown: usize::from(inner.height),
+        step: 1,
+        feedback: None,
+        footer: page.footer,
+    })
 }
 
 /// Wrap help rows to `width` columns with a hanging indent, so a long command

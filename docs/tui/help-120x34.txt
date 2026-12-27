@@ -1,34 +1,34 @@
-                                                                                          │ workspace                 » 
-▍❯ fix the flaky test in src/agent/context.rs and show me the diff                        │                             
-          ╭ ◆ help · commands ──────────────────────────────────────────────────────────────────────── 27/47 ╮    /plan 
- ◆ I will │  /help                    show commands and shortcuts                                            │ test     
-          │  /undo [n]                restore files from the last n tasks                                    │          
-     • rea│  /rewind [n]              undo n tasks in files and chat                                         │ion       
-     • rep│  /init [force]            write project guidance to KAZI.md                                      │ain       
-     • pat│  /exit                    save and quit (Ctrl+C)                                                 │          
- ▸ 3 tool │  /quit                    alias for /exit                                                        │          
-   ✗ Run c│  /new [name]              start a new session                                                    │rs  +2 -1 
-          │  /clear                   clear chat and start a new session                                     │          
- ◆ The fai│  /compact [force]         summarize older turns to free space                                    │    /jobs 
-          │  /resume <prefix>         browse or resume a saved session                                       │          
-          │  /provider <nick|#>       choose a provider                                                      │          
-          │  /model [name|action]     switch, test or save models · /help model                              │          
-          │  /yolo [on|off]           toggle command auto-approval                                           │          
-          │  /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode                 │          
-          │  /plan                    see all steps in the current plan                                      │          
-          │  /allow [clear]           list or clear session approvals                                        │          
-          │  /context                 see what uses the context window                                       │          
-          │  /jobs [id|kill <id>]     inspect or stop background jobs                                        │          
-          │  /tools                   list built-in tools (+ MCP servers)                                    │          
-          │  /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                              │          
-          │  /instructions            list loaded project instructions                                       │          
-          │  /skills [name]           list skills or read a skill                                            │          
-          │  /hooks                   inspect project hooks and policies                                     │          
-          │  /status                  provider, model, rounds, usage                                         │          
-          │  /usage [models|reset]    compare model performance or reset usage                               │          
-          │  /last [n]                open a recent tool result                                              │          
-          │  /diff [n|task [epoch]]   review changes by tool or task                                         │          
-          │ Tab shortcuts · PgUp/PgDn scroll · Esc close                                                     │          
-          ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯          
+ K   D:/tmp  /  fix-flaky-test                                                                                  Esc Back
                                                                                                                         
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                         
+Commands                                                                                                           24/46
+                                                                                                                        
+  /help                    show commands and shortcuts                                                                  
+  /undo [n]                restore files from the last n tasks                                                          
+  /rewind [n]              go back to an earlier turn                                                                   
+  /init [force]            write project guidance to KAZI.md                                                            
+  /exit                    save and quit (Ctrl+C)                                                                       
+  /quit                    alias for /exit                                                                              
+  /new [name]              start a new session                                                                          
+  /clear                   clear chat and start a new session                                                           
+  /compact [force]         summarize earlier messages                                                                   
+  /resume <prefix>         browse or resume a saved session                                                             
+  /provider <nick|#>       choose a provider                                                                            
+  /model [name|action]     switch, test or save a model                                                                 
+  /yolo [on|off]           toggle command auto-approval                                                                 
+  /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode                                       
+  /plan                    see all steps in the current plan                                                            
+  /allow [clear]           list or clear session approvals                                                              
+  /context                 inspect context usage                                                                        
+  /jobs [id|kill <id>]     inspect or stop background jobs                                                              
+  /tools                   list tools and MCP servers                                                                   
+  /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                                                    
+  /instructions            list loaded project instructions                                                             
+  /skills [name]           list skills or read a skill                                                                  
+  /hooks                   inspect project hooks and policies                                                           
+  /status                  show session details and usage                                                               
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+ Tab shortcuts   PgUp/PgDn scroll   Esc close                                                                           

@@ -1,13 +1,11 @@
+ K   D:/tmp  /  fix-flaky-test                    Ctrl+R Sessions    F2 Settings
                                                                                 
-▍❯ Check the failing build and review the patch                                 
+▎                                                                               
+▎ You   Check the failing build and review the patch                            
+▎                                                                               
                                                                                 
- ▸ 8 tool calls                                                         Expand  
-   ▶ Run cargo doc  +7 parallel                                                 
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-                                                                                
+▸ 8 tool calls  4 queued                                                        
+  ▶ Read     src/lib.rs                                                         
                                                                                 
                                                                                 
                                                                                 
@@ -19,6 +17,8 @@
                                                                                 
                                                                                 
                                                                                 
-╭─ D:/tmp · edit · ⠋ 8 tools running 0s ─────────────────────── balanced · 0% ─╮
-│ ❯  Queue a follow-up                                                         │
-╰─ Esc stop ───────────────────────────────────────────────────────────────────╯
+                                                                                
+▎ ❯  Queue a follow-up                                                          
+▎                                                                               
+▎ Edit · deepseek-chat  ·  balanced  ─────── 0%                    Enter Queue  
+⠋ 8 tools pending                                                       Esc Stop

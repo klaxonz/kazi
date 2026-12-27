@@ -1,0 +1,34 @@
+ K   ~/Code/kazi  /  Session                                                              Ctrl+R Sessions    F2 Settings
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+                                                                                                                        
+                                                                                            Workspace           Ctrl+B  
+                                                                                                                        
+                                                                                            ──────────────────────────  
+                                                                                                                        
+                                                                                            Queue  ▾          1 paused  
+                                                                                                                        
+                                                                                            1  Review the checklist     
+                                                                                                                        
+                           ▎                                                                                            
+                           ▎ Quit Kazi?                                                                                 
+                           ▎                                                                                            
+                           ▎ Your draft and 1 queued message will be lost.                                              
+                           ▎ Saving turns on local autosave for this chat.                                              
+                           ▎                                                                                            
+                           ▎  Esc stay   Ctrl+S save and quit   Ctrl+C discard                                          
+                           ▎                                                                                            
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+▎                                                                                                                       
+▎ ❯ Check deployment on Thursday                                                                                        
+▎                                                                                                                       
+▎ Edit · magpie/deepseek-v4.1-flash  ·  high  ─────── 6.4%             Enter Send now                                   
+▎                                                                                                                       
+                                                                                                                        
+Ctrl+J new line                                                                                                         

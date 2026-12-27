@@ -1,0 +1,20 @@
+ K   D:/tmp  /  fix-flaky-test                      Esc Back
+                                                            
+Permissions                                     Session only
+                                                            
+   Plan                                                     
+   Edit                                            current  
+ ❯ Review                                                   
+   Read-only                                                
+   YOLO                                                     
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+  Review edits before saving. Confirm commands.             
+                                                            
+                                                            
+                                                            
+                                                            
+ ↑/↓ move   Enter apply   Esc cancel                        

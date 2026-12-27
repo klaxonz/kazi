@@ -25,6 +25,8 @@ pub(super) struct Input {
     /// caret position in CHARS (not bytes); always <= char count
     pub(super) cursor: usize,
     history: Vec<String>,
+    /// A palette command temporarily borrows the editor from an unsent draft.
+    parked: Option<Box<Self>>,
     /// `Some(i)` while browsing history; the live draft is stashed meanwhile.
     hist_pos: Option<usize>,
     draft: String,
@@ -125,7 +127,58 @@ impl Input {
         self.break_group();
     }
 
+    /// Replace just the active reference. Preserve the suffix and keep the
+    /// caret next to the inserted file, even in a multi-line draft.
+    pub(super) fn insert_mention(&mut self, path: &str) {
+        let end = self.byte_of(self.cursor);
+        let start = self.text[..end]
+            .trim_end_matches(|c: char| !c.is_whitespace())
+            .len();
+        let tail = &self.text[end..];
+        let skip = tail.chars().next().is_some_and(char::is_whitespace);
+        let space = !path.ends_with(['/', '\\']) && tail.is_empty();
+        let caret = self.text[..start].chars().count()
+            + path.chars().count()
+            + usize::from(space || (skip && !path.ends_with(['/', '\\'])));
+        self.set_text(format!(
+            "{}{path}{}{tail}",
+            &self.text[..start],
+            if space { " " } else { "" }
+        ));
+        self.cursor = caret;
+    }
+
+    pub(super) fn stage_command(&mut self, command: &str) {
+        if self.parked.is_none()
+            && !self.text.is_empty()
+            && !self.text.trim_start().starts_with('/')
+        {
+            let previous = std::mem::take(self);
+            self.parked = Some(Box::new(previous));
+        }
+        self.set_text(format!("{command} "));
+    }
+
+    pub(super) fn has_parked_draft(&self) -> bool {
+        self.parked.is_some()
+    }
+
+    pub(super) fn saved_draft(&self) -> (&str, usize) {
+        let draft = self.parked.as_deref().unwrap_or(self);
+        (&draft.text, draft.cursor)
+    }
+
+    pub(super) fn restore_draft(&mut self) -> bool {
+        let Some(previous) = self.parked.take() else {
+            return false;
+        };
+        *self = *previous;
+        self.break_group();
+        true
+    }
+
     pub(super) fn clear(&mut self) {
+        self.parked = None;
         self.text.clear();
         self.cursor = 0;
         self.hist_pos = None;
@@ -460,10 +513,12 @@ impl Input {
     /// Trimmed submission; empty input clears without pushing history.
     pub(super) fn submit(&mut self) -> Option<String> {
         let t = self.text.trim().to_string();
+        if !self.restore_draft() {
+            self.clear();
+        }
         if !t.is_empty() {
             self.history.push(t.clone());
         }
-        self.clear();
         if t.is_empty() {
             None
         } else {

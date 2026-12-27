@@ -34,7 +34,7 @@ const MAX_DIFF_BYTES: u64 = 4 * 1024 * 1024;
 /// Receipts can stay in the transcript, so share a smaller cap across files.
 const MAX_RECEIPT_TEXT_BYTES: usize = 256 * 1024;
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     /// Absolute path that was (about to be) written.
     path: PathBuf,
@@ -58,7 +58,7 @@ impl Entry {
 /// `/rewind` trusts it twice over: only epochs of THIS conversation (session
 /// name + launch id) may cut the history back, and the recorded boundary
 /// stays translatable even after later context trims shifted the indexes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochMeta {
     /// The task that opened this epoch (first line, capped).
     pub task: String,
@@ -78,6 +78,36 @@ pub struct EpochMeta {
     /// name (restart + `/resume`), but their boundaries live in that
     /// process's index space — a cut by them is refused, never guessed.
     pub launch: u64,
+}
+
+mod undo;
+
+/// Read-only selection for file-only undo. The private fields bind this
+/// confirmation to its original handle, session and complete file states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UndoPreview {
+    pub epochs: Vec<UndoEpoch>,
+    selection: undo::Selection,
+    session: Option<String>,
+    launch: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UndoEpoch {
+    pub epoch: u64,
+    pub meta: Option<EpochMeta>,
+    pub same_launch: bool,
+    pub same_session: bool,
+    pub paths: Vec<PathBuf>,
+    entries: Vec<Entry>,
+    files: Vec<undo::FileCheck>,
+}
+
+impl UndoEpoch {
+    /// Whether the corresponding path was absent before this task.
+    pub(crate) fn removes(&self, index: usize) -> bool {
+        self.entries.get(index).is_some_and(|entry| !entry.existed)
+    }
 }
 
 /// Paths a replay touched, split by what happened to them.
@@ -207,7 +237,7 @@ impl TaskFileChange {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum FileState {
     Missing,
     File { len: u64, mode: u32, digest: u64 },
@@ -238,6 +268,9 @@ pub struct Checkpoints {
     /// calls in one round used to read the same line count and claim the same
     /// `files/<idx>` slot, so `/undo` restored one file's bytes into another.
     write_lock: Mutex<()>,
+    // Detached chat turns remain valid global file checkpoints. Old launches
+    // are already excluded from conversation rewinds by their launch ID.
+    detached: Mutex<HashSet<u64>>,
 }
 
 impl Checkpoints {
@@ -245,11 +278,13 @@ impl Checkpoints {
         Self {
             root,
             write_lock: Mutex::new(()),
+            detached: Mutex::new(HashSet::new()),
         }
     }
 
     /// Allocate the next epoch (`max-on-disk + 1`) and prune old ones.
     pub fn begin_epoch(&self) -> u64 {
+        let _serialized = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut n = self.latest_epoch().unwrap_or(0) + 1;
         let _ = std::fs::create_dir_all(&self.root);
         // Two windows share this store. Claim the directory atomically so
@@ -346,11 +381,12 @@ impl Checkpoints {
     /// manifest holds what a file looked like before that task wrote to it, so
     /// "go back three tasks" is exactly three replays in order.
     pub fn rewind(&self, tasks: usize) -> std::io::Result<Vec<(u64, Undone)>> {
+        let _serialized = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut replayed = Vec::new();
         for epoch in self.pending_epochs().into_iter().take(tasks.max(1)) {
             let undone = self.undo(epoch)?;
             if undone.failed.is_empty() {
-                let _ = std::fs::write(self.epoch_dir(epoch).join(UNDONE_MARKER), b"");
+                std::fs::write(self.epoch_dir(epoch).join(UNDONE_MARKER), b"")?;
             }
             replayed.push((epoch, undone));
         }
@@ -370,22 +406,29 @@ impl Checkpoints {
         session: Option<&str>,
         launch: u64,
     ) -> std::io::Result<Vec<(u64, EpochMeta, Undone)>> {
+        let _serialized = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let detached = self.detached.lock().unwrap_or_else(|e| e.into_inner());
+        let selected: Vec<_> = self
+            .pending_epochs()
+            .into_iter()
+            .filter(|epoch| !detached.contains(epoch))
+            .filter_map(|epoch| self.epoch_meta(epoch).map(|meta| (epoch, meta)))
+            .filter(|(_, meta)| meta.session.as_deref() == session && meta.launch == launch)
+            .take(tasks.max(1))
+            .collect();
+        if !detached.is_empty() && !selected.is_empty() {
+            let ids = selected.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            self.protect_later_edits(&ids, Some(&detached))?;
+        }
         let mut replayed = Vec::new();
-        for epoch in self.pending_epochs() {
-            if replayed.len() >= tasks.max(1) {
+        for (epoch, meta) in selected {
+            let undone = self.undo(epoch)?;
+            let failed = !undone.failed.is_empty();
+            replayed.push((epoch, meta, undone));
+            if failed {
                 break;
             }
-            let Some(meta) = self.epoch_meta(epoch) else {
-                continue;
-            };
-            if meta.session.as_deref() != session || meta.launch != launch {
-                continue;
-            }
-            let undone = self.undo(epoch)?;
-            if undone.failed.is_empty() {
-                let _ = std::fs::write(self.epoch_dir(epoch).join(UNDONE_MARKER), b"");
-            }
-            replayed.push((epoch, meta, undone));
+            std::fs::write(self.epoch_dir(epoch).join(UNDONE_MARKER), b"")?;
         }
         Ok(replayed)
     }
@@ -407,6 +450,7 @@ impl Checkpoints {
     /// Restore the newest epoch unless it was already replayed. An epoch with
     /// failures stays replayable so a locked file can be retried.
     pub fn undo_latest(&self) -> std::io::Result<UndoOutcome> {
+        let _serialized = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let Some(epoch) = self.latest_epoch() else {
             return Ok(UndoOutcome::Nothing);
         };
@@ -415,24 +459,32 @@ impl Checkpoints {
         }
         let undone = self.undo(epoch)?;
         if undone.failed.is_empty() {
-            let _ = std::fs::write(self.epoch_dir(epoch).join(UNDONE_MARKER), b"");
+            std::fs::write(self.epoch_dir(epoch).join(UNDONE_MARKER), b"")?;
         }
         Ok(UndoOutcome::Replayed(undone))
     }
 
-    /// Replay one epoch last-first to reach the first snapshot of each file.
-    /// A failure lands in [`Undone::failed`] and does not abort the rest.
-    /// An absent manifest means the task changed nothing.
+    /// Resolve the whole manifest before writing anything. Silently skipping
+    /// a damaged line would mark a partially restored epoch as complete.
     pub fn undo(&self, epoch: u64) -> std::io::Result<Undone> {
-        let dir = self.epoch_dir(epoch);
-        let text = self.read_manifest(epoch)?;
+        let entries = self.undo_entries(epoch)?;
+        Ok(self.replay_entries(epoch, &entries))
+    }
 
+    fn undo_entries(&self, epoch: u64) -> io::Result<Vec<Entry>> {
+        let mut entries = self.receipt_entries(epoch)?;
+        // Intermediate snapshots of the same file are not undo targets.
+        // The first snapshot holds its state before this task started.
+        let mut seen = HashSet::new();
+        entries.retain(|entry| seen.insert(entry.target().to_owned()));
+        entries.reverse();
+        Ok(entries)
+    }
+
+    fn replay_entries(&self, epoch: u64, entries: &[Entry]) -> Undone {
+        let dir = self.epoch_dir(epoch);
         let mut done = Undone::default();
-        for entry in text
-            .lines()
-            .rev()
-            .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
-        {
+        for entry in entries {
             replay_file(
                 &dir,
                 &entry.path,
@@ -441,7 +493,7 @@ impl Checkpoints {
                 &mut done,
             );
         }
-        Ok(done)
+        done
     }
 
     fn read_manifest(&self, epoch: u64) -> io::Result<String> {
@@ -1275,6 +1327,240 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn undo_preview_matches_global_order_and_keeps_empty_tasks() {
+        let root = tempdir("undo-preview");
+        let store = root.join("store");
+        let cp = Checkpointing::new(store.clone());
+        cp.identify("current");
+        assert!(cp.preview_undo(1).unwrap().epochs.is_empty());
+        let earlier = Checkpointing::new(store);
+        earlier.identify("current");
+        let file = root.join("note");
+        std::fs::write(&file, "initial").unwrap();
+        let old = earlier.open_task_epoch("before restart", 3, 0);
+        earlier.snapshot(&file);
+        std::fs::write(&file, "intermediate").unwrap();
+        earlier.snapshot(&file);
+        std::fs::write(&file, "latest").unwrap();
+        cp.identify("other");
+        let other = cp.open_task_epoch("other session", 5, 0);
+        let added = root.join("new");
+        cp.snapshot(&added);
+        std::fs::write(&added, "created").unwrap();
+        cp.identify("current");
+        let empty = cp.begin_epoch();
+        let one = cp.preview_undo(0).unwrap();
+        assert_eq!(one.epochs.len(), 1);
+        assert_eq!(one.epochs[0].epoch, empty);
+        assert!(one.epochs[0].paths.is_empty());
+        assert!(one.epochs[0].meta.is_none());
+        let all = cp.preview_undo(5).unwrap();
+        let epochs = &all.epochs;
+        assert_eq!(epochs.len(), 3);
+        assert_eq!(epochs[1].epoch, other);
+        assert!(epochs[1].same_launch && !epochs[1].same_session);
+        assert!(epochs[1].removes(0));
+        assert_eq!(epochs[2].epoch, old);
+        assert!(epochs[2].same_session && !epochs[2].same_launch);
+        assert!(!epochs[2].removes(0));
+        assert_eq!(epochs[2].meta.as_ref().unwrap().task, "before restart");
+        assert_eq!(epochs[2].paths, std::slice::from_ref(&file));
+        assert!(added.exists() && !cp.was_undone(empty));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "latest");
+        assert!(cp.rewind_conversation(5).unwrap().is_empty());
+        let done = cp.apply_undo(&all).unwrap();
+        assert_eq!(done.len(), 3);
+        assert_eq!(done[1].1.removed, [added]);
+        assert_eq!(done[2].1.restored, std::slice::from_ref(&file));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "initial");
+        assert!(cp.apply_undo(&all).is_err());
+        assert!(cp.preview_undo(1).unwrap().epochs.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn undo_confirmation_preflights_the_whole_batch_and_never_retargets() {
+        let root = tempdir("undo-stale");
+        let cp = Checkpointing::new(root.join("store"));
+        cp.identify("current");
+        let file = root.join("original");
+        std::fs::write(&file, "first").unwrap();
+        let old = cp.open_task_epoch("edit", 0, 0);
+        cp.snapshot(&file);
+        std::fs::write(&file, "later").unwrap();
+        let added = root.join("newer");
+        let latest = cp.open_task_epoch("add", 2, 0);
+        cp.snapshot(&added);
+        std::fs::write(&added, "keep").unwrap();
+        let preview = cp.preview_undo(2).unwrap();
+        std::fs::write(&file, "other").unwrap();
+        assert!(cp.apply_undo(&preview).is_err());
+        std::fs::write(&file, "later").unwrap();
+        let backup = cp.store.epoch_dir(old).join("files/0");
+        std::fs::write(&backup, "wrong").unwrap();
+        assert!(cp.apply_undo(&preview).is_err());
+        std::fs::write(&backup, "first").unwrap();
+        cp.identify("different");
+        assert!(cp.apply_undo(&preview).is_err());
+        cp.identify("current");
+        let mut meta = cp.epoch_meta(latest).unwrap();
+        meta.task = "different label".into();
+        cp.store.write_meta(latest, &meta);
+        assert!(cp.apply_undo(&preview).is_err());
+        let refreshed = cp.preview_undo(2).unwrap();
+        let window = Checkpointing::new(root.join("store"));
+        window.begin_epoch();
+        assert!(cp.apply_undo(&refreshed).is_err());
+        assert!(added.exists() && !cp.was_undone(latest) && !cp.was_undone(old));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "later");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn damaged_manifests_never_count_as_successful_replays() {
+        let root = tempdir("undo-invalid");
+        let cp = Checkpointing::new(root.join("store"));
+        let file = root.join("new");
+        let epoch = cp.begin_epoch();
+        cp.snapshot(&file);
+        std::fs::write(&file, "keep").unwrap();
+        let preview = cp.preview_undo(1).unwrap();
+        let manifest = cp.store.epoch_dir(epoch).join("manifest.jsonl");
+        let mut text = std::fs::read_to_string(&manifest).unwrap();
+        text.push_str("{broken");
+        std::fs::write(manifest, text).unwrap();
+        assert!(cp.apply_undo(&preview).is_err());
+        assert!(cp.rewind(1).is_err());
+        assert!(!cp.was_undone(epoch) && file.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn history_undo_crosses_restarts_but_only_restores_exact_selected_changes() {
+        let root = tempdir("history-exact");
+        let store = root.join("store");
+        let earlier = Checkpointing::new(store.clone());
+        earlier.identify("mine");
+        let file = root.join("mine.txt");
+        let other = root.join("theirs.txt");
+        let unchanged = root.join("reverted.txt");
+        let keep = earlier.open_task_epoch("keep", 0, 0);
+        earlier.snapshot(&file);
+        std::fs::write(&file, "keep").unwrap();
+        let first = earlier.open_task_epoch("edit", 2, 0);
+        earlier.snapshot(&file);
+        earlier.snapshot(&unchanged);
+        std::fs::write(&file, "intermediate").unwrap();
+        std::fs::write(&unchanged, "temporary").unwrap();
+        earlier.identify("theirs");
+        let foreign = earlier.open_task_epoch("another session", 0, 0);
+        earlier.snapshot(&other);
+        std::fs::write(&other, "leave alone").unwrap();
+        let cp = Checkpointing::new(store);
+        cp.identify("mine");
+        let last = cp.open_task_epoch("again", 4, 0);
+        cp.snapshot(&file);
+        cp.snapshot(&unchanged);
+        std::fs::write(&file, "latest").unwrap();
+        std::fs::remove_file(&unchanged).unwrap();
+        let preview = cp.preview_history_undo(&[last, first]).unwrap();
+        assert_eq!(preview.epochs.len(), 2);
+        assert!(preview.epochs[0].paths.is_empty());
+        assert!(preview.epochs[1].same_session && !preview.epochs[1].same_launch);
+        assert_eq!(preview.epochs[1].paths, std::slice::from_ref(&file));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "latest");
+
+        let newer = earlier.open_task_epoch("unrelated", 2, 0);
+        earlier.snapshot(&other);
+        std::fs::write(&other, "new foreign content").unwrap();
+        let applied = cp.apply_undo(&preview).unwrap();
+        assert_eq!(applied.len(), 2);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+        assert!(!unchanged.exists());
+        assert_eq!(
+            std::fs::read_to_string(&other).unwrap(),
+            "new foreign content"
+        );
+        assert!(cp.was_undone(first) && cp.was_undone(last));
+        assert!(!cp.was_undone(keep) && !cp.was_undone(foreign) && !cp.was_undone(newer));
+        assert!(cp
+            .preview_history_undo(&[last, first])
+            .unwrap()
+            .epochs
+            .is_empty());
+        assert!(cp.rewind_conversation(10).unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn history_undo_rejects_stale_incomplete_or_foreign_selections_before_writes() {
+        let root = tempdir("history-guard");
+        let store = root.join("store");
+        let cp = Checkpointing::new(store.clone());
+        let foreign = Checkpointing::new(store);
+        cp.identify("mine");
+        foreign.identify("theirs");
+        let shared = root.join("shared.txt");
+        let mine = cp.open_task_epoch("mine", 0, 0);
+        cp.snapshot(&shared);
+        std::fs::write(&shared, "mine").unwrap();
+        let preview = cp.preview_history_undo(&[mine]).unwrap();
+        let theirs = foreign.open_task_epoch("theirs", 0, 0);
+        foreign.snapshot(&shared);
+        // Identical bytes still belong to a later pending task.
+        assert!(cp.apply_undo(&preview).is_err());
+        std::fs::write(&shared, "theirs").unwrap();
+        let last = cp.open_task_epoch("later", 2, 0);
+        cp.snapshot(&shared);
+        std::fs::write(&shared, "later").unwrap();
+        for ids in [
+            vec![mine],
+            vec![theirs],
+            vec![last, mine],
+            vec![mine, last],
+            vec![last, last],
+            vec![last + 1, last],
+        ] {
+            assert!(cp.preview_history_undo(&ids).is_err(), "{ids:?}");
+        }
+        let latest = cp.preview_history_undo(&[last]).unwrap();
+        std::fs::remove_file(cp.store.epoch_dir(last).join("manifest.jsonl")).unwrap();
+        assert!(cp.apply_undo(&latest).is_err());
+        assert_eq!(std::fs::read_to_string(&shared).unwrap(), "later");
+        assert!(!cp.was_undone(mine) && !cp.was_undone(theirs) && !cp.was_undone(last));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn chat_only_cuts_detach_epochs_from_rewind_but_leave_global_undo_intact() {
+        let root = tempdir("history-detached");
+        let cp = Checkpointing::new(root.join("store"));
+        cp.identify("chat");
+        let file = root.join("note");
+        let old = cp.open_task_epoch("create", 0, 0);
+        cp.snapshot(&file);
+        std::fs::write(&file, "initial").unwrap();
+        let detached = cp.open_task_epoch("edit", 2, 0);
+        cp.snapshot(&file);
+        std::fs::write(&file, "kept").unwrap();
+        let stale = cp.preview_history_undo(&[detached]).unwrap();
+        cp.exclude_from_rewind(&[detached]);
+        assert!(cp.apply_undo(&stale).is_err());
+        let next = cp.open_task_epoch("later", 2, 0);
+        assert_eq!(cp.rewind_conversation(1).unwrap()[0].0, next);
+        assert!(cp.rewind_conversation(1).is_err());
+        assert!(!cp.was_undone(detached) && !cp.was_undone(old));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "kept");
+        let preview = cp.preview_undo(1).unwrap();
+        assert_eq!(preview.epochs[0].epoch, detached);
+        cp.apply_undo(&preview).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "initial");
+        assert_eq!(cp.rewind_conversation(1).unwrap()[0].0, old);
+        assert!(!file.exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1,3 +1,6 @@
+ K   ~/Code/kazi  /  Session                                          Ctrl+R Sessions    F2 Settings
+                                                                                                    
+────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                     
                                                                                                     
                                                                                                     
@@ -8,23 +11,20 @@
                                                                                                     
                                                                                                     
                                                                                                     
-                        ██  ▄█▀   kazi  v0.29.0                                                     
-                        ██▄█▀                                                                       
-                        ██▀█▄     fix-flaky-test                                                    
-                        ██  ▀█▄   /Users/dev/Code/kazi                                              
-                                                                                                    
-                        Ctrl+R Sessions         F2 Settings         F1 Help                         
                                                                                                     
                                                                                                     
                                                                                                     
                                                                                                     
                                                                                                     
                                                                                                     
+ Argument                                                                                     1 / 2 
                                                                                                     
-╭ ◆ Arguments ──────────────────────────────────────────────────── 1/2 ╮                            
-│ ❯ read-only                                                          │                            
-│   review                                                             │                            
-╰──────────────────────────────────────────────────────────────────────╯                            
-╭─ ~/Code/kazi · edit ──────────────────────── magpie/deepseek-v4.1-flash · high · 6.4%  64k / 1M ─╮
-│ ❯ /permission re                                                                                 │
-╰─ Enter fill · Tab next ───────────────────────────────────────────────────────── Ctrl+K palette ─╯
+ ❯ read-only                                                                                        
+   review                                                                                           
+▎                                                                                                   
+▎ ❯ /permission re                                                                                  
+▎                                                                                                   
+▎ Edit · magpie/deepseek-v4.1-flash  ·  high  ─────── 6.4%                                          
+▎                                                                                                   
+                                                                                                    
+↑/↓    Enter insert    Tab next                                                             Esc hide

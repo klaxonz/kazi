@@ -1,0 +1,24 @@
+ K   D:/tmp  /  fix-flaky-test                                                  
+                                                                                
+                                                                               │
+▚ kazi                                                                         │
+The pinned message test passed.                                                │
+▎                                                                              │
+▎ You   What happens when the window shrinks?                                  │
+▎                                                                              ▐
+                                                                               ▐
+▚ kazi                                                                         ▐
+Pinned messages stay in the context.                                           ▐
+                                                                                
+ Find ▏ Messages and tool output                                 Recent prompts 
+                                                                                
+ ❯ What happens when the window shrinks?                                        
+   Run the pinned message tests                                                 
+   Which tests cover the context budget?                                        
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+  Draft  Show me the diff                                                       
+                                                                                
+ Enter jump   Ctrl+E open   Ctrl+R sessions   Ctrl+U clear   Esc close          

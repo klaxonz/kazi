@@ -18,7 +18,10 @@ mod tests;
 pub(super) struct State {
     pub enabled: bool,
     pub persist_queue: bool,
+    pub pending_history: Option<crate::agent::context::History>,
     pub inflight: Option<FollowUp>,
+    direct: Option<FollowUp>,
+    recovery_stamp: Option<u64>,
     pub step: bool,
     pub dirty: bool,
     tasks_readonly: bool,
@@ -28,6 +31,15 @@ pub(super) struct State {
     queue_dirty: bool,
     draft_due: Option<Instant>,
     last_error: Option<String>,
+}
+
+impl State {
+    pub(super) fn reset_for_switch(&mut self) {
+        *self = Self {
+            enabled: self.enabled,
+            ..Self::default()
+        };
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
@@ -46,6 +58,16 @@ pub(super) enum Progress {
     Running,
     Failed,
     Interrupted,
+}
+
+impl Progress {
+    pub(super) fn label(&self) -> Option<&'static str> {
+        match self {
+            Self::Pending => None,
+            Self::Failed => Some("Failed"),
+            Self::Interrupted | Self::Running => Some("Interrupted"),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Default)]
@@ -127,6 +149,27 @@ fn save(path: &Path, data: impl Serialize, stamp: &mut Option<u64>) -> Result<()
     Ok(())
 }
 
+/// The session browser runs this on its background loader. Never transfer
+/// unsent text into the session catalog, snippets, or search results.
+pub(super) fn pending_label(name: &str) -> Option<&'static str> {
+    let path = session::state_dir(name).ok()?.join("queue.json");
+    let saved: SavedQueue<VecDeque<FollowUp>, String, FollowUp> = load(&path, &mut None).ok()??;
+    if saved.running.is_some()
+        || saved
+            .items
+            .iter()
+            .any(|i| matches!(i.progress, Progress::Interrupted | Progress::Running))
+    {
+        Some("Interrupted")
+    } else if !saved.items.is_empty() {
+        Some("Paused")
+    } else if !saved.draft.is_empty() {
+        Some("Draft")
+    } else {
+        None
+    }
+}
+
 impl Screen {
     fn state_path(&self, file: &str) -> Result<PathBuf, String> {
         session::state_dir(&self.session_name)
@@ -135,6 +178,8 @@ impl Screen {
     }
 
     pub(super) fn restore_state(&mut self, agent: &Agent) {
+        let private = !self.state.persist_queue
+            && (!self.queued.is_empty() || !self.input.saved_draft().0.is_empty());
         self.current_task = 0;
         self.state = State {
             enabled: true,
@@ -179,6 +224,16 @@ impl Screen {
             .state_path("queue.json")
             .and_then(|path| load::<Queue>(&path, &mut self.state.queue_revision))
         {
+            // Another process may have enabled persistence while this
+            // session was parked. Never overwrite or persist private input.
+            Ok(Some(_)) if private => {
+                self.state.queue_readonly = true;
+                self.queue_paused = !self.queued.is_empty();
+                self.push_notice(
+                    Level::Warn,
+                    "A saved queue also exists. Your local draft and queue stay in memory.",
+                );
+            }
             Ok(Some(mut saved))
                 if saved
                     .items
@@ -197,14 +252,20 @@ impl Screen {
                 self.state.persist_queue = true;
                 if let Some(mut task) = saved.running.take() {
                     task.progress = Progress::Interrupted;
+                    // A previous failure receipt cannot describe a later
+                    // attempt that was still running when this process exited.
+                    task.last_attempt = None;
                     saved.items.push_front(task);
                 }
                 self.queued = saved.items;
                 self.queue_paused = !self.queued.is_empty();
-                self.input.set_text(saved.draft);
+                // Loading a draft is not an edit. The first Undo should undo
+                // the user's next change, never erase the recovered text.
+                self.input.text = saved.draft;
                 self.input.set_cursor(saved.cursor);
-                if self.queue_paused {
-                    self.flash("Queue restored paused · /queue to review");
+                if !self.input.text.is_empty() || self.queue_paused {
+                    self.show_restored_queue();
+                    self.state.recovery_stamp = self.transcript.last_notice_stamp();
                 }
             }
             Ok(None) => (),
@@ -217,6 +278,35 @@ impl Screen {
                 );
             }
         }
+    }
+
+    fn show_restored_queue(&mut self) {
+        let draft = !self.input.text.is_empty();
+        let count = self.queued.len();
+        if count == 0 {
+            if draft {
+                self.push_notice(Level::Info, "Draft restored. Nothing sent.");
+            }
+            return;
+        }
+        let prefix = if draft { "Draft restored. " } else { "" };
+        let noun = if count == 1 { "message" } else { "messages" };
+        let mut message = format!("{prefix}Queue paused ({count} {noun}). ");
+        let retry = self
+            .queued
+            .iter()
+            .enumerate()
+            .find_map(|(i, item)| item.progress.label().map(|label| (i + 1, label)));
+        let level = if let Some((number, label)) = retry {
+            message.push_str(&format!(
+                "{label} message #{number}. Review it in /queue before retrying."
+            ));
+            Level::Warn
+        } else {
+            message.push_str("Review with /queue.");
+            Level::Info
+        };
+        self.push_notice(level, message);
     }
 
     pub(super) fn sync_undo(&mut self, agent: &Agent) {
@@ -290,13 +380,14 @@ impl Screen {
         Ok(())
     }
 
-    fn persist_pending(&mut self) -> Result<(), String> {
+    pub(super) fn persist_pending(&mut self) -> Result<(), String> {
         if self.state.persist_queue && (self.state.queue_dirty || self.state.draft_due.is_some()) {
+            let (draft, cursor) = self.input.saved_draft();
             let queue = SavedQueue {
                 items: &self.queued,
-                draft: &self.input.text,
-                cursor: self.input.cursor,
-                running: self.state.inflight.as_ref(),
+                draft,
+                cursor,
+                running: self.state.inflight.as_ref().or(self.state.direct.as_ref()),
             };
             save(
                 &self.state_path("queue.json")?,
@@ -320,6 +411,10 @@ impl Screen {
     }
 
     pub(super) fn queue_changed(&mut self) {
+        // A restoration hint is meaningful until work resumes or the list changes.
+        if let Some(stamp) = self.state.recovery_stamp.take() {
+            self.transcript.dismiss_notice(stamp);
+        }
         self.state.queue_dirty = self.state.persist_queue;
     }
 
@@ -360,6 +455,9 @@ impl Screen {
     }
 
     pub(super) fn enqueue(&mut self, text: String) {
+        if self.cancelling {
+            self.queue_paused = true;
+        }
         self.queued.push_back(FollowUp {
             text,
             target: Some(self.target()),
@@ -368,15 +466,26 @@ impl Screen {
         self.queue_changed();
     }
 
-    // A retry from a receipt, /retry or the model picker consumes the same
-    // item as /queue next. An edited or removed item is independent.
-    pub(super) fn retry_task(&mut self, id: u64, switch_model: bool) -> Option<String> {
-        let Some(pos) = self
-            .queued
+    // A saved receipt can outlive its queue entry. Never replay the old
+    // prompt after the user edited or removed the corresponding follow-up.
+    pub(super) fn queued_attempt(&self, receipt: &TaskReceipt) -> Option<usize> {
+        self.queued
             .iter()
-            .position(|item| item.last_attempt == Some(id))
-        else {
-            return self.transcript.task_receipt(id).map(|r| r.goal.clone());
+            .position(|item| item.last_attempt == Some(receipt.id) && item.text == receipt.goal)
+    }
+
+    pub(super) fn retry_task(&mut self, id: u64, switch_model: bool) -> Option<String> {
+        let receipt = self.transcript.task_receipt(id)?;
+        if receipt.audit.rewound {
+            self.flash("This task was rewound. Enter a new prompt.");
+            return None;
+        }
+        if !receipt.pending_followup() {
+            return Some(receipt.goal.clone());
+        }
+        let Some(pos) = self.queued_attempt(receipt) else {
+            self.flash("This version is no longer in /queue");
+            return None;
         };
         if pos != 0 {
             self.flash("That task moved in the queue · review /queue first");
@@ -396,10 +505,15 @@ impl Screen {
 
     pub(super) fn next_queued_task(&mut self) -> Option<String> {
         if self.busy
+            || self.rewind_conflict
+            || self.exit_pending()
             || self.queue_paused
             || self.state.inflight.is_some()
             || self.queued.is_empty()
-            || matches!(self.overlay, Some(Overlay::Queue(_)))
+            || matches!(
+                self.overlay,
+                Some(Overlay::Queue(_) | Overlay::Undo(_) | Overlay::Rewind(_))
+            )
         {
             return None;
         }
@@ -415,21 +529,47 @@ impl Screen {
             return None;
         }
         let mut item = self.queued.pop_front()?;
+        let previous = item.progress;
         item.progress = Progress::Running;
         self.state.inflight = Some(item);
         self.queue_changed();
         if let Err(error) = self.persist_pending() {
-            self.finish_queued(&TaskStatus::Cancelled);
+            // No work started. Preserve the original status and receipt.
+            let mut item = self.state.inflight.take().expect("just staged");
+            item.progress = previous;
+            self.queued.push_front(item);
+            self.queue_paused = true;
+            self.state.step = false;
             self.push_notice(
                 Level::Warn,
                 format!("Queue paused before starting · {error}"),
             );
             return None;
         }
+        // Resuming a previously attempted message retries just that item.
+        self.state.step |= previous != Progress::Pending;
         self.state.inflight.as_ref().map(|task| task.text.clone())
     }
 
+    // A direct prompt is only a recovery record. It must never take part in
+    // normal queue dispatch, task numbering, or automatic retries.
+    pub(super) fn record_direct_task(&mut self, text: &str) {
+        if self.state.enabled && self.state.inflight.is_none() {
+            self.state.direct = Some(FollowUp {
+                text: text.into(),
+                progress: Progress::Running,
+                target: Some(self.target()),
+                ..Default::default()
+            });
+            self.queue_changed();
+            self.flush_pending();
+        }
+    }
+
     pub(super) fn finish_queued(&mut self, status: &TaskStatus) {
+        if self.state.direct.take().is_some() {
+            self.queue_changed();
+        }
         let Some(mut item) = self.state.inflight.take() else {
             return;
         };
@@ -457,7 +597,12 @@ impl Screen {
             self.queued.push_front(item);
             self.queue_paused = true;
         }
-        if std::mem::take(&mut self.state.step) && !self.queued.is_empty() {
+        let single = std::mem::take(&mut self.state.step);
+        if self
+            .queued
+            .front()
+            .is_some_and(|next| single || next.progress != Progress::Pending)
+        {
             self.queue_paused = true;
         }
         self.queue_changed();

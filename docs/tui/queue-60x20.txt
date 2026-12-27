@@ -1,20 +1,20 @@
+ K   ~/Code/kazi  /  Session                        Esc Back
+                                                            
+Queue (2)                                             Paused
+                                                            
+ ❯ 1. Check the parser on Windows.              Interrupted 
+   2. Summarize changes for the release notes.              
                                                             
                                                             
                                                             
                                                             
                                                             
- ╭ ◆ Queue ─────────────────────────── 2 · Paused · saved ╮ 
- │ To  magpie/remote-magpie/auto/                         │ 
- │ deepseek-v4.1-flash · balanced · edit · /Users/dev/Co… │ 
- │ ❯ 1. Interrupted · Check the parser on Windows.        │ 
- │   2. Summarize changes for the release notes.          │ 
- │                                                        │ 
- │                                                        │ 
- │  Enter edit · p resume · t use current · Esc close     │ 
- │  Shift+Up earlier · Shift+Down later · Delete remove   │ 
- ╰────────────────────────────────────────────────────────╯ 
                                                             
- ↳ 2 paused  · Check the parser on Windows.          /queue 
+                                                            
+  Retrying #1 may repeat work. Only #1 will run.            
+  magpie/remot…/auto/deepseek-v4.1-flash · balanced · edit  
                                                             
                                                             
                                                             
+ p retry #1   Enter edit   Delete remove   Esc close        
+ Down next   Shift+Down move down                           

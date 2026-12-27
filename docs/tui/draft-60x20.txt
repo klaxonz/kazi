@@ -1,0 +1,20 @@
+~/Code/kazi  /  New session                           Ctrl+R
+                                                            
+██                      ██   ⣀                   ⣀⣤⣴⣶⣿⡿⡿⣖⢄  
+██  ▄▄▄ ▄▄▄▄▄▄  ▄▄▄▄▄▄▄ ▄▄   ⣿⣿⡶⡤⡀         ⢀⣀⣤⣶⣾⣿⣿⣯⢯⡳⡳⣝⢮⡪⣓⢕⠄
+██▄██▀   ▄▄▄███    ▄██▀ ██   ⣷⣷⣿⣿⣿⣯⣶⣤⣄⣀ ⣠⣴⣿⣿⣿⣿⣿⡿⣟⢮⡪⣓⢝⠮⡲⢕⠭⡪⣕⢭
+██▀██▄  ██▀  ██  ▄██▀   ██   ⣾⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠿⠿⠛⠋⠁⠈⠲⣕⢭⡪⣕⢭⡪⣓⢝⢮⡲⣕
+██  ▀██ ▀██▄███ ███▄▄▄▄ ██   ⣿⣿⠿⠿⠿⠛⠛⠋⠉⠉          ⠐⢕⢮⡲⣕⣝⢮⣳⣵⣽⣾
+                                                   ⠑⠽⣾⣾⣿⠿⠟⠛⠉
+                                                            
+Recent sessions                                      More  ›
+★  fix-flaky-test                                    12m ago
+·  context-budget                                     2h ago
+                                                            
+                                                            
+▎ ❯ Review the test isolation changes.                      
+▎   Keep the fixtures independent and explain any           
+▎   failures.                                               
+▎                                                           
+▎ Edit · deepseek-v4.1-flash  ·  high  6.4%     Enter Send  
+/ Commands  @ Files                             F1 Shortcuts

@@ -35,6 +35,9 @@ pub struct Cli {
     /// works without naming the subcommand.
     #[command(flatten)]
     pub engine: EngineArgs,
+    /// Resume the most recently saved chat in this directory
+    #[arg(long = "continue", short = 'c', conflicts_with = "resume")]
+    pub continue_chat: bool,
     #[command(subcommand)]
     pub command: Option<Command>,
 }
@@ -70,6 +73,9 @@ pub enum Command {
     Chat {
         /// Topic to name the new session after (slugified; bare = timestamp)
         topic: Option<String>,
+        /// Resume the most recently saved chat in this directory
+        #[arg(long = "continue", short = 'c', conflicts_with_all = ["topic", "resume"])]
+        continue_chat: bool,
         #[command(flatten)]
         args: EngineArgs,
     },
@@ -175,8 +181,12 @@ pub async fn execute(cli: Cli) -> anyhow::Result<u8> {
         std::env::set_var("KAZI_PROFILE", profile);
     }
     match cli.command {
-        None => chat(&cli.engine, None, cli.config.as_deref()).await,
-        Some(Command::Chat { topic, args }) => chat(&args, topic, cli.config.as_deref()).await,
+        None => chat(&cli.engine, None, cli.continue_chat, cli.config.as_deref()).await,
+        Some(Command::Chat {
+            topic,
+            args,
+            continue_chat,
+        }) => chat(&args, topic, continue_chat, cli.config.as_deref()).await,
         Some(Command::Run { task, args, output }) => {
             let format = output.unwrap_or(OutputFmt::Text);
             match run_once(&task, &args, format, cli.config.as_deref()).await {
@@ -206,9 +216,20 @@ pub async fn execute(cli: Cli) -> anyhow::Result<u8> {
     }
 }
 
+fn recent_chat(cwd: &Path, rows: &[session::SessionSummary]) -> Option<String> {
+    rows.iter()
+        .find(|row| {
+            row.cwd
+                .as_deref()
+                .is_some_and(|saved| Path::new(saved) == cwd)
+        })
+        .map(|row| row.name.clone())
+}
+
 async fn chat(
     args: &EngineArgs,
     topic: Option<String>,
+    continue_chat: bool,
     cfg_path: Option<&Path>,
 ) -> anyhow::Result<u8> {
     // chat is the full-screen TUI and needs a real terminal; pipes and
@@ -282,13 +303,21 @@ async fn chat(
         }
     }
     let mode = startup_mode(&cfg, args);
+    let resume = if continue_chat {
+        let cwd = std::env::current_dir()?;
+        Some(recent_chat(&cwd, &session::list_summaries()).ok_or_else(|| anyhow::anyhow!(
+            "No saved chat in this folder. Use kazi sessions to choose a chat or kazi chat to start one."
+        ))?)
+    } else {
+        args.resume.clone()
+    };
     tui::chat_loop_with_config(
         cfg,
         provider,
         model,
         mode,
         topic,
-        args.resume.clone(),
+        resume,
         Some(cfg_file.clone()),
     )
     .await
@@ -432,6 +461,39 @@ mod tests {
 
         // mixing bare flags WITH a subcommand is an error, never ignored
         assert!(Cli::try_parse_from(["kazi", "--yolo", "chat"]).is_err());
+    }
+
+    #[test]
+    fn continue_is_scoped_to_the_current_directory() {
+        let cli = Cli::try_parse_from(["kazi", "-c"]).unwrap();
+        assert!(cli.continue_chat);
+        let cli = Cli::try_parse_from(["kazi", "chat", "--continue"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Chat {
+                continue_chat: true,
+                ..
+            })
+        ));
+        assert!(Cli::try_parse_from(["kazi", "chat", "new", "-c"]).is_err());
+        assert!(Cli::try_parse_from(["kazi", "chat", "--resume", "work", "--continue"]).is_err());
+        assert!(Cli::try_parse_from(["kazi", "-c", "--resume", "work"]).is_err());
+        let rows = ["other", "work", "work"]
+            .iter()
+            .enumerate()
+            .map(|(i, dir)| session::SessionSummary {
+                name: format!("chat-{i}"),
+                cwd: Some(dir.to_string()),
+                messages: 0,
+                topic: None,
+                saved_at: 10 - i as u64,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            recent_chat(Path::new("work"), &rows).as_deref(),
+            Some("chat-1")
+        );
+        assert_eq!(recent_chat(Path::new("empty"), &rows), None);
     }
 
     #[test]

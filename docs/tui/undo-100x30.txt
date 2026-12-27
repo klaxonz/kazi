@@ -1,0 +1,30 @@
+ K   D:/tmp  /  fix-flaky-test                                                                      
+                                                                                                    
+────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+ ▎ Undo file changes?                                                                               
+ ▎                                                                                                  
+ ▎ fix-flaky-test · Current chat · This run                                                         
+ ▎ Give each test a private fixture                                                                 
+ ▎ Remove   tests/isolation.rs                                                                      
+ ▎ Restore  src/fixtures.rs                                                                         
+ ▎                                                                                                  
+ ▎ Later edits may be lost. Chats stay unchanged.                                                   
+ ▎                                                                                                  
+ ▎  y confirm   Esc cancel                                                                          
+ ▎                                                                                                  
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    

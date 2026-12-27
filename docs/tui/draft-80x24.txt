@@ -1,0 +1,24 @@
+~/Code/kazi  /  New session                       Ctrl+R Sessions    F2 Settings
+                                                                                
+██                      ██   ⣀⡀                              ⢀⣀⣀⣤⣤⣶⣶⣾⣿⣻⣟⣿⣫⢖⡤⣀   
+██  ▄▄▄ ▄▄▄▄▄▄  ▄▄▄▄▄▄▄ ▄▄   ⣿⢿⡿⣶⣦⣤⣀⡀                ⣀⣀⣤⣤⣶⣶⣾⣿⣿⣿⣿⢟⡿⣳⢯⢞⡵⡫⢞⢕⡵⡫⣪⢖⢕⡢⡀
+██▄██▀   ▄▄▄███    ▄██▀ ██   ⣯⣿⣻⡿⣾⣯⣿⣿⣿⣷⣶⣦⣤⣄⣀⣀⡀⢀⣀⣤⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⡿⡿⣫⢞⡵⡫⣪⢕⢕⡫⡪⢞⢕⠵⡪⣪⢖⢕⡭⡪⣪
+██▀██▄  ██▀  ██  ▄██▀   ██   ⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠿⠿⠿⠟⠛⠛⠋⠉ ⠈⠚⢕⡭⡪⣚⢕⢕⡫⡪⣚⢕⠵⡫⣪⢖⢕⡵⣪⢞⢕
+██  ▀██ ▀██▄███ ███▄▄▄▄ ██   ⣿⣿⣿⠿⠿⠿⠿⠿⠛⠛⠛⠛⠉⠉⠉⠉                 ⠈⠚⢕⡵⡫⣪⢞⣕⡵⣫⢞⡵⣵⢯⣾⣵⣿⣿
+                                                                 ⠈⠚⠳⢯⣾⣿⣿⣿⠿⠿⠿⠛⠛⠋⠉
+                                                                                
+Recent sessions                                                      View all  ›
+★  fix-flaky-test         Isolate a shared test directory                12m ago
+·  context-budget         Keep pinned messages on compaction              2h ago
+·  gateway-retry          Review the timeout policy                    Yesterday
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+▎ ❯ Review the test isolation changes.                                          
+▎   Keep the fixtures independent and explain any failures.                     
+▎                                                                               
+▎ Edit · deepseek-v4.1-flash  ·  high  ─────── 6.4%                 Enter Send  
+/ Commands    @ Files                                               F1 Shortcuts

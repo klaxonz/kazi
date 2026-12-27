@@ -3,14 +3,14 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use super::super::composer::directory_label;
 use super::super::theme::sanitize_terminal;
 use super::super::transcript::{ToolState, TouchedFile};
-use super::{clip, spans_width, Action, Screen, Theme};
+use super::{spans_width, ui, Action, Screen, Theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::agent::tui) enum SidebarSection {
@@ -39,7 +39,83 @@ struct Section {
     rows: usize,
 }
 
+/// Put the action beside its count even on a very wide terminal.
+fn status(
+    theme: Theme,
+    command: &'static str,
+    count: String,
+    paused: bool,
+    width: usize,
+) -> Vec<Span<'static>> {
+    let color = if paused { theme.warn } else { theme.dim };
+    // In very narrow split panes the count or pause state takes priority.
+    if width < 24 && command.width() + count.width() + 2 > width {
+        return vec![Span::styled(
+            format!(" {count}"),
+            Style::default().fg(color),
+        )];
+    }
+    vec![
+        Span::styled(command, theme.key_style()),
+        Span::styled(format!("  {count}"), Style::default().fg(color)),
+    ]
+}
+
+pub(super) fn append_preview(
+    spans: &mut Vec<Span<'static>>,
+    text: &str,
+    pending: bool,
+    width: usize,
+    theme: Theme,
+) {
+    let divider = if theme.glyphs.prompt == ">" {
+        " | "
+    } else {
+        " · "
+    };
+    let room = width.saturating_sub(spans_width(spans) + divider.width() + 1);
+    if room < 6 || text.trim().is_empty() {
+        return;
+    }
+    let dim = Style::default().fg(theme.dim);
+    spans.push(Span::styled(divider, dim));
+    let suffix = if pending && room >= 14 { " (next)" } else { "" };
+    spans.push(Span::styled(
+        summary(text.trim(), room - suffix.len(), theme),
+        theme.body(),
+    ));
+    if !suffix.is_empty() {
+        spans.push(Span::styled(suffix, dim));
+    }
+}
+
 impl Screen {
+    pub(super) fn plan_status(&self, width: usize) -> Vec<Span<'static>> {
+        let done = self.todos.iter().filter(|(_, s)| s == "completed").count();
+        status(
+            self.theme,
+            "Plan",
+            format!("{done}/{} done", self.todos.len()),
+            false,
+            width,
+        )
+    }
+
+    pub(super) fn queue_status(&self, width: usize) -> Vec<Span<'static>> {
+        let state = if self.queue_paused {
+            "paused"
+        } else {
+            "waiting"
+        };
+        status(
+            self.theme,
+            "Queue",
+            format!("{} {state}", self.queued.len()),
+            self.queue_paused,
+            width,
+        )
+    }
+
     /// One workspace row, then at least a header and first item per section.
     /// Use extra space for separation and distribute the rest round-robin,
     /// so a long file list can't push the plan or paused queue off the screen.
@@ -48,18 +124,15 @@ impl Screen {
         let mut sections: Vec<_> = [
             (Plan, self.todos.len().min(6)),
             (Changes, files),
-            (
-                Jobs,
-                self.jobs_running.min(self.sidebar_jobs.len().clamp(1, 3)),
-            ),
+            (Jobs, self.jobs_running.min(self.sidebar_jobs.len().min(3))),
             (Queue, self.queued.len().min(3)),
         ]
         .into_iter()
-        .filter(|&(_, limit)| limit > 0)
+        .filter(|&(kind, limit)| limit > 0 || (kind == Jobs && self.jobs_running > 0))
         .map(|(kind, limit)| Section {
             kind,
             limit,
-            rows: usize::from(!self.sidebar_folds.folded(kind)),
+            rows: usize::from(limit > 0 && !self.sidebar_folds.folded(kind)),
         })
         .collect();
         let used = 1 + sections.iter().map(|s| 1 + s.rows).sum::<usize>();
@@ -84,83 +157,132 @@ impl Screen {
     pub(super) fn draw_sidebar(&self, f: &mut Frame, area: Rect, files: &[TouchedFile]) {
         use SidebarSection::*;
         let theme = self.theme;
-        let ascii = theme.glyphs.prompt == ">";
-        let block = Block::default()
-            .borders(Borders::LEFT)
-            .border_set(theme.border_set())
-            .border_style(Style::default().fg(theme.border))
-            .style(Style::default().bg(theme.panel_bg));
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-        let row = |offset: usize| Rect::new(inner.x, inner.y + offset as u16, inner.width, 1);
-        let width = usize::from(inner.width) - 2;
+        ui::surface(f, area, theme, ui::Role::Panel);
+        let inner = ui::inset(area, 2);
+        let row = |offset: usize| ui::row(inner, offset as u16);
+        let width = usize::from(inner.width);
         let mut hits = self.composer_hits.borrow_mut();
-        let title = theme.heading_style().bg(theme.header_bg);
-        f.render_widget(Paragraph::new(" workspace").style(title), row(0));
-        let collapse = Rect::new(inner.right() - 4, inner.y, 4, 1);
-        f.render_widget(
-            Paragraph::new(if ascii { " >> " } else { "  » " }).style(title),
-            collapse,
-        );
-        hits.add(collapse, Action::ctrl('b'));
+        let title = theme.body().add_modifier(Modifier::BOLD);
+        let roomy = inner.height >= 20;
+        let top = usize::from(roomy);
+        f.render_widget(Paragraph::new("Workspace").style(title), row(top));
+        ui::end(f, row(top), "Ctrl+B", Style::default().fg(theme.faint));
+        hits.add(row(top), Action::ctrl('b'));
+        if roomy {
+            ui::rule(f, row(top + 2), theme);
+        }
 
-        let (sections, gap) = self.sidebar_sections(files.len(), inner.height.into());
-        let mut offset = 1;
-        for section in sections {
-            offset += gap;
+        let mut offset = if roomy { 4 } else { 1 };
+        let meter = !self.todos.is_empty() && !self.sidebar_folds.folded(Plan);
+        let available = usize::from(inner.height).saturating_sub(offset - 1 + usize::from(meter));
+        let (sections, gap) = self.sidebar_sections(files.len(), available);
+        let used: usize = sections.iter().map(|s| 1 + s.rows + gap).sum();
+        let mut free = available.saturating_sub(1 + used);
+        let spaced = free >= sections.len();
+        if spaced {
+            free -= sections.len();
+        }
+        let double_gap = gap == 1 && free >= sections.len().saturating_sub(1);
+        for (i, section) in sections.into_iter().enumerate() {
+            offset += gap + usize::from(i > 0 && double_gap);
             let heading = row(offset);
-            let (label, command) = match section.kind {
-                Plan => {
-                    let done = self.todos.iter().filter(|(_, s)| s == "completed").count();
-                    (format!("plan {done}/{}", self.todos.len()), Some("plan"))
-                }
-                Changes => (format!("Changes ({})", files.len()), None),
-                Jobs => (format!("Jobs ({})", self.jobs_running), Some("jobs")),
-                Queue => {
-                    let state = if self.queue_paused {
-                        "paused"
-                    } else {
-                        "queued"
-                    };
-                    (format!("{} {state}", self.queued.len()), Some("queue"))
-                }
+            let done = self.todos.iter().filter(|(_, s)| s == "completed").count();
+            let (label, value, command) = match section.kind {
+                Plan => (
+                    "Plan",
+                    format!("{done} / {}", self.todos.len()),
+                    Some("plan"),
+                ),
+                Changes => (
+                    "Changes",
+                    format!(
+                        "{} file{}",
+                        files.len(),
+                        if files.len() == 1 { "" } else { "s" }
+                    ),
+                    None,
+                ),
+                Jobs => (
+                    "Jobs",
+                    format!("{} running", self.jobs_running),
+                    Some("jobs"),
+                ),
+                Queue => (
+                    "Queue",
+                    format!(
+                        "{} {}",
+                        self.queued.len(),
+                        if self.queue_paused {
+                            "paused"
+                        } else {
+                            "waiting"
+                        }
+                    ),
+                    Some("queue"),
+                ),
             };
-            let arrow = match (ascii, section.rows == 0) {
-                (true, true) => ">",
-                (true, false) => "v",
-                (false, true) => "▸",
-                (false, false) => "▾",
+            let folded = section.limit > 0 && section.rows == 0;
+            let arrow = if folded {
+                theme.glyph("▸", ">")
+            } else {
+                theme.glyph("▾", "v")
             };
+            let mark = if section.limit > 0 {
+                format!("  {arrow}")
+            } else {
+                String::new()
+            };
+            f.render_widget(
+                Line::from(vec![
+                    Span::styled(
+                        label,
+                        Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(mark, Style::default().fg(theme.faint)),
+                ]),
+                heading,
+            );
             let color = if section.kind == Queue && self.queue_paused {
                 theme.warn
             } else {
-                theme.dim
+                theme.faint
             };
-            f.render_widget(
-                Line::styled(
-                    format!(" {arrow} {label}"),
-                    Style::default().fg(color).add_modifier(Modifier::BOLD),
-                ),
-                heading,
-            );
-            let mut toggle = heading;
-            if let Some(command) = command {
-                let size = command.len() as u16 + 2;
-                let link = Rect::new(heading.right() - size, heading.y, size, 1);
-                f.render_widget(Line::styled(format!("/{command}"), theme.key_style()), link);
-                hits.add(link, Action::Command(command));
-                toggle.width -= size;
-            } else if section.rows > 0 && files.len() > section.rows {
-                let extra = format!("+{} more ", files.len() - section.rows);
-                if label.width() + 4 + extra.width() <= usize::from(heading.width) {
-                    f.render_widget(
-                        Line::styled(extra, Style::default().fg(theme.dim)).right_aligned(),
-                        heading,
-                    );
-                }
+            ui::end(f, heading, &value, Style::default().fg(color));
+            if let Some(cmd) = command {
+                let length = if section.limit == 0 {
+                    heading.width
+                } else {
+                    label.len() as u16
+                };
+                hits.add(
+                    Rect {
+                        width: length,
+                        ..heading
+                    },
+                    Action::Command(cmd),
+                );
             }
-            hits.add(toggle, Action::ToggleSidebarSection(section.kind));
+            if section.limit > 0 {
+                hits.add(heading, Action::ToggleSidebarSection(section.kind));
+            }
             offset += 1;
+            if section.kind == Plan && meter {
+                f.render_widget(
+                    ui::progress(
+                        theme,
+                        inner.width,
+                        done as u64,
+                        self.todos.len() as u64,
+                        theme.accent,
+                    ),
+                    row(offset),
+                );
+                hits.add(row(offset), Action::Command("plan"));
+                offset += 1;
+            }
+            if section.rows > 0 && spaced {
+                offset += 1;
+            }
 
             let start = if section.kind == Plan {
                 self.plan_start(section.rows)
@@ -174,7 +296,7 @@ impl Screen {
                         Some(Action::Command("plan")),
                     ),
                     Changes => {
-                        let file = &files[index];
+                        let Some(file) = files.get(index) else { break };
                         (
                             file_line(file, width, theme),
                             file.result.map(Action::Result),
@@ -182,23 +304,21 @@ impl Screen {
                     }
                     Jobs => (self.job_line(index, width), Some(Action::Command("jobs"))),
                     Queue => {
-                        let text = summary(&self.queued[index].text, width - 2, theme);
+                        let dim = Style::default().fg(theme.dim);
+                        let mut spans = vec![Span::styled(format!("{}  ", index + 1), dim)];
+                        spans.extend(queue_preview(
+                            &self.queued[index],
+                            width.saturating_sub(3),
+                            theme,
+                            if index == 0 { theme.body() } else { dim },
+                        ));
                         (
-                            Line::from(vec![
-                                Span::styled(
-                                    format!(" {} ", theme.glyphs.open),
-                                    Style::default().fg(theme.accent),
-                                ),
-                                Span::styled(
-                                    text,
-                                    if index == 0 {
-                                        theme.body()
-                                    } else {
-                                        Style::default().fg(theme.dim)
-                                    },
-                                ),
-                            ]),
-                            Some(Action::Command("queue")),
+                            Line::from(spans),
+                            Some(if index == 0 {
+                                Action::Command("queue")
+                            } else {
+                                Action::QueueItem(index)
+                            }),
                         )
                     }
                 };
@@ -230,58 +350,57 @@ impl Screen {
         let (mark, color, style) = match status.as_str() {
             "completed" => (theme.glyphs.ok, theme.ok, dim),
             "in_progress" => (
-                theme.glyphs.play,
+                theme.glyphs.open,
                 theme.accent,
-                theme.body().add_modifier(Modifier::BOLD),
+                theme.key_style().add_modifier(Modifier::BOLD),
             ),
             _ => (theme.glyphs.open_circle, theme.faint, dim),
         };
         Line::from(vec![
-            Span::styled(format!(" {mark} "), Style::default().fg(color)),
-            Span::styled(summary(text, width - 2, theme), style),
+            Span::styled(format!("{mark}  "), Style::default().fg(color)),
+            Span::styled(summary(text, width.saturating_sub(3), theme), style),
         ])
     }
 
     fn job_line(&self, index: usize, width: usize) -> Line<'static> {
         let theme = self.theme;
-        let mut spans = vec![Span::styled(
-            format!(" {} ", theme.glyphs.dot),
-            Style::default().fg(theme.accent_alt),
-        )];
-        if let Some(job) = self.sidebar_jobs.get(index) {
-            let elapsed = format!(" {}s", job.elapsed().as_secs());
-            let room = width.saturating_sub(elapsed.width() + 2);
-            let command = summary(&job.command, room, theme);
-            let pad = room.saturating_sub(command.width());
-            spans.push(Span::styled(command, theme.body()));
-            spans.push(Span::styled(
-                format!("{}{elapsed}", " ".repeat(pad)),
-                Style::default().fg(theme.dim),
-            ));
-        } else {
-            spans.push(Span::styled(
-                format!("{} running", self.jobs_running),
-                theme.body(),
-            ));
-        }
-        Line::from(spans)
+        let job = &self.sidebar_jobs[index];
+        let elapsed = format!(" {}s", job.elapsed().as_secs());
+        let room = width.saturating_sub(elapsed.width() + 3);
+        let command = summary(&job.command, room, theme);
+        Line::from(vec![
+            Span::raw("   "),
+            Span::styled(command, theme.body()),
+            Span::styled(elapsed, Style::default().fg(theme.dim)),
+        ])
     }
 }
 
-fn summary(text: &str, width: usize, theme: Theme) -> String {
+/// The dock and sidebar share the same progress labels, including when
+/// a task was interrupted and its follow-up requires manual review.
+pub(super) fn queue_preview(
+    item: &super::super::state::FollowUp,
+    available: usize,
+    theme: Theme,
+    text_style: Style,
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut available = available;
+    if let Some(status) = item.progress.label().filter(|s| available >= s.width() + 6) {
+        let label = format!("{status}  ");
+        available -= label.width();
+        spans.push(Span::styled(label, Style::default().fg(theme.warn)));
+    }
+    spans.push(Span::styled(
+        summary(item.text.trim(), available, theme),
+        text_style,
+    ));
+    spans
+}
+
+pub(super) fn summary(text: &str, width: usize, theme: Theme) -> String {
     let clean = sanitize_terminal(text).replace('\n', " ");
-    if clean.width() <= width {
-        return clean;
-    }
-    let mut label = clip(
-        &clean,
-        width.saturating_sub(theme.glyphs.ellipsis.width() - 1),
-    );
-    if label.ends_with('…') {
-        label.pop();
-        label.push_str(theme.glyphs.ellipsis);
-    }
-    label
+    ui::fit(&clean, width, theme.glyphs.ellipsis)
 }
 
 fn file_line(file: &TouchedFile, width: usize, theme: Theme) -> Line<'static> {
@@ -310,23 +429,19 @@ fn file_line(file: &TouchedFile, width: usize, theme: Theme) -> Line<'static> {
             }
         }
     }
-    let available = width.saturating_sub(spans_width(&facts) + 2);
+    let available = width.saturating_sub(spans_width(&facts));
     let path = directory_label(
         &sanitize_terminal(&file.path).replace('\n', " "),
-        available.saturating_sub(1),
+        available.saturating_sub(usize::from(!facts.is_empty())),
         theme.glyphs.prompt == ">",
     );
-    let marker = if file.result.is_some() {
-        theme.glyphs.open
-    } else {
-        " "
+    let style = match (file.result.is_some(), theme.glyphs.prompt == ">") {
+        (false, _) => theme.body(),
+        (true, true) => theme.key_style().add_modifier(Modifier::UNDERLINED),
+        (true, false) => theme.body(),
     };
     let pad = available.saturating_sub(path.width());
-    let mut line = Line::from(vec![
-        Span::styled(format!(" {marker} "), Style::default().fg(theme.accent)),
-        Span::styled(path, theme.body()),
-        Span::raw(" ".repeat(pad)),
-    ]);
+    let mut line = Line::from(vec![Span::styled(path, style), Span::raw(" ".repeat(pad))]);
     line.spans.extend(facts);
     line
 }

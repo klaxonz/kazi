@@ -146,18 +146,22 @@ kazi run "fix the flaky test" # one task, non-interactive, exit code 0/1/2
 
 Chat and `run` share the same engine and sessions.
 
-- **Start with a draft.** On the welcome screen, click an example or press
+[See the terminal layouts](docs/tui/) or open [the offline comparison](docs/tui-next/index.html#app/idle) locally. Press `Shift+X` to switch between a captured frame and the interactive prototype.
+
+- **Start with a draft.** The welcome screen lists up to three saved conversations from this directory.
+  Click one to select it in the session browser, then press `Enter` to resume.
+  When the list is empty, click an example to edit it. You can also press
   `Tab` to cycle through examples. Edit the text and press `Enter` to send it.
   `Ctrl+R` opens saved sessions, `F2` opens settings, and `F1` shows shortcuts.
   Press `Tab` inside help to switch between shortcuts and commands.
-- **The lower border shows available actions.** Click a hint or use its
+- **The status line shows available actions.** Click a hint or use its
   keyboard shortcut. When you type a partial command such as `/c`, select a
   suggestion with `↑` or `↓` and press `Enter` to fill the draft. Press `Enter`
   again to run it. Fully typed commands run on the first `Enter`.
 - **Answers are rendered.** Markdown is formatted, fenced code is syntax
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
-  SQL, HTML, CSS). The conversation and composer use the terminal width. Text
-  wraps within the space left by the scrollbar and any visible sidebar. On narrow
+  SQL, HTML, CSS). The header, chat and editor span the full terminal width. The editor stays at the bottom from the first prompt onward. With the sidebar open, chat and input share the remaining width.
+  Hover over a linked title to preview the URL or click to copy it. On narrow
   screens, wide tables stack values under their column names. Tables respect
   Markdown column alignment. Quoted notes, tips and warnings have distinct labels.
 - **Work with a code block.** Click `Open` to read the block full screen or `Copy`
@@ -169,7 +173,7 @@ Chat and `run` share the same engine and sessions.
   `PgUp` and `PgDn` leave one line of overlap. The scroll thumb keeps its size
   while you read during a task. Scroll to the bottom or press `Ctrl+End` to
   follow new output again.
-- **Consecutive tools share a semantic summary.** Click the group header to expand or collapse it. Dominant runs read as `Fetched 7 URLs`, `Ran 3 commands` or `Edited 2 files`, while mixed runs show `Explored` with category counts. Running groups show the current tool and parallel count. Failed, denied, cancelled and unstarted calls stay visible. Opened groups keep successful calls to one dense row, and a single call can be expanded for its preview or full output. Fetch cards retain the executor's one-line result preview, such as a page title, instead of guessing it from the full response.
+- **Review a group of tool calls.** Click the group header to expand or collapse it. Dominant runs read as `Fetched 7 URLs`, `Ran 3 commands` or `Edited 2 files`, while exploration groups show read and search counts when space permits. Mixed groups separate execution failures (`failed`) from denied, cancelled and unstarted calls (`stopped`). Running groups show the current tool and parallel count. Failed, denied, cancelled and unstarted calls stay visible. Opened groups keep successful calls to one dense row, and a single call can be expanded for its preview or full output. Fetch cards retain the executor's one-line result preview, such as a page title, instead of guessing it from the full response.
 - **Inspect a result in place.** Reads and searches show counts. Fetch shows a
   one-line excerpt. Failed commands show the exit code and prioritize stderr.
   Click a tool to show up to eight wrapped rows, then click again to collapse.
@@ -182,24 +186,33 @@ Chat and `run` share the same engine and sessions.
   wrapping. `/diff [n]` opens a patch. In a patch, `[` and `]` move between
   files and `{` and `}` move between hunks. Press `n` to toggle line numbers
   in code and patches.
-- **Find a passage.** In transcript search (`Ctrl+F`), press `Enter` to jump to
+- **Reference a file.** Type `@` and a local path prefix. Use the arrow keys to choose a match and press `Tab` or `Enter` to insert it. Select a directory to continue inside it. `Esc` hides the list and keeps the draft. References are separated by whitespace.
+- **Look up a command while writing.** Press `Ctrl+K`, type to filter, then press
+  `Enter` to put the command in the editor. Add arguments before running it.
+  An unfinished message returns with its caret when you run the command or
+  press `Esc`. If suggestions are visible, `Esc` hides them first.
+- **Switch conversations.** Press `Ctrl+R` or click the session switcher. The previous conversation is selected when available. Search by name, folder or message, then use `F3` to preview or `Enter` to open the matching passage. The list marks unsent work and distinguishes saved drafts, paused queues and interrupted requests. It never searches draft or queue text. Switching back restores the draft and caret, pauses any queued work and returns to the reading position when the message still matches. By default drafts live only in this window. Use `/queue persist on` for local storage across restarts.
+- **Find a passage.** Press `Ctrl+F` to browse recent prompts or type to search
+  the transcript. On a question, press `Tab` to insert it at the current caret without sending. Press `Ctrl+R` in Find to search saved sessions for the same text. Clear the query with `Ctrl+U` to return to the prompt list.
+  Matches are underlined, including inside long paths. Press `Enter` to jump to
   an item or `Ctrl+E` to open it at the matching text. In a reader, `Ctrl+F`
   edits the query, `Ctrl+U` clears it and `Enter` applies it. `F3` and `Shift+F3`
   cycle through matches. Use `PgUp` and `PgDn` for pages, `g` and `G` for the
   start and end, `c` to copy the text without decorations, and `Esc` to go back
   one level. The original draft and search selection stay in place.
-- **Session controls sit in the composer's upper border.** The left shows the working directory and permission mode. The right shows the provider and model, reasoning effort or preset, and context usage. Click the directory for its full path or the percentage for a breakdown. Click the mode or effort to advance one step. Effort changes and the model picker are available while idle. An approval replaces the composer. If a draft is in progress, `Tab` moves focus from the draft to the approval.
-- **Follow the workspace.** At 116 columns or wider, with at least 15 rows and 10 rows above the composer, the sidebar shows the plan, changed files, live jobs and queued follow-ups. Click a section heading to fold it, a file marked `›` for its latest result, or `/plan`, `/jobs` or `/queue` for the full view. Click `»` or press `Ctrl+B` to hide the sidebar. In a single column, the plan sits above the conversation and the queue above the composer.
-- **Keep reading while changing settings.** Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
-- **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models`, `/cost` and `/plan` open a reader. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
-- **Recover from an error.** Open `/model` after a failed request. `Enter` only selects the model. When the picker shows `Retry task #N`, `Ctrl+R` selects the highlighted model and resends that task with the conversation. `/retry` uses the current model. If the failed task already produced text or ran tools, review it in `/task` before choosing whether to run it again. Your draft stays intact.
+- **Check the composer.** The prompt stays at the bottom once a conversation begins. Click the directory in the header to see its full path. Below the draft, click the permission mode, model, adjustable effort or context percentage to see the available choices or details. Press `Enter` to apply a permission or effort change and `Esc` to cancel. Model and effort changes are available while idle. If an approval arrives while you are typing, `Tab` moves focus from the draft to the approval.
+- **Follow the workspace.** At 116 columns and 15 rows or more, the workspace appears when there is a plan, an edited file, a live job or a queued message. Existing sidebar preferences take priority. Use `Ctrl+B` or `/sidebar off` to hide it. Click an arrow to fold a section, a file for its latest result or a section label to open its list. With one column the plan sits above the conversation and the queue above the prompt.
+- **Check a plan or job.** In `/plan` or `/jobs`, use the arrow keys to select an item. Press `Enter` for the full plan or the selected job's latest 60 lines. Press `Ctrl+F` to search, `c` to copy and `Esc` to return. The job list keeps your selection when a process finishes. `/jobs <id>` opens that job directly.
+- **Keep reading while changing settings.** In `F2` settings, use `Enter` or `Space` to toggle tool previews, the sidebar or the completion bell. Review permission changes before applying them with `Enter`. Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
+- **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models` and `/cost` open a reader. An empty plan or queue gives a brief message in the composer. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
+- **Recover from an error.** Use `/retry` to resend a request or `/retry edit` to restore the last prompt without sending it. An existing draft stays intact. For a model-specific failure, open `/model`. `Enter` only selects the model. When the picker shows `Retry task #N`, `Ctrl+R` selects the highlighted model and resends that task with the conversation. If the failed task already produced text or ran tools, review it in `/task` before choosing whether to run it again. Your draft stays intact.
 - **Inspect the cause.** Click `Details` to inspect a diagnostic and press `c` to copy the original response retained by the provider client. Starting another task folds the earlier error into one line. Reopen it with `/task [id]` and select `View error details`.
 - **Track progress.** The composer shows when kazi is waiting for a response, generating text, using tools or waiting to retry. Long foreground commands show elapsed time and up to three recent lines of output once they have run for a second. The live preview samples a 4 KiB tail from stdout and stderr. Buffered programs may be quiet until they flush. `/usage` includes first-round time to first token when measured. If a configured check fails, open the result and choose `Draft a fix for the failed check`. Review the draft and press `Enter` to send it.
 - **Review the result.** The latest change summary previews up to three files with available line counts and the configured check result. Click `View diff`, `Details` or `Undo` to review the patch, inspect the task or open a confirmation. Older results collapse to one line.
 - **Find a finished task.** `/tasks [filter]` searches this session, including archived records. Use `/` to filter by goal or `#number`, `Ctrl+U` to clear, and `Esc` to finish filtering. Use the arrow keys to select, `Enter` for details and `d` for a recorded diff. With an empty draft while idle, `e` prepares an export command. Add an optional path and press `Enter` to write the file.
 - **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. Click a task result to open the same panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
 - **Follow the conversation.** `❯` marks your message on a tinted background.
-  `◆` marks a reply. Streaming and completed replies share the same layout.
+  Replies start in the same text column and keep their layout as they stream.
 - **Browse mode.** At idle, `Esc` moves focus to the transcript and preserves the draft. `j`/`k` move between tools and finished tasks. `g`/`G` jump to the first or newest item. `Enter` expands a folded group, toggles a tool preview or opens a patch or task. `Space` toggles a group and `e` opens the full result. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
 - **The input stays yours.** Click in the composer to focus it and place the caret.
   `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
@@ -208,9 +221,11 @@ Chat and `run` share the same engine and sessions.
   `Ctrl+J` starts a new line, the editor grows to six text rows, `↑/↓` walks input
   history (or lines inside a multi-line task), and pasting a block keeps it as
   one task.
-- **Review follow-ups before they run.** Click a queued item or use `/queue`. The panel holds the queue while open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders, `Delete` removes and `p` pauses or resumes. `Esc` cancels an edit or closes the panel. When idle, `/queue next` runs just the first item. A failure, failed check or cancellation leaves the item at the front and pauses the queue.
-- **Recover work after a restart.** Drafts and waiting tasks stay in memory by default. `/queue persist on` saves this session's draft, cursor, waiting items and running follow-up locally. Recovery always pauses pending work and puts an interrupted item first. Check the model, preset, permission and working directory in `/queue`. A mismatch pauses execution. Press `t` to use the current settings for the selected item, then `/queue next` or `/queue resume` to continue. `/queue persist off` removes the saved queue and draft. A follow-up enters the shared input history when it starts.
-- **Scrolling up pauses automatic scrolling.** The lower border shows how many new lines arrived. Click that count or press `Ctrl+End` to return to the latest output.
+- **Review follow-ups before they run.** Press `Alt+Up` to manage follow-ups without clearing your draft, click a preview or use `/queue`. The panel holds the queue while open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders, `Delete` removes and `p` pauses or resumes. `Esc` cancels an edit or closes the panel. When idle, `/queue next` runs just the first item. A failure, failed check or cancellation leaves the item at the front and pauses the queue. After stopping a task, `/retry edit` restores its prompt for editing without sending it. For an interrupted follow-up it opens the matching queue item. An edited or deleted follow-up cannot be resent from its old receipt.
+- **Continue in the current directory.** Use `kazi -c` or `kazi chat --continue` for the most recently saved chat in this folder. Use `kazi chat --resume <name>` for a specific session.
+- **Recover work after a restart.** Drafts and waiting messages stay in memory by default. `/queue persist on` saves the draft, cursor, waiting messages and running request on this device for this chat. The files are plaintext. `/queue persist off` removes the saved draft and queue. On normal exit Kazi flushes the latest edit. An abrupt shutdown can lose edits made before the last save.
+- **Review interrupted work.** Nothing runs automatically on reopen. In `/queue`, check the first item for partial work. Press `p` to retry just that interrupted or failed item, then review the remaining paused messages. When all remaining messages are pending, `p` resumes the queue. A changed model, preset, permission or working directory pauses the queue. Press `t` to use current settings for the selected item. A follow-up enters input history when it starts.
+- **Scrolling up pauses automatic scrolling.** The status line shows how many new lines arrived. Click that count or press `Ctrl+End` to return to the latest output.
 
 Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` completes
 commands, their arguments and `@path` (a unique command also shows a dim ghost
@@ -221,30 +236,41 @@ and wide terminals show a preview) · `Ctrl+O` switch tool preview density · `C
 workspace sidebar · `Ctrl+E` open the latest tool result · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
 word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
 `Ctrl+P` switches to the next permission mode · `Shift+Tab` switches to the next reasoning preset while idle · `Esc` closes an overlay or interrupts a
-running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` quits from anywhere. Approval prompts take `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
+running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` stops the running task. At idle, `Ctrl+C` or `Ctrl+D` on an empty prompt requests exit. With text in the editor, `Ctrl+D` deletes the next character. If unsaved work would be lost, `Esc` returns to it. When offered, `Ctrl+S` turns on local draft and queue saving for this chat and exits. Approval prompts start with no selection. Use the arrow keys and Enter, click an action, or press `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
 wheel scrolls lists, long approval requests, and the transcript. Clicking a slash suggestion fills the composer. Press `Enter` to run it.
 Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
-`/clear`, `/compact`, `/branch [name]`,
+`/clear`, `/compact`, `/branch [name]`, `/branch --from`,
 `/resume` (bare opens the session browser), `/sessions`, `/save`, `/rename <name>`,
 `/provider`, `/model`, `/permission`, `/yolo`, `/allow [clear]`, `/status`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
-`/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry`,
+`/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit]`,
 `/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] <pattern>`,
 `/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
 `/exit`.
 Chat saves after each task. If writing fails, click `Unsaved` or use `/save` to retry. `/export notes.md` saves a readable copy before you leave.
 `/undo [n]` restores files from the most recent checkpoints **across sessions**.
-`/rewind [n]` restores files and cuts the conversation back to the recorded boundary
-for tasks from the **current session and launch**.
+In the TUI, `/rewind` opens the questions in this chat, including saved turns
+from previous runs. Type to filter questions. Select a question, then choose a scope.
+**Chat only** keeps files intact. **Files only** preserves all messages.
+**Files and chat** restores tracked files before shortening the conversation.
+Esc goes back without applying changes. File actions are unavailable when
+Kazi cannot match the selected history to checkpoints safely.
+
+The selected question and later messages leave the active chat. Kazi saves
+the original conversation under a separate name in Ctrl+R. An empty composer
+can take the selected question as a draft. Pending work stays paused, and
+rewound tasks remain in `/tasks` as read-only records. The numeric shortcut
+`/rewind n` immediately rewinds up to n checkpointed tasks in the current
+chat and launch. Use the picker to preview a restore or keep a chat backup.
 `/init` scans the repo and
 writes `KAZI.md` conventions; `/rename` repoints autosave
-and keeps the old file. While a task runs, the commands that only read the
+and keeps the old file. A taken name leaves the new name editable. While a task runs, the commands that only read the
 UI/transcript (`/help`, `/theme`, `/details`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
 `/plan`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/task`, `/tasks`, `/diff`,
 `/queue`, `/cost`, `/find`) act immediately instead of refusing the keystroke. `/copy` and
@@ -270,9 +296,11 @@ session or saves to your config. `KAZI_ASCII=1` uses ASCII glyphs for limited
 terminals.
 
 Every task run checkpoints the files it is about to modify (newest 20 kept),
-so `/undo` is a one-keystroke safety net after an aggressive edit. The report
-names every path it restored, removed or failed on, and a checkpoint that was
-already replayed is never applied twice — hand fixes in between stay safe.
+and `/undo` previews the latest checkpoints across chats and restarts. Review
+the source session and every restore or removal before pressing `y`. Press
+`Esc` to cancel. Edits made after the original task can be overwritten.
+If a checkpoint, backup or target changes while the preview is open, start
+again with `/undo`. Restoring multiple files is not atomic. The chat stays intact.
 
 Permission modes: `edit` (default) gates commands behind approval, `review`
 stages every write as a changeset you accept file by file, `plan` refuses
@@ -288,10 +316,14 @@ where the token budget goes. `@screenshot.png` (png / jpg / webp / gif, up to
 provider marked `vision = false` refuses it locally with an actionable message
 instead of spending a round on a certain rejection.
 
-**Review mode** is for the tasks you want to see before they land: every write is
-parked, and one modal lists the files with their diffs (`space` toggles a file,
-`a` accepts all, `n` rejects all, `Enter` writes the accepted ones). A rejected
-file is reported to the model as an error. Accepted files are checkpointed for `/undo`.
+**Review mode** holds writes until you finish reviewing the batch. Select a file
+with the arrow keys or click its name. Read the patch with `PgUp` and `PgDn` or
+scroll over the preview. Press `Space` or click a checkbox to toggle one file,
+`a` to select all, or `n` to clear the selection. `Enter` applies the selected
+changes and discards the rest. With no selection, `Enter` leaves the review open.
+At 110 columns the file list sits beside the patch. At 140 columns, a large
+enough preview shows the old and new lines side by side. `Esc` discards the whole batch. The model receives
+an error for each rejected file. Written files are checkpointed for `/undo`.
 If a selected file changed on disk, review pauses and shows the current disk text
 against the proposed result. Press `r` to reread, `o` to explicitly overwrite the
 selected files, or `Esc` to discard the batch. `Enter` cannot approve a conflict.
@@ -302,11 +334,12 @@ files, then each file is checked again before writing. Multi-file writes are not
 context and proposes (its writes come back as errors that say *plan mode —
 propose, don't edit, build the plan with todo_write*), and when the plan looks
 right, press `Ctrl+P` once to move to `edit`. `/plan` shows the checklist and
-how to enable editing. **`/rewind [n]`** goes one step further than `/undo`: it
-replays the last n checkpointed tasks of *this conversation* and also cuts the
-chat history back to where the oldest of them began — the model forgets the
-work at the same moment the files forget it, and the stored session is saved
-immediately so a restart cannot resurrect it.
+how to enable editing. In the TUI, **`/rewind`** previews the affected paths
+for a selected question. Only changes recorded by checkpointed tools can be
+restored. Later manual edits to those files may be lost. Multiple file
+writes are not atomic. If a write fails, inspect the workspace before retrying.
+The chat is shortened only after file restoration succeeds. In plain mode
+`/rewind [n]` restores files and chat for the latest n tasks of this run.
 
 **Cost** is only ever shown when you configured a price: `/cost` splits the
 current task, this run, the cache-hit share and the per-task budget, `/status`
@@ -575,6 +608,8 @@ Saved conversations are visible and exportable:
 
 ```sh
 kazi chat "fix kproxy delay"  # TUI session named after the topic
+kazi chat --continue          # most recently saved chat in this folder
+kazi chat --resume deployment # named session
 /new refac-todo               # (typed in the TUI) switch sessions
 kazi sessions                 # list: name, message count, first message as topic
 kazi sessions --find "timeout|retry" --regex
@@ -598,6 +633,13 @@ session and launch.
 `/branch [name]` saves the current conversation and opens an independent copy.
 The session browser shows its source and branch time. The new session starts
 without the source's draft, queue, approvals, favorites or task archive.
+
+In the TUI, press `Ctrl+R`, select a saved conversation and press `F4`.
+Use `/branch --from` for the current saved conversation. Select a question
+and press `Enter` to copy the turns before it and edit its text in the new
+session. Nothing is sent until you submit it. Choose the last row to copy
+the entire conversation. Branches share the working directory. Creating
+one leaves the files on disk unchanged.
 
 **Local privacy.** Under the platform's `kazi/sessions` directory, `<name>.state/tasks.json`
 and the optional `<name>.state/queue.json` are plaintext. They can contain prompts,

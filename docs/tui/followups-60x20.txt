@@ -1,0 +1,20 @@
+ K   ~/Code/kazi  /  Session                          Ctrl+R
+                                                            
+                                                            
+▎ You   Review both handlers.                               
+  › Task cancelled · /retry edit                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+                                                            
+Queue  2 paused   1. Check accounts.                        
+▎ ❯ Summarize the results                                   
+▎                                                           
+▎ Edit · deepseek-v4.1-flash  ─────── 6.4%  Enter Send now  
+Ctrl+J new line                                             

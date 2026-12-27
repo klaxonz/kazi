@@ -1,34 +1,34 @@
-                                                                                          │ workspace                 » 
-▍❯ Check the failing build and review the patch                                           │                             
-                                                                                          │ ▾ Changes (1)               
- ▸ 8 tool calls                                                                   Expand  │   src/lib.rs              ▶ 
-   ▶ Run cargo doc  +7 parallel                                                           │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-                                                                                          │                             
-╭─ D:/tmp · edit · ⠋ 8 tools running 0s ───────────────────────────── deepseek/deepseek-chat · balanced · 0%  0 / 60k ─╮
-│ ❯  Queue a follow-up                                                                                                 │
-╰─ Esc stop ───────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ K   D:/tmp  /  fix-flaky-test                                                            Ctrl+R Sessions    F2 Settings
+                                                                                                                        
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                        
+▎                                                                                                                       
+▎ You   Check the failing build and review the patch                                        Workspace           Ctrl+B  
+▎                                                                                                                       
+                                                                                            ──────────────────────────  
+▸ 8 tool calls  4 queued                                                                                                
+  ▶ Read     src/lib.rs                                                                     Changes  ▾          1 file  
+                                                                                                                        
+                                                                                            src/lib.rs               ▶  
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+▎                                                                                                                       
+▎ ❯  Queue a follow-up                                                                                                  
+▎                                                                                                                       
+▎ Edit · deepseek/deepseek-chat  ·  balanced  ─────── 0%                  Enter Queue                                   
+▎                                                                                                                       
+                                                                                                                        
+⠋ 8 tools pending                                                              Esc Stop                                 

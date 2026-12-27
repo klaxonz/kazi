@@ -1,0 +1,44 @@
+ K   ~/Code/kazi  /  Session                                                                                                      Ctrl+R Sessions    F2 Settings
+                                                                                                                                                                
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+ Files                                                                                                                                                    3 / 4 
+                                                                                                                                                                
+   src/agent/commands.rs                                                                                                                                        
+   src/agent/console.rs                                                                                                                                         
+ ❯ src/agent/context.rs                                                                                                                                         
+   src/agent/context/                                                                                                                                           
+▎                                                                                                                                                               
+▎ ❯ Review @src/agent/co before running the tests                                                                                                               
+▎                                                                                                                                                               
+▎ Edit · magpie/deepseek-v4.1-flash  ·  high  ─────── 6.4%                                                                                                      
+▎                                                                                                                                                               
+                                                                                                                                                                
+↑/↓    Tab/Enter insert                                                                                                                                 Esc hide
