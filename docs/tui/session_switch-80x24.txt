@@ -1,24 +1,24 @@
- K   ~/Code/kazi  /  Session                                            Esc Back
+   K   Session                                       ~/Code/kazi  git main  F1  
                                                                                 
-Sessions                                                                  1 of 4
+  Sessions                                                              1 of 4  
                                                                                 
- Search ▏ Messages, session names or folders                                    
+   Search ▏ Messages, session names or folders                                  
                                                                                 
- ❯ ★ gateway-retry   Unsent  Check the gateway timeout                          
-     review-tests    Current  Review model tests                                
-     provider-setup  Add a local model                                          
-     review-notes    Unsent                                                     
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-  gateway-retry                                                                 
-  D:/Code/kazi                                                                  
-  2 messages                                                                    
+   ❯ ★ gateway-retry   Unsent  Check the gateway timeout                        
+       review-tests    Current  Review model tests                              
+       provider-setup  Add a local model                                        
+       review-notes    Unsent                                                   
                                                                                 
                                                                                 
                                                                                 
-────────────────────────────────────────────────────────────────────────────────
                                                                                 
- Enter resume   F3 preview   Esc close                                          
- F2 unstar   F4 branch   Tab stars   Delete remove                              
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+    gateway-retry                                                               
+    D:/Code/kazi                                                                
+    2 messages                                                                  
+                                                                                
+                                                                                

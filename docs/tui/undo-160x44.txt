@@ -1,6 +1,6 @@
- K   D:/tmp  /  fix-flaky-test                                                                                                                                  
+   K   fix-flaky-test                                                                                                                         D:/tmp  git main  
                                                                                                                                                                 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                                                                
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
@@ -23,7 +23,7 @@
                          ▎                                                                                                                                      
                          ▎ Later edits may be lost. Chats stay unchanged.                                                                                       
                          ▎                                                                                                                                      
-                         ▎  y confirm   Esc cancel                                                                                                              
+                         ▎  y confirm                                                                                     Esc cancel                            
                          ▎                                                                                                                                      
                                                                                                                                                                 
                                                                                                                                                                 

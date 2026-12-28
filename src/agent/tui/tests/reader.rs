@@ -134,7 +134,7 @@ fn missing_results_flash_once_without_moving_or_adding_history() {
 }
 
 #[test]
-fn folded_hits_open_the_matching_output_or_patch_in_launch_order() {
+fn edit_hits_open_the_matching_output_or_patch_in_launch_order() {
     let mut s = test_screen();
     for id in ["a", "b", "c"] {
         s.transcript.start_tool(id, "edit_file", format!("{id}.rs"));
@@ -157,7 +157,7 @@ fn folded_hits_open_the_matching_output_or_patch_in_launch_order() {
         s.search_key(key(K::Char(ch)));
     }
     s.search_key(key(K::Enter));
-    assert_eq!(s.highlight.get(), Some(0));
+    assert_eq!(s.highlight.get(), Some(1));
     assert_eq!(s.selected_hit(), Some(1));
     s.open_transcript_entry(s.selected_hit().unwrap());
     assert!(matches!(s.overlay, Some(Overlay::Output(_))));
@@ -175,8 +175,33 @@ fn folded_hits_open_the_matching_output_or_patch_in_launch_order() {
     draw(&s, 60);
     assert!(
         s.reading.get().is_none(),
-        "the folded group fits without scrolling"
+        "the three edit results fit without scrolling"
     );
+}
+
+#[test]
+fn prose_wrap_preserves_every_byte_and_search_position() {
+    let raw = "Last prompt   2500 measured · scale ×1.25\n这一行 requires confirmation";
+    for width in 1..=60 {
+        for line in raw.lines() {
+            let parts = super::super::split_rows(line, width, true).collect::<Vec<_>>();
+            assert_eq!(parts.concat(), line);
+            assert!(parts.iter().all(|p| p.width() <= width.max(2)));
+        }
+    }
+    let mut s = test_screen();
+    s.report("Billing", raw.into());
+    let view = draw(&s, 24);
+    assert!(view.contains("measured"), "{view}");
+    find(&mut s, "requires confirmation");
+    for width in [60, 24, 120] {
+        let frame = draw(&s, width);
+        assert!(
+            frame.contains("match 1/1") && frame.contains("confirmation"),
+            "{frame}"
+        );
+    }
+    assert_eq!(copy_payload(&mut s), raw);
 }
 
 #[test]
@@ -691,6 +716,7 @@ fn clicking_diff_actions_and_switching_layouts_preserves_source_search_and_draft
     let patch = format!("--- a/one\n+++ b/one\n@@ -1 +1 @@\n-old code\n+new code\n{}--- a/two\n+++ b/two\n@@ -54 +54 @@\n-{}\n+{}\n+review_target\n{}",
         " earlier\n".repeat(50), "旧".repeat(200), "新".repeat(480), " later\n".repeat(50));
     s.overlay = Some(Overlay::Diff(DiffView::new("pair", patch.clone())));
+    assert!(s.menu_key(key(K::F(1))));
     let mut term = Terminal::new(TestBackend::new(140, 24)).unwrap();
     let mut click = |screen: &mut Screen, label, wanted| {
         term.draw(|f| screen.draw(f)).unwrap();

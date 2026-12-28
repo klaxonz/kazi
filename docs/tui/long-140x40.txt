@@ -1,40 +1,40 @@
- K   D:/tmp  /  fix-flaky-test                                                                                Ctrl+R Sessions    F2 Settings
+   K   fix-flaky-test                                                                                            ~/Code/kazi  git main  F1  
                                                                                                                                             
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                             
-                                                                                                                                           │
-▎                                                                                                                                          │
-▎ You   question 7: why does the test fail?                                                                                                │
-▎                                                                                                                                          │
-                                                                                                                                           │
-▚ kazi                                                                                                                                     │
-Answer 7.                                                                                                                                  │
-                                                                                                                                           │
-The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.              │
-                                                                                                                                           │
-╭─ rust                                                                                                                         Open  Copy │
-╰ let n = compact(&mut msgs);                                                                                                              │
-                                                                                                                                           │
-                                                                                                                                           │
-  $ Ran cargo test --lib test_7                                                                                                       300ms│
-    │ test result: ok. 12 passed; 0 failed                                                                                                 │
-                                                                                                                                           │
-▎                                                                                                                                          │
-▎ You   question 8: why does the test fail?                                                                                                │
-▎                                                                                                                                          ▐
-                                                                                                                                           ▐
-▚ kazi                                                                                                                                     ▐
-Answer 8.                                                                                                                                  ▐
-                                                                                                                                           ▐
-The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.              ▐
-                                                                                                                                           │
-╭─ rust                                                                                                                         Open  Copy │
-╰ let n = compact(&mut msgs);                                                                                                              │
-                                                                                                                                           │
-▎                                                                                                                                           
-▎ ❯  Ask a follow-up                                                                                                                        
-▎                                                                                                                                           
-▎ Edit · deepseek/deepseek-chat  ·  balanced  ━━━━━━─ 96.6%                                                                     / Commands  
-▎                                                                                                                                           
+     context::pinned 和 context::compact 都从 fixtures.rs 取路径，拿到的是同一个目录。                                                      
                                                                                                                                             
-                                                                                                                 ↓ Back to latest · Ctrl+End
+     我把清理操作和读取操作的时间记到了同一份日志里。                                                                                       
+                                                                                                                                            
+                                                                                                                                            
+   › 日志里能看出先后顺序吗？                                                                                                               
+                                                                                                                                            
+     能。compact 删掉目录后，pinned 才开始读取文件。两次操作只隔了 3 毫秒。                                                                 
+                                                                                                                                            
+                                                                                                                                            
+   › 那直接改成串行呢？                                                                                                                     
+                                                                                                                                            
+     串行能避开这次冲突，但整组测试都会变慢。给每个用例分配独立目录，就能保留并行。                                                         
+                                                                                                                                            
+                                                                                                                                            
+   › 那就用独立目录。只改测试相关的代码。                                                                                                   
+                                                                                                                                            
+     我先检查一下其他用例有没有依赖固定路径。                                                                                               
+                                                                                                                                            
+     改好了。fixtures.rs 分配独立目录，tests.rs 在用例结束时清理它。                                                                        
+                                                                                                                                            
+                                                                                                                                            
+   › 保持并行，先把这两个用例连续跑 20 轮，再跑一遍完整的库测试。                                                                           
+                                                                                                                                            
+     20 轮都没再失败，48 个库测试也全部通过。                                                                                               
+                                                                                                                                            
+                                                                                                                                            
+   › 我想在本地复查，怎么只跑这两个用例？                                                                                                   
+                                                                                                                                            
+     在仓库根目录运行这条命令。                                                                                                             
+                                                                                                                                            
+     $ cargo test --lib -- context::pinned context::compact                                                                                 
+                                                                                                                                            
+     7.5s · ↑6.2k  ↓500  $0.0004                                                                                                            
+                                                                                                                                            
+  ╭─ deepseek-chat  balanced  Review                                                                  24% ━━━━━─────────────────── 128k ─╮  
+  ╰─                                                                                                                                    ─╯  

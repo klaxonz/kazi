@@ -57,8 +57,11 @@ impl Layout {
         }
         let screen = s.area();
         let roomy = screen.height > 24;
-        let side = if screen.width >= 100 { 4 } else { 2 };
-        let bounds = inset(screen, side);
+        let bounds = if self == Self::Plain {
+            crate::layout::workspace(screen)
+        } else {
+            inset(screen, if screen.width >= 100 { 4 } else { 2 })
+        };
         let split = self.split(screen);
         let content = if split {
             let width = (screen.width / 3).clamp(36, 46);
@@ -72,18 +75,14 @@ impl Layout {
                 ..bounds
             }
         } else {
-            // On very wide screens keep a readable measure between the
-            // left-aligned answer and a right-aligned user question.
-            measure(
-                bounds,
-                match self {
-                    Self::Chat => 98,
-                    Self::Plain => 144,
-                    _ => 116,
-                },
-            )
+            // Only the alternate studies limit the distance between columns.
+            match self {
+                Self::Plain => bounds,
+                Self::Chat => measure(bounds, 98),
+                _ => measure(bounds, 116),
+            }
         };
-        let top = u16::from(roomy);
+        let top = u16::from(roomy && self != Self::Plain);
         header(
             s,
             row(content, top),
@@ -91,9 +90,22 @@ impl Layout {
             "fix-flaky-test",
             self == Self::Plain,
         );
-        let first = if roomy { 4 } else { 2 };
+        // A plain transcript reserves a cell for the scrollbar on either
+        // side. The frame corners extend back into those two cells.
+        let content = if self == Self::Plain {
+            inset(content, 1)
+        } else {
+            content
+        };
+        let first = if roomy && self != Self::Plain { 4 } else { 2 };
         let body = band(content, first, screen.height - first);
-        let height = if roomy && self != Self::Plain { 6 } else { 4 };
+        let height = if self == Self::Plain {
+            3
+        } else if roomy {
+            6
+        } else {
+            4
+        };
         (body, band(content, screen.height - height, height))
     }
 
@@ -140,7 +152,7 @@ impl Layout {
                 s.part(block, "Reply");
             }
             Kind::Command => {
-                let room = block.width - wide - 2 * INSET;
+                let room = block.width.saturating_sub(wide + 2 * INSET);
                 if self != Self::Plain {
                     s.fill(block, Panel);
                 }
@@ -256,11 +268,11 @@ impl Layout {
 
 pub fn page(s: &mut Sheet, title: &str) -> Rect {
     let bounds = s.area();
-    let r = measure(inset(bounds, if bounds.width >= 100 { 4 } else { 2 }), 116);
+    let r = crate::layout::workspace(bounds);
     let tall = bounds.height > 24;
     header(s, row(r, u16::from(tall)), Layout::Plain, title, false);
     let top = if tall { 4 } else { 2 };
-    band(r, top, r.height - top)
+    band(inset(r, 1), top, r.height - top)
 }
 
 fn header(s: &mut Sheet, r: Rect, layout: Layout, title: &str, conversation: bool) {

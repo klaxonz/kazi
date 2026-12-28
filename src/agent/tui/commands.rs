@@ -206,8 +206,7 @@ impl Screen {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-        self.overlay = None;
-        self.overlay_parents.clear();
+        self.close_all_overlays();
         if let Some(text) = draft {
             self.input.set_text(text);
             self.draft_changed();
@@ -884,20 +883,20 @@ pub(super) async fn run_command(
         }
         "context" => {
             let text = match slot.lock().await.as_ref() {
-                Some(a) => console::context_report(a),
+                Some(a) => console::context_panel(a),
                 None => format!(
-                    "context estimate: ≈ {} / {} tokens ({}%, ~{} left)\n  the agent is busy — the full breakdown returns when the task ends",
+                    "~{} / {} tokens   {}   ~{} left\n\nThe agent is busy. Details return after this task.",
                     screen.est_tokens,
                     screen.max_context,
-                    screen
-                        .est_tokens
-                        .saturating_mul(100)
-                        .checked_div(screen.max_context)
-                        .unwrap_or(0),
+                    console::context_percent(screen.est_tokens, screen.max_context),
                     screen.max_context.saturating_sub(screen.est_tokens)
                 ),
             };
-            screen.report("Context", text);
+            screen.open_reader(Overlay::Output(overlay::OutputView::document(
+                "Context".into(),
+                text,
+                overlay::ReaderKind::Context,
+            )));
         }
         "status" => {
             let text = match slot.lock().await.as_ref() {

@@ -1,18 +1,13 @@
- K   D:/tmp  /  fix-flaky-test                                                                                                                          Esc Back
+   K   fix-flaky-test                                                                                                                     D:/tmp  git main  F1  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Permissions                                                                                                                                     Session only  
                                                                                                                                                                 
-Permissions                                                                                                                                         Session only
-                                                                                                                                                                
-   Plan                                                                                                                                                         
-   Edit                                                            current                                                                                      
- ❯ Review                                                                        Permissions                                                                    
-   Read-only                                                                                                                                                    
-   YOLO                                                                          Review                                                                         
-                                                                                                                                                                
-                                                                                 Review edits before saving. Confirm commands.                                  
-                                                                                                                                                                
-                                                                                 Ctrl+P  in chat                                                                
+     Plan                                                                                                                                                       
+     Edit                                                          current                                                                                      
+   ❯ Review                                                                      Review                                                                         
+     Read-only                                                                                                                                                  
+     YOLO                                                                        Review edits before saving. Confirm commands.                                  
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
@@ -39,6 +34,11 @@ Permissions                                                                     
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                                                 
- ↑/↓ move   Enter apply   Esc cancel                                                                                                                            
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                

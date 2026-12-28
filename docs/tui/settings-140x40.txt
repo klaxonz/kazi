@@ -1,21 +1,19 @@
- K   D:/tmp  /  fix-flaky-test                                                                                                      Esc Back
+   K   fix-flaky-test                                                                                                 D:/tmp  git main  F1  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                             
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Settings                                                                                                                    Session only  
                                                                                                                                             
-Settings                                                                                                                        Session only
+   Agent                                                                                                                                    
+   ❯ Provider       magpie                                                                                                                  
+     Model          auto/deepseek-v4.1-flash                            magpie/auto/deepseek-v4.1-flash                                     
+     Reasoning      balanced                                                                                                                
+     Permissions    Edit                                                Uses the new provider's default model                               
                                                                                                                                             
- Agent            Current                                In chat                                                                            
- ❯ Provider       magpie                                 /provider                                                                          
-   Model          auto/deepseek-v4.1-flash               /model         Provider                                                            
-   Reasoning      balanced                               Shift+Tab                                                                          
-   Permissions    Edit                                   Ctrl+P         magpie                                                              
-                                                                                                                                            
- Interface                                                              Uses the new provider's default model                               
-   Theme          Dark                                   Ctrl+T                                                                             
-   Tool previews  Compact                                Ctrl+O         /provider  in chat                                                  
-   Sidebar        On                                     Ctrl+B                                                                             
-   Task bell      Off                                                                                                                       
-                                                                                                                                            
+   Interface                                                                                                                                
+     Theme          Dark                                                                                                                    
+     Tool previews  Compact                                                                                                                 
+     Sidebar        Off                                                                                                                     
+     Task bell      Off                                                                                                                     
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
@@ -35,6 +33,8 @@ Settings                                                                        
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                             
- ↑/↓ move   Enter open   Esc close                                                                                                          
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            

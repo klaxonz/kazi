@@ -42,8 +42,16 @@ impl Collection {
         let footer_h = spec.footer.min(r.height.saturating_sub(title_h + 1));
         let footer = bottom(r, footer_h);
         section(f, row(r, 0), t, spec.title, spec.meta);
-        let sep = if tall { 3 } else { u16::from(r.height >= 13) };
-        if tall {
+        // A collapsed legend gives its divider and both margins back to
+        // the list, including the last clickable row of a short terminal.
+        let sep = if footer_h == 0 {
+            0
+        } else if tall {
+            3
+        } else {
+            u16::from(r.height >= 13)
+        };
+        if tall && footer_h > 0 {
             rule(f, row(r, r.height - footer_h - 2), t);
         }
         let body = band(
@@ -146,6 +154,42 @@ pub fn window(cursor: usize, len: usize, cap: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_actions_returns_the_divider_and_its_margins_to_long_lists() {
+        use ratatui::{backend::TestBackend, Terminal};
+        for (width, height, reclaimed) in [(60, 11, 1), (80, 20, 2), (120, 34, 4)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut layout = |footer| {
+                let mut list = Rect::default();
+                terminal
+                    .draw(|f| {
+                        list = Collection::draw(
+                            f,
+                            f.area(),
+                            Theme::default(),
+                            ListSpec {
+                                title: "Models",
+                                meta: "",
+                                filter: true,
+                                preview: if height < 13 { 0 } else { 5 },
+                                footer,
+                            },
+                        )
+                        .list;
+                    })
+                    .unwrap();
+                Choices::new(list, 99, 100, 100)
+            };
+            let open = layout(1);
+            let quiet = layout(0);
+            assert_eq!(quiet.shown, open.shown + reclaimed);
+            assert_eq!(quiet.row(99).y, open.row(99).y + reclaimed as u16);
+            if width >= layout::SPLIT {
+                assert_eq!(quiet.row(99).bottom(), height);
+            }
+        }
+    }
 
     #[test]
     fn selecting_last_row_never_points_into_whitespace() {

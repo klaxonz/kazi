@@ -18,7 +18,7 @@ sets of reference files untouched.
 
 | scenario | what it shows |
 |---|---|
-| `idle` | welcome with current project history and shortcuts |
+| `idle` | welcome with project history and a quiet editor |
 | `draft` | a multiline draft before sending |
 | `mentions` | path completion in the middle of an existing message |
 | `plan` | current step, completion count and plan reader |
@@ -27,7 +27,7 @@ sets of reference files untouched.
 | `scope` | check chat and file consequences before rewinding |
 | `undo` | preview exact checkpoint ownership and file operations |
 | `risk` | a force push with consequences, directory and explicit choices |
-| `commands` | inline command selection and the action on Enter |
+| `commands` | inline command choices and the selected result |
 | `arguments` | parameter choices before filling a command |
 | `followups` | interrupted task, paused messages and an unsent draft |
 | `exit_draft` | explicit local save, discard, or return to a private draft |
@@ -44,7 +44,7 @@ sets of reference files untouched.
 | `diagnostic` | the original response in the error reader |
 | `recovered` | a previous error after a successful reply |
 | `working` | plan compass, compact tool rows and live activity on the composer border |
-| `long` | a scrolled transcript, full width |
+| `long` | nine turns in the default conversation column |
 | `shell` | a sequence of commands and compact results |
 | `help` | the help overlay, hanging-indented wrap |
 | `approval` | a command awaiting a decision with no default authorization |
@@ -52,13 +52,13 @@ sets of reference files untouched.
 | `search` | matched text in messages and tool results |
 | `palette` | command search above an unfinished message |
 | `permissions` | reviewing a permission change from the composer |
-| `nohits` | empty search with recovery shortcuts |
+| `nohits` | empty search with the current query |
 | `diff` | a multi-file patch with wrapped lines and hunk headers |
 | `reading` | Chinese prose, nested lists, links and a responsive table |
 | `reader` | a matching line in a fenced code block |
 | `groups` | eight calls with failure, cancellation, denial and skipped work |
 | `expanded` | individual calls with one result expanded in place |
-| `parallel` | concurrent calls still running |
+| `parallel` | concurrent calls with the optional plan sidebar |
 | `progress` | live command output and a queued follow-up during a plan |
 | `preview` | a saved session opened at a search result |
 | `review_changes` | selecting files and reading a patch before any write |

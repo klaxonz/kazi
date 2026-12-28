@@ -191,7 +191,7 @@ impl Screen {
         });
         match result {
             Ok(()) if matches!(action, Action::Apply(..)) => {
-                self.overlay_parents.clear();
+                self.close_all_overlays();
                 self.focus_input();
                 self.scroll_to_bottom();
                 return;

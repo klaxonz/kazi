@@ -1,4 +1,4 @@
- K   ~/Code/kazi  /  Session                      Ctrl+R Sessions    F2 Settings
+   K   Session                                       ~/Code/kazi  git main  F1  
                                                                                 
                                                                                 
                                                                                 
@@ -17,8 +17,8 @@
                                                                                 
                                                                                 
                                                                                 
-Queue  1 paused  Alt+Up manage   Review the checklist                           
-▎ ❯ Check deployment on Thursday                                                
-▎                                                                               
-▎ Edit · deepseek-v4.1-flash  ·  high  ─────── 6.4%             Enter Send now  
-Ctrl+J new line                                                                 
+                                                                                
+     Queue  1 paused   Review the checklist                                     
+                                                                                
+  ╭─ deepseek-v4.1-flash  high  Edit                 6.4% ━───────────── 1M ─╮  
+  ╰─ Check deployment on Thursday                                  Send now ─╯  

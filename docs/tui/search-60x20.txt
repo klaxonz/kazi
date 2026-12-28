@@ -1,20 +1,20 @@
- K   D:/tmp  /  fix-flaky-test                              
+   K   fix-flaky-test                 D:/tmp  git main  F1  
                                                             
-                                                           │
-▚ kazi                                                     │
-The pinned message test passed.                            │
-                                                           │
-▎ You   What happens when the window shrinks?              ▐
-                                                           ▐
-▚ kazi                                                     ▐
-Pinned messages stay in the context.                       ▐
+     │ test agent::context::tests::pinned ... ok      │     
+     ╰────────────────────────────────────────────────╯     
                                                             
- Find pinned▏                                        2 of 4 
-   You      Run the pinned message tests                    
- ❯ Tool     test agent::context::tests::pinned ... ok       
-   Answer   The pinned message test passed.                 
-   Answer   Pinned messages stay in the context.            
+     The pinned message test passed.                        
                                                             
-  Draft  Show me the diff                                   
                                                             
- Enter jump   Ctrl+E open   Ctrl+U clear   Esc close        
+   › What happens when the window shrinks?                  
+                                                            
+     Pinned messages stay in the context.                   
+                                                            
+    Find pinned▏                                  2 of 4    
+      Question  Run the pinned message tests                
+    ❯ Tool     test agent::context::tests::pinned ... ok    
+      Answer   The pinned message test passed.              
+      Answer   Pinned messages stay in the context.         
+                                                            
+                                                            
+    Draft  Show me the diff                                 

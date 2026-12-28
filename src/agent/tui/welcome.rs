@@ -1,4 +1,3 @@
-use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -102,7 +101,7 @@ impl Screen {
 
     pub(super) fn can_choose_prompt(&self) -> bool {
         let area = self.body_area.get();
-        area.width >= 43
+        area.width >= 40
             && area.height >= 10
             && !self.busy
             && !self.browse.get()
@@ -137,37 +136,6 @@ impl Screen {
         self.draw_recent(f, layout.recent, rows >= 30, rows < 24);
     }
 
-    pub(super) fn draw_welcome_actions(&self, f: &mut Frame, actions: Rect) {
-        let info = self.feedback_text().is_some()
-            || self.save_failed
-            || self.input.has_parked_draft()
-            || self.browse.get()
-            || self.input.text.trim_start().starts_with('/')
-            || self
-                .mcp_status
-                .values()
-                .any(|state| matches!(state, super::runtime::McpStatus::Connecting));
-        if info {
-            self.draw_status(f, actions, false);
-        } else {
-            let mut hits = self.composer_hits.borrow_mut();
-            let mut bar = ui::ActionRow::new(f, actions, self.theme, &mut hits);
-            bar.shortcut("/", "Commands", Action::key(KeyCode::Char('/')), false);
-            bar.shortcut("@", "Files", Action::key(KeyCode::Char('@')), false);
-            bar.shortcut("F1", "Shortcuts", Action::key(KeyCode::F(1)), true);
-            if self
-                .customs
-                .iter()
-                .any(|c| !crate::agent::console::is_builtin_command(&c.name))
-            {
-                bar.shortcut("Ctrl+K", "Project commands", Action::ctrl('k'), false);
-            }
-            if self.can_choose_prompt() && !self.input.text.is_empty() {
-                bar.shortcut("Tab", "Next example", Action::key(KeyCode::Tab), true);
-            }
-        }
-    }
-
     fn draw_signature(&self, f: &mut Frame, area: Rect) {
         let t = self.theme;
         let version = concat!("v", env!("CARGO_PKG_VERSION"));
@@ -181,17 +149,30 @@ impl Screen {
             );
             return;
         }
-        let y = (area.height - 5) / 2;
+        let stacked = area.height >= 11;
+        let mark = if stacked {
+            ui::layout::measure(area, 26)
+        } else {
+            area
+        };
+        let y = if stacked { 0 } else { (area.height - 5) / 2 };
         ui::signature::wordmark(t.ascii(), |idx, line| {
             f.render_widget(
                 Line::styled(line, t.heading_style()),
-                ui::row(area, y + idx),
+                ui::row(mark, y + idx),
             );
         });
         if area.height >= 10 {
             f.render_widget(
                 Line::styled(version, Style::default().fg(t.faint)),
-                ui::row(area, y + 6),
+                ui::row(
+                    if stacked {
+                        ui::layout::measure(mark, version.len() as u16)
+                    } else {
+                        mark
+                    },
+                    y + 6,
+                ),
             );
         }
         if t.ascii() {
@@ -203,8 +184,12 @@ impl Screen {
                     Style::default().fg(t.dim),
                 );
             }
-        } else if area.width >= 52 {
-            let r = Rect::new(area.x + 29, area.y, area.width - 29, area.height);
+        } else if stacked || area.width >= 36 {
+            let r = if stacked {
+                ui::band(area, 8, 3)
+            } else {
+                Rect::new(area.x + 29, area.y, area.width - 29, area.height)
+            };
             ui::signature::wave(r, |x, y, ink, ch| {
                 if let Some(cell) = f.buffer_mut().cell_mut((x, y)) {
                     cell.set_char(ch).set_fg(t.color(ink));
@@ -225,6 +210,7 @@ impl Screen {
         } else {
             "Recent sessions"
         };
+        let separate_topics = area.height >= 11;
         let more = if recent.is_empty() {
             "Sessions"
         } else if area.width > 60 {
@@ -249,8 +235,16 @@ impl Screen {
             Some(Action::ctrl('r')),
             true,
         );
+        if separate_topics {
+            ui::rule(f, ui::row(area, 1), t);
+        }
         for (i, &starter) in STARTERS.iter().enumerate().take(if small { 2 } else { 3 }) {
-            let row = ui::row(area, i as u16 + if roomy { 2 } else { 1 });
+            let y = if separate_topics {
+                3 + i as u16 * if recent.is_empty() { 2 } else { 3 }
+            } else {
+                i as u16 + if roomy { 2 } else { 1 }
+            };
+            let row = ui::row(area, y);
             if row.is_empty() {
                 break;
             }
@@ -275,7 +269,7 @@ impl Screen {
                     false,
                 );
                 let name = super::theme::sanitize_terminal(&item.name).replace('\n', " ");
-                let show_topic = row.width >= 70 && !item.topic.is_empty();
+                let show_topic = !separate_topics && row.width >= 53 && !item.topic.is_empty();
                 let title_width = bar
                     .room(false)
                     .min(if show_topic { 21 } else { usize::MAX });
@@ -288,7 +282,21 @@ impl Screen {
                     let note = ui::fit(&item.topic, bar.room(false), t.glyphs.ellipsis);
                     bar.place(Line::styled(note, muted), None, false);
                 }
-                hits.add(row, Action::RecentSession(item.name.clone()));
+                let target = if separate_topics && !item.topic.is_empty() {
+                    let note = ui::row(area, y + 1);
+                    let note = Rect::new(
+                        note.x + 3,
+                        note.y,
+                        note.width.saturating_sub(3),
+                        note.height,
+                    );
+                    let text = ui::fit(&item.topic, note.width.into(), t.glyphs.ellipsis);
+                    f.render_widget(Line::styled(text, muted), note);
+                    ui::band(area, y, 2)
+                } else {
+                    row
+                };
+                hits.add(target, Action::RecentSession(item.name.clone()));
             }
         }
     }

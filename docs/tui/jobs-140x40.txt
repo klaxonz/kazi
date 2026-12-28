@@ -1,12 +1,11 @@
- K   D:/tmp  /  fix-flaky-test                                                                                                      Esc Back
+   K   fix-flaky-test                                                                                                 D:/tmp  git main  F1  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                             
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Background jobs                                                                                            1 live of 8 allowed · 2 total  
                                                                                                                                             
-Background jobs                                                                                                1 live of 8 allowed · 2 total
+   ❯ #4  cargo test --lib                               Running  8s                                                                         
                                                                                                                                             
- ❯ #4  cargo test --lib                                 Running  8s                                                                         
-                                                                                                                                            
-   #3  cargo doc --no-deps                                   Passed     #4 · running                                                        
+     #3  cargo doc --no-deps                                 Passed     #4 · running                                                        
                                                                         $ cargo test --lib                                                  
                                                                         ~/Code/kazi                                                         
                                                                         /jobs kill 4 stops this job                                         
@@ -35,6 +34,7 @@ Background jobs                                                                 
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                             
- Enter output   Ctrl+F find   c copy   ↑↓ move   Esc back                                                                                   
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            

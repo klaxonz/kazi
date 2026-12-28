@@ -63,7 +63,13 @@ impl BranchPoint {
     }
 }
 
-pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, panel: &BranchPoint) -> Option<Hit> {
+pub(super) fn draw(
+    f: &mut Frame,
+    screen: Rect,
+    theme: Theme,
+    panel: &BranchPoint,
+    keys: bool,
+) -> Option<Hit> {
     if screen.width < 16 || screen.height < 9 {
         return None;
     }
@@ -86,7 +92,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, panel: &BranchPoin
             meta: "Choose a question",
             filter: false,
             preview: 6,
-            footer: 1,
+            footer: u16::from(keys),
         },
     );
     let w = page.list.width;

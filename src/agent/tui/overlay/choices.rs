@@ -609,7 +609,13 @@ impl Search {
     }
 }
 
-pub(super) fn draw_palette(f: &mut Frame, screen: Rect, theme: Theme, p: &Palette) -> Option<Hit> {
+pub(super) fn draw_palette(
+    f: &mut Frame,
+    screen: Rect,
+    theme: Theme,
+    p: &Palette,
+    keys: bool,
+) -> Option<Hit> {
     let mut rows = p.rows();
     super::compact_commands(&mut rows, usize::from(screen.width));
     draw_dock(
@@ -620,7 +626,7 @@ pub(super) fn draw_palette(f: &mut Frame, screen: Rect, theme: Theme, p: &Palett
             rows: &rows,
             cursor: p.cursor,
             query: &p.query,
-            footer: p.footer(rows.is_empty()),
+            footer: if keys { p.footer(rows.is_empty()) } else { "" },
             transcript: false,
         },
     )
@@ -703,9 +709,9 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
     let failure = p.failure.as_ref();
     let description = if p.selected_model().is_some() {
         if p.recovery().is_some() {
-            Some("Enter switches. Ctrl+R switches and retries.")
+            Some("Switching models does not retry the task.")
         } else {
-            Some("Enter selects for this session.")
+            Some("This session only")
         }
     } else {
         None
@@ -722,7 +728,11 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
             filter_query: &p.filter,
             filter_placeholder: placeholder,
             badge,
-            footer: p.footer(screen.width),
+            footer: if ui.menu_keys {
+                p.footer(screen.width)
+            } else {
+                String::new()
+            },
             description,
             unfiltered_rows: p.all.len().max(1),
             failure: failure.map(|failure| ListFeedback {
@@ -750,7 +760,11 @@ pub(super) fn draw_search(f: &mut Frame, screen: Rect, ui: &Screen, s: &Search) 
             rows: &rows,
             cursor: s.cursor,
             query: &s.query,
-            footer: s.footer(ui, screen.width),
+            footer: if ui.menu_keys {
+                s.footer(ui, screen.width)
+            } else {
+                ""
+            },
             transcript: true,
         },
     )

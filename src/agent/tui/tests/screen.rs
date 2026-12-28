@@ -254,21 +254,26 @@ fn live_fetch_events_render_the_supplied_result_preview() {
 }
 
 #[test]
-fn empty_composer_has_a_placeholder_and_an_empty_editable_draft() {
-    let s = test_screen();
+fn home_and_chat_open_on_the_same_empty_writing_line() {
+    let mut s = test_screen();
     let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    term.draw(|f| s.draw(f)).unwrap();
-    let rows = frame_rows(&term);
-    let pos = position_of(&term, "What should we work on?");
-    assert!(rows[0].contains("D:/tmp"));
-    assert!(rows[usize::from(pos.y) + 2].contains("stub-provider"));
-    assert!(s.input.text.is_empty());
-    assert!(rows[usize::from(pos.y)].contains("❯  What should"));
-    assert_eq!(
-        term.backend_mut().get_cursor_position().unwrap(),
-        Position::new(pos.x - 1, pos.y)
-    );
-    assert_eq!(term.backend().buffer()[(pos.x, pos.y)].fg, s.theme.faint);
+    for home in [true, false] {
+        if !home {
+            s.transcript.push_user("start");
+        }
+        term.draw(|f| s.draw(f)).unwrap();
+        let rows = frame_rows(&term);
+        assert!(rows[0].contains("D:/tmp"));
+        assert!(rows[18].contains("stub-provider"));
+        assert!(s.input.text.is_empty() && rows[17].trim().is_empty());
+        assert_eq!(
+            rows[19].split_whitespace().collect::<Vec<_>>(),
+            ["╰─", "─╯"]
+        );
+        let cursor = term.backend_mut().get_cursor_position().unwrap();
+        assert_eq!(cursor, Position::new(5, 19));
+        assert!(s.composer_hits.borrow().at(cursor).is_none());
+    }
 }
 
 #[test]
@@ -313,7 +318,10 @@ fn composer_status_prioritizes_directory_permission_and_usage() {
         if width == 140 {
             assert!(header.contains(&s.cwd), "{header}");
             assert!(
-                info.contains("magpie/deepseek-v4.1-flash") && info.contains("high"),
+                info.contains("deepseek-v4.1-flash")
+                    && info.contains("high")
+                    && !info.contains("magpie/")
+                    && info.contains("1M"),
                 "{info}"
             );
         } else {
@@ -324,11 +332,137 @@ fn composer_status_prioritizes_directory_permission_and_usage() {
         }
         if width == 48 {
             assert!(
-                info.contains("deepseek") && info.contains("Tab Example"),
+                info.contains("deepseek") && rows[17].trim().is_empty(),
                 "{info}"
             );
         }
     }
+}
+
+#[test]
+fn a_sixty_column_draft_uses_padding_before_clipping_the_model() {
+    let mut s = test_screen();
+    s.provider_model = "auto/deepseek-v4.1-flash".into();
+    s.mode = PermissionMode::ReadOnly;
+    s.input.insert_str("保留草稿\n确认第二行");
+    let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    for (max, used, pct, limit) in [(60_000, 540, "0.9%", "60k"), (128_000, 20, "<0.1%", "128k")] {
+        s.max_context = max;
+        s.est_tokens = used;
+        term.draw(|f| s.draw(f)).unwrap();
+        let rows = frame_rows(&term);
+        let row = &rows[17];
+        let fields = row.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(
+            &fields[1..6],
+            &["deepseek-v4.1-flash", "balanced", "Read-only", pct, limit],
+            "{row}"
+        );
+        for (label, action) in [
+            ("deepseek-v4.1-flash", ComposerAction::Command("model")),
+            ("balanced", ComposerAction::Effort),
+            ("Read-only", ComposerAction::Permissions),
+            (limit, ComposerAction::Command("context")),
+        ] {
+            assert_eq!(
+                s.composer_hits.borrow().at(position_of(&term, label)),
+                Some(action)
+            );
+        }
+        assert!(rows[18].contains("保留草稿") && rows[19].contains("确认第二行"));
+    }
+}
+
+#[test]
+fn chat_keeps_its_reading_axis_and_only_prompts_for_relevant_actions() {
+    let mut s = test_screen();
+    s.git_branch = Some("feature/用户界面\nlong-path-with-a-lot-of-detail".into());
+    s.model_provider = Some("magpie".into());
+    s.provider_model = "auto/deepseek-chat".into();
+    s.recent_models = vec!["other/deepseek-chat".into()];
+    s.max_context = 128_000;
+    s.est_tokens = 20;
+    s.transcript.push_user("第一句");
+    s.transcript.push_assistant("第一段");
+    for (w, h) in [(60, 20), (80, 24), (120, 34), (210, 57)] {
+        s.input.clear();
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let rows = frame_rows(&term);
+        let x = position_of(&term, "第一句").x;
+        assert_eq!(x, position_of(&term, "第一段").x);
+        assert!(rows[0].contains("git ") && !rows[0].contains('\n'));
+        assert!(rows[usize::from(h) - 3].trim().is_empty(), "{rows:?}");
+        let info = &rows[usize::from(h) - 2];
+        assert!(
+            info.contains("<0.1%") && info.contains("128k") && info.contains("Edit"),
+            "{info}"
+        );
+        if w >= 80 {
+            assert!(info.contains("magpie/deepseek-chat"), "{info}");
+            assert_eq!(
+                s.composer_hits.borrow().at(position_of(&term, "F1")),
+                Some(ComposerAction::key(KeyCode::F(1)))
+            );
+        }
+        let last = &rows[usize::from(h) - 1];
+        for text in ["Follow", "What should", "Commands", "Send", "Tab"] {
+            assert!(!last.contains(text), "{last}");
+        }
+        s.input.insert_str("一行\n下一行");
+        term.draw(|f| s.draw(f)).unwrap();
+        assert_eq!(position_of(&term, "一行").x, x);
+        assert_eq!(position_of(&term, "下一行").x, x);
+        let hints = frame_rows(&term);
+        assert!(hints[usize::from(h - 4)].trim().is_empty());
+        assert!(!hints.join("\n").contains("Enter Send"));
+        assert_eq!(
+            s.shortcut_event(click_label(&term, "↑")),
+            Event::Key(KeyCode::Enter.into())
+        );
+        assert_eq!(position_of(&term, "第一段").x, x);
+    }
+}
+
+#[test]
+fn a_receipt_retains_its_own_exact_usage_after_the_counters_reset() {
+    use crate::agent::tui::transcript::{TaskAudit, TaskReceipt};
+    let mut s = test_screen();
+    s.current_task = 4;
+    s.begin_task("What changed?");
+    s.transcript.push_assistant("One line.");
+    s.tokens_in = 2534;
+    s.tokens_out = 123;
+    s.cache_read = 841;
+    s.task_cost = Some(0.0004);
+    s.show_task_result(TaskStatus::Completed, None);
+    s.finish_task_usage();
+    s.busy = false;
+    let receipt = s.transcript.task_receipt(4).unwrap();
+    let encoded = serde_json::to_string(receipt).unwrap();
+    let decoded: TaskReceipt = serde_json::from_str(&encoded).unwrap();
+    let usage = decoded.audit.usage.unwrap();
+    assert_eq!(
+        usage.details(),
+        "2534 in · 123 out · 841 cached · $0.000400"
+    );
+    for ascii in [true, false] {
+        for width in 0..80 {
+            assert!(usage.label(ascii, width).width() <= width);
+        }
+    }
+    let old: TaskAudit = serde_json::from_str(r#"{"notes":[],"queued":false}"#).unwrap();
+    assert!(old.usage.is_none());
+    let mut term = Terminal::new(TestBackend::new(120, 34)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    assert_eq!(
+        s.composer_hits.borrow().at(position_of(&term, "↑2.5k")),
+        Some(ComposerAction::TaskDetails(4))
+    );
+    s.open_task_receipt(Some(4));
+    term.draw(|f| s.draw(f)).unwrap();
+    let text = frame_rows(&term).join("\n");
+    assert!(text.contains(&usage.details()), "{text}");
 }
 
 #[test]
@@ -355,7 +489,7 @@ fn plan_rail_costs_one_row_and_counts_overflow() {
         assert!(plan[0].contains("0/8"), "{w}: {}", plan[0]);
         // the rail never pushes the composer off the screen
         assert!(
-            rows.iter().any(|r| r.contains("❯")),
+            rows[usize::from(h - 1)].trim().starts_with("╰─"),
             "{w}x{h} keeps the composer"
         );
     }
@@ -383,13 +517,24 @@ fn composer_status_links_match_their_drawn_fields() {
     );
     s.input.insert_str("fix the test");
     s.busy = true;
-    assert_eq!(action_at(&s, "Waiting for a reply"), None);
+    assert_eq!(action_at(&s, "■"), Some(ComposerAction::key(KeyCode::Esc)));
+    assert_eq!(
+        action_at(&s, "Queue"),
+        Some(ComposerAction::key(KeyCode::Enter))
+    );
     let mut busy = Terminal::new(TestBackend::new(140, 12)).unwrap();
     busy.draw(|f| s.draw(f)).unwrap();
-    let footer = &frame_rows(&busy)[11];
+    let footer = &frame_rows(&busy)[9];
     assert!(!footer.contains("stub-provider") && !footer.contains("balanced"));
-    assert!(
-        frame_rows(&busy).iter().any(|r| r.contains("Enter Queue")) && footer.contains("Esc Stop")
+    assert!(footer.trim().is_empty());
+    assert!(frame_rows(&busy)[11].contains("Queue  ■"));
+    assert_eq!(
+        s.shortcut_event(click_label(&busy, "■")),
+        Event::Key(KeyCode::Esc.into())
+    );
+    assert_eq!(
+        s.shortcut_event(click_label(&busy, "Queue")),
+        Event::Key(KeyCode::Enter.into())
     );
     s.busy = false;
     s.queue_paused = true;
@@ -410,31 +555,97 @@ fn composer_status_links_match_their_drawn_fields() {
 }
 
 #[test]
-fn busy_status_shows_spinner_and_elapsed() {
+fn the_stop_control_breathes_only_while_waiting_and_leaves_the_cursor_alone() {
     let mut s = test_screen();
-    s.busy = true;
-    s.started.set(Some(std::time::Instant::now()));
+    s.begin_task("check");
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     let rows = frame_rows(&term);
-    assert!(
-        rows[23].contains("Waiting for a reply") && !rows[23].contains("0s"),
-        "{rows:?}"
+    let cursor = term.backend_mut().get_cursor_position().unwrap();
+    let stop = position_of(&term, "■");
+    assert_eq!(stop.y, cursor.y);
+    assert!(rows[21].trim().is_empty());
+    assert_eq!(
+        rows[23].split_whitespace().collect::<Vec<_>>(),
+        ["╰─", "■", "─╯"]
     );
-    assert!(
-        rows.iter().any(|r| r.contains("Queue a follow-up")),
-        "{rows:?}"
-    );
-    assert!(rows[23].contains("Esc Stop"), "{rows:?}");
-    assert!(
-        rows[23].contains(s.theme.spinner(s.spinner.get())),
-        "{rows:?}"
-    );
-    s.started.set(Some(
-        std::time::Instant::now() - std::time::Duration::from_secs(8),
-    ));
+    let before = term.backend().buffer().clone();
+    s.spinner.set(16);
     term.draw(|f| s.draw(f)).unwrap();
-    assert!(frame_rows(&term)[23].contains("Waiting for a reply (8s)"));
+    assert_eq!(frame_rows(&term), rows);
+    assert_eq!(term.backend_mut().get_cursor_position().unwrap(), cursor);
+    assert_eq!(before[stop].fg, s.theme.accent);
+    assert_eq!(term.backend().buffer()[stop].fg, s.theme.faint);
+    for x in 0..100 {
+        if x != stop.x {
+            assert_eq!(before[(x, 23)], term.backend().buffer()[(x, 23)]);
+        }
+    }
+    s.consume(AgentEvent::TextDelta {
+        text: "checking".into(),
+    });
+    for tick in [0, 8, 16, 24] {
+        s.spinner.set(tick);
+        term.draw(|f| s.draw(f)).unwrap();
+        assert_eq!(position_of(&term, "■"), stop);
+        assert_eq!(term.backend().buffer()[stop].fg, s.theme.dim);
+        assert!(frame_rows(&term)[21].trim().is_empty());
+        assert_eq!(term.backend_mut().get_cursor_position().unwrap(), cursor);
+    }
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    handle_work_area_escape(&mut s, Some(&flag));
+    term.draw(|f| s.draw(f)).unwrap();
+    assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(frame_rows(&term)[21].contains("Cancelling"));
+    assert!(!frame_rows(&term)[23].contains('■'));
+    assert!(s.composer_hits.borrow().at(stop).is_none());
+}
+
+#[test]
+fn the_stop_target_and_queue_action_never_cover_the_caret_or_a_wide_draft() {
+    for theme in ThemeName::ALL {
+        let mut s = test_screen();
+        s.theme = Theme::for_name(theme);
+        s.begin_task("check");
+        let mark = s.theme.glyph("■", "[x]");
+        for width in [20, 24, 44, 60, 80, 120, 210] {
+            let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            let body =
+                super::super::ui::layout::workspace(ratatui::layout::Rect::new(0, 0, width, 24));
+            let budget = usize::from(body.width - 7);
+            for len in [1, budget.saturating_sub(7), budget, budget + 1, 2 * budget] {
+                let text = format!("{}{}", "中".repeat(len / 2), "a".repeat(len % 2));
+                s.input.set_text(text.clone());
+                term.draw(|f| s.draw(f)).unwrap();
+                let cursor = term.backend_mut().get_cursor_position().unwrap();
+                let rows = frame_rows(&term);
+                let visible = rows.iter().skip(18).cloned().collect::<Vec<_>>().join("");
+                assert_eq!(visible.matches('中').count(), len / 2, "{width}: {rows:?}");
+                assert!(visible.contains(mark) && visible.contains("Queue"));
+                assert_eq!(s.input.text, text);
+                assert_eq!(term.backend().buffer()[cursor].symbol(), " ");
+                assert!(s.composer_hits.borrow().at(cursor).is_none());
+                for (target, key) in [(mark, KeyCode::Esc), ("Queue", KeyCode::Enter)] {
+                    assert_eq!(
+                        s.shortcut_event(click_label(&term, target)),
+                        Event::Key(key.into())
+                    );
+                }
+                let stop = position_of(&term, mark);
+                assert_ne!(cursor, stop);
+                let gap = Position::new(stop.x - 1, stop.y);
+                assert!(s.composer_hits.borrow().at(gap).is_none());
+                s.busy = false;
+                term.draw(|f| s.draw(f)).unwrap();
+                assert_eq!(term.backend_mut().get_cursor_position().unwrap(), cursor);
+                assert_ne!(
+                    s.composer_hits.borrow().at(stop),
+                    Some(ComposerAction::key(KeyCode::Esc))
+                );
+                s.busy = true;
+            }
+        }
+    }
 }
 
 #[test]
@@ -455,8 +666,8 @@ fn queue_stays_with_the_prompt_and_stops_with_the_current_turn() {
     term.draw(|f| s.draw(f)).unwrap();
     let rows = frame_rows(&term);
     // Queuing a task never moves the editing line.
-    let dock = before - 3;
-    assert!(rows[dock].contains("1. Check accounts") && rows[dock].contains("Alt+Up"));
+    let dock = before - 4;
+    assert!(rows[dock].contains("1. Check accounts") && !rows[dock].contains("Alt+Up"));
     assert!(rows[dock + 1].contains("2. Check payments"));
     assert!(rows[before].contains("unsent draft"));
     assert_eq!(
@@ -474,7 +685,11 @@ fn queue_stays_with_the_prompt_and_stops_with_the_current_turn() {
     term.draw(|f| s.draw(f)).unwrap();
     let rows = frame_rows(&term);
     assert!(rows.iter().any(|r| r.contains("2 paused")));
-    assert!(rows.iter().any(|r| r.contains("Enter Send now")));
+    assert!(rows[before].contains("Send now") && !rows[before].contains("Enter"));
+    assert_eq!(
+        s.composer_hits.borrow().at(position_of(&term, "Send now")),
+        Some(ComposerAction::key(KeyCode::Enter))
+    );
     assert!(rows
         .iter()
         .any(|r| r.contains("Task cancelled") && r.contains("/retry edit")));
@@ -561,6 +776,41 @@ pub(super) fn click_label(terminal: &Terminal<TestBackend>, label: &str) -> Even
     })
 }
 
+/// Verify the default view, mouse access to F1, and keyboard dismissal.
+fn reveal_menu_keys(s: &mut crate::agent::tui::Screen, term: &mut Terminal<TestBackend>) {
+    term.draw(|f| s.draw(f)).unwrap();
+    let quiet = frame_rows(term);
+    let before = s.overlay_hit.get().unwrap();
+    assert!(before.footer.is_empty(), "{quiet:?}");
+    let Event::Key(toggle) = s.shortcut_event(click_label(term, "F1")) else {
+        panic!("menu help should be clickable");
+    };
+    assert_eq!(toggle.code, KeyCode::F(1));
+    assert!(s.menu_key(toggle));
+    term.draw(|f| s.draw(f)).unwrap();
+    let open = s.overlay_hit.get().unwrap();
+    assert!(!open.footer.is_empty() && open.area.height <= before.area.height);
+    assert!(s.menu_key(KeyCode::F(1).into()));
+    term.draw(|f| s.draw(f)).unwrap();
+    assert_eq!(frame_rows(term), quiet);
+    let hidden = Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: open.footer.x + 1,
+        row: open.footer.y,
+        modifiers: KeyModifiers::NONE,
+    });
+    // A parked draft reclaims the line for returning to the editor.
+    // The hidden Enter action must never submit a choice.
+    if s.overlay.as_ref().is_some_and(Overlay::is_docked) && !s.input.text.is_empty() {
+        assert!(quiet[usize::from(open.footer.y)].contains("Draft"));
+        assert_eq!(s.shortcut_event(hidden), Event::Key(KeyCode::Esc.into()));
+    } else {
+        assert_eq!(s.shortcut_event(hidden.clone()), hidden);
+    }
+    assert!(s.menu_key(toggle));
+    term.draw(|f| s.draw(f)).unwrap();
+}
+
 #[test]
 fn prompt_reuse_inserts_at_the_caret_without_submitting_or_replacing_a_draft() {
     let mut s = test_screen();
@@ -570,7 +820,7 @@ fn prompt_reuse_inserts_at_the_caret_without_submitting_or_replacing_a_draft() {
     s.input.left();
     s.open_search();
     let mut term = Terminal::new(TestBackend::new(210, 57)).unwrap();
-    term.draw(|f| s.draw(f)).unwrap();
+    reveal_menu_keys(&mut s, &mut term);
     let Event::Key(key) = s.shortcut_event(click_label(&term, "Tab insert")) else {
         panic!("missing Tab shortcut")
     };
@@ -589,12 +839,42 @@ fn prompt_reuse_inserts_at_the_caret_without_submitting_or_replacing_a_draft() {
 }
 
 #[test]
+fn a_long_picker_reclaims_the_whole_footer_and_keeps_the_last_choice_selected() {
+    let mut s = test_screen();
+    let names = (0..100).map(|i| format!("choice-{i:02}")).collect();
+    s.overlay = Some(Overlay::Picker(Picker::new(
+        "Providers",
+        names,
+        Some("choice-99"),
+    )));
+    for (w, h, gain) in [(60, 20, 2), (80, 24, 4), (120, 34, 4)] {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let quiet = s.overlay_hit.get().unwrap();
+        let pos = position_of(&term, "❯");
+        assert!(frame_rows(&term)[usize::from(pos.y)].contains("choice-99"));
+        assert!(quiet.area.contains(pos) && quiet.footer.is_empty());
+        assert!(s.menu_key(KeyCode::F(1).into()));
+        term.draw(|f| s.draw(f)).unwrap();
+        let open = s.overlay_hit.get().unwrap();
+        assert_eq!(open.footer.height, 1);
+        assert_eq!(quiet.shown, open.shown + gain, "{w}x{h}");
+        assert_eq!(quiet.start + quiet.shown, 100);
+        assert_eq!(open.start + open.shown, 100);
+        assert!(s.menu_key(KeyCode::F(1).into()));
+        term.draw(|f| s.draw(f)).unwrap();
+        assert_eq!(pos, position_of(&term, "❯"));
+        assert!(s.overlay_click(pos));
+    }
+}
+
+#[test]
 fn session_actions_work_with_mouse_at_both_widths() {
     for width in [60, 120] {
         let mut screen = test_screen();
         screen.overlay = Some(Overlay::Sessions(Sessions::sample()));
         let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
-        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        reveal_menu_keys(&mut screen, &mut terminal);
         for (label, code) in [
             ("F2 unstar", KeyCode::F(2)),
             ("F3 preview", KeyCode::F(3)),
@@ -619,7 +899,7 @@ fn model_settings_actions_are_clickable_and_visible_at_sixty_columns() {
             vec!["local/other".into()],
         )));
         let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
-        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        reveal_menu_keys(&mut screen, &mut terminal);
         let view = frame_rows(&terminal).join("\n");
         for (label, code) in [("F6", KeyCode::F(6)), ("F7", KeyCode::F(7))] {
             assert!(view.contains(label), "{view}");
@@ -635,7 +915,7 @@ fn recovery_picker_shows_tested_status_and_clickable_actions() {
         let mut screen = test_screen();
         super::snapshots::snap_models(&mut screen);
         let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
-        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        reveal_menu_keys(&mut screen, &mut terminal);
         let view = frame_rows(&terminal).join("\n");
         for label in [
             "current · Unavailable",
@@ -745,13 +1025,14 @@ async fn retry_countdown_tracks_the_wait_and_clears_on_resume() {
     screen.retry_wait = Some(receiver);
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    assert!(frame_rows(&terminal)[23].contains("Rate limited · Retry 1/3 in 3s"));
+    assert!(frame_rows(&terminal)[21].contains("Rate limited · Retry 1/3 in 3s"));
     tokio::time::advance(std::time::Duration::from_millis(1700)).await;
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    assert!(frame_rows(&terminal)[23].contains("Retry 1/3 in 1s"));
+    assert!(frame_rows(&terminal)[21].contains("Retry 1/3 in 1s"));
     sender.send(None).unwrap();
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    assert!(frame_rows(&terminal)[23].contains("Waiting for a reply"));
+    assert!(frame_rows(&terminal)[21].trim().is_empty());
+    assert!(frame_rows(&terminal)[23].contains("■"));
 }
 
 #[test]
@@ -759,15 +1040,19 @@ fn activity_tracks_parallel_tools_and_the_first_response() {
     let mut screen = test_screen();
     screen.begin_task("read and test");
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
-    let mut header = |state: &super::Screen| {
+    let mut check = |state: &super::Screen| {
         terminal.draw(|frame| state.draw(frame)).unwrap();
-        frame_rows(&terminal)[23].clone()
+        let rows = frame_rows(&terminal);
+        assert!(rows[21].trim().is_empty());
+        assert!(rows[23].contains("■"));
+        assert!(!rows.join("\n").contains("Working"));
+        terminal.backend().buffer()[position_of(&terminal, "■")].fg
     };
-    assert!(header(&screen).contains("Waiting for a reply"));
+    assert_eq!(check(&screen), screen.theme.accent);
     screen.consume(AgentEvent::TextDelta {
         text: "Checking".into(),
     });
-    assert!(header(&screen).contains("Writing a reply"));
+    assert_eq!(check(&screen), screen.theme.dim);
     screen.consume(AgentEvent::RoundDone {
         round: 1,
         usage: Default::default(),
@@ -784,10 +1069,10 @@ fn activity_tracks_parallel_tools_and_the_first_response() {
             summary: "testing".into(),
         });
     }
-    assert!(header(&screen).contains("2 tools pending"));
+    assert_eq!(check(&screen), screen.theme.dim);
     for (name, next) in [
-        ("read_file", "Command queued"),
-        ("run_command", "Waiting for a reply"),
+        ("read_file", screen.theme.dim),
+        ("run_command", screen.theme.accent),
     ] {
         screen.consume(AgentEvent::ToolEnd {
             id: name.into(),
@@ -798,7 +1083,7 @@ fn activity_tracks_parallel_tools_and_the_first_response() {
             diff: None,
             elapsed_ms: 18,
         });
-        assert!(header(&screen).contains(next));
+        assert_eq!(check(&screen), next);
     }
 }
 
@@ -845,7 +1130,7 @@ fn failed_request_shows_one_actionable_message_and_keeps_raw_details() {
     assert_eq!(buffer[(cause.column, cause.row)].fg, screen.theme.text);
     assert_eq!(buffer[(cause.column, cause.row - 1)].fg, screen.theme.err);
     screen.open_failure_details(1);
-    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    reveal_menu_keys(&mut screen, &mut terminal);
     let details = frame_rows(&terminal).join("\n");
     assert!(
         details.contains("c copy raw") && details.contains("to use it."),
@@ -872,6 +1157,8 @@ fn historical_failure_folds_and_remains_accessible_after_switching_model() {
     screen.current_task += 1;
     screen.begin_task("next task");
     screen.transcript.push_assistant("ok");
+    // Keep the new receipt visible even if the turn takes less than a millisecond.
+    screen.tokens_out = 1;
     screen.show_task_result(TaskStatus::Completed, None);
     screen.busy = false;
     terminal.draw(|frame| screen.draw(frame)).unwrap();
@@ -882,8 +1169,8 @@ fn historical_failure_folds_and_remains_accessible_after_switching_model() {
         .unwrap();
     assert!(summary.contains("HTTP 404") && summary.contains("ClinePass"));
     assert!(!rows.join("\n").contains("/retry"));
-    let index = screen.transcript.last_interactable().unwrap();
-    screen.open_transcript_entry(index);
+    let failure = position_of(&terminal, "Model unavailable");
+    screen.click_transcript(failure, KeyModifiers::NONE);
     assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 1));
     screen.open_failure_details(1);
     terminal.draw(|frame| screen.draw(frame)).unwrap();
@@ -926,6 +1213,26 @@ fn error_actions_fit_narrow_terminals_and_follow_their_row() {
 }
 
 #[test]
+fn send_button_yields_to_full_width_text_and_never_submits_a_command() {
+    let mut s = test_screen();
+    let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    s.input.set_text("短消息".into());
+    terminal.draw(|frame| s.draw(frame)).unwrap();
+    let button = position_of(&terminal, "↑");
+    assert_eq!(button.y, 19);
+    assert_eq!(
+        s.composer_hits.borrow().at(button),
+        Some(ComposerAction::key(KeyCode::Enter))
+    );
+    for value in ["界".repeat(24), "/c".into(), "/model".into(), "  ".into()] {
+        s.input.set_text(value.clone());
+        terminal.draw(|frame| s.draw(frame)).unwrap();
+        assert!(s.composer_hits.borrow().at(button).is_none());
+        assert!(frame_rows(&terminal)[19].contains(&value));
+    }
+}
+
+#[test]
 fn welcome_shortcuts_and_prompts_preserve_the_draft() {
     let mut screen = test_screen();
     let mut narrow = Terminal::new(TestBackend::new(40, 24)).unwrap();
@@ -933,12 +1240,19 @@ fn welcome_shortcuts_and_prompts_preserve_the_draft() {
     assert!(!screen.can_choose_prompt());
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    for (label, code) in [
-        ("Tab Example", KeyCode::Tab),
-        ("/ Commands", KeyCode::Char('/')),
-        ("@ Files", KeyCode::Char('@')),
-        ("F2 Settings", KeyCode::F(2)),
+    let welcome = frame_rows(&terminal);
+    for hint in [
+        "Tab Example",
+        "/ Commands",
+        "@ Files",
+        "F2 Settings",
+        "Ctrl+R Sessions",
+        "F1 Shortcuts",
     ] {
+        assert!(!welcome.join("\n").contains(hint));
+    }
+    assert!(welcome[21].trim().is_empty());
+    for (label, code) in [("Settings", KeyCode::F(2)), ("F1", KeyCode::F(1))] {
         let click = click_label(&terminal, label);
         assert_eq!(
             screen.shortcut_event(click),
@@ -962,7 +1276,8 @@ fn welcome_shortcuts_and_prompts_preserve_the_draft() {
     assert!(!screen.can_choose_prompt());
     terminal.draw(|frame| screen.draw(frame)).unwrap();
     assert!(!frame_rows(&terminal).join("\n").contains("Tab Example"));
-    let click = click_label(&terminal, "Enter Send");
+    assert!(frame_rows(&terminal)[21].trim().is_empty());
+    let click = click_label(&terminal, "↑");
     assert_eq!(
         screen.shortcut_event(click.clone()),
         Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
@@ -977,7 +1292,8 @@ fn command_prefix_fills_before_execution_and_hint_tracks_the_action() {
     let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
     screen.input.set_text("/c".into());
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    assert!(frame_rows(&terminal)[19].contains("Enter insert"));
+    assert!(frame_rows(&terminal)[17].trim().is_empty());
+    assert!(screen.command_hit.get().is_some());
     assert!(screen.accept_suggestion());
     assert_eq!(screen.input.text, "/clear");
     assert!(
@@ -986,20 +1302,15 @@ fn command_prefix_fills_before_execution_and_hint_tracks_the_action() {
     );
     assert!(!screen.accept_suggestion());
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    assert!(frame_rows(&terminal)[19].contains("Enter run"));
+    assert!(frame_rows(&terminal)[17].contains("Enter run"));
     screen.busy = true;
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    let footer = &frame_rows(&terminal)[19];
+    let footer = &frame_rows(&terminal)[17];
     assert!(footer.contains("Wait for the task to finish") && !footer.contains("Enter run"));
     screen.input.set_text("read @src".into());
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    let footer = &frame_rows(&terminal)[19];
-    assert!(
-        frame_rows(&terminal)
-            .iter()
-            .any(|r| r.contains("Enter Queue"))
-            && footer.contains("Tab complete path")
-    );
+    let footer = &frame_rows(&terminal)[17];
+    assert!(frame_rows(&terminal)[19].contains("Queue  ■") && footer.contains("Tab complete path"));
 }
 
 #[test]
@@ -1051,7 +1362,6 @@ fn stream_and_finished_answer_keep_the_same_visual_rows() {
 
 #[test]
 fn theme_switch_repaints_canvas_edges_and_editor_together() {
-    use super::super::ui::Role;
     let mut screen = test_screen();
     for (width, height) in [(270, 72), (80, 24), (32, 8)] {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
@@ -1059,19 +1369,13 @@ fn theme_switch_repaints_canvas_edges_and_editor_together() {
             screen.theme = Theme::for_name(name);
             terminal.draw(|frame| screen.draw(frame)).unwrap();
             let buffer = terminal.backend().buffer();
-            let editor = match height {
-                72 => 65..70,
-                24 => 20..23,
-                _ => 7..8,
-            };
             for y in 0..height {
-                let expected = if editor.contains(&y) {
-                    screen.theme.color(Role::Field)
-                } else {
-                    screen.theme.canvas()
-                };
                 for x in [0, width - 1] {
-                    assert_eq!(buffer[(x, y)].bg, expected, "{name:?} at {x},{y}");
+                    assert_eq!(
+                        buffer[(x, y)].bg,
+                        screen.theme.canvas(),
+                        "{name:?} at {x},{y}"
+                    );
                 }
             }
             for x in 0..width {
@@ -1080,11 +1384,11 @@ fn theme_switch_repaints_canvas_edges_and_editor_together() {
                     assert_eq!(buffer[(x, height - 1)].bg, screen.theme.canvas());
                 }
             }
-            let prompt = position_of(&terminal, screen.theme.glyphs.prompt);
-            assert_eq!(
-                buffer[(prompt.x, prompt.y)].bg,
-                screen.theme.color(Role::Field)
-            );
+            if height >= 9 {
+                let corner = position_of(&terminal, screen.theme.glyph("╭─", "+-"));
+                assert_eq!(buffer[(corner.x, corner.y)].fg, screen.theme.faint);
+                assert_eq!(buffer[(corner.x, corner.y)].bg, screen.theme.canvas());
+            }
             if name == ThemeName::Mono {
                 assert!(frame_rows(&terminal).join("\n").is_ascii());
             }
@@ -1093,7 +1397,7 @@ fn theme_switch_repaints_canvas_edges_and_editor_together() {
 }
 
 #[test]
-fn nord_preserves_contrast_between_user_panel_and_reading_surface() {
+fn nord_distinguishes_questions_by_weight_on_a_shared_reading_surface() {
     let mut screen = test_screen();
     screen.theme = Theme::for_name(ThemeName::Nord);
     screen.transcript.push_user("question");
@@ -1104,7 +1408,12 @@ fn nord_preserves_contrast_between_user_panel_and_reading_surface() {
     let row = |text| rows.iter().position(|r| r.contains(text)).unwrap() as u16;
     let buffer = term.backend().buffer();
     assert_ne!(screen.theme.panel_bg, screen.theme.canvas());
-    assert_eq!(buffer[(5, row("question"))].bg, screen.theme.panel_bg);
+    let question = &buffer[(5, row("question"))];
+    assert_eq!(question.bg, screen.theme.canvas());
+    assert!(question.modifier.contains(ratatui::style::Modifier::BOLD));
+    assert!(!buffer[(5, row("reply"))]
+        .modifier
+        .contains(ratatui::style::Modifier::BOLD));
     assert_eq!(buffer[(5, row("reply"))].bg, screen.theme.canvas());
     screen.open_transcript_entry(1);
     term.draw(|f| screen.draw(f)).unwrap();
@@ -1119,7 +1428,7 @@ fn input_box_renders_every_line() {
     let mut term = Terminal::new(TestBackend::new(60, 14)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     let rows = frame_rows(&term);
-    assert!(rows.iter().any(|r| r.contains("❯ alpha")), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.contains("│  alpha")), "{rows:#?}");
     assert!(rows.iter().any(|r| r.contains(" beta")), "{rows:#?}");
 }
 
@@ -1141,7 +1450,8 @@ fn clicking_a_continuation_row_uses_its_text_column() {
     s.input.clear();
     s.browse.set(true);
     term.draw(|f| s.draw(f)).unwrap();
-    assert!(s.click_input(Position::new(0, s.body_area.get().bottom())));
+    assert!(!s.click_input(Position::new(0, s.body_area.get().bottom())));
+    assert!(s.click_input(Position::new(3, 11)));
     assert!(!s.browse.get());
 }
 
@@ -1192,11 +1502,11 @@ fn overlays_draw_and_close() {
     assert_eq!(palette.selected_command().as_deref(), Some("/rewind"));
 
     s.overlay = Some(Overlay::Help(Help::default()));
-    term.draw(|f| s.draw(f)).unwrap();
+    reveal_menu_keys(&mut s, &mut term);
     let rows = frame_rows(&term);
     let text = rows.join("\n");
     assert!(
-        text.contains("Commands") && text.contains("Esc Back"),
+        text.contains("Commands") && text.matches("Esc close").count() == 1,
         "{text}"
     );
     assert!(text.contains("/compact"), "help lists commands:\n{text}");
@@ -1284,7 +1594,7 @@ fn queued_work_waits_for_review_and_stays_accessible_on_narrow_screens() {
     screen.busy = false;
     assert!(screen.next_queued_task().is_none());
     screen.show_task_result(TaskStatus::Cancelled, None);
-    terminal.draw(|frame| screen.draw(frame)).unwrap();
+    reveal_menu_keys(&mut screen, &mut terminal);
     let view = frame_rows(&terminal).join("\n");
     for label in [
         "Paused",
@@ -1371,6 +1681,9 @@ fn browse_mode_walks_cards_and_returns_to_typing() {
     s.browse.set(true);
     s.focus.set(s.transcript.last_interactable());
     assert!(!s.quit, "opening browse never quits");
+    assert_eq!(s.focus.get(), Some(2), "short groups start open");
+    handle_browse(&mut s, &key(KeyCode::Char('g')));
+    s.toggle_tools(0);
     assert_eq!(s.focus.get(), Some(0), "the folded run is one stop");
     handle_browse(&mut s, &key(KeyCode::Enter));
     assert!(s.overlay.is_none());
@@ -1433,7 +1746,10 @@ fn new_output_shortcut_is_clickable_without_covering_the_transcript() {
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     let frame = frame_rows(&term).join("\n");
-    assert!(frame.contains("7 new · Ctrl+End"), "{frame}");
+    assert!(
+        frame.contains("↓ 7 new") && !frame.contains("Ctrl+End"),
+        "{frame}"
+    );
     assert!(
         frame.contains("i edit") && frame.contains("Enter"),
         "{frame}"
@@ -1441,7 +1757,7 @@ fn new_output_shortcut_is_clickable_without_covering_the_transcript() {
     let Event::Mouse(click) = click_label(&term, "7 new") else {
         unreachable!()
     };
-    assert_eq!(click.row, 23);
+    assert_eq!(click.row, 21);
     assert_eq!(
         s.composer_hits
             .borrow()
@@ -1450,14 +1766,15 @@ fn new_output_shortcut_is_clickable_without_covering_the_transcript() {
     );
     let mut narrow = Terminal::new(TestBackend::new(24, 16)).unwrap();
     narrow.draw(|frame| s.draw(frame)).unwrap();
-    assert!(frame_rows(&narrow)[15].contains("i edit"));
+    assert!(frame_rows(&narrow)[13].contains("i edit"));
     s.focus_input();
     s.busy = true;
     narrow.draw(|frame| s.draw(frame)).unwrap();
-    assert!(frame_rows(&narrow)[15].contains("Esc Stop"));
+    assert!(frame_rows(&narrow)[15].contains('■'));
+    assert!(frame_rows(&narrow)[13].contains("↓ 7 new"));
     s.scroll_to_bottom();
     term.draw(|frame| s.draw(frame)).unwrap();
-    assert!(!frame_rows(&term).join("\n").contains("Ctrl+End"));
+    assert!(!frame_rows(&term).join("\n").contains("↓ 7 new"));
 }
 
 #[test]
@@ -1475,12 +1792,9 @@ fn browsing_leaves_the_draft_in_the_composer() {
     term.draw(|f| s.draw(f)).unwrap();
     let rows = frame_rows(&term);
     assert!(rows.iter().any(|r| r.contains("earlier reply")), "{rows:?}");
+    assert!(rows[15].contains("╰─ unsent draft"), "{rows:?}");
     assert!(
-        rows[usize::from(s.body_area.get().bottom())].contains("❯ unsent draft"),
-        "{rows:?}"
-    );
-    assert!(
-        rows[15].contains("i edit") && !rows[15].contains("Enter Send"),
+        rows[13].contains("i edit") && !rows[13].contains("Enter Send"),
         "{rows:?}"
     );
 }
@@ -1521,7 +1835,8 @@ fn plain_clicks_keep_reading_and_explicit_source_replaces_the_transcript() {
         300,
         "reflow never drops a wide cell"
     );
-    assert!(source[71].contains("Esc back"));
+    assert!(!source[71].contains("Esc back"));
+    assert!(s.overlay_hit.get().unwrap().footer.is_empty());
     assert!(!source.join("\n").contains("question marker"));
     assert!(!source.join("\n").contains("live marker"));
     assert!(!source.join("\n").contains("unsent draft"));
@@ -1657,7 +1972,8 @@ fn seven_fetches_expand_one_result_at_a_time_and_return_to_the_draft() {
     assert!(heading.y < body.y && tail.y > body.y);
     assert!(page[usize::from(body.y)].matches('中').count() >= 60);
     assert_eq!(page.join("").matches('中').count(), 180);
-    assert!(page[71].contains("Esc back"));
+    assert!(!page[71].contains("Esc back"));
+    assert!(s.overlay_hit.get().unwrap().footer.is_empty());
     assert!(!page.join("\n").contains("answer below"));
     s.reader_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     term.draw(|f| s.draw(f)).unwrap();
@@ -1703,7 +2019,10 @@ fn a_long_result_reveals_the_full_output_link_without_losing_its_owner() {
     assert!(s.overlay.is_none());
     let expanded = frame_rows(&term);
     let preview = expanded.join("\n");
-    assert!(preview.contains("row 8") && !preview.contains("row 9"));
+    assert!(
+        preview.contains("row 11") && preview.contains("row 20") && !preview.contains("row 10"),
+        "{preview}"
+    );
     let Event::Mouse(click) = click_label(&term, "Full output") else {
         unreachable!()
     };
@@ -1750,11 +2069,11 @@ fn result_links_follow_scrolling_and_a_second_expansion() {
         for i in 0..40 {
             s.transcript.push_notice(Level::Info, format!("later {i}"));
         }
-        s.toggle_tools(60);
+        s.scroll_to_entry(60);
         s.scroll_up(4);
         let mut term = Terminal::new(TestBackend::new(60, height)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
-        for name in ["Read one", "Read two"] {
+        for name in ["├─ one", "└─ two"] {
             let Event::Mouse(click) = click_label(&term, name) else {
                 unreachable!()
             };
@@ -1762,7 +2081,7 @@ fn result_links_follow_scrolling_and_a_second_expansion() {
             term.draw(|f| s.draw(f)).unwrap();
             let rows = frame_rows(&term);
             let body = s.body_area.get();
-            if name == "Read one" || height == 38 {
+            if name == "├─ one" || height == 38 {
                 assert!(rows[usize::from(body.y)].contains("history 56"), "{rows:?}");
             } else {
                 // A second expansion is taller than the narrow viewport. Scroll
@@ -1822,8 +2141,11 @@ fn last_page_expansion_reveals_output_and_collapse_resumes_following() {
 #[test]
 fn key_help_and_commands_stay_in_sync() {
     // every key binding in the help overlay is non-empty
-    for (key, what) in overlay::KEY_BINDINGS {
-        assert!(!key.is_empty() && !what.is_empty());
+    for (group, keys) in overlay::KEY_BINDINGS {
+        assert!(!group.is_empty() && !keys.is_empty());
+        for (key, what) in *keys {
+            assert!(!key.is_empty() && !what.is_empty());
+        }
     }
     let mut help = overlay::help_lines(Theme::default(), false);
     help.extend(overlay::help_lines(Theme::default(), true));
@@ -2287,8 +2609,8 @@ fn finishing_a_tool_card_remeasures_and_shows_its_output() {
         .entry_rows(s.theme, s.body_width.get(), tool_entry);
     assert_eq!(
         finished_rows,
-        running_rows + 3,
-        "one preview row and two panel margins, measured once"
+        running_rows + 2,
+        "one preview row and the lower border, measured once"
     );
     assert!(s.transcript.cached_entries() <= 48);
 }
@@ -2359,14 +2681,14 @@ fn windowed_rows_match_the_full_render_at_any_offset() {
                 "width {width}, tail rows {rows}: mouse owners"
             );
         }
-        // Anchored at every entry, the viewport matches the full render. The
-        // block's row 0 is the separator row, which the full render leaves
-        // unowned, so the comparison starts one row earlier for prose after a
-        // tool.
+        // Count all leading gaps independently of the windowed renderer.
         for entry in 0..transcript.len() {
             let start = full.starts[entry];
-            let separator =
-                usize::from(start > 0 && full.owner.get(start - 1).copied() == Some(usize::MAX));
+            let separator = full.owner[..start]
+                .iter()
+                .rev()
+                .take_while(|&&owner| owner == usize::MAX)
+                .count();
             let rows = 7;
             let window = transcript.viewport(theme, width, (entry, 0), rows);
             let expected: Vec<String> = full
@@ -2398,7 +2720,7 @@ fn suggestions_own_the_empty_workspace_and_release_their_hits_when_closed() {
     let mut s = test_screen();
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
-    let Event::Mouse(click) = click_label(&term, "F1 Shortcuts") else {
+    let Event::Mouse(click) = click_label(&term, "Settings") else {
         unreachable!()
     };
     let pos = Position::new(click.column, click.row);
@@ -2452,11 +2774,12 @@ fn escape_dismisses_suggestions_before_a_running_task_and_tab_reopens_them() {
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     let before = frame_rows(&term);
-    assert!(before[23].contains("Esc hide") && !before[23].contains("Esc Stop"));
+    assert!(before[21].trim().is_empty());
+    assert!(s.command_hit.get().is_some());
     assert!(s.dismiss_completion());
     term.draw(|f| s.draw(f)).unwrap();
     assert!(s.command_hit.get().is_none());
-    assert!(frame_rows(&term)[23].contains("Esc Stop"));
+    assert!(frame_rows(&term)[23].contains("■"));
     assert!(s.busy && !s.cancelling);
     assert_eq!(s.input.text, "/he");
     assert!(s.selected_suggestion().is_none() && s.ghost_completion().is_none());
@@ -2502,7 +2825,7 @@ fn docked_search_and_palette_keep_the_draft_and_route_shortcuts_to_the_panel() {
         } else {
             s.overlay = Some(Overlay::Palette(Palette::default()));
         }
-        term.draw(|f| s.draw(f)).unwrap();
+        reveal_menu_keys(&mut s, &mut term);
         let hit = s.overlay_hit.get().unwrap();
         let rows = frame_rows(&term);
         assert_eq!(hit.footer.bottom(), 24);
@@ -2510,6 +2833,10 @@ fn docked_search_and_palette_keep_the_draft_and_route_shortcuts_to_the_panel() {
         let draft = position_of(&term, "keep this draft");
         assert!(hit.area.bottom() <= draft.y && draft.y < hit.footer.y);
         assert!(rows[usize::from(draft.y)].contains("Draft"));
+        assert_eq!(
+            s.shortcut_event(click_label(&term, "keep this draft")),
+            Event::Key(KeyCode::Esc.into())
+        );
         assert!(position_of(&term, if search { "Find" } else { "Command" }).y < hit.area.y);
         assert!(!rows[23].contains("Enter Send"));
         assert_eq!(
@@ -2556,7 +2883,9 @@ fn news_layout_keeps_titles_metrics_and_link_hits_together_after_resize() {
         assert_eq!(hit, Some(ComposerAction::Link(url.as_str().into())));
         s.link_pointer = Some(pos);
         term.draw(|f| s.draw(f)).unwrap();
-        assert!(frame_rows(&term).last().unwrap().contains("Click to copy"));
+        assert!(
+            frame_rows(&term)[usize::from(s.body_area.get().bottom())].contains("Click to copy")
+        );
         assert!(term.backend().buffer()[(pos.x, pos.y)]
             .modifier
             .contains(ratatui::style::Modifier::UNDERLINED));
@@ -2575,8 +2904,7 @@ fn news_layout_keeps_titles_metrics_and_link_hits_together_after_resize() {
 }
 
 #[test]
-fn welcome_starts_at_the_top_and_keeps_the_editor_at_the_conversation_baseline() {
-    use super::super::ui::Role;
+fn welcome_centres_the_project_and_keeps_the_editor_at_the_conversation_baseline() {
     for (w, h) in [
         (47, 16),
         (60, 20),
@@ -2599,30 +2927,44 @@ fn welcome_starts_at_the_top_and_keeps_the_editor_at_the_conversation_baseline()
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
         let idle = term.backend_mut().get_cursor_position().unwrap();
-        assert_eq!(
-            idle,
-            Position::new(4, h - if h > 24 { 6 } else { 4 }),
-            "{w}x{h}"
-        );
-        assert_eq!(position_of(&term, "~/demo"), Position::new(0, 0));
+        let margin = 2;
+        assert_eq!(idle, Position::new(margin + 3, h - 1), "{w}x{h}");
+        assert_eq!(position_of(&term, "~/demo").y, 0);
         let rows = frame_rows(&term);
-        assert!(rows[0].ends_with(if w >= 74 { "Settings" } else { "Ctrl+R" }));
-        let last = &rows[usize::from(h - 1)];
-        assert!(last.starts_with("/ Commands") && last.ends_with("F1 Shortcuts"));
+        if w >= 78 {
+            assert!(rows[0].contains("Settings") && rows[0].trim_end().ends_with("F1"));
+        }
+        let actions = rows[usize::from(h - 3)].trim();
+        assert!(actions.is_empty(), "{actions}");
         let recent = position_of(&term, "Recent sessions");
-        assert_eq!(recent.x, 0);
-        assert_eq!(recent.y, if h >= 30 { 13 } else { 9 });
+        assert!(recent.x >= margin && recent.y >= 2 && recent.y < h - 3);
+        if w >= 100 && h >= 30 {
+            assert!(recent.x > w / 3);
+        }
         let item = position_of(&term, "recent-session");
         assert!(item.y < idle.y);
+        if w >= 100 && h >= 30 {
+            let note = position_of(&term, "你好啊");
+            assert_eq!(note, Position::new(item.x, item.y + 1));
+            assert_eq!(
+                s.composer_hits.borrow().at(note),
+                s.composer_hits.borrow().at(item)
+            );
+            assert!(s
+                .composer_hits
+                .borrow()
+                .at(Position::new(item.x, item.y + 2))
+                .is_none());
+            assert!(rows
+                .iter()
+                .any(|row| row.chars().any(|c| ('⠁'..='⣿').contains(&c))));
+        }
         assert!(matches!(
             s.composer_hits.borrow().at(item),
             Some(ComposerAction::RecentSession(_))
         ));
         for x in [0, w - 1] {
-            assert_eq!(
-                term.backend().buffer()[(x, idle.y)].bg,
-                s.theme.color(Role::Field)
-            );
+            assert_eq!(term.backend().buffer()[(x, idle.y)].bg, s.theme.canvas());
         }
 
         s.input.set_text("a\nb\nc\nd\ne\nf\n末行".into());
@@ -2637,8 +2979,7 @@ fn welcome_starts_at_the_top_and_keeps_the_editor_at_the_conversation_baseline()
 }
 
 #[test]
-fn header_question_and_editor_follow_both_terminal_edges_on_resize() {
-    use super::super::ui::Role;
+fn header_question_and_editor_fill_the_terminal_with_two_cell_margins() {
     let mut s = test_screen();
     s.transcript.push_user("你好啊");
     s.transcript.push_assistant("你好！有什么需要我做的吗？");
@@ -2654,22 +2995,20 @@ fn header_question_and_editor_follow_both_terminal_edges_on_resize() {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
         let body = s.body_area.get();
-        assert_eq!((body.x, body.right()), (0, w), "{w}x{h}");
-        let rows = frame_rows(&term);
-        let header = rows.iter().position(|s| s.contains("Ctrl+R")).unwrap() as u16;
-        let user = rows.iter().position(|s| s.contains("你好啊")).unwrap() as u16;
+        let gutter = 2;
+        assert_eq!((body.x, body.width), (3, w - 6), "{w}x{h}");
+        let user = position_of(&term, "你好啊");
+        let answer = position_of(&term, "你好！");
         let editor = term.backend_mut().get_cursor_position().unwrap();
-        assert_eq!(header, 0);
-        assert_eq!(editor.x, 4);
+        assert_eq!(position_of(&term, "sess").y, 0);
+        assert_eq!(editor.x, gutter + 3);
+        assert_eq!((user.x, answer.x), (editor.x, editor.x));
+        assert_eq!(user.y + 2, answer.y);
         let buf = term.backend().buffer();
-        assert_eq!(buf[(0, header)].bg, s.theme.accent);
-        assert_ne!(buf[(w - 1, header)].symbol(), " ");
-        for (y, bg) in [
-            (user, s.theme.panel_bg),
-            (editor.y, s.theme.color(Role::Field)),
-        ] {
+        assert_eq!(buf[(gutter, 0)].bg, s.theme.accent);
+        for y in [user.y, answer.y, editor.y] {
             for x in [0, w - 1] {
-                assert_eq!(buf[(x, y)].bg, bg, "{w}x{h} at {x},{y}");
+                assert_eq!(buf[(x, y)].bg, s.theme.canvas(), "{w}x{h} at {x},{y}");
             }
         }
     }
@@ -2682,10 +3021,10 @@ fn maximized_terminal_keeps_the_editor_stable_and_search_above_the_draft() {
     let mut term = Terminal::new(TestBackend::new(210, 57)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     let idle = term.backend_mut().get_cursor_position().unwrap();
-    assert_eq!(idle, Position::new(4, 51));
+    assert_eq!(idle, Position::new(5, 56));
     assert_eq!(
-        s.shortcut_event(click_label(&term, "@ Files")),
-        Event::Key(KeyCode::Char('@').into())
+        s.shortcut_event(click_label(&term, "F1")),
+        Event::Key(KeyCode::F(1).into())
     );
     s.input.insert('/');
     term.draw(|f| s.draw(f)).unwrap();
@@ -2699,19 +3038,20 @@ fn maximized_terminal_keeps_the_editor_stable_and_search_above_the_draft() {
     assert!(s.command_hit.get().is_none());
     s.input.set_text("/nonesuch".into());
     term.draw(|f| s.draw(f)).unwrap();
-    assert!(frame_rows(&term)[56].contains("No matching command"));
+    assert!(frame_rows(&term)[54].contains("No matching command"));
     s.input.clear();
     s.transcript.push_user("Check main.py");
     s.transcript.push_assistant("It prints Hello");
     term.draw(|f| s.draw(f)).unwrap();
     let caret = term.backend_mut().get_cursor_position().unwrap();
     assert_eq!(caret, idle);
-    assert_eq!((s.body_area.get().x, s.body_area.get().width), (0, 210));
+    assert_eq!((s.body_area.get().x, s.body_area.get().width), (3, 204));
     assert_eq!(caret.y, command.y);
     s.open_search();
     term.draw(|f| s.draw(f)).unwrap();
     let hit = s.overlay_hit.get().unwrap();
-    assert!(hit.area.bottom() <= caret.y);
+    assert_eq!(hit.area.bottom(), caret.y + 1);
+    assert!(hit.footer.is_empty());
     assert!(frame_rows(&term)
         .iter()
         .any(|row| row.contains("It prints Hello")));
@@ -2766,8 +3106,13 @@ fn approval_is_near_the_command_and_waiting_time_is_not_execution_time() {
     s.transcript.command_progress("a", 1, "Checking main.py");
     term.draw(|f| s.draw(f)).unwrap();
     let text = frame_rows(&term).join("\n");
-    assert!(text.contains("Running python check.py") && text.contains("Checking main.py"));
-    assert!(text.contains("Ctrl+O more output") && !text.contains("55s"));
+    assert!(
+        text.contains(&format!(
+            "{} python check.py",
+            s.theme.spinner(s.spinner.get())
+        )) && text.contains("Checking main.py")
+    );
+    assert!(!text.contains("Ctrl+O") && !text.contains("55s"));
     assert_eq!(text.matches("1s").count(), 1, "{text}");
     assert!(!text.contains("Running command (1s)"));
     assert!(!text.contains("approval: allowed"));
@@ -2813,12 +3158,12 @@ fn history_return_control_owns_its_space_only_while_scrolled() {
     screen.scroll_up(12);
     term.draw(|f| screen.draw(f)).unwrap();
     let rows = frame_rows(&term);
-    let status = rows.last().unwrap();
+    let status = &rows[54];
     assert!(
-        status.contains("Back to latest · Ctrl+End") && !status.contains("context"),
+        status.trim() == "↓ Latest" && !status.contains("Ctrl+End"),
         "{status}"
     );
-    let Event::Mouse(click) = click_label(&term, "Back to latest") else {
+    let Event::Mouse(click) = click_label(&term, "↓ Latest") else {
         unreachable!()
     };
     let position = Position::new(click.column, click.row);
@@ -2828,7 +3173,7 @@ fn history_return_control_owns_its_space_only_while_scrolled() {
     );
     screen.scroll_to_bottom();
     term.draw(|f| screen.draw(f)).unwrap();
-    assert!(!frame_rows(&term).join("\n").contains("Back to latest"));
+    assert!(!frame_rows(&term).join("\n").contains("↓ Latest"));
     assert_ne!(
         screen.composer_hits.borrow().at(position),
         Some(ComposerAction::Follow)
@@ -2844,32 +3189,22 @@ fn long_conversation_keeps_turn_boundaries_and_jumps_to_the_matched_words() {
     }
     let mut term = Terminal::new(TestBackend::new(210, 57)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
-    // Ten complete question/answer panels require two views at this height.
-    let tail = frame_rows(&term);
-    s.scroll_to_top();
-    term.draw(|f| s.draw(f)).unwrap();
-    let top = frame_rows(&term);
+    // All ten pairs fit in this height without packing consecutive turns.
+    let rows = frame_rows(&term);
+    let mut previous = None;
     for i in 0..10 {
-        let rows = if i < 5 { &top } else { &tail };
         let pos = rows
             .iter()
             .position(|line| line.contains(&format!("Question {i}")))
             .unwrap();
-        let rect = s.body_area.get();
-        let body = |index: usize| {
-            let mut line = rows[index].chars();
-            let edge = line.next_back().unwrap();
-            assert!(matches!(edge, '│' | '▐'), "scrollbar at {index}: {edge:?}");
-            assert_eq!(rect.right(), 210);
-            line.as_str().trim()
-        };
-        assert!(
-            pos > 0 && body(pos - 1) == "▎",
-            "missing top edge for Question {i}"
-        );
-        assert!(rows[pos].contains("You") && body(pos + 1) == "▎");
-        assert!(body(pos + 2).is_empty() && rows[pos + 3].contains("▚ kazi"));
-        assert!(rows[pos + 4].contains(&format!("Answer {i}")));
+        assert!(rows[pos].trim_start().starts_with("› Question"));
+        assert!(rows[pos + 1].trim().is_empty());
+        assert!(rows[pos + 2].contains(&format!("Answer {i}")));
+        if let Some(last) = previous {
+            assert_eq!(pos, last + 5);
+            assert!(rows[pos - 2..pos].iter().all(|r| r.trim().is_empty()));
+        }
+        previous = Some(pos);
     }
     s.scroll_to_bottom();
     s.transcript.push_user("Inspect all cases");
@@ -2909,6 +3244,56 @@ fn long_conversation_keeps_turn_boundaries_and_jumps_to_the_matched_words() {
 }
 
 #[test]
+fn a_live_panel_can_be_opened_before_a_copyable_result_exists() {
+    let mut s = test_screen();
+    s.begin_task("check");
+    s.consume(AgentEvent::ToolStart {
+        id: "cmd".into(),
+        name: "run_command".into(),
+        summary: "cargo check".into(),
+    });
+    let mut term = Terminal::new(TestBackend::new(80, 26)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let pos = position_of(&term, "cargo check");
+    s.click_transcript(pos, KeyModifiers::NONE);
+    let tail = (1..=12)
+        .map(|n| format!("progress {n}\n"))
+        .collect::<String>();
+    s.transcript.command_progress("cmd", 1, &tail);
+    term.draw(|f| s.draw(f)).unwrap();
+    assert!(!frame_rows(&term).join("\n").contains("progress 7"));
+    let title = position_of(&term, "cargo check");
+    s.click_transcript(title, KeyModifiers::NONE);
+    term.draw(|f| s.draw(f)).unwrap();
+    let rows = frame_rows(&term).join("\n");
+    assert!(
+        rows.contains("progress 3") && !rows.contains("progress 2"),
+        "{rows}"
+    );
+    assert!(!rows.contains("Full output") && !rows.contains("lines omitted"));
+    assert!(s.transcript.tool_output(1).is_none());
+    assert!(s.transcript.search("progress 7").is_empty());
+    assert_eq!(position_of(&term, "cargo check"), title);
+    s.consume(AgentEvent::ToolEnd {
+        id: "cmd".into(),
+        name: "run_command".into(),
+        is_error: false,
+        preview: "done".into(),
+        output: tail.clone(),
+        diff: None,
+        elapsed_ms: 1300,
+    });
+    term.draw(|f| s.draw(f)).unwrap();
+    let rows = frame_rows(&term).join("\n");
+    assert_eq!(position_of(&term, "cargo check"), title);
+    assert!(rows.contains("Full output") && rows.contains("progress 3"));
+    assert_eq!(s.transcript.tool_output(1).unwrap(), tail);
+    s.click_transcript(title, KeyModifiers::NONE);
+    term.draw(|f| s.draw(f)).unwrap();
+    assert!(!frame_rows(&term).join("\n").contains("progress 7"));
+}
+
+#[test]
 fn active_command_progress_remains_accessible_while_reading_history() {
     let mut s = test_screen();
     for i in 0..100 {
@@ -2926,24 +3311,28 @@ fn active_command_progress_remains_accessible_while_reading_history() {
     s.transcript.command_progress("one", 0, "first output");
     term.draw(|f| s.draw(f)).unwrap();
     assert!(frame_rows(&term).join("\n").contains("first output"));
-    s.transcript
-        .command_progress("one", 7, "first output\nsecond\nthird\nfourth\nfifth");
+    s.transcript.command_progress(
+        "one",
+        7,
+        "first output\nsecond\nthird\nfourth\nfifth\nsixth",
+    );
     term.draw(|f| s.draw(f)).unwrap();
     let text = frame_rows(&term).join("\n");
     assert!(!text.contains("first output"));
-    assert!(text.contains("fifth") && text.contains("Ctrl+O more output"));
+    assert!(text.contains("sixth") && !text.contains("Ctrl+O"));
     s.transcript.set_details(true);
     term.draw(|f| s.draw(f)).unwrap();
     let text = frame_rows(&term).join("\n");
-    assert!(text.contains("first output") && text.contains("Ctrl+O less output"));
+    assert!(text.contains("first output") && !text.contains("Ctrl+O"));
     s.scroll_up(32);
     term.draw(|f| s.draw(f)).unwrap();
-    let status = frame_rows(&term).pop().unwrap();
+    let status = &frame_rows(&term)[54];
     assert!(
         status.contains("python audit.py one") && status.contains("7s"),
         "{status}"
     );
-    assert!(status.contains("Esc Stop") && status.contains("Ctrl+End"));
+    assert!(status.contains("↓ Latest") && !status.contains("Esc Stop"));
+    assert!(frame_rows(&term)[56].contains("■"));
 }
 
 #[test]

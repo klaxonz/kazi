@@ -142,7 +142,10 @@ fn diff_view_scrolls_and_clamps() {
         .collect();
     assert!(text.contains("diff · apply_patch"), "{text}");
     assert!(text.contains("+new"), "{text}");
-    assert!(text.contains("c copy"), "{text}");
+    assert!(!text.contains("c copy"), "{text}");
+    assert!(screen.menu_key(super::KeyCode::F(1).into()));
+    term.draw(|frame| screen.draw(frame)).unwrap();
+    assert!(super::super::tests::frame_rows(&term)[19].contains("c copy"));
 }
 
 #[test]
@@ -185,6 +188,7 @@ fn tool_output_reader_reaches_the_end_of_a_wide_line() {
     assert!(wrapped.contains("right edge"), "{wrapped}");
     screen.reader_key(key(KeyCode::Home));
     screen.reader_key(key(KeyCode::Char('w')));
+    assert!(screen.menu_key(key(KeyCode::F(1))));
     term.draw(|f| screen.draw(f)).unwrap();
     let aligned = super::super::tests::frame_rows(&term);
     assert_eq!(
@@ -208,6 +212,7 @@ fn help_switches_sections_and_scrolls_to_the_last_wrapped_row() {
     let mut screen = super::super::tests::test_screen();
     let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
     screen.overlay = Some(screen.help_overlay(true));
+    assert!(screen.menu_key(super::KeyCode::F(1).into()));
     terminal.draw(|frame| screen.draw(frame)).unwrap();
     let rows = super::super::tests::frame_rows(&terminal).join("\n");
     assert!(rows.contains("Tab commands") && rows.contains("Ctrl+J"));
@@ -283,7 +288,20 @@ fn pending_changes_show_the_write_action_at_narrow_widths() {
     term.draw(|f| screen.draw(f)).unwrap();
     let frame = super::super::tests::frame_rows(&term).join("\n");
     assert!(frame.contains("Review changes"), "{frame}");
-    assert!(frame.contains("Enter apply 1   Esc discard"), "{frame}");
+    assert!(
+        frame
+            .lines()
+            .any(|line| line.trim_start().starts_with("Enter apply 1 ")
+                && line.trim_end().ends_with("Esc discard")),
+        "{frame}"
+    );
+    assert!(!frame.contains("Space toggle"));
+    assert_eq!(screen.overlay_hit.get().unwrap().footer.height, 1);
+    assert!(screen.menu_key(super::KeyCode::F(1).into()));
+    term.draw(|f| screen.draw(f)).unwrap();
+    let expanded = super::super::tests::frame_rows(&term);
+    assert!(expanded[14].contains("Enter apply 1") && expanded[14].contains("Esc discard"));
+    assert!(expanded[15].contains("Space toggle"));
     let hit = screen.overlay_hit.get().unwrap();
     assert_eq!(hit.shown, 1);
     assert!(screen.overlay_click(hit.area.as_position()));

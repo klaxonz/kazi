@@ -89,6 +89,22 @@ impl Overlay {
         }
     }
 
+    /// A prompt that needs a decision always owns its controls. Reader
+    /// search owns the same space while the query is being edited.
+    pub(super) fn can_toggle_keys(&self) -> bool {
+        match self {
+            Self::Undo(_) => false,
+            Self::Rewind(r) => !r.panel.reviewing(),
+            Self::Sessions(s) => {
+                !s.confirming_delete() && !s.expanded.as_ref().is_some_and(|v| v.editing())
+            }
+            Self::Output(v) => !v.editing(),
+            Self::Diff(d) => !d.confirm_undo && !d.reader.editing(),
+            Self::Receipt(p) => !p.reader.editing(),
+            _ => true,
+        }
+    }
+
     pub(super) fn is_docked(&self) -> bool {
         matches!(self, Self::Palette(_) | Self::Search(_))
     }
@@ -152,31 +168,48 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
     } else if !overlay.is_docked() {
         dim_backdrop(f, screen, theme);
     }
+    let keys = ui.menu_keys;
     match overlay {
-        Overlay::Palette(p) => choices::draw_palette(f, screen, theme, p),
+        Overlay::Palette(p) => choices::draw_palette(f, screen, theme, p, keys),
         Overlay::Picker(p) => choices::draw_picker(f, screen, ui, p),
-        Overlay::Help(h) => help::draw_help(f, screen, theme, h),
+        Overlay::Help(h) => help::draw_help(f, screen, theme, h, keys),
         Overlay::Diff(d) => {
-            let (_, footer) =
-                d.reader
-                    .draw(f, screen, theme, 0, d.shortcuts(), d.undo_notice.as_deref());
+            let (_, footer) = d.reader.draw(
+                f,
+                screen,
+                theme,
+                0,
+                if keys || d.confirm_undo {
+                    d.shortcuts()
+                } else {
+                    ""
+                },
+                d.undo_notice.as_deref(),
+            );
             Some(Hit::footer(footer))
         }
         Overlay::Output(view) => {
-            let (_, footer) = view.draw(f, screen, theme, 0, view.shortcuts(), None);
+            let (_, footer) = view.draw(
+                f,
+                screen,
+                theme,
+                0,
+                if keys { view.shortcuts() } else { "" },
+                None,
+            );
             Some(Hit::footer(footer))
         }
         Overlay::Undo(panel) => undo::draw(f, screen, theme, panel),
-        Overlay::Rewind(review) => rewind::draw(f, screen, theme, &review.panel),
-        Overlay::Branch(panel) => branch::draw(f, screen, theme, panel),
-        Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s),
+        Overlay::Rewind(review) => rewind::draw(f, screen, theme, &review.panel, keys),
+        Overlay::Branch(panel) => branch::draw(f, screen, theme, panel, keys),
+        Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s, keys),
         Overlay::Queue(panel) => queue::draw(f, screen, ui, panel),
-        Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c),
+        Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c, keys),
         Overlay::Search(s) => choices::draw_search(f, screen, ui, s),
         Overlay::Settings(panel) => settings::draw(f, screen, ui, panel),
         Overlay::Receipt(panel) => receipt::draw(f, screen, ui, panel),
         Overlay::Tasks(panel) => tasks::draw(f, screen, ui, panel),
-        Overlay::Work(panel) => work::draw(f, screen, theme, panel),
+        Overlay::Work(panel) => work::draw(f, screen, theme, panel, keys),
     }
 }
 

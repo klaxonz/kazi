@@ -97,7 +97,8 @@ fn command(s: &mut Sheet, r: Rect, done: bool, target: &str) {
     let p = inset(r, 2);
     let x = r.x;
     // A small expansion must buy another line of output before padding.
-    let pad = u16::from(r.height >= 6);
+    let expanded = !done && !target.ends_with("_output");
+    let pad = u16::from(r.height >= if expanded { 8 } else { 6 });
     let y = p.y + pad;
     s.fill(r, Panel);
     let color = if done { Good } else { Focus };
@@ -350,7 +351,7 @@ pub fn workspace(s: &mut Sheet, id: &str) {
             if roomy {
                 file_rows(s, inset(thread, INSET), y, FileView::Proposed);
             }
-            let height = if edit.height >= 5 { 5 } else { 3 };
+            let height = if roomy { 5 } else { 3 };
             let top = (y + if roomy { 3 } else { 0 }).min(last - height - 1);
             let notice = band(main, top, height);
             proposal(s, notice);
@@ -372,7 +373,7 @@ pub fn workspace(s: &mut Sheet, id: &str) {
         let end = if split {
             edit.y - 1
         } else {
-            let yy = edit.y - if roomy || edit.height == 4 { 2 } else { 1 };
+            let yy = edit.y - if roomy { 2 } else { 1 };
             let q = inset(main, INSET);
             s.bold(q.x, yy, Sub, &format!("{count} queued"));
             s.text(q.x + 11, yy, Muted, FOLLOW_UPS[0]);
@@ -388,7 +389,7 @@ pub fn workspace(s: &mut Sheet, id: &str) {
         };
         let expand = state(&expand);
         // Spend the gap above expanded output on the log in a short window.
-        if output && edit.height == 4 && end < y + 5 {
+        if output && end < y + 5 {
             y -= 1;
         }
         let max_h = end - y;

@@ -1,4 +1,4 @@
- K   ~/kazi  /  Session                                                 Esc Back
+ K   Session                                                ~/kazi  git main  F1
                                                                                 
 Task 1 · Error details                                                          
                                                                                 
@@ -21,4 +21,4 @@ Task 1 · Error details
                                                                                 
                                                                                 
                                                                                 
- c copy raw   Ctrl+F find   F3 next   PgUp/PgDn   Esc back                      
+                                                                                

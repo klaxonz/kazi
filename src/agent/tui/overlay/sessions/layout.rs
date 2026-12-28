@@ -142,14 +142,18 @@ fn preview(s: &Sessions, width: usize, height: usize, theme: Theme) -> Vec<Line<
         {
             let user = *role == crate::llm::Role::User;
             let mut line = Line::from(Span::styled(
-                if user { "You   " } else { "Kazi  " },
+                if user {
+                    theme.glyph("› ", "> ")
+                } else {
+                    "  "
+                },
                 if user {
                     Style::default().fg(theme.user)
                 } else {
                     dim
                 },
             ));
-            let room = width.saturating_sub(6);
+            let room = width.saturating_sub(2);
             if index == hit.turn {
                 line.spans.extend(excerpt(hit, room, theme).spans);
             } else {
@@ -165,9 +169,13 @@ fn preview(s: &Sessions, width: usize, height: usize, theme: Theme) -> Vec<Line<
             .saturating_sub(height.saturating_sub(lines.len()));
         for line in recent.into_iter().skip(first) {
             let (label, body, style) = if let Some(body) = line.strip_prefix("you: ") {
-                ("You   ", body, Style::default().fg(theme.user))
+                (
+                    theme.glyph("› ", "> "),
+                    body,
+                    Style::default().fg(theme.user),
+                )
             } else if let Some(body) = line.strip_prefix("kazi: ") {
-                ("Kazi  ", body, dim)
+                ("  ", body, dim)
             } else {
                 ("", line, dim)
             };
@@ -218,7 +226,13 @@ fn confirmation(target: &super::DeleteTarget, width: usize) -> Vec<String> {
     lines
 }
 
-pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, s: &Sessions) -> Option<Hit> {
+pub(super) fn draw(
+    f: &mut Frame,
+    screen: Rect,
+    theme: Theme,
+    s: &Sessions,
+    show_keys: bool,
+) -> Option<Hit> {
     let count = s.matching_rows().count();
     let width = screen.width;
     s.confirmation_clipped.set(s.confirm_delete.is_some());
@@ -274,7 +288,11 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, s: &Sessions) -> O
             footer,
         });
     }
-    let keys = s.footer(width, screen.height >= 9);
+    let keys = if show_keys {
+        s.footer(width, screen.height >= 9)
+    } else {
+        String::new()
+    };
     let feedback = s.pattern_error.as_deref().or(s.feedback.as_deref());
     let badge = s
         .notice
@@ -314,7 +332,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, s: &Sessions) -> O
             } else {
                 0
             },
-            footer: keys.lines().count().max(1) as u16,
+            footer: keys.lines().count() as u16,
         },
     );
     ui::draw_field(

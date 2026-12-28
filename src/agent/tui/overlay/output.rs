@@ -27,6 +27,7 @@ use crate::agent::session::catalog::Query;
 pub(in crate::agent::tui) enum Kind {
     Tool,
     Report,
+    Context,
     Diagnostic,
     Session,
     Task,
@@ -98,6 +99,7 @@ impl Layout {
         text: &str,
         width: usize,
         wrap: bool,
+        kind: Kind,
         headers: &[FileHeader],
         comparison: Option<&[usize]>,
     ) {
@@ -112,6 +114,7 @@ impl Layout {
         self.rows.clear();
         let mut start = 0;
         let limit = if wrap { width } else { usize::MAX };
+        let words = matches!(kind, Kind::Report | Kind::Context | Kind::Task);
         let mut folded = headers.iter().filter(|h| !h.expanded).peekable();
         for (index, line) in text.lines().enumerate() {
             // A folded pair occupies one row but keeps both original byte ranges.
@@ -129,7 +132,7 @@ impl Layout {
                 continue;
             }
             let mut part = start;
-            for row in super::super::source_rows(line, limit) {
+            for row in super::super::split_rows(line, limit, words) {
                 self.rows.push(Row {
                     bytes: part..part + row.len(),
                     line_start: start,
@@ -449,6 +452,7 @@ impl PatchPreview {
             text,
             width,
             true,
+            Kind::Diff,
             &[],
             split.then_some(self.numbers.as_slice()),
         );
@@ -514,6 +518,12 @@ pub(in crate::agent::tui) struct OutputView {
 }
 
 impl OutputView {
+    /// Keep the terminal's line length in raw logs and source files. A
+    /// decorative gutter would introduce extra wraps in fixed-width data.
+    pub(in crate::agent::tui) fn full_width(&self) -> bool {
+        matches!(self.kind, Kind::Tool | Kind::Code | Kind::Diagnostic)
+    }
+
     pub(in crate::agent::tui) fn report(title: &str, text: String) -> Self {
         Self::document(title.into(), text, Kind::Report)
     }
@@ -869,6 +879,7 @@ impl OutputView {
                 theme.selection().add_modifier(Modifier::BOLD)
             }
             Kind::Diff => diff_style(source, self.source_numbers[row.number - 1], theme),
+            Kind::Context if row.number == 1 => theme.heading_style(),
             Kind::Diagnostic if row.number == 1 => theme.heading_style().fg(theme.err),
             Kind::Task if row.number == 1 => {
                 let color = if source.starts_with("Task complete") {
@@ -1069,15 +1080,18 @@ impl OutputView {
         notice: Option<&str>,
     ) -> (Rect, Rect) {
         let ahead = if screen.height >= 12 { 2 } else { 1 };
-        let footer = ui::bottom(screen, 1);
-        let actions = actions.min(screen.height.saturating_sub(ahead + 2));
+        let footer = ui::bottom(screen, u16::from(self.editing() || !keys.is_empty()));
+        let actions = actions.min(screen.height.saturating_sub(ahead + footer.height + 1));
         let notices = notice.map_or_else(Vec::new, |s| {
             super::wrap_identifier(s, usize::from(screen.width), 3)
         });
-        let notice_count =
-            (notices.len() as u16).min(screen.height.saturating_sub(ahead + actions + 2));
-        let gap = u16::from(screen.height >= 16);
-        let reserved = ahead + 1 + gap + actions + notice_count;
+        let notice_count = (notices.len() as u16).min(
+            screen
+                .height
+                .saturating_sub(ahead + actions + footer.height + 1),
+        );
+        let gap = u16::from(!footer.is_empty() && screen.height >= 16);
+        let reserved = ahead + footer.height + gap + actions + notice_count;
         let panel = ui::band(screen, ahead, screen.height.saturating_sub(reserved));
         let role = match self.kind {
             Kind::Tool | Kind::Answer => ui::Role::Base,
@@ -1110,6 +1124,7 @@ impl OutputView {
             self.text(),
             width,
             self.column.is_none(),
+            self.kind,
             &self.headers,
             dual.then_some(self.source_numbers.as_slice()),
         );
@@ -1160,6 +1175,7 @@ impl OutputView {
                 Paragraph::new(line).style(Style::default().fg(theme.warn)),
                 Rect {
                     y: list.bottom() + index as u16,
+                    height: 1,
                     ..footer
                 },
             );

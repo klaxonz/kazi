@@ -1,6 +1,6 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
@@ -10,6 +10,26 @@ use super::render::short_model;
 use super::ui;
 use super::Screen;
 use crate::tools::PermissionMode;
+
+/// A single stop control also indicates that we are waiting for the model.
+/// Fade its ink, never the shape or the surrounding text. Once another part
+/// of the screen is updating, this stays still.
+fn stop_mark(theme: super::Theme, tick: usize, waiting: bool) -> Line<'static> {
+    if theme.ascii() {
+        return Line::styled("[x]", Style::default().add_modifier(Modifier::BOLD));
+    }
+    let ink = match (theme.faint, theme.accent) {
+        (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) if waiting => {
+            // A smooth 2.4 second cycle, visible even at its dimmest.
+            let phase = (tick % 32) as f32 * std::f32::consts::TAU / 32.;
+            let weight = 0.5 + 0.5 * phase.cos();
+            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * weight).round() as u8;
+            Color::Rgb(mix(r, x), mix(g, y), mix(b, z))
+        }
+        _ => theme.dim,
+    };
+    Line::styled("■", Style::default().fg(ink))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ComposerAction {
@@ -65,6 +85,8 @@ pub(super) struct InputHit {
     budget: usize,
     first: usize,
     text_offset: usize,
+    /// End of the visible draft, including completion text and caret room.
+    free: Rect,
 }
 
 pub(super) struct Draft {
@@ -76,24 +98,16 @@ pub(super) struct Draft {
 }
 
 impl Draft {
-    pub(super) fn height(&self, roomy: bool) -> u16 {
-        self.rows.len().min(6) as u16
-            + if !self.with_status {
-                0
-            } else if roomy {
-                4
-            } else {
-                2
-            }
+    pub(super) fn height(&self) -> u16 {
+        self.rows.len().min(6) as u16 + u16::from(self.with_status)
     }
 }
 
 impl Screen {
     pub(super) fn draft(&self, width: u16, with_status: bool) -> Draft {
-        let padding = if with_status { 4 } else { 0 };
-        let budget = usize::from(width)
-            .saturating_sub(padding + 1 + self.theme.glyphs.prompt.width())
-            .max(1);
+        // Reserve a caret cell even at the end of a full-width CJK row.
+        let padding = if with_status { 6 } else { 0 };
+        let budget = usize::from(width).saturating_sub(padding + 1).max(1);
         let (rows, caret_row, caret_col) = self.input.visual_rows(budget);
         Draft {
             rows,
@@ -126,7 +140,7 @@ impl Screen {
         true
     }
 
-    pub(super) fn draw_input(&self, f: &mut Frame, area: Rect, draft: Draft, home: bool) {
+    pub(super) fn draw_input(&self, f: &mut Frame, area: Rect, draft: Draft) {
         if area.is_empty() {
             return;
         }
@@ -135,14 +149,11 @@ impl Screen {
             // Use the original draft, never the query, while the menu has focus.
             ui::surface(f, area, theme, ui::Role::Field);
             let content = ui::inset(area, 2);
-            let y = if area.height >= 3 { 1 } else { 0 };
-            let value = if self.input.text.is_empty() {
-                "Empty"
-            } else {
-                &self.input.text
-            };
-            let raw =
-                super::theme::sanitize_terminal(value).replace('\n', theme.glyph(" ↵ ", " / "));
+            if self.input.text.is_empty() {
+                return;
+            }
+            let raw = super::theme::sanitize_terminal(&self.input.text)
+                .replace('\n', theme.glyph(" ↵ ", " / "));
             let preview = ui::fit(
                 &raw,
                 usize::from(content.width.saturating_sub(7)),
@@ -152,58 +163,44 @@ impl Screen {
                 Span::styled("Draft  ", Style::default().fg(theme.faint)),
                 Span::styled(preview, Style::default().fg(theme.dim)),
             ]);
-            f.render_widget(line, ui::row(content, y));
+            let row = ui::row(content, 0);
+            f.render_widget(line, row);
+            self.composer_hits
+                .borrow_mut()
+                .add(row, ComposerAction::key(KeyCode::Esc));
             return;
         }
         let browse = self.browse.get() || self.overlay.is_some();
-        let active = if browse { theme.faint } else { theme.accent };
-        let inset = if draft.with_status { 2 } else { 0 };
         let status = draft.with_status && area.height >= 2;
-        let pad = u16::from(status && area.height >= draft.rows.len().min(6) as u16 + 4);
-        let extra = if status && area.height >= 3 {
-            2 + 2 * pad
-        } else {
-            u16::from(status)
-        };
-        let body = ui::band(area, pad, area.height.saturating_sub(extra).max(1));
-        ui::surface(f, area, theme, ui::Role::Field);
-        if draft.with_status {
-            ui::rail(f, area, theme, active);
-        }
+        let (edge, body) = ui::layout::split(area, u16::from(status));
+        let inset = if draft.with_status { 3 } else { 0 };
         if status {
-            let info = ui::inset(ui::row(area, area.height - 1 - pad), inset);
-            self.draw_metadata(f, info, home);
+            // Keep only the two ends of the frame. The intervening space
+            // belongs to the settings, the meter and the draft itself.
+            let ink = Style::default().fg(if browse { theme.border } else { theme.faint });
+            let last = area.height - 1;
+            for (i, left, right) in [
+                (0, theme.glyph("╭─", "+-"), theme.glyph("─╮", "-+")),
+                (last, theme.glyph("╰─", "+-"), theme.glyph("─╯", "-+")),
+            ] {
+                f.render_widget(Line::styled(left, ink), ui::row(area, i));
+                f.render_widget(Line::styled(right, ink).right_aligned(), ui::row(area, i));
+            }
+            if last > 1 {
+                for i in 1..last {
+                    let side = theme.glyph("│", "|");
+                    f.render_widget(Line::styled(side, ink), ui::row(area, i));
+                    f.render_widget(Line::styled(side, ink).right_aligned(), ui::row(area, i));
+                }
+            }
+            self.draw_metadata(f, ui::inset(edge, inset));
         }
-
-        let prompt = theme.glyphs.prompt;
-        let text_offset = usize::from(inset) + 1 + prompt.width();
+        let text_offset = usize::from(inset);
         let first = draft
             .caret_row
             .saturating_sub(usize::from(body.height.saturating_sub(1)));
-        self.input_hit.set(Some(InputHit {
-            area: body,
-            budget: draft.budget,
-            first,
-            text_offset,
-        }));
-        let prompt_style = Style::default().fg(active).add_modifier(Modifier::BOLD);
         let mut lines = Vec::with_capacity(usize::from(body.height));
         let mut ghost = (!browse).then(|| self.ghost_completion()).flatten();
-        if self.input.text.is_empty() && !browse {
-            let hints = if self.busy {
-                [" Queue a follow-up", " Add a task"]
-            } else if self.queue_paused && !self.queued.is_empty() {
-                [" Send a new task", " New task"]
-            } else if self.transcript.is_empty() {
-                [" What should we work on?", " Describe a task"]
-            } else {
-                [" Ask a follow-up", " Message"]
-            };
-            ghost = hints
-                .into_iter()
-                .find(|hint| hint.width() <= draft.budget)
-                .map(str::to_owned);
-        }
         for (index, text) in draft
             .rows
             .iter()
@@ -211,12 +208,7 @@ impl Screen {
             .skip(first)
             .take(usize::from(body.height))
         {
-            let lead = if index == first {
-                Span::styled(prompt, prompt_style)
-            } else {
-                Span::raw(" ")
-            };
-            let mut line = Line::from(vec![lead, Span::raw(" "), Span::raw(text.as_str())]);
+            let mut line = Line::from(text.as_str());
             if index == draft.caret_row {
                 if let Some(ghost) = ghost
                     .take()
@@ -227,6 +219,7 @@ impl Screen {
             }
             lines.push(line);
         }
+        let lines_end = lines.last().map_or(0, Line::width);
         f.render_widget(
             Paragraph::new(lines).style(Style::default().fg(if self.overlay.is_some() {
                 theme.dim
@@ -235,6 +228,22 @@ impl Screen {
             })),
             ui::inset(body, inset),
         );
+        // Leave a caret cell and two clear columns before any action. The
+        // draft always wraps at the same width, including when a task ends.
+        let free = if status && !browse {
+            let end = body.right() - inset;
+            let room = draft.budget.saturating_sub(lines_end + 2) as u16;
+            Rect::new(end - room, body.bottom() - 1, room, 1)
+        } else {
+            Rect::default()
+        };
+        self.input_hit.set(Some(InputHit {
+            area: body,
+            budget: draft.budget,
+            first,
+            text_offset,
+            free,
+        }));
         if !browse {
             f.set_cursor_position(Position::new(
                 (body.x + (text_offset + draft.caret_col) as u16).min(body.right() - 1),
@@ -265,29 +274,36 @@ impl Screen {
         let t = self.theme;
         let mut hits = self.composer_hits.borrow_mut();
         let mut bar = ui::ActionRow::new(f, area, t, &mut hits);
-        let page =
-            self.overlay.as_ref().is_some_and(super::Overlay::is_page) && !self.has_approval();
-        if page {
-            let exit = match &self.overlay {
-                Some(super::Overlay::Changeset(_)) => "Discard",
-                Some(super::Overlay::Diff(d)) if d.confirm_undo => "Cancel",
-                _ => "Back",
+        let page = self.overlay.is_some();
+        if !self.has_approval()
+            && area.width >= 32
+            && self
+                .overlay
+                .as_ref()
+                .is_none_or(super::Overlay::can_toggle_keys)
+        {
+            let ink = if page && self.menu_keys {
+                t.key_style()
+            } else {
+                Style::default().fg(t.dim)
             };
-            bar.shortcut("Esc", exit, Action::key(KeyCode::Esc), true);
-        } else if self.has_approval() || self.overlay.is_some() {
-            // The focused decision or filter owns all shortcuts.
-        } else if area.width >= 74 {
-            bar.shortcut("F2", "Settings", Action::key(KeyCode::F(2)), true);
-            bar.shortcut("Ctrl+R", "Sessions", Action::ctrl('r'), true);
-        } else {
-            bar.shortcut("Ctrl+R", "", Action::ctrl('r'), true);
+            bar.place(
+                Line::styled("F1", ink),
+                Some(Action::key(KeyCode::F(1))),
+                true,
+            );
+            if home && area.width >= 60 {
+                bar.place(
+                    Line::styled("Settings", Style::default().fg(t.dim)),
+                    Some(Action::key(KeyCode::F(2))),
+                    true,
+                );
+            }
         }
         bar.gap(2);
-        if !home && area.width >= 40 {
-            bar.place(Line::from(ui::tag(t, "K", t.accent)), None, false);
-        }
         let cwd = self.display_cwd.as_deref().unwrap_or(&self.cwd);
-        let cwd = super::theme::sanitize_terminal(cwd).replace('\n', " ");
+        let clean = |s: &str| super::theme::sanitize_terminal(s).replace('\n', " ");
+        let cwd = clean(cwd);
         let title = if self.has_generated_name() || self.session_name.is_empty() {
             if home {
                 "New session".into()
@@ -295,38 +311,85 @@ impl Screen {
                 "Session".into()
             }
         } else {
-            super::theme::sanitize_terminal(&self.session_name).replace('\n', " ")
+            clean(&self.session_name)
         };
-        if !cwd.is_empty() {
-            let budget = bar.room(false);
-            let reserve = (title.width() + 5).min(budget / 2);
-            let label = directory_label(&cwd, budget.saturating_sub(reserve).min(60), t.ascii());
-            let ink = if home { t.text } else { t.faint };
-            bar.place(
-                Line::styled(label, Style::default().fg(ink)),
-                (!page).then_some(Action::Directory),
-                false,
-            );
-            if bar.room(false) >= 7 {
-                bar.place(
-                    Line::styled("/", Style::default().fg(t.border)),
-                    None,
-                    false,
-                );
-            } else {
-                return;
-            }
+        let tag = !home && area.width >= 40;
+        if tag {
+            bar.place(Line::from(ui::tag(t, "K", t.accent)), None, false);
         }
-        let title = ui::fit(&title, bar.room(false), t.glyphs.ellipsis);
+        let title_width = if cwd.is_empty() {
+            bar.room(false)
+        } else {
+            bar.room(false) / 2
+        };
         bar.place(
-            Line::styled(title, t.body().add_modifier(Modifier::BOLD)),
+            Line::styled(
+                ui::fit(&title, title_width, t.glyphs.ellipsis),
+                t.body().add_modifier(Modifier::BOLD),
+            ),
             (!page).then(|| Action::ctrl('r')),
             false,
         );
+        if cwd.is_empty() {
+            return;
+        }
+        let branch = self
+            .git_branch
+            .as_deref()
+            .map(clean)
+            .filter(|s| !s.is_empty());
+        let room = bar.room(false);
+        let branch = branch.filter(|_| room >= 17).map(|b| {
+            let label = ui::fit(&b, (room / 2).saturating_sub(3).min(30), t.glyphs.ellipsis);
+            format!("git {label}")
+        });
+        let reserve = branch.as_ref().map_or(0, |s| s.width() + 2);
+        let path = directory_label(&cwd, room.saturating_sub(reserve).min(60), t.ascii());
+        if !home {
+            if let Some(branch) = &branch {
+                bar.place(
+                    Line::styled(branch.as_str(), Style::default().fg(t.dim)),
+                    None,
+                    true,
+                );
+            }
+        }
+        bar.place(
+            Line::styled(path, Style::default().fg(t.dim)),
+            (!page).then_some(Action::Directory),
+            !home,
+        );
+        if home {
+            if let Some(branch) = branch {
+                bar.place(
+                    Line::styled(branch, Style::default().fg(t.dim)),
+                    None,
+                    false,
+                );
+            }
+        }
     }
 
-    /// Persistent settings stay at fixed positions as the activity footer changes.
-    fn draw_metadata(&self, f: &mut Frame, area: Rect, home: bool) {
+    /// Only add a route when the user has worked with multiple providers
+    /// offering the same model. The picker always shows the full identifier.
+    fn model_label(&self) -> String {
+        let name = short_model(&self.provider_model);
+        if let Some(provider) = self.model_provider.as_deref() {
+            if self
+                .recent_models
+                .iter()
+                .filter_map(|id| id.split_once('/'))
+                .any(|(p, m)| p != provider && short_model(m) == name)
+            {
+                return format!("{provider}/{name}");
+            }
+        }
+        name
+    }
+
+    /// One line, two anchors. The right meter owns the context limit, the
+    /// left side reserves permission before clipping a long model name.
+    fn draw_metadata(&self, f: &mut Frame, area: Rect) {
         use ComposerAction as Action;
         let t = self.theme;
         let mut hits = self.composer_hits.borrow_mut();
@@ -336,125 +399,160 @@ impl Screen {
             PermissionMode::Review => ("Review", t.accent),
             PermissionMode::Plan => ("Plan", t.accent_alt),
             PermissionMode::Edit => ("Edit", t.accent),
-            PermissionMode::Yolo if area.width >= 40 => ("Auto-approve", t.err),
+            PermissionMode::Yolo if area.width >= 38 => ("Auto-approve", t.err),
             PermissionMode::Yolo => ("YOLO", t.err),
         };
+        let width = usize::from(area.width);
+        let clean = |s: &str| super::theme::sanitize_terminal(s).replace('\n', " ");
+        let model = clean(&self.model_label());
+        let effort = clean(self.reasoning_effort.as_deref().unwrap_or(&self.preset));
+        let mut gap = if width < 44 { 1 } else { 2 };
+        let min_left = mode.width() + gap + model.width().min(6);
+        if self.max_context > 0 && width >= min_left + 4 {
+            let pct = crate::agent::console::context_percent(self.est_tokens, self.max_context);
+            let under_warning = u128::from(self.est_tokens) * 5 < u128::from(self.max_context) * 3;
+            let color = if under_warning {
+                t.dim
+            } else {
+                t.usage_color(self.est_tokens, self.max_context)
+            };
+            let limit = compact_count(self.max_context);
+            let space = width.saturating_sub(min_left + 2);
+            let mut meter = Line::styled(pct, Style::default().fg(color));
+            if meter.width() + limit.width() < space {
+                // Keep the two groups visually distinct. In a narrow split,
+                // first spend the extra padding on the last characters of
+                // the model ID. Keep the normal spacing if it won't fit
+                // even with one cell between each pair of fields.
+                let labels =
+                    model.width() + effort.width() + mode.width() + meter.width() + limit.width();
+                let gaps = width.saturating_sub(labels + 2);
+                if (3..5).contains(&gaps) {
+                    gap = 1;
+                }
+                let reserve =
+                    (model.width() + effort.width() + mode.width() + 2 * gap + 4).max(min_left + 2);
+                let spare = width.saturating_sub(reserve + meter.width() + limit.width() + 2);
+                if spare >= 6 {
+                    meter.push_span(" ");
+                    let length = spare.min((width / 5).clamp(6, 24)) as u16;
+                    let fill = if under_warning { t.accent } else { color };
+                    meter.spans.extend(
+                        ui::progress(t, length, self.est_tokens, self.max_context, fill).spans,
+                    );
+                    meter.push_span(" ");
+                } else {
+                    meter.push_span(if gaps > 2 * gap + 1 { "  " } else { " " });
+                }
+                meter.push_span(Span::styled(limit, Style::default().fg(t.dim)));
+            }
+            if meter.width() <= space {
+                bar.place(meter, Some(Action::Command("context")), true);
+            }
+        }
+        bar.gap(gap as u16);
+        let rest = bar.room(false).saturating_sub(mode.width() + gap);
+        let show_effort =
+            !effort.is_empty() && rest >= effort.width() + gap + model.width().min(10);
+        let budget = rest.saturating_sub(if show_effort { effort.width() + gap } else { 0 });
+        if budget >= 3 {
+            let name = if model.contains('/') {
+                ui::clip_middle(&model, budget, t.glyphs.ellipsis)
+            } else {
+                ui::fit(&model, budget, t.glyphs.ellipsis)
+            };
+            bar.place(
+                Line::styled(name, t.body().add_modifier(Modifier::BOLD)),
+                (!self.busy).then_some(Action::Command("model")),
+                false,
+            );
+        }
+        if show_effort {
+            bar.place(
+                Line::styled(effort, Style::default().fg(t.dim)),
+                (!self.busy && self.reasoning_effort.is_none()).then_some(Action::Effort),
+                false,
+            );
+        }
         bar.place(
             Line::styled(mode, Style::default().fg(ink).add_modifier(Modifier::BOLD)),
             (!self.busy).then_some(Action::Permissions),
             false,
         );
-        let typing = !self.input.text.is_empty();
-        let commands = self.input.text.trim_start().starts_with('/');
-        let selecting = self.selected_suggestion().is_some();
-        if self.overlay.is_none()
-            && !self.browse.get()
-            && !commands
-            && !selecting
-            && area.width >= 38
-        {
-            let (key, action, code) = if self.busy {
-                ("Enter", "Queue", KeyCode::Enter)
-            } else if typing {
-                (
-                    "Enter",
-                    if self.queue_paused && !self.queued.is_empty() {
-                        "Send now"
-                    } else {
-                        "Send"
-                    },
-                    KeyCode::Enter,
-                )
-            } else if home && self.can_choose_prompt() {
-                ("Tab", "Example", KeyCode::Tab)
-            } else {
-                ("/", "Commands", KeyCode::Char('/'))
-            };
-            let label = format!("{key} {action}");
-            bar.place(
-                Line::styled(
-                    label,
-                    Style::default()
-                        .fg(if typing { t.accent } else { t.dim })
-                        .add_modifier(Modifier::BOLD),
-                ),
-                (typing || !self.busy).then(|| Action::key(code)),
-                true,
-            );
+    }
+
+    /// Keep ordinary controls on the writing line. A full-width draft
+    /// takes precedence; only a live action needs the spare row above it.
+    fn draw_input_actions(
+        &self,
+        bar: &mut ui::ActionRow<'_, '_, ComposerAction>,
+        completing: bool,
+    ) {
+        use ComposerAction as Action;
+        if self.browse.get() || completing {
+            return;
         }
-        let show_usage = self.max_context > 0 && (!home || self.est_tokens > 0);
-        let usage = if show_usage {
-            let tenths = self.est_tokens.saturating_mul(1000) / self.max_context;
-            if tenths % 10 == 0 {
-                format!("{}%", tenths / 10)
-            } else {
-                format!("{}.{}%", tenths / 10, tenths % 10)
-            }
-        } else {
-            String::new()
+        let Some(hit) = self.input_hit.get() else {
+            return;
         };
-        let dim = Style::default().fg(t.dim);
-        let effort = self.reasoning_effort.as_deref().unwrap_or(&self.preset);
-        let effort = super::theme::sanitize_terminal(effort).replace('\n', " ");
-        let reserve = if show_usage { usage.width() + 2 } else { 0 };
-        let separator = t.glyph("·", "|");
-        bar.gap(1);
-        let available = bar.room(false).saturating_sub(reserve);
-        let mut model =
-            super::theme::sanitize_terminal(&short_model(&self.provider_model)).replace('\n', " ");
-        // A long provider alias must never push the model identifier out of view.
-        if let Some(nick) = self.model_provider.as_deref().filter(|nick| {
-            area.width >= 80
-                && !nick.is_empty()
-                && *nick != model
-                && nick.width() + 1 + model.width() <= available.saturating_sub(2)
-        }) {
-            let nick = super::theme::sanitize_terminal(nick).replace('\n', " ");
-            model = format!("{nick}/{model}");
-        }
-        if !model.is_empty() && available >= 6 {
-            let label = ui::fit(&model, available - 2, t.glyphs.ellipsis);
-            bar.place(
-                Line::styled(separator, Style::default().fg(t.faint)),
-                None,
-                false,
-            );
-            bar.place(
-                Line::styled(label, dim),
-                (!self.busy).then_some(Action::Command("model")),
-                false,
-            );
-        }
-        bar.gap(2);
-        if !effort.is_empty() && effort.width() + 3 + reserve <= bar.room(false) {
-            bar.place(
-                Line::styled(separator, Style::default().fg(t.faint)),
-                None,
-                false,
-            );
-            bar.place(
-                Line::styled(effort, dim),
-                (!self.busy && self.reasoning_effort.is_none()).then_some(Action::Effort),
-                false,
-            );
-        }
-        if show_usage {
-            let color = if self.est_tokens.saturating_mul(100) / self.max_context < 60 {
-                t.faint
+        let text = self.input.text.trim();
+        let ready = !text.is_empty() && !text.starts_with('/');
+        let parked = self.input.has_parked_draft();
+        let stop = (self.busy && !self.cancelling && !parked).then(|| {
+            let waiting = self.active_tools.is_empty()
+                && self.transcript.streaming().is_empty()
+                && self.compaction.is_none()
+                && !self.auto_compacting
+                && !self
+                    .retry_wait
+                    .as_ref()
+                    .is_some_and(|wait| wait.borrow().is_some());
+            stop_mark(self.theme, self.spinner.get(), waiting)
+        });
+        let send = if !ready {
+            None
+        } else if self.busy {
+            Some("Queue")
+        } else if self.queue_paused && !self.queued.is_empty() {
+            Some("Send now")
+        } else {
+            Some(self.theme.glyph("↑", ">"))
+        };
+        let width = stop.as_ref().map_or(0, Line::width)
+            + send.map_or(0, UnicodeWidthStr::width)
+            + if stop.is_some() && send.is_some() {
+                2
             } else {
-                t.usage_color(self.est_tokens, self.max_context)
+                0
             };
-            let mut line = Line::default();
-            if bar.room(false) >= usage.width() + 8 {
-                line = ui::progress(t, 7, self.est_tokens, self.max_context, color);
-                line.push_span(" ");
+        let place = |row: &mut ui::ActionRow<'_, '_, Action>| {
+            if let Some(mark) = stop {
+                row.place(mark, Some(Action::key(KeyCode::Esc)), true);
             }
-            line.push_span(Span::styled(usage, Style::default().fg(color)));
-            bar.place(line, Some(Action::Command("context")), false);
+            if let Some(label) = send {
+                row.place(
+                    Line::styled(label, self.theme.key_style()),
+                    Some(Action::key(KeyCode::Enter)),
+                    true,
+                );
+            }
+        };
+        if width <= usize::from(hit.free.width) {
+            let mut inline = ui::ActionRow::new(bar.frame, hit.free, self.theme, bar.hits);
+            inline.gap(2);
+            place(&mut inline);
+        } else if self.busy || (self.queue_paused && !self.queued.is_empty()) {
+            place(bar);
         }
     }
 
-    pub(super) fn draw_status(&self, frame: &mut Frame, area: Rect, show_sidebar: bool) {
+    pub(super) fn draw_status(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        show_sidebar: bool,
+        completing: bool,
+    ) {
         use ComposerAction as Action;
         if area.is_empty() {
             return;
@@ -466,48 +564,38 @@ impl Screen {
         let key = |c| Action::key(KeyCode::Char(c));
         let enter = Action::key(KeyCode::Enter);
         let tab = Action::key(KeyCode::Tab);
-        let esc = Action::key(KeyCode::Esc);
         let browsing = self.browse.get();
-        let typing = !self.input.text.is_empty();
-        let suggestions = self.command_hints().len();
-        let completing = !browsing && suggestions > 0;
-        let mention = completing && self.mentions.choices(&self.input).is_some();
 
-        // Keep the action on Esc unambiguous, even in a narrow split.
+        self.draw_input_actions(&mut bar, completing);
         if browsing {
             bar.shortcut("i", "edit", key('i'), false);
-        } else if completing {
-            bar.shortcut("Esc", "hide", esc.clone(), true);
-        } else if self.input.has_parked_draft() {
-            bar.shortcut("Esc", "restore draft", esc.clone(), true);
-        } else if self.busy && !self.cancelling {
-            bar.shortcut("Esc", "Stop", esc.clone(), true);
+        } else if !completing && self.input.has_parked_draft() {
+            bar.place(
+                Line::styled("Restore draft", theme.key_style()),
+                Some(Action::key(KeyCode::Esc)),
+                true,
+            );
         }
         if self.reading.get().is_some() {
             let n = self.new_lines.get();
-            let ascii = theme.glyphs.prompt == ">";
-            let label = if n > 0 {
-                if ascii {
-                    format!("v {n} new | Ctrl+End")
-                } else {
-                    format!("↓ {n} new · Ctrl+End")
-                }
-            } else if bar.area.width >= 43 {
-                if ascii {
-                    "v Back to latest | Ctrl+End".into()
-                } else {
-                    "↓ Back to latest · Ctrl+End".into()
-                }
+            let arrow = theme.glyph("↓", "v");
+            let room = bar.room(true);
+            let mut label = if n == 0 {
+                format!("{arrow} Latest")
             } else {
-                "Ctrl+End latest".into()
+                format!("{arrow} {n} new")
             };
-            let label = if label.width() <= usize::from(bar.area.width) {
-                label
-            } else {
-                "Ctrl+End".into()
-            };
+            if n > 0 && label.width() > room {
+                label = format!("{arrow} {n}");
+            }
+            if label.width() > room {
+                label = format!(" {arrow} ");
+            }
             bar.place(
-                Line::styled(label, theme.selection().add_modifier(Modifier::BOLD)),
+                Line::styled(
+                    label,
+                    Style::default().fg(if n > 0 { theme.accent } else { theme.faint }),
+                ),
                 Some(Action::Follow),
                 true,
             );
@@ -533,53 +621,32 @@ impl Screen {
         }
         if browsing {
             if let Some(index) = self.focus.get() {
+                let live = self.transcript.live_at(index);
                 let label = if matches!(
                     self.transcript.tool_view(index),
                     super::transcript::ToolView::GroupHead { folded: true }
                 ) {
                     "expand"
-                } else if self
-                    .transcript
-                    .tool_at(index)
-                    .is_some_and(|card| card.diff.is_none())
+                } else if live
+                    || self
+                        .transcript
+                        .tool_at(index)
+                        .is_some_and(|card| card.diff.is_none())
                 {
                     "preview"
                 } else {
                     "open"
                 };
                 bar.shortcut("Enter", label, enter, false);
-                bar.shortcut("y", "copy", key('y'), false);
+                if !live {
+                    bar.shortcut("y", "copy", key('y'), false);
+                }
             } else {
                 bar.shortcut("PgUp", "scroll", Action::key(KeyCode::PageUp), false);
             }
             return;
         }
         if self.selected_suggestion().is_some() {
-            if suggestions > 1 {
-                let arrows = if theme.glyphs.prompt == ">" {
-                    "Up/Down"
-                } else {
-                    "↑/↓"
-                };
-                bar.place(Line::styled(arrows, theme.key_style()), None, false);
-            }
-            if mention {
-                bar.shortcut("Tab/Enter", "insert", tab, false);
-            } else {
-                bar.shortcut("Enter", "insert", enter, false);
-                if suggestions > 1 {
-                    bar.shortcut(
-                        "Tab",
-                        if self.ghost_completion().is_none() {
-                            "next"
-                        } else {
-                            "complete"
-                        },
-                        tab,
-                        false,
-                    );
-                }
-            }
             return;
         }
         if self.input.text.trim_start().starts_with('/') {
@@ -731,26 +798,12 @@ impl Screen {
             }
             return;
         }
-        if typing {
-            if area.width < 42 {
-                bar.shortcut(
-                    "Enter",
-                    if self.busy { "Queue" } else { "Send" },
-                    enter,
-                    false,
-                );
-            }
-            if self.input.text[..self.input.byte_of(self.input.cursor)]
-                .rsplit(char::is_whitespace)
-                .next()
-                .is_some_and(|token| token.starts_with('@'))
-            {
-                bar.shortcut("Tab", "complete path", tab, false);
-            } else if self.can_choose_prompt() {
-                bar.shortcut("Tab", "next example", tab, false);
-            } else if !self.busy {
-                bar.shortcut("Ctrl+J", "new line", Action::ctrl('j'), false);
-            }
+        if self.input.text[..self.input.byte_of(self.input.cursor)]
+            .rsplit(char::is_whitespace)
+            .next()
+            .is_some_and(|token| token.starts_with('@'))
+        {
+            bar.shortcut("Tab", "complete path", tab, false);
         }
         if self.busy {
             let available = usize::from(bar.area.width.saturating_sub(7));
@@ -758,45 +811,47 @@ impl Screen {
                 && self.active_tools.values().any(|name| name == "run_command"))
             .then(|| self.transcript.live_command())
             .flatten();
-            // The command row already has a timer. Keep a compact status when
-            // the user has scrolled away, otherwise offer live output controls.
-            if let Some(command) = command {
-                if self.reading.get().is_some() {
-                    let seconds = command.elapsed_ms / 1000;
-                    let suffix = if seconds > 0 {
-                        format!("  {seconds}s")
-                    } else {
-                        String::new()
-                    };
-                    let title =
-                        super::theme::sanitize_terminal(&command.summary).replace('\n', " ");
-                    let label = theme.clip(&title, available.saturating_sub(suffix.width()));
-                    bar.place(
-                        Line::styled(
-                            format!("{} {label}{suffix}", theme.spinner(self.spinner.get())),
-                            Style::default().fg(theme.accent),
-                        ),
-                        None,
-                        false,
-                    );
+            // Keep ongoing work in view when the user scrolls up. At the
+            // live edge the command already owns its title, timer and motion.
+            let waiting = self
+                .retry_wait
+                .as_ref()
+                .is_some_and(|state| state.borrow().is_some());
+            if let Some(command) = command.filter(|_| {
+                self.reading.get().is_some()
+                    || !self
+                        .hit_owner
+                        .borrow()
+                        .iter()
+                        .any(|&index| self.transcript.live_at(index))
+            }) {
+                let seconds = command.elapsed_ms / 1000;
+                let suffix = if seconds > 0 {
+                    format!("  {seconds}s")
                 } else {
-                    let label = if self.transcript.details() {
-                        "less output"
-                    } else {
-                        "more output"
-                    };
-                    bar.shortcut("Ctrl+O", label, Action::ctrl('o'), false);
-                }
-            } else {
+                    String::new()
+                };
+                let title = super::theme::sanitize_terminal(&command.summary).replace('\n', " ");
+                let label = theme.clip(&title, available.saturating_sub(suffix.width()));
+                bar.place(
+                    Line::styled(
+                        format!("{} {label}{suffix}", theme.spinner(self.spinner.get())),
+                        Style::default().fg(theme.accent),
+                    ),
+                    None,
+                    false,
+                );
+            } else if self.cancelling
+                || waiting
+                || self.compaction.is_some()
+                || self.auto_compacting
+                || (!self.active_tools.is_empty() && self.reading.get().is_some())
+            {
                 let label = format!(
                     "{} {}",
                     theme.spinner(self.spinner.get()),
                     self.activity_label(available)
                 );
-                let waiting = self
-                    .retry_wait
-                    .as_ref()
-                    .is_some_and(|state| state.borrow().is_some());
                 let color = if self.cancelling || waiting {
                     theme.warn
                 } else {
@@ -860,17 +915,6 @@ impl Screen {
                 false,
             );
         }
-        if self.reading.get().is_none()
-            && !self.busy
-            && self.feedback_text().is_none()
-            && !self.save_failed
-            && !typing
-            && !self.transcript.is_empty()
-        {
-            bar.shortcut("Ctrl+K", "Commands", Action::ctrl('k'), false);
-            bar.shortcut("Ctrl+F", "Find", Action::ctrl('f'), false);
-            bar.shortcut("F1", "Shortcuts", Action::key(KeyCode::F(1)), true);
-        }
     }
 
     fn activity_label(&self, width: usize) -> String {
@@ -915,10 +959,8 @@ impl Screen {
                 "delegate" => "Delegating",
                 _ => "Running tool",
             }
-        } else if !self.transcript.streaming().is_empty() {
-            "Writing a reply"
         } else {
-            "Waiting for a reply"
+            return String::new();
         };
         if secs == 0 {
             return activity.into();
@@ -932,6 +974,24 @@ impl Screen {
         } else {
             full
         }
+    }
+}
+
+/// Decimal token units match the context limits advertised by providers.
+pub(super) fn compact_count(n: u64) -> String {
+    if n < 1_000 {
+        return n.to_string();
+    }
+    let (unit, suffix) = if n >= 1_000_000 {
+        (1_000_000, "M")
+    } else {
+        (1_000, "k")
+    };
+    let tenth = u128::from(n) * 10 / unit;
+    if tenth % 10 == 0 {
+        format!("{}{suffix}", tenth / 10)
+    } else {
+        format!("{}.{}{suffix}", tenth / 10, tenth % 10)
     }
 }
 

@@ -37,7 +37,7 @@ fn history_finds_archived_goals_and_returns_to_the_same_selection() {
         "{text}"
     );
     let hit = s.overlay_hit.get().unwrap();
-    assert!(s.overlay_click(Position::new(hit.area.x, hit.area.y + 1)));
+    assert!(s.overlay_click(Position::new(hit.area.x, hit.area.y + hit.step)));
     key(&mut s, KeyCode::Enter);
     assert!(matches!(&s.overlay, Some(Overlay::Receipt(panel)) if panel.id == 9));
     assert!(s.reader_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));

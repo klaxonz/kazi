@@ -1,20 +1,20 @@
- K   D:/tmp  /  fix-flaky-test                        Ctrl+R
+   K   fix-flaky-test                 D:/tmp  git main  F1  
                                                             
+     ╰────────────────────────────────────────────────╯     
                                                             
-▎ You   Check the failing build and review the patch        
+     ✓ Edit src/lib.rs  +1  -1                              
+          1  - old                                          
+          1  + new                                          
                                                             
-▾ 8 tool calls  4 succeeded, 1 failed, 3 stopped  1 file    
-  ▾ Read src/lib.rs                            1 line  42ms 
-    │ pub fn build() {}                                     
-  ✓ Read src/main.rs                           1 line  42ms 
-  ✗ Command cargo check                        failed  42ms 
-    │ error: missing target                                 
-  ✓ Edit src/lib.rs                            +1  -1  42ms 
-  $ Ran cargo test                                     42ms 
-  ✗ Command cargo fmt                          denied  42ms 
-  ✗ Read build.log                          cancelled  42ms 
-  ✗ Command cargo doc                     not started  42ms 
-▎ ❯  Ask a follow-up                                        
-▎                                                           
-▎ Edit · deepseek-chat  ·  balanced  0%         / Commands  
-Ctrl+K Commands  Ctrl+F Find                    F1 Shortcuts
+     ╭─ ✓ cargo test ─────────────────────────────────╮     
+     │ ok                                             │     
+     ╰────────────────────────────────────────────────╯     
+                                                            
+     ✗ Command cargo fmt  denied                            
+                                                            
+     ✗ Read build.log  cancelled                            
+                                                            
+     ✗ Command cargo doc  not started                       
+                                                            
+  ╭─ deepseek-chat  balanced  Edit    0% ────────── 60k ─╮  
+  ╰─                                                    ─╯  

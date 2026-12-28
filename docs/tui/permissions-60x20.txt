@@ -1,20 +1,20 @@
- K   D:/tmp  /  fix-flaky-test                      Esc Back
+   K   fix-flaky-test                 D:/tmp  git main  F1  
                                                             
-Permissions                                     Session only
+  Permissions                                 Session only  
                                                             
-   Plan                                                     
-   Edit                                            current  
- ❯ Review                                                   
-   Read-only                                                
-   YOLO                                                     
-                                                            
-                                                            
-                                                            
-                                                            
-                                                            
-  Review edits before saving. Confirm commands.             
+     Plan                                                   
+     Edit                                        current    
+   ❯ Review                                                 
+     Read-only                                              
+     YOLO                                                   
                                                             
                                                             
                                                             
                                                             
- ↑/↓ move   Enter apply   Esc cancel                        
+                                                            
+                                                            
+                                                            
+    Review edits before saving. Confirm commands.           
+                                                            
+                                                            
+                                                            

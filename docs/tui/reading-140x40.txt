@@ -1,40 +1,40 @@
- K   D:/tmp  /  fix-flaky-test                                                                                Ctrl+R Sessions    F2 Settings
+   K   fix-flaky-test                                                                                                 D:/tmp  git main  F1  
                                                                                                                                             
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   › 切换主题后，怎么回到刚才读到的地方？                                                                                                   
                                                                                                                                             
-▎                                                                                                                                           
-▎ You   切换主题后，怎么回到刚才读到的地方？                                                                                                
-▎                                                                                                                                           
+     阅读长回答                                                                                                                             
                                                                                                                                             
-▚ kazi                                                                                                                                      
-阅读长回答                                                                                                                                  
+     切换主题时，kazi 会保留正在阅读的消息。正文会随窗口宽度重新换行。                                                                      
                                                                                                                                             
-切换主题时，kazi 会保留正在阅读的消息。正文会随窗口宽度重新换行。                                                                           
+     ▎ 验证步骤                                                                                                                             
+       • 查看 测试报告                                                                                                                      
+         ○ 逐个检查混合中文与 English 的长行，确认续行和列表正文对齐。                                                                      
+       ✓ 切换主题，检查阅读位置                                                                                                             
+       □ 缩小窗口，核对换行                                                                                                                 
                                                                                                                                             
-▎ 验证步骤                                                                                                                                  
-  • 查看 测试报告                                                                                                                           
-    ○ 逐个检查混合中文与 English 的长行，确认续行和列表正文对齐。                                                                           
-  ✓ 切换主题，检查阅读位置                                                                                                                  
-  □ 缩小窗口，核对换行                                                                                                                      
+       ▎ Tip                                                                                                                                
+       ▎ 折叠工具后仍可搜索输出。                                                                                                           
                                                                                                                                             
-  ▎ Tip                                                                                                                                     
-  ▎ 折叠工具后仍可搜索输出。                                                                                                                
+     场景      位置                                预期结果                                                                                 
+     ────────  ──────────────────────────────────  ──────────────────────────────                                                           
+     切换主题  src/agent/tui/transcript/render.rs  仍显示同一条消息及其附近的正文                                                           
+     返回      代码块                              保留原始草稿                                                                             
                                                                                                                                             
-场景      位置                                预期结果                                                                                      
-────────  ──────────────────────────────────  ──────────────────────────────                                                                
-切换主题  src/agent/tui/transcript/render.rs  仍显示同一条消息及其附近的正文                                                                
-返回      代码块                              保留原始草稿                                                                                  
-                                                                                                                                            
-╭─ rust  3 lines                                                                                                                Open  Copy  
-│ 1  if let Some(answer) = conversation.last() {                                                                                            
-│ 2      show(answer);                                                                                                                      
-╰ 3  }                                                                                                                                      
+     ╭─ rust  3 lines                                                                                                        Open  Copy     
+     │ 1  if let Some(answer) = conversation.last() {                                                                                       
+     │ 2      show(answer);                                                                                                                 
+     ╰ 3  }                                                                                                                                 
                                                                                                                                             
                                                                                                                                             
-▎                                                                                                                                           
-▎ ❯  Ask a follow-up                                                                                                                        
-▎                                                                                                                                           
-▎ Edit · deepseek/deepseek-chat  ·  balanced  ─────── 0%                                                                        / Commands  
-▎                                                                                                                                           
                                                                                                                                             
-Ctrl+K Commands    Ctrl+F Find                                                                                                  F1 Shortcuts
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+  ╭─ deepseek-chat  balanced  Edit                                                                      0% ──────────────────────── 60k ─╮  
+  ╰─                                                                                                                                    ─╯  

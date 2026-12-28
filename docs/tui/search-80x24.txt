@@ -1,24 +1,24 @@
- K   D:/tmp  /  fix-flaky-test                                                  
-                                                                                
-                                                                               │
-▚ kazi                                                                         │
-The pinned message test passed.                                                │
-▎                                                                              │
-▎ You   What happens when the window shrinks?                                  │
-▎                                                                              ▐
-                                                                               ▐
-▚ kazi                                                                         ▐
-Pinned messages stay in the context.                                           ▐
-                                                                                
- Find pinned▏                                                            2 of 4 
-                                                                                
-   You      Run the pinned message tests                                        
- ❯ Tool     test agent::context::tests::pinned ... ok                           
-   Answer   The pinned message test passed.                                     
-   Answer   Pinned messages stay in the context.                                
+   K   fix-flaky-test                                     D:/tmp  git main  F1  
                                                                                 
                                                                                 
+     ╭─ ✓ cargo test --lib pinned ────────────────────────────────────────╮     
+     │ test agent::context::tests::pinned ... ok                          │     
+     ╰────────────────────────────────────────────────────────────────────╯     
                                                                                 
-  Draft  Show me the diff                                                       
+     The pinned message test passed.                                            
                                                                                 
- Enter jump   Ctrl+E open   Ctrl+R sessions   Ctrl+U clear   Esc close          
+                                                                                
+   › What happens when the window shrinks?                                      
+                                                                                
+     Pinned messages stay in the context.                                       
+                                                                                
+    Find pinned▏                                                      2 of 4    
+                                                                                
+      Question  Run the pinned message tests                                    
+    ❯ Tool     test agent::context::tests::pinned ... ok                        
+      Answer   The pinned message test passed.                                  
+      Answer   Pinned messages stay in the context.                             
+                                                                                
+                                                                                
+                                                                                
+    Draft  Show me the diff                                                     

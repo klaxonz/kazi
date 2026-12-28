@@ -1,14 +1,12 @@
- K   D:/tmp  /  fix-flaky-test                                          Esc Back
+   K   fix-flaky-test                                     D:/tmp  git main  F1  
                                                                                 
-Task 3 details                                                                  
+  Task 3 details                                                                
                                                                                 
-   Finished with a failed check · 2.4s                                          
-   Goal     Explain why the test sometimes fails                                
-   Changes  No recorded file changes                                            
-   Check    Failed · cargo test --lib                                           
-                                                                                
-                                                                                
-                                                                                
+     Finished with a failed check · 2.4s                                        
+     Goal     Explain why the test sometimes fails                              
+     Changes  No recorded file changes                                          
+     Usage    2489 in · 92 out · 1630 cached · $0.000300                        
+     Check    Failed · cargo test --lib                                         
                                                                                 
                                                                                 
                                                                                 
@@ -16,9 +14,11 @@ Task 3 details
                                                                                 
                                                                                 
                                                                                 
- ❯ Draft a fix for the failed check                                             
-   View task record and patch                                                   
-   Run this task again                                                          
-   Back to conversation                                                         
                                                                                 
- ↑↓ move   Enter select   Ctrl+F find   c copy   Esc back                       
+                                                                                
+                                                                                
+                                                                                
+   ❯ Draft a fix for the failed check                                           
+     View task record and patch                                                 
+     Run this task again                                                        
+     Back to conversation                                                       

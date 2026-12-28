@@ -1,20 +1,20 @@
- K   D:/tmp  /  fix-flaky-test                              
+   K   fix-flaky-test                 D:/tmp  git main  F1  
                                                             
-                                                           │
-▚ kazi                                                     │
-The pinned message test passed.                            │
-                                                           │
-▎ You   What happens when the window shrinks?              ▐
-                                                           ▐
-▚ kazi                                                     ▐
-Pinned messages stay in the context.                       ▐
+     │ test agent::context::tests::pinned ... ok      │     
+     ╰────────────────────────────────────────────────╯     
                                                             
- Find missing▏                                              
-   No matches in this chat                                  
+     The pinned message test passed.                        
                                                             
                                                             
+   › What happens when the window shrinks?                  
+                                                            
+     Pinned messages stay in the context.                   
+                                                            
+    Find missing▏                                           
+                                                            
+      No matches in this chat                               
                                                             
                                                             
-  Draft  Empty                                              
                                                             
- Ctrl+R search sessions   Ctrl+U clear   Esc close          
+                                                            
+                                                            

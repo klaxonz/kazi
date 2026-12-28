@@ -1,20 +1,20 @@
-~/Code/kazi  /  New session                           Ctrl+R
-                                                            
-██                      ██   ⣀                   ⣀⣤⣴⣶⣿⡿⡿⣖⢄  
-██  ▄▄▄ ▄▄▄▄▄▄  ▄▄▄▄▄▄▄ ▄▄   ⣿⣿⡶⡤⡀         ⢀⣀⣤⣶⣾⣿⣿⣯⢯⡳⡳⣝⢮⡪⣓⢕⠄
-██▄██▀   ▄▄▄███    ▄██▀ ██   ⣷⣷⣿⣿⣿⣯⣶⣤⣄⣀ ⣠⣴⣿⣿⣿⣿⣿⡿⣟⢮⡪⣓⢝⠮⡲⢕⠭⡪⣕⢭
-██▀██▄  ██▀  ██  ▄██▀   ██   ⣾⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠿⠿⠛⠋⠁⠈⠲⣕⢭⡪⣕⢭⡪⣓⢝⢮⡲⣕
-██  ▀██ ▀██▄███ ███▄▄▄▄ ██   ⣿⣿⠿⠿⠿⠛⠛⠋⠉⠉          ⠐⢕⢮⡲⣕⣝⢮⣳⣵⣽⣾
-                                                   ⠑⠽⣾⣾⣿⠿⠟⠛⠉
-                                                            
-Recent sessions                                      More  ›
-★  fix-flaky-test                                    12m ago
-·  context-budget                                     2h ago
+  New session  ~/Code/kazi  git main                    F1  
                                                             
                                                             
                                                             
+   ██                      ██   ⣀               ⣀⣤⣶⣿⡿⣯⡢⡀    
+   ██  ▄▄▄ ▄▄▄▄▄▄  ▄▄▄▄▄▄▄ ▄▄   ⡿⣷⢦⣀       ⢀⣀⣤⣶⣿⣿⢿⣝⠮⣝⠮⢝⣒⠄   
+   ██▄██▀   ▄▄▄███    ▄██▀ ██   ⣿⣻⣿⣿⣷⣦⣄⣀⢀⣠⣾⣿⣿⣿⣿⡿⢮⣓⠮⣝⡲⠭⣓⡪⢭   
+   ██▀██▄  ██▀  ██  ▄██▀   ██   ⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⠿⠛⠋⠁⠩⣕⡪⢭⣒⠮⢝⡲⢭⣓   
+   ██  ▀██ ▀██▄███ ███▄▄▄▄ ██   ⣿⡿⠿⠿⠛⠛⠉⠉        ⠐⢭⣕⠶⣝⡳⣭⣷⣿   
+                                                  ⠪⢿⣾⡿⠿⠛⠉   
                                                             
-▎ ❯  What should we work on?                                
-▎                                                           
-▎ Edit · deepseek-v4.1-flash  ·  high  6.4%    Tab Example  
-/ Commands  @ Files                             F1 Shortcuts
+   Recent sessions                                More  ›   
+   ★  fix-flaky-test         Isolate a shared t…  12m ago   
+   ·  context-budget         Keep pinned message…  2h ago   
+                                                            
+                                                            
+                                                            
+                                                            
+  ╭─ deepseek-v4.1-flash  high  Edit    6.4% ━────── 1M ─╮  
+  ╰─                                                    ─╯  

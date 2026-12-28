@@ -1,17 +1,15 @@
- K   D:/tmp  /  fix-flaky-test                                                                                                      Esc Back
+   K   fix-flaky-test                                                                                                 D:/tmp  git main  F1  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                             
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Rewind · fix-flaky-test                                                                                                      Step 1 of 2  
                                                                                                                                             
-Rewind · fix-flaky-test                                                                                                          Step 1 of 2
+   Filter ▏ Choose a question                                                                                                               
                                                                                                                                             
- Filter ▏ Choose a question                                                                                                                 
+     1  Identify the flaky tests                                        Before #2  ·  Keep the first turn when restoring the chat           
                                                                                                                                             
-   1  Identify the flaky tests                                          Before #2  ·  Keep the first turn when restoring the chat           
+  ❯  2  Give each test a private fixture            2 files changed     Give each test a private fixture                                    
                                                                                                                                             
-❯  2  Give each test a private fixture              2 files changed     Give each test a private fixture                                    
-                                                                                                                                            
-   3  Run the full suite                                                                                                                    
-                                                                                                                                            
+     3  Run the full suite                                                                                                                  
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
@@ -35,6 +33,8 @@ Rewind · fix-flaky-test                                                        
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                             
- Up previous   Down next   Enter review   Esc cancel                                                                                        
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            

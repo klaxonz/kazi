@@ -12,93 +12,102 @@ use super::super::wrap_ranges;
 use super::Hit;
 use crate::agent::console;
 
-/// Key bindings shown by the help overlay and the footer hint.
-pub const KEY_BINDINGS: &[(&str, &str)] = &[
-    ("Enter", "send the task (queues while the agent is busy)"),
-    ("Alt+Up", "manage queued tasks without losing your draft"),
-    ("Ctrl+J", "insert a newline"),
-    ("/", "show slash command suggestions"),
-    ("Ctrl+K", "find a command and keep your draft"),
-    ("Tab on welcome", "fill or cycle through example tasks"),
+type Keys = &'static [(&'static str, &'static str)];
+
+/// Put the actions that change the next submission on the first screen.
+/// A key may have a different role in a reader, a review or a session list.
+pub const KEY_BINDINGS: &[(&str, Keys)] = &[
     (
-        "Enter on /...",
-        "fill the suggested command before running it",
-    ),
-    ("@path", "attach a file to the task"),
-    ("Tab", "complete a command, argument, or @path"),
-    ("Ctrl+Z / Ctrl+Y", "undo / redo the input"),
-    ("Ctrl+← / Ctrl+→", "move by word"),
-    (
-        "Ctrl+O",
-        "switch between compact and detailed tool previews",
-    ),
-    ("Ctrl+B", "toggle the workspace sidebar on wide terminals"),
-    (
-        "Ctrl+F",
-        "find in chat · Enter jump · Tab insert prompt",
-    ),
-    ("Ctrl+R", "switch sessions or search across chats from Find"),
-    ("F2 / F3 / Tab", "sessions · star / preview / favorites"),
-    ("F4 in sessions", "branch from a question or the end of a chat"),
-    ("F5 / F6 / F7", "models · test / set default / set backup"),
-    ("Ctrl+T", "cycle the colour theme"),
-    ("Ctrl+E", "read a search hit or open the latest tool result"),
-    ("Space / e", "browse: fold tools / read the full result"),
-    (
-        "w",
-        "tool output: toggle wrapping · Left/Right pan unwrapped lines",
-    ),
-    ("g / G / c", "reader: first page / last page / copy content"),
-    (
-        "b / n",
-        "answer: open code · code or diff: toggle line numbers",
+        "Compose",
+        &[
+            ("Enter", "send · queue while running"),
+            ("Ctrl+J", "new line"),
+            ("/", "commands"),
+            ("@path", "attach a file"),
+            ("Tab", "complete a command, argument or path"),
+            ("Ctrl+P", "next permission mode"),
+            ("Shift+Tab", "next reasoning preset while idle"),
+            ("/model", "choose a model and provider"),
+            (
+                "Esc",
+                "close suggestions or a panel first, then stop work or switch focus",
+            ),
+        ],
     ),
     (
-        "[ / ]",
-        "previous / next file or code block · { / } diff hunk",
-    ),
-    ("o", "tool diff: read the original output"),
-    ("F1", "open keyboard shortcuts"),
-    ("F2", "open settings"),
-    (
-        "F3 / Shift+F3",
-        "open search or jump to the next / previous hit",
-    ),
-    ("/tasks [filter]", "find a task, inspect its changes or open details"),
-    ("/queue", "edit, reorder, remove or pause follow-ups"),
-    ("/save", "retry saving this conversation"),
-    ("Ctrl+P", "switch to the next permission mode"),
-    ("Shift+Tab", "next reasoning preset while idle"),
-    ("Shift+↑/↓", "next / previous reasoning preset while idle"),
-    ("PgUp/PgDn", "scroll (Ctrl+Home/End jump)"),
-    (
-        "Mouse",
-        "wheel scrolls · click a tool to preview · Ctrl+click for source · right-click copies · Open / Copy on a code block",
-    ),
-    (
-        "space / a / n",
-        "pending changes: toggle file · accept all · reject all",
+        "Session",
+        &[
+            ("Ctrl+F", "find in chat · Enter jumps · Tab inserts"),
+            ("Ctrl+R", "switch sessions or search across chats"),
+            ("Alt+Up", "manage queued tasks"),
+            ("Ctrl+O", "expand or collapse tool output"),
+            ("Ctrl+E", "open a search hit or the latest tool result"),
+            ("Ctrl+B", "show or hide the sidebar on wide screens"),
+            ("Ctrl+K", "find a command without losing your draft"),
+            ("F1 / F2", "shortcuts / settings"),
+            ("F1 in a menu", "show or hide this menu’s shortcuts"),
+            ("Tab in help", "switch between commands and shortcuts"),
+            ("Ctrl+T", "next colour theme"),
+            ("/tasks [filter]", "task history, changes and details"),
+            ("/queue", "edit, reorder, remove or pause follow-ups"),
+            ("/save", "retry saving this conversation"),
+            ("Ctrl+C", "stop the current task or quit when idle"),
+            ("Ctrl+D", "delete forward or quit on empty input"),
+        ],
     ),
     (
-        "Esc",
-        "close suggestions or a panel first, then stop work or switch focus",
+        "Editing and selection",
+        &[
+            ("Ctrl+Z / Ctrl+Y", "undo / redo"),
+            ("Ctrl+← / Ctrl+→", "move by word"),
+            ("Shift+↑/↓", "next / previous preset while idle"),
+            ("Enter on /...", "complete a suggestion before running it"),
+            ("Tab on welcome", "cycle through examples"),
+            ("F2 / F3 / Tab", "sessions · star / preview / favourites"),
+            ("F4 in sessions", "branch at a question or the end"),
+            ("F5 / F6 / F7", "models · test / set default / set backup"),
+        ],
     ),
     (
-        "j / k · g / G",
-        "browse: next / previous item · first / newest",
+        "Approval and review",
+        &[
+            ("y / a / n", "allow once / same command this session / deny"),
+            ("r", "deny with a reason"),
+            (
+                "Space / a / n",
+                "toggle one file / select all / exclude all",
+            ),
+        ],
     ),
-    ("y / n", "browse: copy the focused item / copy the answer"),
     (
-        "Enter / i",
-        "browse: toggle a tool preview or open a diff or task / type",
+        "Reading",
+        &[
+            ("PgUp/PgDn", "scroll · Ctrl+Home/End jumps"),
+            (
+                "F3 / Shift+F3",
+                "open search or go to the next / previous hit",
+            ),
+            ("j / k · g / G", "next / previous item · first / newest"),
+            ("Space / e", "fold tools / read the full result"),
+            ("y / n", "copy the focused item / copy the answer"),
+            ("Enter / i", "open the focused item / type"),
+            ("g / G / c", "reader · first page / last page / copy"),
+            ("w", "wrap tool output · Left/Right pans unwrapped lines"),
+            (
+                "b / n",
+                "open code in an answer / toggle line numbers in code or diff",
+            ),
+            (
+                "[ / ]",
+                "previous / next file or code block · { / } changes hunk",
+            ),
+            ("o", "show the original tool output from a diff"),
+            (
+                "Mouse",
+                "wheel scrolls · click previews · Ctrl+click opens source · right-click copies",
+            ),
+        ],
     ),
-    ("Ctrl+C", "stop the running task or quit when idle"),
-    ("Ctrl+D", "delete the next character or quit on empty input"),
-    (
-        "y / a / n",
-        "approval: once / same command this session / deny",
-    ),
-    ("r", "approval: deny and type a reason for the model"),
 ];
 
 /// Full-screen scrollable help.
@@ -142,7 +151,13 @@ impl Help {
     }
 }
 
-pub(super) fn draw_help(f: &mut Frame, screen: Rect, theme: Theme, help: &Help) -> Option<Hit> {
+pub(super) fn draw_help(
+    f: &mut Frame,
+    screen: Rect,
+    theme: Theme,
+    help: &Help,
+    keys: bool,
+) -> Option<Hit> {
     let title = if help.shortcuts {
         "Keyboard shortcuts"
     } else {
@@ -157,7 +172,7 @@ pub(super) fn draw_help(f: &mut Frame, screen: Rect, theme: Theme, help: &Help) 
             meta: "",
             filter: false,
             preview: 0,
-            footer: 1,
+            footer: u16::from(keys),
         },
     );
     let inner = page.list;
@@ -253,10 +268,15 @@ pub fn help_lines(theme: Theme, shortcuts: bool) -> Vec<Line<'static>> {
         ])
     };
     if shortcuts {
-        KEY_BINDINGS
-            .iter()
-            .map(|(key, what)| row(key, what, 16))
-            .collect()
+        let mut lines = Vec::new();
+        for (name, keys) in KEY_BINDINGS {
+            if !lines.is_empty() {
+                lines.push(Line::default());
+            }
+            lines.push(Line::styled(format!("  {name}"), theme.key_style()));
+            lines.extend(keys.iter().map(|(key, what)| row(key, what, 16)));
+        }
+        lines
     } else {
         console::command_rows("/")
             .iter()

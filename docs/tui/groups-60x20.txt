@@ -1,20 +1,20 @@
- K   D:/tmp  /  fix-flaky-test                        Ctrl+R
+   K   fix-flaky-test                 D:/tmp  git main  F1  
                                                             
+     ╰────────────────────────────────────────────────╯     
                                                             
-▎ You   Check the failing build and review the patch        
+     ✓ Edit src/lib.rs  +1  -1                              
+          1  - old                                          
+          1  + new                                          
                                                             
-▸ 8 tool calls  4 succeeded, 1 failed, 3 stopped  1 file    
-  ✗ Command cargo check                        failed  42ms 
-  ✗ Command cargo fmt                          denied  42ms 
-  ✗ Read build.log                          cancelled  42ms 
-  ✗ Command cargo doc                     not started  42ms 
+     ╭─ ✓ cargo test ─────────────────────────────────╮     
+     │ ok                                             │     
+     ╰────────────────────────────────────────────────╯     
                                                             
+     ✗ Command cargo fmt  denied                            
                                                             
+     ✗ Read build.log  cancelled                            
                                                             
+     ✗ Command cargo doc  not started                       
                                                             
-                                                            
-                                                            
-▎ ❯  Ask a follow-up                                        
-▎                                                           
-▎ Edit · deepseek-chat  ·  balanced  0%         / Commands  
-Ctrl+K Commands  Ctrl+F Find                    F1 Shortcuts
+  ╭─ deepseek-chat  balanced  Edit    0% ────────── 60k ─╮  
+  ╰─                                                    ─╯  

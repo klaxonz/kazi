@@ -1539,7 +1539,7 @@ async fn a_hung_approval_does_not_hang_the_round() {
 async fn cancel_stops_session_jobs_instead_of_orphaning_them() {
     let jobs = crate::tools::jobs::JobTable::new();
     let cmd = if cfg!(windows) {
-        "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+        "powershell -NoProfile -NonInteractive -Command Start-Sleep -Seconds 30"
     } else {
         "sleep 30"
     };
@@ -1846,7 +1846,7 @@ async fn cancel_bites_while_the_feedback_check_runs() {
         },
     ];
     let check = if cfg!(windows) {
-        "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+        "powershell -NoProfile -NonInteractive -Command Start-Sleep -Seconds 30"
     } else {
         "sleep 30"
     };

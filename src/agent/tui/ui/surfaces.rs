@@ -61,7 +61,9 @@ pub fn tag<'a>(t: Theme, label: &str, color: Color) -> Span<'a> {
 }
 
 pub fn progress(t: Theme, width: u16, n: u64, total: u64, color: Color) -> Line<'static> {
-    let done = (u128::from(n.min(total)) * u128::from(width) / u128::from(total.max(1))) as u16;
+    let filled = u128::from(n.min(total)) * u128::from(width) / u128::from(total.max(1));
+    // Keep small, non-zero usage distinguishable from a fresh context.
+    let done = (filled as u16).max(u16::from(width > 0 && total > 0 && n > 0));
     Line::from(vec![
         Span::styled(
             t.glyph("━", "=").repeat(done.into()),
@@ -129,6 +131,22 @@ mod tests {
         assert_eq!(fit("旧版→新版", 4, "…"), "旧…");
         assert_eq!(fit("abc", 0, "..."), "");
         assert_eq!(fit("abc", 2, "..."), "ab");
+    }
+
+    #[test]
+    fn a_small_request_is_visible_without_filling_the_meter() {
+        for (width, n, total, lit) in [
+            (0, 1, 60_000, 0),
+            (21, 0, 60_000, 0),
+            (21, 50, 0, 0),
+            (21, 2500, 60_000, 1),
+            (21, 59_999, 60_000, 20),
+            (21, 100_000, 60_000, 21),
+        ] {
+            let line = progress(Theme::default(), width, n, total, Color::Reset);
+            assert_eq!(line.spans[0].width(), lit);
+            assert_eq!(line.width(), width as usize);
+        }
     }
 
     #[test]

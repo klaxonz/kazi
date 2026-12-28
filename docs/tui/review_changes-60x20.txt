@@ -1,20 +1,20 @@
- K   D:/tmp  /  fix-flaky-test                   Esc Discard
+   K   fix-flaky-test                 D:/tmp  git main  F1  
                                                             
-Review changes · Task #3                     1 of 2 selected
+  Review changes · Task #3                 1 of 2 selected  
                                                             
- [x] src/greeting.py                                  +2 −2 
- [ ] tests/test_greeting.py                           +1 −1 
+   [x] src/greeting.py                              +2 −2   
+   [ ] tests/test_greeting.py                       +1 −1   
                                                             
- src/greeting.py                                            
-     │ @@ -1,2 +1,2 @@                                      
-   1 │  def greet(name):                                    
-   2 │ -    return 'Hello ' + name                          
-   2 │ +    return f'Hello, {name}!'                        
-     │ @@ -22,2 +22,2 @@                                    
-  22 │  def closing(name):                                  
-  23 │ -    return 'Bye ' + name                            
-  23 │ +    return f'Bye, {name}!'                          
+   src/greeting.py                                          
+       │ @@ -1,2 +1,2 @@                                    
+     1 │  def greet(name):                                  
+     2 │ -    return 'Hello ' + name                        
+     2 │ +    return f'Hello, {name}!'                      
+       │ @@ -22,2 +22,2 @@                                  
+    22 │  def closing(name):                                
+    23 │ -    return 'Bye ' + name                          
+    23 │ +    return f'Bye, {name}!'                        
                                                             
                                                             
- Enter apply 1   Esc discard                                
- Space toggle   ↑↓ file   a all   n none                    
+                                                            
+   Enter apply 1                              Esc discard   

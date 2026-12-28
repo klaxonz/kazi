@@ -1,24 +1,24 @@
- K   ~/kazi  /  Session                                                 Esc Back
+   K   Session                                            ~/kazi  git main  F1  
                                                                                 
-Recent models                                                      Retry task #1
+  Recent models                                                  Retry task #1  
                                                                                 
- Find ▏ Provider or model                                                       
+   Find ▏ Provider or model                                                     
                                                                                 
-   magpie/clinepass/cline-pass/deepseek-v4.1-flash  current · Unavailable       
- ❯ magpie/auto/deepseek-v4.1-flash                  backup · Ready              
-   local/qwen3                                      Ready                       
-   Browse all models                                                            
+     magpie/clinepass/cline-pass/deepseek-v4.1-flash  current · Unavailable     
                                                                                 
+   ❯ magpie/auto/deepseek-v4.1-flash                  backup · Ready            
                                                                                 
+     local/qwen3                                      Ready                     
                                                                                 
-                                                                                
-                                                                                
-  magpie/auto/deepseek-v4.1-flash                                               
-  backup · Ready                                                                
-  Enter switches. Ctrl+R switches and retries.                                  
+     Browse all models                                                          
                                                                                 
                                                                                 
-────────────────────────────────────────────────────────────────────────────────
                                                                                 
- Enter select   Ctrl+R switch & retry   Tab all   Esc close                     
- F5 test   F6 default   F7 backup                                               
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+    magpie/auto/deepseek-v4.1-flash                                             
+    backup · Ready                                                              
+    Switching models does not retry the task.                                   
+                                                                                

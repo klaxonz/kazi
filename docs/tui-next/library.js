@@ -1,9 +1,9 @@
 // group, label, contract, state examples, renderer, constraint
 // Examples are rectangular regions of actual frames, not reimplemented in CSS.
 const patterns = {
-  Composer:["输入与导航","输入区","上沿交代下一次提问会用到的设置。输入文字、问题和回答从同一列开始。","long long_draft idle draft progress","dock::Dock","两行起步，输入时收起行尾提示。独立单栏页可在本地试写，换行时向上生长。等待授权时收起输入区。"],
+  Composer:["输入与导航","输入区","上沿交代下一次提问会用到的设置。输入文字、问题和回答从同一列开始。","long long_draft idle draft progress","dock::Dock","两行起步，空闲输入行只显示光标。独立单栏页可在本地试写，换行时向上生长。等待授权时收起输入区。"],
   Signature:["输入与导航","品牌字标","首页保留方块字标。宽屏将波纹收在字标下方，为最近会话留出独立一列。","idle idle:0","brand::signature + wave","字标为 26 列、5 行。波纹使用 2 × 4 点阵字符。ASCII 模式只保留字符字标和产品名。"],
-  WorkspaceHeader:["输入与导航","工作区标题","会话名与切换入口固定在左，右侧按宽度显示路径或改动与费用。","idle progress progress:0","shell::header","主栏在 100 列起两侧留 4 列，最多 116 列。超过 24 行时顶部留一行。待确认时保留位置，隐藏无关导航。"],
+  WorkspaceHeader:["输入与导航","工作区标题","左边显示会话名。单栏对话右边为目录、分支和快捷键入口。","idle progress progress:0","shell::header","单栏对话与输入框左右各留 2 列，随窗口伸缩。待确认时保留位置，隐藏无关导航。"],
   RecentSessions:["输入与导航","最近会话","标题和时间在同一行。宽屏将摘要放在标题下方，缩窄时再移到标题旁。","idle idle:0","shell::welcome","100 × 30 起左右排布，整个欢迎区最多 112 列。60 列保留标题和时间。"],
   Query:["输入与导航","筛选行","在对话里查找，沿用原来的输入行和阅读列。查找结果直接标记在上下文里。","find_parallel find_serial:1 search prompts sessions","conversation::replay / input::dock / picker::lists","左侧保留查询和光标，右侧显示当前位置与命中总数。方向键切换，Enter 定位，Esc 退出。"],
   SavedDraft:["输入与导航","保留的草稿","打开命令面板或查找后，草稿变为可返回的低强调预览。","palette search:0","input::dock","暂时移除输入焦点。退出时恢复原有光标，不把查询文字带回草稿。"],
@@ -17,7 +17,7 @@ const patterns = {
   WorkspaceRail:["对话与工具","工作区侧栏","把会反复检查的状态集中到右侧，主列只保留正在阅读的内容。","sidebar","work::rail","默认收起。满 116 列、26 行时按 Ctrl+B 展开，宽 30 至 36 列。收起后计划与队列回到主列。"],
   PlanLine:["对话与工具","当前步骤","单栏时只显示完成数、当前步骤和查看全部的入口。","progress working","work::workspace","完成数在前，正在做的事紧跟其后。进度线只在侧栏出现。"],
   QueueLine:["对话与工具","队列摘要","暂停状态和正在等待的消息不能与草稿混在一起。","progress followups","work::workspace / activity::queue","单栏执行时固定在输入上方。中断时保留暂停总数和管理入口。"],
-  StatusLine:["对话与工具","状态行","左边是模型、请求档位和权限，右边是上下文已用量、上限和百分比。","long long:0 long_draft run_suite long_7:1 find_parallel","dock::session / dock::expand","108 列起目录和分支移到两组之间。Shift+Tab 换档，Ctrl+P 选权限，? 查看常用键。展开时保留整行会话信息。"],
+  StatusLine:["对话与工具","状态行","上沿左边是短模型名、请求档位和权限，右边是上下文占比、进度和上限。","long long:0 long_draft run_suite long_7:1 find_parallel","dock::session / dock::expand","目录和分支在标题行。点击上下文查看已用和剩余数量。Shift+Tab 换档，Ctrl+P 选权限，? 查看常用键。"],
   Latest:["对话与工具","最新消息","回看时显示下方还有几轮，按 End 回到末尾。","long_7 browse","conversation::transcript / reader::browse","窗口缩放时保持当前轮次，按消息折行后的实际高度重新排版。"],
   ReviewNotice:["审查与反馈","待审查提示","在写入发生前说明待审查数量，并给出进入文件列表的入口。","working working:0","work::workspace","显示拟改动状态。只有收到写入结果后才可以显示已修改。"],
   FileList:["审查与反馈","文件选择","将当前预览目标和应用范围分开。文件名切换预览，复选框单独控制写入。","review_changes review_one:0 review_none:0","review::patch","110 列起放左侧，紧凑时移到上方。空选时撤下应用操作。"],
@@ -160,7 +160,7 @@ function showSample(key){
     colors(page);
     notes(page,[["对比度","色值与 Ratatui 共用。底色以正文为对照，前景色以主背景为对照，onFocus 以 focus 为对照。文字目标至少 4.5∶1，装饰和分隔线不传递唯一信息。"],["单色模式","使用 ASCII、缩进、强调和动作名称。此处以黑白示意，实际终端的颜色由用户配置决定。"]]);
   }else if(key==="grids"){
-    notes(page,[["60 × 20 / 80 × 24","标题一行，审查与列表改成上选下读。窄屏先保留队列总数与队首，输入框占 2 行。"],["100 × 30","首页、会话和设置左右分栏。文件审查仍上下排列，对话保留单列。"],["120 × 34 及以上","110 列起文件和补丁左右分栏，116 列起可展开工作区，侧栏占 30 至 36 列。140 列起并排比较修改前后。"],["160 × 44 / 210 × 57","单栏对话和输入区最大宽度 144 列，居中排布。欢迎内容和选择列表最多 112 列，授权面板最多 80 列。输入区随主列伸缩。"]]);
+    notes(page,[["60 × 20 / 80 × 24","标题一行，审查与列表改成上选下读。窄屏先保留队列总数与队首，输入框占 2 行。"],["100 × 30","首页、会话和设置左右分栏。文件审查仍上下排列，对话保留单列。"],["120 × 34 及以上","110 列起文件和补丁左右分栏，116 列起可展开工作区，侧栏占 30 至 36 列。140 列起并排比较修改前后。"],["160 × 44 / 210 × 57","单栏对话和输入区左右各留 2 列，分别使用 156 列与 206 列。欢迎内容和选择列表最多 112 列，授权面板最多 80 列。输入区随主列伸缩。"]]);
     for(const k of ["long","progress","review_changes","sessions"]){
       const pair=el("div","pair");pair.append(specimen(k,0),specimen(k,3));page.append(pair);
     }

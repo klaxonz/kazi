@@ -3,3 +3,10 @@
 *.png binary
 *.jpg binary
 *.zip binary
+
+# The existing top-level README is tracked with CRLF line endings.
+/README.md whitespace=cr-at-eol
+
+# Fixed terminal grids preserve every cell and row, including empty ones.
+# The snapshot test verifies their exact dimensions.
+docs/tui/*-[0-9]*x[0-9]*.txt whitespace=-blank-at-eol,-blank-at-eof

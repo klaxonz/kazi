@@ -154,13 +154,30 @@ Chat and `run` share the same engine and sessions.
   `Tab` to cycle through examples. Edit the text and press `Enter` to send it.
   `Ctrl+R` opens saved sessions, `F2` opens settings, and `F1` shows shortcuts.
   Press `Tab` inside help to switch between shortcuts and commands.
-- **The status line shows available actions.** Click a hint or use its
+  In a menu or reader, press or click `F1` to reveal the current actions.
+  Press it again to hide them. Closing the menu also hides its shortcuts.
+  File and permission confirmations keep their decision keys visible.
+- **Read one conversation column.** Questions start with `›`. The text of
+  questions, replies and drafts shares a left edge. A blank line separates
+  replies and two lines separate turns. The header shows the session, working
+  directory and Git branch when available.
+- **Check the next request above the cursor.** The upper edge of the editor
+  shows the model, reasoning level, permission mode and estimated context use.
+  Click a field for details or to change it when available. `/model` shows
+  the full route and `/context` shows used and remaining tokens. The latest
+  answer keeps a compact receipt with elapsed time and reported usage. Open
+  it or use `/tasks` for exact counts, including past turns. Costs appear
+  only when pricing is available.
+- **Use the hints for the current action.** Click a hint or use its
   keyboard shortcut. When you type a partial command such as `/c`, select a
   suggestion with `↑` or `↓` and press `Enter` to fill the draft. Press `Enter`
   again to run it. Fully typed commands run on the first `Enter`.
 - **Answers are rendered.** Markdown is formatted, fenced code is syntax
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
-  SQL, HTML, CSS). The header, chat and editor span the full terminal width. The editor stays at the bottom from the first prompt onward. With the sidebar open, chat and input share the remaining width.
+  SQL, HTML, CSS). The conversation uses the full terminal width with a
+  two-cell margin on each side. Very narrow panes use every cell.
+  The editor stays at the bottom and grows upward for multiline drafts. Logs
+  and source files can use the full width.
   Hover over a linked title to preview the URL or click to copy it. On narrow
   screens, wide tables stack values under their column names. Tables respect
   Markdown column alignment. Quoted notes, tips and warnings have distinct labels.
@@ -170,15 +187,23 @@ Chat and `run` share the same engine and sessions.
   `Ctrl+click` a reply to read its source. Use `[` and `]` to select a code block,
   `b` to open it and `Esc` to go back.
 - **Read while a reply streams.** Scroll up to keep your place as output arrives.
-  `PgUp` and `PgDn` leave one line of overlap. The scroll thumb keeps its size
-  while you read during a task. Scroll to the bottom or press `Ctrl+End` to
-  follow new output again.
-- **Review a group of tool calls.** Click the group header to expand or collapse it. Dominant runs read as `Fetched 7 URLs`, `Ran 3 commands` or `Edited 2 files`, while exploration groups show read and search counts when space permits. Mixed groups separate execution failures (`failed`) from denied, cancelled and unstarted calls (`stopped`). Running groups show the current tool and parallel count. Failed, denied, cancelled and unstarted calls stay visible. Opened groups keep successful calls to one dense row, and a single call can be expanded for its preview or full output. Fetch cards retain the executor's one-line result preview, such as a page title, instead of guessing it from the full response.
-- **Inspect a result in place.** Reads and searches show counts. Fetch shows a
-  one-line excerpt. Failed commands show the exit code and prioritize stderr.
-  Click a tool to show up to eight wrapped rows, then click again to collapse.
-  `Ctrl+O` changes the default preview density. File edits show change counts
-  and open their patch directly.
+  A thin marker shows your position in the right margin. Move the pointer there
+  to reveal the track, drag the marker to jump, or click above or below it to turn
+  a page. Page turns and `PgUp` / `PgDn` leave one line of overlap. Click
+  `↓ Latest` or the new line count, scroll to the bottom, or press `Ctrl+End`
+  to resume following the reply. The scrollbar hides at the bottom.
+- **Follow tool calls in order.** Consecutive reads, directory listings and file
+  lookups share a short tree. Groups of six or more and repeated URL fetches
+  start folded. Click the heading to toggle a group. Failed and stopped calls
+  stay visible. Searches show the scope, match count and the first few hits.
+  Edits show changed lines and open their patch when clicked.
+- **Watch a command run.** Queued commands wait for execution before the timer
+  starts. Each running command shows its latest five lines. The panel keeps
+  the result and exit status when the command finishes. Failures retain the
+  ends of both output streams. Click to expand to ten rows or click again
+  to collapse. Live text stays out of search and copy until the result arrives.
+- **Inspect a result in place.** Click an individual file or fetch to preview
+  up to eight wrapped rows. `Ctrl+O` switches the default preview density.
 - **Read the full output.** Click `Full output` below a long preview or
   `Ctrl+click` the tool. `Ctrl+E` opens the latest result and `/last [n]` opens
   retained output. The full-screen reader wraps long lines. Press `w` to switch
@@ -200,8 +225,11 @@ Chat and `run` share the same engine and sessions.
   cycle through matches. Use `PgUp` and `PgDn` for pages, `g` and `G` for the
   start and end, `c` to copy the text without decorations, and `Esc` to go back
   one level. The original draft and search selection stay in place.
-- **Check the composer.** The prompt stays at the bottom once a conversation begins. Click the directory in the header to see its full path. Below the draft, click the permission mode, model, adjustable effort or context percentage to see the available choices or details. Press `Enter` to apply a permission or effort change and `Esc` to cancel. Model and effort changes are available while idle. If an approval arrives while you are typing, `Tab` moves focus from the draft to the approval.
-- **Follow the workspace.** At 116 columns and 15 rows or more, the workspace appears when there is a plan, an edited file, a live job or a queued message. Existing sidebar preferences take priority. Use `Ctrl+B` or `/sidebar off` to hide it. Click an arrow to fold a section, a file for its latest result or a section label to open its list. With one column the plan sits above the conversation and the queue above the prompt.
+- **Change the next request.** Click the directory in the header for its full
+  path. Click a setting above the draft, press `Enter` to apply a permission
+  or effort change, or `Esc` to cancel. Model and effort changes are available
+  while idle. When an approval arrives while you type, press `Tab` to focus it.
+- **Follow the workspace.** Chat starts in a single column unless you have a saved sidebar preference. Use `Ctrl+B` or `/sidebar on` to enable the workspace. It appears at 116 columns and 15 rows or more when there is a plan, an edited file, a live job or a queued message. Click an arrow to fold a section, a file for its latest result or a section label to open its list. With one column the plan sits above the conversation and the queue above the prompt.
 - **Check a plan or job.** In `/plan` or `/jobs`, use the arrow keys to select an item. Press `Enter` for the full plan or the selected job's latest 60 lines. Press `Ctrl+F` to search, `c` to copy and `Esc` to return. The job list keeps your selection when a process finishes. `/jobs <id>` opens that job directly.
 - **Keep reading while changing settings.** In `F2` settings, use `Enter` or `Space` to toggle tool previews, the sidebar or the completion bell. Review permission changes before applying them with `Enter`. Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
 - **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models` and `/cost` open a reader. An empty plan or queue gives a brief message in the composer. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
@@ -214,11 +242,14 @@ Chat and `run` share the same engine and sessions.
 - **Follow the conversation.** `❯` marks your message on a tinted background.
   Replies start in the same text column and keep their layout as they stream.
 - **Browse mode.** At idle, `Esc` moves focus to the transcript and preserves the draft. `j`/`k` move between tools and finished tasks. `g`/`G` jump to the first or newest item. `Enter` expands a folded group, toggles a tool preview or opens a patch or task. `Space` toggles a group and `e` opens the full result. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
+- **Stop or follow up.** While Kazi waits for the model, a small square at
+  the right of the editor gently pulses. Click `■` (`[x]` in ASCII) or press
+  `Esc` to stop. Suggestions close first. Your draft stays in place. Type
+  a follow-up and click `Queue` or press `Enter` to run it after this task.
 - **The input stays yours.** Click in the composer to focus it and place the caret.
   `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by
-  word, `Ctrl+Delete`/`Ctrl+Backspace` delete one. `Enter` while the agent is
-  busy queues a follow-up. It appears in the conversation when execution begins.
-  `Ctrl+J` starts a new line, the editor grows to six text rows, `↑/↓` walks input
+  word, `Ctrl+Delete`/`Ctrl+Backspace` delete one.
+  `Ctrl+J` starts a new line (also `Shift+Enter` or `Ctrl+Enter` when the terminal sends the modifier), the editor grows to six text rows, `↑/↓` walks input
   history (or lines inside a multi-line task), and pasting a block keeps it as
   one task.
 - **Review follow-ups before they run.** Press `Alt+Up` to manage follow-ups without clearing your draft, click a preview or use `/queue`. The panel holds the queue while open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders, `Delete` removes and `p` pauses or resumes. `Esc` cancels an edit or closes the panel. When idle, `/queue next` runs just the first item. A failure, failed check or cancellation leaves the item at the front and pauses the queue. After stopping a task, `/retry edit` restores its prompt for editing without sending it. For an interrupted follow-up it opens the matching queue item. An edited or deleted follow-up cannot be resent from its old receipt.
@@ -583,6 +614,10 @@ made while an HTTP server was idle.
 
 ## Reliability & bookkeeping
 
+- To keep test sessions separate, set `KAZI_STATE_DIR` to an absolute directory.
+  It holds sessions, checkpoints, recent models and input history. Relative
+  paths are ignored. `KAZI_CONFIG` selects a separate configuration file.
+  Credentials and global instructions still use their usual locations.
 - Provider calls retry rate limits, server 5xx and network errors
   (`agent.max_retries`, default 3); a 429's own `Retry-After` hint is honored
   before exponential backoff kicks in, and streams never duplicate an

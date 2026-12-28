@@ -35,14 +35,16 @@ pub fn bottom(r: Rect, n: u16) -> Rect {
     band(r, r.height.saturating_sub(n), n)
 }
 
-/// The last terminal row belongs to shortcuts. On tall screens one internal
-/// separator keeps them apart from the editor. No rows follow the shortcuts.
+/// Align navigation, transcript and editor to the terminal edges. Keep the
+/// same small inset on wide screens. Very narrow splits need every cell.
+pub fn workspace(screen: Rect) -> Rect {
+    inset(screen, if screen.width >= 44 { 2 } else { 0 })
+}
+
+/// A single row between history and the editor. Empty in a settled chat,
+/// it holds only feedback or operations for the current focus.
 pub fn footer_rows(screen: Rect) -> u16 {
-    if screen.height < 9 || screen.width < 20 {
-        0
-    } else {
-        1 + u16::from(screen.height > 24)
-    }
+    u16::from(screen.height >= 9 && screen.width >= 20)
 }
 
 /// Only the contents above the shared editor change on a new session.
@@ -53,6 +55,16 @@ pub struct Welcome {
 
 impl Welcome {
     pub fn new(body: Rect, rows: u16) -> Self {
+        let body = measure(body, 112);
+        if body.width >= 90 && rows >= 30 && body.height >= 13 {
+            let y = (body.height - 11) / 2;
+            let width = body.width * 2 / 5;
+            return Self {
+                signature: Rect::new(body.x, body.y + y, width, 11),
+                recent: Rect::new(body.x + width + 8, body.y + y, body.width - width - 8, 11),
+            };
+        }
+        let body = measure(body, 78);
         let list = match rows {
             0..=23 => 3,
             24..=29 => 4,
@@ -66,7 +78,7 @@ impl Welcome {
             5.. => available.min(6),
             _ => 1,
         };
-        let top = u16::from(body.height >= list + art + 2);
+        let top = body.height.saturating_sub(list + art + 1) / 2;
         let gap = u16::from(body.height > list + art);
         Self {
             signature: band(body, top, art),
@@ -112,13 +124,13 @@ impl Header {
         } else if home || screen.height < 17 {
             1
         } else if roomy {
-            4
+            3
         } else {
             2
         };
         Self {
             nav: band(screen, 0, u16::from(show)),
-            rule: band(screen, 2, u16::from(show && roomy && !home)),
+            rule: band(screen, 1, u16::from(show && roomy && !home)),
             body: band(screen, start, screen.height),
         }
     }

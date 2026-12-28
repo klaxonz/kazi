@@ -28,7 +28,7 @@ mod tool;
 use render::CacheKey;
 use render::{Layout, LineCache};
 
-pub(super) use receipt::{TaskAudit, TaskCheck, TaskReceipt, TaskStatus};
+pub(super) use receipt::{TaskAudit, TaskCheck, TaskReceipt, TaskStatus, TurnUsage};
 pub(super) use render::Anchor;
 #[cfg(test)]
 pub(crate) use render::Rendered;
@@ -84,9 +84,9 @@ pub struct ToolCard {
     live_tail: Option<String>,
     pub diff: Option<String>,
     pub elapsed_ms: u64,
-    /// Whether the run of consecutive cards starting here is folded. Ignored
-    /// for a lone card, so a single tool keeps its own row.
-    folded: bool,
+    /// Explicit choice on the first card. Short groups start open, long
+    /// ones fold automatically unless the reader has interacted with them.
+    folded: Option<bool>,
     /// Show this call's wrapped output in place of its compact summary excerpt.
     expanded: bool,
 }
@@ -202,28 +202,17 @@ pub(super) struct ToolReport {
 /// Counts and totals for the summary row of one tool group.
 #[derive(Debug, Default)]
 pub(super) struct GroupSummary<'a> {
+    pub name: &'a str,
     pub total: usize,
-    pub queued_commands: usize,
     pub done: usize,
     pub failed: usize,
     pub stopped: usize,
-    pub reads: usize,
     /// Unique successful read_file paths. None if a path was clipped.
     pub files_read: Option<usize>,
-    pub listings: usize,
-    pub searches: usize,
-    pub fetches: usize,
-    pub commands: usize,
-    pub edits: usize,
-    pub delegates: usize,
-    pub other: usize,
-    pub files: usize,
-    pub last_edit: Option<(usize, &'a ToolCard)>,
-    pub last_read: Option<&'a ToolCard>,
-    pub last_search: Option<&'a ToolCard>,
-    /// Prefer an active process over calls still waiting for a slot.
     pub current: Option<&'a ToolCard>,
 }
+
+const OPEN_GROUP_LIMIT: usize = 5;
 
 #[derive(Debug)]
 enum Entry {
@@ -236,6 +225,14 @@ enum Entry {
 }
 
 impl Entry {
+    /// Only neighbouring calls with the same presentation share a tree.
+    /// A command, a search or a change always owns its result in the timeline.
+    fn continues(&self, previous: &Self) -> bool {
+        matches!((self, previous), (Self::Tool(next), Self::Tool(prev))
+            if next.name == prev.name
+            && matches!(next.name.as_str(), "read_file" | "list_dir" | "glob" | "fetch_url"))
+    }
+
     fn task_receipt(&self) -> Option<&TaskReceipt> {
         match self {
             Self::TaskReceipt(receipt) => Some(receipt),
@@ -243,9 +240,9 @@ impl Entry {
         }
     }
 
-    fn is_visible(&self) -> bool {
+    fn is_visible(&self, latest: bool) -> bool {
         match self {
-            Self::TaskReceipt(receipt) => receipt.show_inline(),
+            Self::TaskReceipt(receipt) => receipt.show_inline(latest),
             _ => true,
         }
     }
@@ -437,7 +434,12 @@ impl Transcript {
     /// Nothing has happened yet: only then does the body show the welcome
     /// panel instead of an empty column of blank rows.
     pub fn is_empty(&self) -> bool {
-        !self.entries.iter().any(Entry::is_visible) && self.streaming.trim().is_empty()
+        !self
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(i, e)| e.is_visible(self.latest_index() == Some(i)))
+            && self.streaming.trim().is_empty()
     }
 
     pub(super) fn appended(&self) -> usize {
@@ -458,18 +460,27 @@ impl Transcript {
     fn push_entry(&mut self, entry: Entry) {
         self.appended = self.appended.saturating_add(1);
         let newest = matches!(entry, Entry::User { .. } | Entry::TaskReceipt(_));
-        let run_start = if matches!(&entry, Entry::Tool(_)) {
-            match self.entries.last() {
-                Some(Entry::Tool(_)) => self
-                    .run_starts
-                    .last()
-                    .copied()
-                    .unwrap_or(self.entries.len()),
-                _ => self.entries.len(),
-            }
+        let index = self.entries.len();
+        let run_start = if self
+            .entries
+            .last()
+            .is_some_and(|last| entry.continues(last))
+        {
+            self.run_starts[index - 1]
         } else {
-            self.entries.len()
+            index
         };
+        if run_start < index {
+            // The previous last branch becomes a fork. On the first automatic
+            // fold the other children also lose their visible rows.
+            let first = if index - run_start == OPEN_GROUP_LIMIT {
+                run_start
+            } else {
+                index - 1
+            };
+            let stamp = self.alloc_stamp();
+            self.stamps[first..].fill(stamp);
+        }
         self.entries.push(entry);
         self.run_starts.push(run_start);
         let stamp = self.alloc_stamp();
@@ -483,19 +494,9 @@ impl Transcript {
             self.archive_entries(excess);
             self.stamps.drain(0..excess);
             self.run_starts.drain(0..excess);
-            // Run starts are absolute indices. After a trim the surviving
-            // cards may belong to a run whose head fell off, so re-anchor
-            // each surviving run once; the bounded history keeps this cheap.
-            let mut run = 0usize;
-            for index in 0..self.entries.len() {
-                if matches!(self.entries[index], Entry::Tool(_)) {
-                    if index == 0 || !matches!(self.entries[index - 1], Entry::Tool(_)) {
-                        run = index;
-                    }
-                    self.run_starts[index] = run;
-                } else {
-                    self.run_starts[index] = index;
-                }
+            // The first survivor inherits a trimmed group's head.
+            for start in &mut self.run_starts {
+                *start = start.saturating_sub(excess);
             }
             self.invalidate_layout();
         }
@@ -725,7 +726,7 @@ impl Transcript {
             live_tail: None,
             diff: None,
             elapsed_ms: 0,
-            folded: true,
+            folded: None,
             expanded: false,
         }));
         // The previous single card may now be the group header.
@@ -819,6 +820,9 @@ impl Transcript {
                 card.live_tail = None;
                 card.diff = diff;
                 card.elapsed_ms = elapsed_ms;
+                if is_error && ToolOutcome::of(card) != ToolOutcome::Failed {
+                    card.expanded = false;
+                }
                 self.touch_tool_run(idx);
                 self.bump();
                 return;
@@ -839,7 +843,7 @@ impl Transcript {
             live_tail: None,
             diff,
             elapsed_ms,
-            folded: true,
+            folded: None,
             expanded: false,
         }));
         self.touch_tool_run(self.entries.len() - 1);
@@ -861,14 +865,27 @@ impl Transcript {
         }
     }
 
+    pub(super) fn live_at(&self, index: usize) -> bool {
+        matches!(self.entries.get(index), Some(Entry::Tool(card)) if card.live_tail.is_some())
+    }
+
     pub(super) fn toggle_output(&mut self, index: usize) -> bool {
+        let already_folded = self
+            .group_start(index)
+            .is_some_and(|start| self.is_group_folded(start));
         let Some(Entry::Tool(card)) = self.entries.get_mut(index) else {
             return false;
         };
-        if card.diff.is_some() || !card.has_result() {
+        if card.diff.is_some() || (!card.has_result() && card.live_tail.is_none()) {
             return false;
         }
         card.expanded = !card.expanded;
+        if card.expanded && !already_folded {
+            let start = self.run_starts[index];
+            if let Entry::Tool(first) = &mut self.entries[start] {
+                first.folded = Some(false);
+            }
+        }
         self.stamps[index] = self.alloc_stamp();
         self.bump();
         true
@@ -885,7 +902,7 @@ impl Transcript {
     /// The addressable group around `index`, if it has at least two cards.
     fn group_start(&self, index: usize) -> Option<usize> {
         let start = self.run_start(index)?;
-        let multi = start < index || matches!(self.entries.get(index + 1), Some(Entry::Tool(_)));
+        let multi = start < index || self.run_starts.get(index + 1) == Some(&start);
         multi.then_some(start)
     }
 
@@ -894,14 +911,20 @@ impl Transcript {
     fn group_bounds(&self, index: usize) -> Option<(usize, usize)> {
         let start = self.group_start(index)?;
         let mut end = start + 1;
-        while matches!(self.entries.get(end), Some(Entry::Tool(_))) {
+        while self.run_starts.get(end) == Some(&start) {
             end += 1;
         }
         Some((start, end - start))
     }
 
     fn is_group_folded(&self, start: usize) -> bool {
-        matches!(&self.entries[start], Entry::Tool(card) if card.folded)
+        let Entry::Tool(card) = &self.entries[start] else {
+            return false;
+        };
+        card.folded.unwrap_or_else(|| {
+            card.name == "fetch_url"
+                || self.run_starts.get(start + OPEN_GROUP_LIMIT) == Some(&start)
+        })
     }
 
     /// A completion changes its own rows and the group summary only.
@@ -941,7 +964,7 @@ impl Transcript {
         let Some(entry) = self.entries.get(index) else {
             return false;
         };
-        if !entry.is_visible() {
+        if !entry.is_visible(self.latest_index() == Some(index)) {
             return false;
         }
         match entry {
@@ -956,8 +979,9 @@ impl Transcript {
         let Some((start, len)) = self.group_bounds(index) else {
             return false;
         };
+        let folded = !self.is_group_folded(start);
         if let Entry::Tool(card) = &mut self.entries[start] {
-            card.folded = !card.folded;
+            card.folded = Some(folded);
         } else {
             return false;
         }
@@ -990,80 +1014,37 @@ impl Transcript {
     /// Counts for the summary row of the group containing `start`.
     pub(super) fn group_summary(&self, start: usize) -> Option<GroupSummary<'_>> {
         let (start, len) = self.group_bounds(start)?;
-        let mut summary = GroupSummary::default();
-        let mut files: Vec<&str> = Vec::new();
-        // Borrow paths rather than cloning the input or resolving filesystem
-        // paths during drawing. A group without reads allocates no set.
-        let mut read_paths = Some(std::collections::HashSet::new());
-        for index in start..start + len {
-            let Entry::Tool(card) = &self.entries[index] else {
-                continue;
-            };
-            summary.total += 1;
-            let outcome = ToolOutcome::of(card);
-            match outcome {
+        let Entry::Tool(first) = &self.entries[start] else {
+            return None;
+        };
+        let mut summary = GroupSummary {
+            name: &first.name,
+            total: len,
+            ..Default::default()
+        };
+        let mut read_paths = (first.name == "read_file").then(std::collections::HashSet::new);
+        for entry in &self.entries[start..start + len] {
+            let Entry::Tool(card) = entry else { continue };
+            match ToolOutcome::of(card) {
                 ToolOutcome::Running => {
-                    // ToolStart registers the entire batch before preflight.
-                    // Only the shell observer confirms execution. Otherwise
-                    // keep launch order, with queued commands last.
-                    summary.queued_commands += usize::from(card.queued_command());
-                    if summary.current.is_none_or(|current| {
-                        current.live_tail.is_none()
-                            && (card.live_tail.is_some()
-                                || (current.queued_command() && !card.queued_command()))
-                    }) {
-                        summary.current = Some(card);
+                    summary.current.get_or_insert(card);
+                }
+                ToolOutcome::Done => {
+                    summary.done += 1;
+                    if let Some(paths) = &mut read_paths {
+                        if let Some(path) = read_path(&card.summary) {
+                            paths.insert(path);
+                        } else {
+                            read_paths = None;
+                        }
                     }
                 }
-                ToolOutcome::Done => summary.done += 1,
                 ToolOutcome::Failed => summary.failed += 1,
                 ToolOutcome::Denied | ToolOutcome::Cancelled | ToolOutcome::NotStarted => {
                     summary.stopped += 1
                 }
             }
-            match card.name.as_str() {
-                "read_file" => {
-                    if outcome == ToolOutcome::Done {
-                        summary.reads += 1;
-                        summary.last_read = Some(card);
-                        if let Some(paths) = &mut read_paths {
-                            if let Some(path) = read_path(&card.summary) {
-                                paths.insert(path);
-                            } else {
-                                read_paths = None;
-                            }
-                        }
-                    }
-                }
-                "list_dir" => summary.listings += usize::from(outcome == ToolOutcome::Done),
-                "search_files" | "glob" => {
-                    if outcome == ToolOutcome::Done {
-                        summary.searches += 1;
-                        summary.last_search = Some(card);
-                    }
-                }
-                "fetch_url" => summary.fetches += 1,
-                "run_command" | "job_output" | "job_kill" => summary.commands += 1,
-                "write_file" | "edit_file" | "apply_patch" | "delete_file" | "move_file" => {
-                    summary.edits += 1
-                }
-                "delegate" => summary.delegates += 1,
-                _ => summary.other += 1,
-            }
-            // Only a successful edit is a file change; a denied or cancelled
-            // write never touched the workspace.
-            if outcome == ToolOutcome::Done {
-                if let Some(path) = edited_path(card) {
-                    if card.diff.is_some() {
-                        summary.last_edit = Some((index, card));
-                    }
-                    if !files.contains(&path) {
-                        files.push(path);
-                    }
-                }
-            }
         }
-        summary.files = files.len();
         summary.files_read = read_paths.map(|paths| paths.len());
         Some(summary)
     }
@@ -1071,11 +1052,11 @@ impl Transcript {
     pub(super) fn is_interactable_at(&self, index: usize) -> bool {
         match self.entries.get(index) {
             Some(Entry::Tool(card)) => match self.tool_view(index) {
-                ToolView::Card => card.has_result(),
+                ToolView::Card => card.has_result() || card.live_tail.is_some(),
                 ToolView::GroupHead { .. } | ToolView::GroupFailure => true,
                 ToolView::Hidden => false,
             },
-            Some(Entry::TaskReceipt(receipt)) => receipt.show_inline(),
+            Some(Entry::TaskReceipt(_)) => self.entry_visible(index),
             _ => false,
         }
     }
@@ -1089,6 +1070,7 @@ impl Transcript {
                 Entry::Tool(card) if card.state == ToolState::Running => {
                     card.state = ToolState::Error;
                     card.output = reason.to_string();
+                    card.expanded = false;
                     card.live_tail = None;
                     card.elapsed_ms = 0;
                     true
@@ -1258,8 +1240,9 @@ impl Transcript {
         let mut out = self
             .entries
             .iter()
-            .filter(|entry| entry.is_visible())
-            .map(Entry::plain)
+            .enumerate()
+            .filter(|(i, entry)| entry.is_visible(self.latest_index() == Some(*i)))
+            .map(|(_, entry)| entry.plain())
             .collect::<Vec<_>>()
             .join("\n");
         if !self.streaming.is_empty() {
@@ -1367,7 +1350,7 @@ impl Transcript {
             return "Expired";
         };
         match self.entries.get(index) {
-            Some(Entry::User { .. }) => "You",
+            Some(Entry::User { .. }) => "Question",
             Some(Entry::Assistant { .. }) | None => "Answer",
             Some(Entry::Tool(_)) => "Tool",
             Some(Entry::TaskReceipt(_)) => "Task",
@@ -1397,7 +1380,7 @@ impl Transcript {
         let mut hits = Vec::new();
         let base = self.appended - self.entries.len();
         for (i, entry) in self.entries.iter().enumerate() {
-            if !entry.is_visible() {
+            if !entry.is_visible(self.latest_index() == Some(i)) {
                 continue;
             }
             let found = match entry {

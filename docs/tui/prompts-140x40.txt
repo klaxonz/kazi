@@ -1,40 +1,40 @@
- K   D:/tmp  /  fix-flaky-test                                                                                                              
+   K   fix-flaky-test                                                                                                 D:/tmp  git main  F1  
                                                                                                                                             
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   › Which tests cover the context budget?                                                                                                  
                                                                                                                                             
-                                                                                                                                           │
-▚ kazi                                                                                                                                     │
-The context tests run with cargo test --lib.                                                                                               │
-▎                                                                                                                                          ▐
-▎ You   Run the pinned message tests                                                                                                       ▐
-▎                                                                                                                                          ▐
-                                                                                                                                           ▐
-                                                                                                                                           ▐
-  $ Ran cargo test --lib pinned                                                                                                       140ms▐
-    │ test agent::context::tests::pinned ... ok                                                                                            ▐
-                                                                                                                                           ▐
-                                                                                                                                           ▐
-▚ kazi                                                                                                                                     ▐
-The pinned message test passed.                                                                                                            ▐
-▎                                                                                                                                          ▐
-▎ You   What happens when the window shrinks?                                                                                              ▐
-▎                                                                                                                                          ▐
-                                                                                                                                           ▐
-▚ kazi                                                                                                                                     ▐
-Pinned messages stay in the context.                                                                                                       ▐
+     The context tests run with cargo test --lib.                                                                                           
                                                                                                                                             
- Find ▏ Messages and tool output                                                                                             Recent prompts 
                                                                                                                                             
- ❯ What happens when the window shrinks?                                                                                                    
-   Run the pinned message tests                                                                                                             
-   Which tests cover the context budget?                                                                                                    
+   › Run the pinned message tests                                                                                                           
+                                                                                                                                            
+     ╭─ ✓ cargo test --lib pinned ────────────────────────────────────────────────────────────────────────────────────────────────────╮     
+     │ test agent::context::tests::pinned ... ok                                                                                      │     
+     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯     
+                                                                                                                                            
+     The pinned message test passed.                                                                                                        
+                                                                                                                                            
+                                                                                                                                            
+   › What happens when the window shrinks?                                                                                                  
+                                                                                                                                            
+     Pinned messages stay in the context.                                                                                                   
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-  Draft  Show me the diff                                                                                                                   
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
- Enter jump   Tab insert   Ctrl+E open   Ctrl+R sessions   Esc close                                                                        
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+    Find ▏ Messages and tool output                                                                                       Recent prompts    
+                                                                                                                                            
+    ❯ What happens when the window shrinks?                                                                                                 
+      Run the pinned message tests                                                                                                          
+      Which tests cover the context budget?                                                                                                 
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+    Draft  Show me the diff                                                                                                                 

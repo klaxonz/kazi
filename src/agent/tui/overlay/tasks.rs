@@ -282,7 +282,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Tasks
             meta: &badge,
             filter: true,
             preview: 5,
-            footer: 1,
+            footer: u16::from(screen.menu_keys),
         },
     );
     if panel.editing {

@@ -19,6 +19,17 @@ use crate::llm::{ProviderKind, ProviderSettings, Tuning};
 
 pub(crate) mod model_settings;
 
+/// Session state can be isolated from the platform profile for a disposable
+/// workspace. Config, provider authentication and global instructions stay
+/// on their normal paths. Ignore relative overrides so changing directory
+/// cannot silently redirect an active conversation.
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    std::env::var_os("KAZI_STATE_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| dirs::data_dir().map(|d| d.join("kazi")))
+}
+
 pub fn config_path() -> PathBuf {
     if let Some(p) = std::env::var_os("KAZI_CONFIG") {
         return PathBuf::from(p);
@@ -100,7 +111,7 @@ pub struct UiCfg {
     pub details: Option<bool>,
     /// Ring the terminal bell when a task finishes (default false).
     pub bell: Option<bool>,
-    /// Show the workspace sidebar on wide terminals (`Ctrl+B` / `/sidebar` toggles, default true).
+    /// Show the workspace sidebar on wide terminals (`Ctrl+B` / `/sidebar` toggles, default false).
     pub sidebar: Option<bool>,
 }
 

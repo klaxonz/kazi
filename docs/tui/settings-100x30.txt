@@ -1,21 +1,19 @@
- K   D:/tmp  /  fix-flaky-test                                                              Esc Back
+   K   fix-flaky-test                                                         D:/tmp  git main  F1  
+  ────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                     
-────────────────────────────────────────────────────────────────────────────────────────────────────
+  Settings                                                                            Session only  
                                                                                                     
-Settings                                                                                Session only
+   Agent                                                                                            
+   ❯ Provider       magpie                                                                          
+     Model          auto/deepseek-v4.1-flash         magpie/auto/deepseek-v4.1-flash                
+     Reasoning      balanced                                                                        
+     Permissions    Edit                             Uses the new provider's default model          
                                                                                                     
- Agent            Current             In chat                                                       
- ❯ Provider       magpie              /provider                                                     
-   Model          auto/deepseek-      /model         Provider                                       
-                  v4.1-flash                                                                        
-   Reasoning      balanced            Shift+Tab      magpie                                         
-   Permissions    Edit                Ctrl+P                                                        
-                                                     Uses the new provider's default model          
- Interface                                                                                          
-   Theme          Dark                Ctrl+T         /provider  in chat                             
-   Tool previews  Compact             Ctrl+O                                                        
-   Sidebar        On                  Ctrl+B                                                        
-   Task bell      Off                                                                               
+   Interface                                                                                        
+     Theme          Dark                                                                            
+     Tool previews  Compact                                                                         
+     Sidebar        Off                                                                             
+     Task bell      Off                                                                             
                                                                                                     
                                                                                                     
                                                                                                     
@@ -25,6 +23,8 @@ Settings                                                                        
                                                                                                     
                                                                                                     
                                                                                                     
-────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                     
- ↑/↓ move   Enter open   Esc close                                                                  
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    

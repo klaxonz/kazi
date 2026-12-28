@@ -80,8 +80,8 @@ pub enum SessionError {
 }
 
 pub fn sessions_dir() -> Result<PathBuf, SessionError> {
-    dirs::data_dir()
-        .map(|d| d.join("kazi").join("sessions"))
+    crate::config::state_dir()
+        .map(|d| d.join("sessions"))
         .ok_or(SessionError::NoDataDir)
 }
 

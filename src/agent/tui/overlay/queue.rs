@@ -111,6 +111,7 @@ impl Queue {
         if let Some(input) = self.editor.as_mut() {
             match key.code {
                 KeyCode::Esc => self.editor = None,
+                code if super::super::input::is_newline(code, key.modifiers) => input.newline(),
                 KeyCode::Enter
                     if key.kind == KeyEventKind::Press && !input.text.trim().is_empty() =>
                 {
@@ -124,7 +125,6 @@ impl Queue {
                     }
                     self.editor = None;
                 }
-                KeyCode::Char('j') if key.modifiers == KeyModifiers::CONTROL => input.newline(),
                 KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
                     input.kill_to_start()
                 }
@@ -217,6 +217,15 @@ fn edit_cancel_reorder_pause_resume_and_remove() {
     panel.key(key(KeyCode::Char('好')), &mut tasks, &mut paused);
     panel.key(key(KeyCode::Enter), &mut tasks, &mut paused);
     assert_eq!(tasks[1].text, "first\n好");
+    panel.key(key(KeyCode::Enter), &mut tasks, &mut paused);
+    panel.key(
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        &mut tasks,
+        &mut paused,
+    );
+    assert_eq!(panel.editor.as_ref().unwrap().text, "first\n好\n");
+    assert_eq!(tasks[1].text, "first\n好");
+    panel.key(key(KeyCode::Esc), &mut tasks, &mut paused);
     assert!(!panel.key(key(KeyCode::Char('p')), &mut tasks, &mut paused));
     assert!(paused);
     assert!(panel.key(key(KeyCode::Char('p')), &mut tasks, &mut paused));
@@ -238,7 +247,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
     if area.width < 12 || area.height < 4 {
         return None;
     }
-    let actions = panel.actions(screen);
+    let actions = if screen.menu_keys {
+        panel.actions(screen)
+    } else {
+        Vec::new()
+    };
     let current = screen.target();
     let target = screen
         .queued
@@ -506,6 +519,7 @@ fn short_queues_fit_their_content_and_click_the_actions_they_show() {
             rows.join("\n")
         };
         let mut screen = test_screen();
+        screen.menu_keys = true;
         screen.enqueue("first".into());
         let mut panel = Queue::default();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);

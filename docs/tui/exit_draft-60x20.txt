@@ -1,4 +1,4 @@
- K   ~/Code/kazi  /  Session                          Ctrl+R
+   K   Session                   ~/Code/kazi  git main  F1  
                                                             
                                                             
                                                             
@@ -13,8 +13,8 @@
  ▎  Esc stay   Ctrl+S save and quit   Ctrl+C discard        
  ▎                                                          
                                                             
-Queue  1 paused   Review the checklist                      
-▎ ❯ Check deployment on Thursday                            
-▎                                                           
-▎ Edit · deepseek-v4.1-flash  ─────── 6.4%  Enter Send now  
-Ctrl+J new line                                             
+                                                            
+     Queue  1 paused   Review the checklist                 
+                                                            
+  ╭─ deepseek-v4.1-flash  high  Edit    6.4% ━────── 1M ─╮  
+  ╰─ Check deployment on Thursday              Send now ─╯  

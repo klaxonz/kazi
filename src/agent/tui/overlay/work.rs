@@ -282,7 +282,7 @@ impl Screen {
     }
 }
 
-pub(super) fn draw(f: &mut Frame, screen: Rect, t: Theme, panel: &Work) -> Option<Hit> {
+pub(super) fn draw(f: &mut Frame, screen: Rect, t: Theme, panel: &Work, keys: bool) -> Option<Hit> {
     if screen.is_empty() {
         return None;
     }
@@ -312,7 +312,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, t: Theme, panel: &Work) -> Optio
             meta: &meta,
             filter: false,
             preview: 8,
-            footer: 1,
+            footer: u16::from(keys),
         },
     );
     let window = ui::Choices::new(page.list, panel.cursor, panel.len(), panel.len());

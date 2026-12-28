@@ -248,7 +248,7 @@ let editor=null;
 function beginDraft(){
   editor=el("textarea");
   editor.rows=1;
-  editor.placeholder="继续提问…";
+  editor.placeholder="";
   editor.setAttribute("aria-label","本地试写");
   editor.spellcheck=false;
   editor.autocomplete="off";
@@ -331,7 +331,7 @@ function fitDraft(){
   editor.scrollTop=scroll;
   box.style.top="calc(var(--ch) * "+(top+2-n-(preview?3:0))+")";
   box.style.setProperty("--extra",n-1);
-  const head=top>=22?4:2;
+  const head=2;
   const lines=[...node.querySelectorAll(".line")];
   // Consume unused rows before moving the transcript. Scroll old turns out
   // as a whole instead of leaving the tail of a sentence under the header.
@@ -348,7 +348,7 @@ function fitDraft(){
   }
   for(const t of node.querySelectorAll(".target")){
     const row=Number(t.dataset.row);
-    if(row<head)continue;
+    if(row<head){t.hidden=full&&t.dataset.action==="@shortcuts";continue;}
     if(row<=top){
       const delta=row===top?(preview?0:shift):historyShift;
       t.style.translate="0 "+(-delta*ch)+"px";

@@ -230,6 +230,7 @@ pub(super) fn draw_changeset(
     screen: Rect,
     theme: Theme,
     cs: &Changeset,
+    keys: bool,
 ) -> Option<Hit> {
     let wide = f.area().width >= ui::layout::REVIEW && screen.width >= 94;
     let (selected, _) = cs.tally();
@@ -257,7 +258,8 @@ pub(super) fn draw_changeset(
             warning,
         );
     }
-    let footer_h = if screen.height >= 8 { 2 } else { 1 };
+    // Apply, overwrite and discard remain visible even with hints collapsed.
+    let footer_h = 1 + u16::from(keys && screen.height >= 8);
     let foot = ui::bottom(screen, footer_h);
     let top = 1 + extra + u16::from(screen.height >= 10);
     let gap = if screen.height >= 20 {

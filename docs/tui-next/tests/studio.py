@@ -41,9 +41,10 @@ with sync_playwright() as p:
         original, rect = content(), page.locator("#screen").bounding_box()
         meta = next(i for i, line in enumerate(original) if "deepseek-chat" in line)
         menu, entry = meta-1, meta+1
-        assert entry == len(original)-2 and not original[menu].strip()
-        assert all(v in original[meta] for v in ("均衡", "审阅", "30.7k", "128k", "24%"))
-        assert "快捷键" in original[entry] and "继续提问" in original[entry]
+        assert entry == len(original)-1 and not original[menu].strip()
+        assert all(v in original[meta] for v in ("均衡", "审阅", "128k", "24%"))
+        assert not any(t in original[entry] for t in ("快捷键","继续提问","命令","文件"))
+        assert not any(t in original[meta] for t in ("30.7k","上下文","magpie/","main"))
         assert not any(k in original[entry] for k in ("改动","测试","查找"))
         assert sum("main" in line and "~/Code/kazi" in line for line in original)==1
         assert any("7.5s" in line and "$0.0004" in line for line in original[:menu])
@@ -54,8 +55,7 @@ with sync_playwright() as p:
         assert after[:menu] == original[:menu] and after[meta]==original[meta]
         assert all(s in after[menu] for s in ("Shift+Tab", "Ctrl+P", "改动", "测试", "查找"))
         assert all(s in after[entry] for s in ("命令","文件","收起"))
-        assert not after[menu-1].strip()
-        assert "继续提问" in after[entry] and "快捷键" not in after[entry]
+        assert "继续提问" not in after[entry] and "快捷键" not in after[entry]
         page.locator('#screen button[title="收起快捷键"]').click()
         assert content() == original
         key("?", "long")
@@ -179,8 +179,13 @@ with sync_playwright() as p:
             page.locator('#screen button[title="试填追问"]').click()
         at("long_draft")
         draft = content()
-        assert "帮我找一下" in draft[entry] and "发送" in draft[entry]
-        assert original[:entry] == draft[:entry]
+        assert "帮我找一下" in draft[entry] and "发送" not in draft[entry]
+        assert "发送" in draft[menu] and "Enter" in draft[menu]
+        assert original[:menu] == draft[:menu] and original[meta] == draft[meta]
+        key("?", "long_draft")
+        assert content()[entry] == draft[entry] and "Esc" in content()[menu]
+        key("Escape","long_draft")
+        assert content() == draft
         assert page.locator("#screen").bounding_box() == rect
         key("Escape", "long")
         assert content() == original
@@ -400,7 +405,7 @@ with sync_playwright() as p:
     open_scene("idle")
     page.locator('#screen button[title="多轮对话"]').click()
     at("long")
-    for mode, turns in [(0, 2), (1, 3), (3, 4)]:
+    for mode, turns in [(0, 2), (1, 3), (2, 4), (3, 5), (4, 5), (5, 6), (6, 9)]:
         page.select_option("#size", str(mode))
         assert page.evaluate("sceneFrame()[2].filter(b=>b[4]==='UserTurn').length") == turns
         assert page.evaluate("""() => {
@@ -416,6 +421,8 @@ with sync_playwright() as p:
           }
           return true;
         }"""), mode
+    # At 210 x 57 every turn fits. Return to a scrollable viewport.
+    page.select_option("#size", "3")
     for number, name in [("2", "chat"), ("3", "work")]:
         key(number, "long")
         assert page.evaluate("layout") == name

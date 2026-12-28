@@ -1,20 +1,20 @@
- K   D:/tmp  /  fix-flaky-test                              
+   K   fix-flaky-test                 D:/tmp  git main  F1  
                                                             
-Plan  2/4 done · patch the assertion                        
-  • patch the assertion                                    │
-                                                           │
-▸ 3 tool calls  2 succeeded, 1 failed  1 file changed      │
-  ✗ Command cargo test --lib                  failed  830ms│
-                                                           ▐
-▚ kazi                                                     ▐
-The failure was a stale let n = binding —                  ▐
+     Plan  2/4 done · patch the assertion                   
+     ╰─ … 1 line omitted ─────────────────────────────╯     
                                                             
- Command ▏ Name or description                      1 of 46 
- ❯ /help              show commands and shortcuts           
-   /model             switch, test or save a model          
-   /settings          change settings (F2)                  
-   /sessions          browse saved sessions (Ctrl+R)        
+     ✓ Patch src/agent/context.rs  +2  -1                   
+         40  -     let n = compact(&mut msgs);              
+         40  +     compact(&mut msgs);                      
+         41  +     let n = msgs.len();                      
                                                             
-  Draft  Check the remaining tests                          
+     The failure was a stale let n = binding —              
                                                             
- Enter insert   Esc close                                   
+    Command ▏ Name or description                1 of 46    
+    ❯ /help          show commands and shortcuts            
+      /model         switch, test or save a model           
+      /settings      change settings (F2)                   
+      /sessions      browse saved sessions (Ctrl+R)         
+      /context       inspect context usage                  
+                                                            
+    Draft  Check the remaining tests                        

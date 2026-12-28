@@ -1,19 +1,16 @@
- K   ~/Code/kazi  /  Session                                                                                    Esc Back
+   K   Session                                                                               ~/Code/kazi  git main  F1  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                         
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Sessions                                                                                              1 of 2 matches  
                                                                                                                         
-Sessions                                                                                                  1 of 2 matches
+   Search timeout▏                                                                                                      
                                                                                                                         
- Search timeout▏                                                                                                        
-                                                                                                                        
- ❯ ★ gateway-retry  Check the gateway timeout                 gateway-retry                                             
+   ❯ ★ gateway-retry  Check the gateway timeout               gateway-retry                                             
                                                               D:/Code/kazi                                              
-     review-tests   The timeout test passes with the lo…      2 messages                                                
+       review-tests   The timeout test passes with the …      2 messages                                                
                                                                                                                         
-                                                              You   Check the gateway timeout                           
-                                                              Kazi  The backup model answered after 320 ms.             
-                                                                                                                        
-                                                                                                                        
+                                                              › Check the gateway timeout                               
+                                                                The backup model answered after 320 ms.                 
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -29,6 +26,9 @@ Sessions                                                                        
                                                                                                                         
                                                                                                                         
                                                                                                                         
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                         
- Enter jump   F3 preview   Ctrl+U clear   F2 unstar   F4 branch   Tab stars   Delete remove   Esc close                 
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        

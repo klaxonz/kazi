@@ -1,15 +1,13 @@
- K   D:/tmp  /  fix-flaky-test                                                                                  Esc Back
+   K   fix-flaky-test                                                                             D:/tmp  git main  F1  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                         
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  session preview · gateway-retry                                                                      match 1/1 · 5/5  
                                                                                                                         
-session preview · gateway-retry                                                                          match 1/1 · 5/5
+     you                                                                                                                
+     Check the gateway timeout                                                                                          
                                                                                                                         
-   you                                                                                                                  
-   Check the gateway timeout                                                                                            
-                                                                                                                        
-   kazi                                                                                                                 
-   The backup model answered after 320 ms.                                                                              
-                                                                                                                        
+     kazi                                                                                                               
+     The backup model answered after 320 ms.                                                                            
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -31,4 +29,6 @@ session preview · gateway-retry                                                
                                                                                                                         
                                                                                                                         
                                                                                                                         
- Enter resume   Ctrl+F find   c copy   F3 next   Esc back                                                               
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        

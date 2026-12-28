@@ -1,44 +1,44 @@
- K   D:/tmp  /  fix-flaky-test                                                                                                                          Esc Back
+   K   fix-flaky-test                                                                                                                     D:/tmp  git main  F1  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Commands                                                                                                                                               39/46  
                                                                                                                                                                 
-Commands                                                                                                                                                   34/46
-                                                                                                                                                                
-  /help                    show commands and shortcuts                                                                                                          
-  /undo [n]                restore files from the last n tasks                                                                                                  
-  /rewind [n]              go back to an earlier turn                                                                                                           
-  /init [force]            write project guidance to KAZI.md                                                                                                    
-  /exit                    save and quit (Ctrl+C)                                                                                                               
-  /quit                    alias for /exit                                                                                                                      
-  /new [name]              start a new session                                                                                                                  
-  /clear                   clear chat and start a new session                                                                                                   
-  /compact [force]         summarize earlier messages                                                                                                           
-  /resume <prefix>         browse or resume a saved session                                                                                                     
-  /provider <nick|#>       choose a provider                                                                                                                    
-  /model [name|action]     switch, test or save a model                                                                                                         
-  /yolo [on|off]           toggle command auto-approval                                                                                                         
-  /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode                                                                               
-  /plan                    see all steps in the current plan                                                                                                    
-  /allow [clear]           list or clear session approvals                                                                                                      
-  /context                 inspect context usage                                                                                                                
-  /jobs [id|kill <id>]     inspect or stop background jobs                                                                                                      
-  /tools                   list tools and MCP servers                                                                                                           
-  /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                                                                                            
-  /instructions            list loaded project instructions                                                                                                     
-  /skills [name]           list skills or read a skill                                                                                                          
-  /hooks                   inspect project hooks and policies                                                                                                   
-  /status                  show session details and usage                                                                                                       
-  /usage [models|reset]    compare model performance or reset usage                                                                                             
-  /last [n]                open a recent tool result                                                                                                            
-  /diff [n|task [epoch]]   review changes by tool or task                                                                                                       
-  /task [id]               review or rerun a finished task                                                                                                      
-  /tasks [filter]          search finished tasks in this session                                                                                                
-  /queue [pause|resume|next|clear|drop <n>|persist on|off]  manage queued messages                                                                              
-  /auth                    check the active API key source                                                                                                      
-  /settings                change settings (F2)                                                                                                                 
-  /theme [name]            change the colour theme (Ctrl+T)                                                                                                     
-  /details [on|off]        toggle tool preview detail (Ctrl+O)                                                                                                  
-                                                                                                                                                                
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-                                                                                                                                                                
- Tab shortcuts   PgUp/PgDn scroll   Esc close                                                                                                                   
+    /help                    show commands and shortcuts                                                                                                        
+    /undo [n]                restore files from the last n tasks                                                                                                
+    /rewind [n]              go back to an earlier turn                                                                                                         
+    /init [force]            write project guidance to KAZI.md                                                                                                  
+    /exit                    save and quit (Ctrl+C)                                                                                                             
+    /quit                    alias for /exit                                                                                                                    
+    /new [name]              start a new session                                                                                                                
+    /clear                   clear chat and start a new session                                                                                                 
+    /compact [force]         summarize earlier messages                                                                                                         
+    /resume <prefix>         browse or resume a saved session                                                                                                   
+    /provider <nick|#>       choose a provider                                                                                                                  
+    /model [name|action]     switch, test or save a model                                                                                                       
+    /yolo [on|off]           toggle command auto-approval                                                                                                       
+    /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode                                                                             
+    /plan                    see all steps in the current plan                                                                                                  
+    /allow [clear]           list or clear session approvals                                                                                                    
+    /context                 inspect context usage                                                                                                              
+    /jobs [id|kill <id>]     inspect or stop background jobs                                                                                                    
+    /tools                   list tools and MCP servers                                                                                                         
+    /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                                                                                          
+    /instructions            list loaded project instructions                                                                                                   
+    /skills [name]           list skills or read a skill                                                                                                        
+    /hooks                   inspect project hooks and policies                                                                                                 
+    /status                  show session details and usage                                                                                                     
+    /usage [models|reset]    compare model performance or reset usage                                                                                           
+    /last [n]                open a recent tool result                                                                                                          
+    /diff [n|task [epoch]]   review changes by tool or task                                                                                                     
+    /task [id]               review or rerun a finished task                                                                                                    
+    /tasks [filter]          search finished tasks in this session                                                                                              
+    /queue [pause|resume|next|clear|drop <n>|persist on|off]  manage queued messages                                                                            
+    /auth                    check the active API key source                                                                                                    
+    /settings                change settings (F2)                                                                                                               
+    /theme [name]            change the colour theme (Ctrl+T)                                                                                                   
+    /details [on|off]        toggle tool preview detail (Ctrl+O)                                                                                                
+    /sidebar [show|hide|on|off]  show or hide the sidebar (Ctrl+B)                                                                                              
+    /sessions                browse saved sessions (Ctrl+R)                                                                                                     
+    /save                    retry saving this session                                                                                                          
+    /export [path|task [id] [path]]  export this chat or a patch to Markdown                                                                                    
+    /copy [all|tool [n]|diff [n]|code [n]]  copy an answer, output, code or diff                                                                                

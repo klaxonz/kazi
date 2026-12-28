@@ -1,34 +1,34 @@
- K   D:/tmp  /  fix-flaky-test                                                                                          
+   K   fix-flaky-test                                                                             D:/tmp  git main  F1  
                                                                                                                         
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   › Which tests cover the context budget?                                                                              
                                                                                                                         
-                                                                                                                       │
-                                                                                                                       │
-  $ Ran cargo test --lib pinned                                                                                   140ms│
-    │ test agent::context::tests::pinned ... ok                                                                        │
-                                                                                                                       │
-                                                                                                                       ▐
-▚ kazi                                                                                                                 ▐
-The pinned message test passed.                                                                                        ▐
-▎                                                                                                                      ▐
-▎ You   What happens when the window shrinks?                                                                          ▐
-▎                                                                                                                      ▐
-                                                                                                                       ▐
-▚ kazi                                                                                                                 ▐
-Pinned messages stay in the context.                                                                                   ▐
+     The context tests run with cargo test --lib.                                                                       
                                                                                                                         
- Find missing▏                                                                                                          
                                                                                                                         
-   No matches in this chat                                                                                              
+   › Run the pinned message tests                                                                                       
+                                                                                                                        
+     ╭─ ✓ cargo test --lib pinned ────────────────────────────────────────────────────────────────────────────────╮     
+     │ test agent::context::tests::pinned ... ok                                                                  │     
+     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯     
+                                                                                                                        
+     The pinned message test passed.                                                                                    
+                                                                                                                        
+                                                                                                                        
+   › What happens when the window shrinks?                                                                              
+                                                                                                                        
+     Pinned messages stay in the context.                                                                               
                                                                                                                         
                                                                                                                         
                                                                                                                         
                                                                                                                         
                                                                                                                         
                                                                                                                         
-  Draft  Empty                                                                                                          
+                                                                                                                        
+    Find missing▏                                                                                                       
+                                                                                                                        
+      No matches in this chat                                                                                           
                                                                                                                         
                                                                                                                         
                                                                                                                         
                                                                                                                         
- Ctrl+R search sessions   Ctrl+U clear   Esc close                                                                      
+                                                                                                                        

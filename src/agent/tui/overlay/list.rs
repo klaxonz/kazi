@@ -112,7 +112,7 @@ pub(super) fn draw_list(
             meta: &modal.badge,
             filter: modal.filter_label.is_some(),
             preview: if feedback { 8 } else { 5 },
-            footer: modal.footer.lines().count().max(1) as u16,
+            footer: modal.footer.lines().count() as u16,
         },
         requested,
     );
@@ -225,14 +225,14 @@ pub(super) fn draw_dock(f: &mut Frame, screen: Rect, theme: Theme, dock: Dock<'_
         return None;
     }
     let count = dock.rows.len();
-    let inside = screen.bottom() == f.area().bottom();
-    let footer = Rect::new(
-        screen.x,
-        f.area().bottom().saturating_sub(1),
-        screen.width,
-        1,
-    );
-    let bounds = ui::band(screen, 0, screen.height.saturating_sub(u16::from(inside)));
+    let height = u16::from(!dock.footer.is_empty());
+    let footer = ui::bottom(f.area(), height);
+    let footer = Rect {
+        x: screen.x,
+        width: screen.width,
+        ..footer
+    };
+    let bounds = ui::band(screen, 0, footer.y.saturating_sub(screen.y));
     let menu = ui::Menu::new(bounds, None);
     menu.paint(f, theme);
     let field_y = menu.query.y;

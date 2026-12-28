@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::tools::checkpoint::TaskChanges;
 
-use super::super::composer::{directory_label, ComposerAction};
+use super::super::composer::{compact_count, directory_label, ComposerAction};
 use super::super::failure::Failure;
 use super::super::overlay::wrap_identifier;
 use super::super::theme::{sanitize_terminal, Theme};
@@ -60,8 +60,78 @@ impl TaskCheck {
     }
 }
 
+/// Per-turn counters are captured before the screen resets for another task.
+/// Old task records do not have them. Never infer their cost from this run.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(in crate::agent::tui) struct TurnUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+    pub usd: Option<f64>,
+}
+
+impl TurnUsage {
+    pub(in crate::agent::tui) fn details(&self) -> String {
+        let mut fields = Vec::new();
+        if self.input > 0 || self.output > 0 {
+            fields.push(format!("{} in · {} out", self.input, self.output));
+        }
+        if self.cached > 0 {
+            fields.push(format!("{} cached", self.cached));
+        }
+        if let Some(usd) = self.usd {
+            fields.push(if usd > 0.0 && usd < 0.000001 {
+                "<$0.000001".to_string()
+            } else {
+                format!("${usd:.6}")
+            });
+        }
+        fields.join(" · ")
+    }
+
+    pub(in crate::agent::tui) fn label(&self, ascii: bool, width: usize) -> String {
+        let mut parts = Vec::new();
+        let cost = self.usd.map(|n| {
+            if n > 0. && n < 0.0001 {
+                "<$0.0001".into()
+            } else if n < 0.01 {
+                format!("${n:.4}")
+            } else {
+                format!("${n:.2}")
+            }
+        });
+        let budget = width.saturating_sub(cost.as_ref().map_or(0, |s| s.len() + 2));
+        if self.input > 0 || self.output > 0 {
+            let (up, down) = if ascii {
+                ("in ", "out ")
+            } else {
+                ("↑", "↓")
+            };
+            let tokens = format!(
+                "{up}{}  {down}{}",
+                compact_count(self.input),
+                compact_count(self.output)
+            );
+            if tokens.width() <= budget {
+                let cache = format!("cache {}", compact_count(self.cached));
+                let fits = tokens.width() + cache.width() + 2 <= budget;
+                parts.push(tokens);
+                if self.cached > 0 && fits {
+                    parts.push(cache);
+                }
+            }
+        }
+        if let Some(cost) = cost.filter(|s| s.len() <= width) {
+            parts.push(cost);
+        }
+        parts.join("  ")
+    }
+}
+
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::agent::tui) struct TaskAudit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<TurnUsage>,
     /// Kept for inspection after /rewind, never an implicit retry target.
     #[serde(default)]
     pub rewound: bool,
@@ -117,8 +187,13 @@ impl TaskReceipt {
         }
     }
 
-    pub(super) fn show_inline(&self) -> bool {
-        self.status != TaskStatus::Completed || self.changes.is_some() || self.check_failed()
+    /// Keep ordinary usage with the current answer. Older counters stay in
+    /// /tasks. Changes, failed checks and interrupted work remain actionable.
+    pub(super) fn show_inline(&self, latest: bool) -> bool {
+        self.status != TaskStatus::Completed
+            || self.changes.is_some()
+            || self.check_failed()
+            || (latest && self.audit.usage.is_some())
     }
 
     pub(in crate::agent::tui) fn check_failed(&self) -> bool {
@@ -152,6 +227,19 @@ impl TaskReceipt {
     }
 
     pub(super) fn plain(&self) -> String {
+        if !self.show_inline(false) {
+            let mut line = self.elapsed_label();
+            if let Some(usage) = self
+                .audit
+                .usage
+                .as_ref()
+                .map(TurnUsage::details)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = write!(line, " · {usage}");
+            }
+            return line;
+        }
         let mut text = format!(
             "{} · {}\n{}\n{}",
             self.outcome(),
@@ -159,6 +247,15 @@ impl TaskReceipt {
             self.goal,
             self.changes_label(),
         );
+        if let Some(usage) = self
+            .audit
+            .usage
+            .as_ref()
+            .map(TurnUsage::details)
+            .filter(|s| !s.is_empty())
+        {
+            let _ = write!(text, "\nUsage    {usage}");
+        }
         if let Some(check) = &self.check {
             let _ = write!(text, "\n{} · {}", check.label(), check.command);
         }
@@ -199,6 +296,35 @@ impl TaskReceipt {
                 || self.changes.is_some()
                 || self.status == TaskStatus::Cancelled);
         let top = out.len();
+        let simple =
+            self.status == TaskStatus::Completed && self.changes.is_none() && !self.check_failed();
+        if simple {
+            let mut label = self.elapsed_label();
+            if let Some(usage) = &self.audit.usage {
+                let metrics = usage.label(
+                    theme.ascii(),
+                    width.saturating_sub(indent + label.len() + separator.width()),
+                );
+                if !metrics.is_empty() {
+                    label.push_str(separator);
+                    label.push_str(&metrics);
+                }
+            }
+            let text = theme.clip(&label, width.saturating_sub(indent));
+            actions.push(RowActions {
+                row: top,
+                hits: vec![(
+                    indent as u16,
+                    text.width() as u16,
+                    ComposerAction::TaskDetails(self.id),
+                )],
+            });
+            out.push(Line::styled(
+                format!("{}{text}", " ".repeat(indent)),
+                Style::default().fg(theme.faint),
+            ));
+            return actions;
+        }
         let cap = width >= 72 && panel;
         if cap {
             out.push(Line::default());
@@ -262,6 +388,17 @@ impl TaskReceipt {
                 spans.push(Span::styled(separator, dim));
             }
             spans.push(fact);
+        }
+        if changed.is_some() {
+            if let Some(usage) = &self.audit.usage {
+                let remaining =
+                    width.saturating_sub(super::text::spans_width(&spans) + separator.width());
+                let label = usage.label(theme.ascii(), remaining);
+                if !label.is_empty() {
+                    spans.push(Span::styled(separator, dim));
+                    spans.push(Span::styled(label, dim));
+                }
+            }
         }
         if let Some(previous) = failure.filter(|_| !latest) {
             let available =

@@ -7,7 +7,7 @@ use futures::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as CtEvent, EventStream, KeyCode, KeyEventKind, KeyModifiers, MouseButton,
+    Event as CtEvent, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
     MouseEventKind,
 };
 use ratatui::crossterm::execute;
@@ -40,6 +40,36 @@ use crate::tools::{Approver, PermissionMode};
 
 mod background;
 
+/// Read only the symbolic reference. This works for worktrees and unborn
+/// branches without touching the index, scanning files or invoking a shell.
+async fn workspace_branch(cwd: &str) -> Option<String> {
+    let mut git = tokio::process::Command::new("git");
+    crate::tools::shell::no_console_window(&mut git);
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        git.args([
+            "--no-optional-locks",
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "HEAD",
+        ])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if output.status.code() == Some(1) {
+        return Some("detached".into());
+    }
+    let name = String::from_utf8_lossy(&output.stdout);
+    (output.status.success() && !name.trim().is_empty()).then(|| name.trim().to_string())
+}
+
 /// Work that finishes in the background and reports back to the event loop, so
 /// the UI keeps drawing (spinner + elapsed) instead of freezing on MCP/HTTP
 /// work.
@@ -47,6 +77,7 @@ pub(super) enum BackgroundEvent {
     DirectoryRead(u64, Vec<String>),
     SessionsReady(u64, Box<Sessions>),
     RecentReady(u64, Vec<super::welcome::Recent>),
+    BranchReady(Option<String>),
     ModelTested {
         test: u64,
         picker_id: Option<u64>,
@@ -609,12 +640,24 @@ async fn tui_inner(
     // Owned by this alternate-screen session, including early returns.
     let mut pane = background::PaneBackground::detect();
     let mut events = EventStream::new().peekable();
-    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(200));
+    // Animate only while active. The guarded select below leaves an idle
+    // transcript entirely asleep.
+    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(75));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut jobs_tick = tokio::time::interval(std::time::Duration::from_secs(1));
     jobs_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
+    let mut next_branch_check = Some(tokio::time::Instant::now());
     while !screen.quit {
+        // A slow repository must never stall typing or force a redraw on
+        // every timer tick. At most one query per open workspace is in flight.
+        if next_branch_check.is_some_and(|at| tokio::time::Instant::now() >= at) {
+            next_branch_check = None;
+            let (cwd, tx) = (screen.cwd.clone(), bg_tx.clone());
+            tokio::spawn(async move {
+                let _ = tx.send(BackgroundEvent::BranchReady(workspace_branch(&cwd).await));
+            });
+        }
         screen.flush_pending();
         if !screen.busy {
             if let Some(lifecycle) = mcp.filter(|_| std::mem::take(&mut pending_mcp)) {
@@ -667,6 +710,10 @@ async fn tui_inner(
             Some(done) = background.recv() => {
                 match done {
                     BackgroundEvent::DirectoryRead(id, entries) => screen.mentions.finish(id, entries),
+                    BackgroundEvent::BranchReady(branch) => {
+                        screen.git_branch = branch;
+                        next_branch_check = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(10));
+                    }
                     BackgroundEvent::RecentReady(id, rows) => screen.recent_sessions.finish(id, rows),
                     BackgroundEvent::SessionsReady(id, ready) => {
                         let local = screen.memory_sessions();
@@ -851,6 +898,9 @@ async fn tui_inner(
                     if screen.changeset_reply.take().is_some() && matches!(screen.overlay, Some(Overlay::Changeset(_))) {
                         screen.close_overlay();
                     }
+                    if next_branch_check.is_some() {
+                        next_branch_check = Some(tokio::time::Instant::now());
+                    }
                     screen.show_task_result(status, changes);
                     screen.retry_wait = None;
                     screen.finish_task_usage();
@@ -879,6 +929,7 @@ async fn tui_inner(
             maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| screen.shortcut_event(event))) {
                 Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
                     screen.link_pointer=None;
+                    screen.scrollbar.set(None);
                     log_key_event(&key);
                     screen.draft_changed();
                     if key.kind == KeyEventKind::Repeat && matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
@@ -907,6 +958,7 @@ async fn tui_inner(
                     // 2) an open overlay owns the keyboard
                     if let Some(panel) = screen.overlay.as_ref() {
                         if !panel.accepts_key(screen.overlay_hit.get(), key, screen.theme) {continue;}
+                        if screen.menu_key(key) {continue;}
                         if screen.reader_key(key) {continue;}
                         if screen.overlay.as_mut().and_then(Overlay::reader_mut).is_some() && key.modifiers == KeyModifiers::CONTROL {
                             let preference = match key.code {
@@ -1204,6 +1256,7 @@ async fn tui_inner(
                                     }
                                 } else {
                                     let parent = screen.overlay.take();
+                                    screen.menu_keys = false;
                                     run_command(command.trim_start_matches('/'), screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
                                     if screen.overlay.is_some() {
                                         screen.overlay_parents.extend(parent);
@@ -1358,7 +1411,7 @@ async fn tui_inner(
                     }
 
                     if key.code == KeyCode::Char('e') && key.modifiers == KeyModifiers::CONTROL
-                        || key.code == KeyCode::Enter && (screen.browse.get() || screen.input.text.is_empty()) {
+                        || key.code == KeyCode::Enter && key.modifiers.is_empty() && (screen.browse.get() || screen.input.text.is_empty()) {
                         if let Some(index) = screen.selected_hit() {
                             screen.open_transcript_entry(index);
                             continue;
@@ -1466,8 +1519,7 @@ async fn tui_inner(
                                 screen.open_transcript_entry(idx);
                             }
                         }
-                        KeyCode::Char('j')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                        code if super::input::is_newline(code, key.modifiers) =>
                         {
                             screen.input.newline();
                         }
@@ -1678,14 +1730,13 @@ async fn tui_inner(
                             MouseEventKind::ScrollUp => screen.overlay_scroll(-1, position),
                             MouseEventKind::ScrollDown => screen.overlay_scroll(1, position),
                             MouseEventKind::Down(MouseButton::Left) => {
-                                if screen.overlay.as_ref().is_some_and(Overlay::is_docked) && screen.click_input(position) {
-                                    screen.close_overlay();
-                                } else {
-                                    screen.overlay_click(position);
-                                }
+                                screen.overlay_click(position);
                             }
                             _ => {}
                         }
+                        continue;
+                    }
+                    if screen.scrollbar_mouse(me) {
                         continue;
                     }
                     match me.kind {
@@ -1901,6 +1952,19 @@ impl Screen {
         }
     }
 
+    pub(super) fn menu_key(&mut self, key: KeyEvent) -> bool {
+        if key.code != KeyCode::F(1)
+            || !key.modifiers.is_empty()
+            || !self.overlay.as_ref().is_some_and(Overlay::can_toggle_keys)
+        {
+            return false;
+        }
+        if key.kind == KeyEventKind::Press {
+            self.menu_keys = !self.menu_keys;
+        }
+        true
+    }
+
     pub(super) fn shortcut_event(&self, event: CtEvent) -> CtEvent {
         if self.exit_pending() {
             return self.exit_event(event);
@@ -1908,10 +1972,10 @@ impl Screen {
         if let CtEvent::Mouse(mouse) = &event {
             let position = Position::new(mouse.column, mouse.row);
             if mouse.kind == MouseEventKind::Down(MouseButton::Left) && !self.has_approval() {
-                if self.overlay.as_ref().is_some_and(Overlay::is_page) {
+                if self.overlay.is_some() {
                     if let Some(ComposerAction::Key(key)) = self.composer_hits.borrow().at(position)
                     {
-                        if key.code == KeyCode::Esc {
+                        if matches!(key.code, KeyCode::Esc | KeyCode::F(1)) {
                             return CtEvent::Key(key);
                         }
                     }
@@ -2030,7 +2094,6 @@ async fn the_next_keystroke_wakes_the_ui_after_a_burst() {
 
 #[tokio::test]
 async fn typing_burst_preserves_submission_and_stop_boundaries() {
-    use ratatui::crossterm::event::KeyEvent;
     let press = |code| CtEvent::Key(KeyEvent::new(code, KeyModifiers::NONE));
     let keys = [
         KeyCode::Char('a'),

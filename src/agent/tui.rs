@@ -30,6 +30,7 @@ mod receipt;
 mod render;
 mod rewind;
 mod runtime;
+mod scrollbar;
 mod session;
 mod settings;
 mod state;
@@ -78,6 +79,13 @@ struct ArgumentMenu {
 /// Split a source line at display-column boundaries. Both the inline preview
 /// and the full reader keep spaces and continuation bytes exactly as written.
 fn source_rows(line: &str, width: usize) -> impl Iterator<Item = &str> {
+    split_rows(line, width, false)
+}
+
+/// Reports can break between words, while logs and code retain fixed cells.
+/// Every byte belongs to exactly one slice so copy and search use the original
+/// offsets. A word wider than the whole row falls back to a character break.
+fn split_rows(line: &str, width: usize, words: bool) -> impl Iterator<Item = &str> {
     let mut rest = Some(line);
     std::iter::from_fn(move || {
         let line = rest.take()?;
@@ -86,8 +94,18 @@ fn source_rows(line: &str, width: usize) -> impl Iterator<Item = &str> {
             for (byte, ch) in line.char_indices() {
                 let columns = ch.width().unwrap_or(0);
                 if used > 0 && used + columns > width {
-                    rest = Some(&line[byte..]);
-                    return Some(&line[..byte]);
+                    let mut end = byte;
+                    if words && (ch.is_ascii_alphanumeric() || ch == '_') {
+                        let prefix = &line[..byte];
+                        if let Some(space) = prefix.rfind(' ') {
+                            if !prefix[..space].trim().is_empty() && prefix[space + 1..].is_ascii()
+                            {
+                                end = space + 1;
+                            }
+                        }
+                    }
+                    rest = Some(&line[end..]);
+                    return Some(&line[..end]);
                 }
                 used += columns;
             }
@@ -125,6 +143,7 @@ struct Screen {
     session_name: String,
     cwd: String,
     display_cwd: Option<String>,
+    git_branch: Option<String>,
     max_rounds: u32,
     max_context: u64,
     transcript: Transcript,
@@ -165,6 +184,7 @@ struct Screen {
     group_headers: std::cell::RefCell<Vec<usize>>,
     /// Rows of the last frame's conversation area, for click hit-testing.
     body_area: std::cell::Cell<Rect>,
+    scrollbar: std::cell::Cell<Option<scrollbar::Scrollbar>>,
     /// Composer geometry of the last frame, for click-to-caret.
     input_hit: std::cell::Cell<Option<InputHit>>,
     composer_hits: std::cell::RefCell<ComposerHits>,
@@ -237,6 +257,8 @@ struct Screen {
     /// Cache hit rate of the last finished task (percent; cached rounds only).
     last_cache_pct: Option<u64>,
     overlay: Option<Overlay>,
+    /// F1 exposes the current menu's actions until it is closed or replaced.
+    menu_keys: bool,
     /// Overlays covered by a picker, diff, or staged review.
     overlay_parents: Vec<Overlay>,
     model_provider: Option<String>,
@@ -308,6 +330,7 @@ impl Screen {
             session_name: session_name.to_string(),
             cwd: cwd.to_string(),
             display_cwd,
+            git_branch: None,
             max_rounds,
             max_context,
             transcript,
@@ -335,6 +358,7 @@ impl Screen {
             search: Default::default(),
             group_headers: Default::default(),
             body_area: std::cell::Cell::new(Rect::new(0, 0, 0, 0)),
+            scrollbar: Default::default(),
             input_hit: std::cell::Cell::new(None),
             composer_hits: std::cell::RefCell::default(),
             link_pointer: None,
@@ -378,6 +402,7 @@ impl Screen {
             last_toks: None,
             last_cache_pct: None,
             overlay: None,
+            menu_keys: false,
             overlay_parents: Vec::new(),
             model_provider: None,
             recent_sessions: Default::default(),
@@ -400,7 +425,7 @@ impl Screen {
             cmd_sel: std::cell::Cell::new(0),
             hints_hidden: false,
             mentions: Default::default(),
-            sidebar: true,
+            sidebar: false,
             sidebar_folds: Default::default(),
             sidebar_jobs: Vec::new(),
             mode: PermissionMode::Edit,
@@ -693,6 +718,21 @@ impl Screen {
         self.last_elapsed.set(Some(elapsed));
         self.finish_queued(&status);
         self.state.dirty = true;
+        let usage = transcript::TurnUsage {
+            input: self
+                .tokens_in
+                .saturating_add(self.sub_usage.input_tokens.unwrap_or_default()),
+            output: self
+                .tokens_out
+                .saturating_add(self.sub_usage.output_tokens.unwrap_or_default()),
+            cached: self
+                .cache_read
+                .saturating_add(self.sub_usage.cache_read_tokens.unwrap_or_default()),
+            usd: self.cost_context().task_usd,
+        };
+        if usage.input > 0 || usage.output > 0 || usage.usd.is_some() || elapsed.as_millis() > 0 {
+            self.audit.usage = Some(usage);
+        }
         self.transcript.push_task_receipt(TaskReceipt {
             audit: std::mem::take(&mut self.audit),
             id: self.current_task,
@@ -721,13 +761,20 @@ impl Screen {
     }
 
     fn push_overlay(&mut self, overlay: Overlay) {
+        self.menu_keys = false;
         self.overlay_hit.set(None);
         if let Some(parent) = self.overlay.replace(overlay) {
             self.overlay_parents.push(parent);
         }
     }
 
+    fn close_all_overlays(&mut self) {
+        self.overlay_parents.clear();
+        self.close_overlay();
+    }
+
     fn close_overlay(&mut self) {
+        self.menu_keys = false;
         self.overlay_hit.set(None);
         self.overlay = self.overlay_parents.pop();
     }

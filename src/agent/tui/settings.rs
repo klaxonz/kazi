@@ -394,12 +394,8 @@ fn value_x(width: u16) -> u16 {
     width.saturating_sub(9).clamp(9, VALUE_X)
 }
 
-fn value_width(width: u16) -> u16 {
-    let reserved = if width >= MIN_WIDTH_WITH_SHORTCUTS {
-        SHORTCUT_WIDTH + 2
-    } else {
-        0
-    };
+fn value_width(width: u16, shortcuts: bool) -> u16 {
+    let reserved = if shortcuts { SHORTCUT_WIDTH + 2 } else { 0 };
     width.saturating_sub(value_x(width) + reserved + 1)
 }
 
@@ -504,12 +500,19 @@ fn draw_focus(
     }
 }
 
-fn draw_root_line(f: &mut Frame, area: Rect, theme: Theme, row: &RootLine<'_>, focus: usize) {
+fn draw_root_line(
+    f: &mut Frame,
+    area: Rect,
+    theme: Theme,
+    row: &RootLine<'_>,
+    focus: usize,
+    shortcuts: bool,
+) {
     match row {
         RootLine::Spacer => {}
         RootLine::Heading(title) => {
             cell(f, area, 1, area.width, title, theme.heading_style());
-            if *title == "Agent" && area.width >= MIN_WIDTH_WITH_SHORTCUTS {
+            if *title == "Agent" && shortcuts {
                 cell(
                     f,
                     area,
@@ -551,12 +554,19 @@ fn draw_root_line(f: &mut Frame, area: Rect, theme: Theme, row: &RootLine<'_>, f
                         hint_style
                     },
                 );
-                if area.width >= MIN_WIDTH_WITH_SHORTCUTS {
+                if shortcuts {
                     let x = area.width - SHORTCUT_WIDTH - 1;
                     cell(f, area, x, SHORTCUT_WIDTH, row.shortcut(), hint_style);
                 }
             }
-            cell(f, area, value_x, value_width(area.width), text, text_style);
+            cell(
+                f,
+                area,
+                value_x,
+                value_width(area.width, shortcuts),
+                text,
+                text_style,
+            );
         }
     }
 }
@@ -606,17 +616,25 @@ pub(super) fn draw(
             } else {
                 4
             },
-            footer: 1,
+            footer: u16::from(screen.menu_keys),
         },
     );
     let list = layout.list;
     let width = list.width;
+    // In a split view the selected item's shortcut lives in its detail
+    // pane. Reserving a column for it here would wrap even common models.
+    let shortcuts = screen.menu_keys && !layout.split && width >= MIN_WIDTH_WITH_SHORTCUTS;
     let capacity = usize::from(list.height);
     if capacity == 0 {
         return None;
     }
     let mut rows = if panel.menu.is_none() {
-        root_lines(screen, panel, value_width(width), capacity.clamp(1, 3))
+        root_lines(
+            screen,
+            panel,
+            value_width(width, shortcuts),
+            capacity.clamp(1, 3),
+        )
     } else {
         Vec::new()
     };
@@ -675,7 +693,7 @@ pub(super) fn draw(
         hits.clear();
         hits.extend(rows.iter().map(RootLine::owner));
         for (i, row) in rows[range.clone()].iter().enumerate() {
-            draw_root_line(f, single_row(list, i), theme, row, panel.cursor);
+            draw_root_line(f, single_row(list, i), theme, row, panel.cursor, shortcuts);
         }
         range
     };
@@ -715,11 +733,19 @@ pub(super) fn draw(
             }
         }
         if layout.split {
-            lines.push(Line::styled(row.label(), theme.heading_style()));
-            lines.push(Line::default());
-            let value =
-                super::theme::sanitize_terminal(row.display_value(value)).replace('\n', " ");
-            for part in wrap_identifier(&value, available, 4) {
+            // Keep the concrete selection visible while describing its effect.
+            // The full provider route belongs here, away from the composer.
+            let current = if matches!(row, Row::Provider | Row::Model) {
+                screen
+                    .active_model_id()
+                    .unwrap_or_else(|| screen.provider_model.clone())
+            } else if panel.menu.is_some() {
+                row.display_value(value).to_owned()
+            } else {
+                row.label().to_owned()
+            };
+            let label = super::theme::sanitize_terminal(&current).replace('\n', " ");
+            for part in wrap_identifier(&label, available, 4) {
                 lines.push(Line::styled(
                     part,
                     theme.body().add_modifier(Modifier::BOLD),
@@ -736,7 +762,7 @@ pub(super) fn draw(
         for part in wrap_identifier(hint, available, 3) {
             lines.push(Line::styled(part, Style::default().fg(ink)));
         }
-        if layout.split && !row.shortcut().is_empty() {
+        if screen.menu_keys && layout.split && !row.shortcut().is_empty() {
             lines.push(Line::default());
             lines.push(Line::styled(
                 format!("{}  in chat", row.shortcut()),
@@ -836,7 +862,8 @@ mod tests {
 
     #[test]
     fn unicode_model_continuation_aligns_and_clicks_as_model_at_sixty_columns() {
-        let screen = screen();
+        let mut screen = screen();
+        screen.menu_keys = true;
         let mut panel = SettingsPanel::default();
         let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
         let hit = paint(&mut terminal, &screen, &panel);
@@ -938,8 +965,33 @@ mod tests {
     }
 
     #[test]
+    fn split_settings_keep_long_models_intact_and_one_relevant_shortcut() {
+        let mut screen = screen();
+        screen.menu_keys = true;
+        screen.model_provider = Some("magpie".into());
+        screen.provider_model = "auto/deepseek-v4.1-flash".into();
+        let mut panel = SettingsPanel::default();
+        let mut terminal = Terminal::new(TestBackend::new(120, 34)).unwrap();
+        paint(&mut terminal, &screen, &panel);
+        let rows = super::super::tests::frame_rows(&terminal);
+        let text = rows.join("\n");
+        assert!(
+            rows.iter()
+                .any(|r| r.contains("Model") && r.contains(&screen.provider_model)),
+            "{text}"
+        );
+        assert!(text.contains("magpie/auto/deepseek-v4.1-flash"));
+        assert!(text.contains("/provider") && !text.contains("Ctrl+B") && !text.contains("/model"));
+        panel.move_cursor(1);
+        paint(&mut terminal, &screen, &panel);
+        let text = super::super::tests::frame_rows(&terminal).join("\n");
+        assert!(text.contains("/model") && !text.contains("/provider"));
+    }
+
+    #[test]
     fn settings_at_sixty_columns_keep_values_in_one_row_and_actions_in_the_footer() {
         let mut screen = screen();
+        screen.menu_keys = true;
         screen.provider_model = "auto/deepseek-v4.1-flash".into();
         let mut panel = SettingsPanel::new(true, vec!["balanced".into()]);
         let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
@@ -979,6 +1031,7 @@ mod tests {
     #[test]
     fn footer_actions_use_visible_hit_targets() {
         let mut screen = screen();
+        screen.menu_keys = true;
         screen.bell = false;
         let mut panel = SettingsPanel::default();
         let mut terminal = Terminal::new(TestBackend::new(36, 16)).unwrap();
@@ -992,7 +1045,10 @@ mod tests {
             panel.key(toggle),
             SettingsAction::Set(Setting::Bell, "on".into())
         );
-        let esc = panel.shortcut(hit, click(17), screen.theme).unwrap();
+        assert_eq!(panel.shortcut(hit, click(17), screen.theme), None);
+        let esc = panel
+            .shortcut(hit, click(hit.footer.width - 2), screen.theme)
+            .unwrap();
         assert_eq!(panel.key(esc), SettingsAction::Close);
     }
 }

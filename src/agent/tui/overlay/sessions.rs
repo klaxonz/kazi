@@ -221,6 +221,10 @@ impl Sessions {
         })
     }
 
+    pub(super) fn confirming_delete(&self) -> bool {
+        self.confirm_delete.is_some()
+    }
+
     fn footer(&self, width: u16, multiline: bool) -> String {
         if let Some(target) = &self.confirm_delete {
             return if self.confirmation_clipped.get() {
@@ -846,9 +850,17 @@ pub(super) fn draw_sessions(
     screen: Rect,
     theme: Theme,
     s: &Sessions,
+    keys: bool,
 ) -> Option<Hit> {
     if let Some(reader) = &s.expanded {
-        let (_, footer) = reader.draw(f, screen, theme, 0, reader.shortcuts(), None);
+        let (_, footer) = reader.draw(
+            f,
+            screen,
+            theme,
+            0,
+            if keys { reader.shortcuts() } else { "" },
+            None,
+        );
         return Some(Hit {
             step: 1,
             area: Rect::default(),
@@ -858,7 +870,7 @@ pub(super) fn draw_sessions(
             footer,
         });
     }
-    layout::draw(f, screen, theme, s)
+    layout::draw(f, screen, theme, s, keys)
 }
 
 #[cfg(test)]
@@ -894,7 +906,7 @@ mod tests {
             terminal
                 .draw(|frame| {
                     let area = frame.area();
-                    hit = draw_sessions(frame, area, Theme::default(), &browser);
+                    hit = draw_sessions(frame, area, Theme::default(), &browser, true);
                 })
                 .unwrap();
             let rows = frame_rows(&terminal);
@@ -963,7 +975,7 @@ mod tests {
         let mut tiny = Terminal::new(TestBackend::new(30, 8)).unwrap();
         tiny.draw(|frame| {
             let area = frame.area();
-            draw_sessions(frame, area, Theme::default(), &browser);
+            draw_sessions(frame, area, Theme::default(), &browser, true);
         })
         .unwrap();
         browser.handle_browser_key(key(KeyCode::Enter));
@@ -1252,7 +1264,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
         term.draw(|f| {
             let area = f.area();
-            let _ = draw_sessions(f, area, Theme::default(), s);
+            let _ = draw_sessions(f, area, Theme::default(), s, true);
         })
         .unwrap();
         frame_rows(&term).join("\n")
@@ -1324,7 +1336,12 @@ mod tests {
             text.contains(&format!("Delete session `{name}`?")),
             "{text}"
         );
-        assert!(text.contains("Enter delete   Esc cancel"), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("Enter delete ")
+                    && line.trim_end().ends_with("Esc cancel")),
+            "{text}"
+        );
         assert_eq!(s.selected().unwrap().name, name);
 
         assert!(s.handle_delete_key(key(KeyCode::Esc)));

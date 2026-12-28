@@ -1,23 +1,23 @@
- K   D:/tmp  /  fix-flaky-test                                          Esc Back
+   K   fix-flaky-test                                         D:/tmp  git main  
                                                                                 
                                                                                 
                                                                                 
                                                                                 
                                                                                 
- ▎ Rewind · fix-flaky-test                                        Step 2 of 2   
- ▎ Before #2  Give each test a private fixture                                  
- ▎                                                                              
- ▎   Chat only       Keep files unchanged                                       
- ▎   Files only      Keep the whole chat                                        
- ▎ ❯ Files and chat  Restore both to this point                                 
- ▎                                                                              
- ▎ Keep the first turn                                                          
- ▎ The original chat will be backed up                                          
- ▎ 2 files · Later edits to these files will be lost                            
- ▎ Restore  src/fixtures.rs                                                     
- ▎ Remove   tests/isolation.rs                                                  
- ▎  Up previous   Down next   Enter rewind   Esc back                           
- ▎                                                                              
+   ▎ Rewind · fix-flaky-test                                    Step 2 of 2     
+   ▎ Before #2  Give each test a private fixture                                
+   ▎                                                                            
+   ▎   Chat only       Keep files unchanged                                     
+   ▎   Files only      Keep the whole chat                                      
+   ▎ ❯ Files and chat  Restore both to this point                               
+   ▎                                                                            
+   ▎ Keep the first turn                                                        
+   ▎ The original chat will be backed up                                        
+   ▎ 2 files · Later edits to these files will be lost                          
+   ▎ Restore  src/fixtures.rs                                                   
+   ▎ Remove   tests/isolation.rs                                                
+   ▎  Up previous   Down next   Enter rewind                      Esc back      
+   ▎                                                                            
                                                                                 
                                                                                 
                                                                                 

@@ -595,6 +595,16 @@ pub(super) fn wrap_ranges(chars: &[char], budget: usize) -> Vec<(usize, usize)> 
     out
 }
 
+/// A terminal can encode Ctrl+J as LF, which Windows ConPTY may expose as
+/// Ctrl+Enter. In text editors both events must insert a line, never submit.
+pub(super) fn is_newline(code: KeyCode, mods: KeyModifiers) -> bool {
+    matches!(
+        (code, mods),
+        (KeyCode::Char('j'), KeyModifiers::CONTROL)
+            | (KeyCode::Enter, KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+    )
+}
+
 /// The character a key event produces, if any. Modifiers that mean "command"
 /// (Ctrl/Alt) never become text — except AltGr, which terminals report as
 /// Ctrl+Alt and which must keep typing `@`, `{`, `\` on many layouts.

@@ -1,20 +1,20 @@
- K   D:/tmp  /  fix-flaky-test                      Esc Back
+   K   fix-flaky-test                 D:/tmp  git main  F1  
                                                             
-Settings                                        Session only
+  Settings                                    Session only  
                                                             
- Agent            Current                         In chat   
- ❯ Provider       magpie                          /provider 
-   Model          auto/deepseek-v4.1-flash        /model    
-   Reasoning      balanced                        Shift+Tab 
-   Permissions    Edit                            Ctrl+P    
+   Agent                                                    
+   ❯ Provider       magpie                                  
+     Model          auto/deepseek-v4.1-flash                
+     Reasoning      balanced                                
+     Permissions    Edit                                    
                                                             
- Interface                                                  
-   Theme          Dark                            Ctrl+T    
-   Tool previews  Compact                         Ctrl+O    
-   Sidebar        On                              Ctrl+B    
-   Task bell      Off                                       
-                                                            
-  Uses the new provider's default model                     
+   Interface                                                
+     Theme          Dark                                    
+     Tool previews  Compact                                 
+     Sidebar        Off                                     
+     Task bell      Off                                     
                                                             
                                                             
- ↑/↓ move   Enter open   Esc close                          
+                                                            
+    Uses the new provider's default model                   
+                                                            

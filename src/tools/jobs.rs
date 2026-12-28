@@ -553,7 +553,7 @@ mod tests {
         // a SINGLE long-lived process on both platforms: killing a shell whose
         // child survives would leave the pipe open and delay the test
         let cmd = if cfg!(windows) {
-            "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+            "powershell -NoProfile -NonInteractive -Command Start-Sleep -Seconds 30"
         } else {
             "sleep 30"
         };
@@ -580,7 +580,7 @@ mod tests {
     async fn stop_all_kills_running_jobs_and_keeps_the_list() {
         let t = table();
         let cmd = if cfg!(windows) {
-            "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+            "powershell -NoProfile -NonInteractive -Command Start-Sleep -Seconds 30"
         } else {
             "sleep 30"
         };
@@ -636,7 +636,7 @@ mod tests {
 
     fn long_sleep() -> &'static str {
         if cfg!(windows) {
-            "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+            "powershell -NoProfile -NonInteractive -Command Start-Sleep -Seconds 30"
         } else {
             "sleep 30"
         }

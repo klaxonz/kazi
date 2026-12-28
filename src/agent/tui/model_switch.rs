@@ -116,10 +116,8 @@ impl Screen {
         let mut hash = DefaultHasher::new();
         let path = model_settings::active_path(path);
         path.canonicalize().unwrap_or(path).hash(&mut hash);
-        if let Some(dir) = dirs::data_dir() {
-            let file = dir
-                .join("kazi")
-                .join(format!("recent-{:016x}.json", hash.finish()));
+        if let Some(dir) = crate::config::state_dir() {
+            let file = dir.join(format!("recent-{:016x}.json", hash.finish()));
             self.recent_models = std::fs::read(&file)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
@@ -544,8 +542,7 @@ pub(super) async fn apply_selection(
         Ok(()) => {
             screen.close_overlay();
             if let Some(id) = retry {
-                screen.overlay = None;
-                screen.overlay_parents.clear();
+                screen.close_all_overlays();
                 screen.focus_input();
                 return screen.retry_task(id, true);
             }

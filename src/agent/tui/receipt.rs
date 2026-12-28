@@ -106,6 +106,15 @@ impl ReceiptPanel {
         if let Some(changes) = &receipt.changes {
             let _ = write!(text, " · /diff task {}", changes.epoch);
         }
+        if let Some(usage) = receipt
+            .audit
+            .usage
+            .as_ref()
+            .map(|v| v.details())
+            .filter(|s| !s.is_empty())
+        {
+            let _ = write!(text, "\nUsage    {usage}");
+        }
         text.push_str("\nCheck    ");
         if let Some(check) = &receipt.check {
             let status = if check.passed { "Passed" } else { "Failed" };
@@ -178,7 +187,11 @@ pub(super) fn draw(
     let theme = screen.theme;
     let actions = ReceiptPanel::actions(receipt);
     let selected = panel.cursor.min(actions.len() - 1);
-    let keys = panel.shortcuts(screen)?;
+    let keys = if screen.menu_keys {
+        panel.shortcuts(screen)?
+    } else {
+        ""
+    };
     let (list, footer) = panel
         .reader
         .draw(f, area, theme, actions.len() as u16, keys, None);

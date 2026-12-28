@@ -103,12 +103,34 @@ pub fn last_tool_text(agent: &Agent, back: usize) -> String {
     format!("{title}\n{text}")
 }
 
+/// Use the same precision for the compact meter and its detail page.
+pub(in crate::agent) fn context_percent(used: u64, limit: u64) -> String {
+    let tenths = u128::from(used) * 1000 / u128::from(limit.max(1));
+    if tenths == 0 && used > 0 {
+        "<0.1%".into()
+    } else if tenths % 10 == 0 {
+        format!("{}%", tenths / 10)
+    } else {
+        format!("{}.{}%", tenths / 10, tenths % 10)
+    }
+}
+
 /// `/context`: one auditable answer to "how full is the window, what gets
 /// cut, and why". Estimated and measured prompt sizes, budget provenance and
 /// what is left, the three bands the trimmer keeps (pinned turns, droppable
 /// middle, newest turn), the ledger of what was already dropped, the last
 /// compaction's provenance, and what a summarizer failure retained.
 pub fn context_report(agent: &Agent) -> String {
+    render_context(agent, false)
+}
+
+/// The reader supplies its own heading. Keep the measured prompt and
+/// remaining budget together even in a 60-column terminal.
+pub(in crate::agent) fn context_panel(agent: &Agent) -> String {
+    render_context(agent, true)
+}
+
+fn render_context(agent: &Agent, panel: bool) -> String {
     use crate::agent::context::estimate_msg_tokens as weight;
     use crate::llm::Role;
 
@@ -185,23 +207,57 @@ pub fn context_report(agent: &Agent) -> String {
     }
 
     let stats = agent.context_stats();
-    let mut out = format!(
-        "context\n  budget     {budget} tokens — {}\n  estimate   ~{calibrated} / {budget} ({percent}%) · ~{left} left{}\n    system   ~{sys} tokens{summary_note}\n    history  ~{hist} tokens ({} messages)\n    tools    ~{tools} tokens ({} in catalog)\n",
-        agent.context_budget_source(),
-        if (calib - 1.0).abs() > f64::EPSILON {
-            format!(" · estimate ×{calib:.2}")
+    let mut out = if panel {
+        let count = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+        let used = context_percent(calibrated, budget);
+        let measured = match agent.measured_prompt_tokens() {
+            Some(n) => format!("{} measured · scale ×{calib:.2}", count(n, "token")),
+            None => "Not measured yet · ~4 chars per token".into(),
+        };
+        let pins = if pinned_turns == 0 {
+            "None · /pin to keep instructions".into()
         } else {
-            String::new()
-        },
-        h.msgs_len(),
-        specs.len()
-    );
-    out.push_str(&format!(
-        "\n  bands\n    newest turn   ~{newest_tokens} tokens (never dropped)\n    droppable     ~{droppable_tokens} tokens in {droppable_msgs} message(s) — a trim eats these first\n    pinned        {pinned_turns} turn(s) ~{pinned_tokens} tokens (never dropped; /pin to manage)\n"
-    ));
-    if pinned_turns == 0 {
-        out.push_str("    (nothing pinned — a long task can lose its oldest instructions)\n");
+            format!(
+                "{} · ~{pinned_tokens} tokens",
+                count(pinned_turns as u64, "turn")
+            )
+        };
+        format!(
+            "~{calibrated} / {budget} tokens   {used}   ~{left} left\n\
+             Limit from    {}\n\
+             Last prompt   {measured}\n\n\
+             System        ~{sys} tokens{summary_note}\n\
+             History       ~{hist} tokens · {}\n\
+             Tools         ~{tools} tokens · {} available\n\n\
+             Latest turn   ~{newest_tokens} tokens · kept\n\
+             Trim first    ~{droppable_tokens} tokens · {}\n\
+             Pinned        {pins}\n",
+            agent.context_budget_source(),
+            count(h.msgs_len() as u64, "message"),
+            specs.len(),
+            count(droppable_msgs as u64, "message")
+        )
     } else {
+        let mut text = format!(
+            "context\n  budget     {budget} tokens — {}\n  estimate   ~{calibrated} / {budget} ({percent}%) · ~{left} left{}\n    system   ~{sys} tokens{summary_note}\n    history  ~{hist} tokens ({} messages)\n    tools    ~{tools} tokens ({} in catalog)\n",
+            agent.context_budget_source(),
+            if (calib - 1.0).abs() > f64::EPSILON {
+                format!(" · estimate ×{calib:.2}")
+            } else {
+                String::new()
+            },
+            h.msgs_len(),
+            specs.len()
+        );
+        text.push_str(&format!(
+            "\n  bands\n    newest turn   ~{newest_tokens} tokens (never dropped)\n    droppable     ~{droppable_tokens} tokens in {droppable_msgs} message(s) — a trim eats these first\n    pinned        {pinned_turns} turn(s) ~{pinned_tokens} tokens (never dropped; /pin to manage)\n"
+        ));
+        if pinned_turns == 0 {
+            text.push_str("    (nothing pinned — a long task can lose its oldest instructions)\n");
+        }
+        text
+    };
+    if pinned_turns > 0 {
         out.push_str(&format!(
             "    pinned ranges {} (absolute, 1-based)\n",
             pin_ranges.join(", ")
@@ -211,7 +267,9 @@ pub fn context_report(agent: &Agent) -> String {
             h.pinned
         ));
     }
-    if h.head_dropped == 0 {
+    if panel && h.head_dropped == 0 {
+        out.push_str("Dropped       None\n");
+    } else if h.head_dropped == 0 {
         out.push_str(
             "    dropped       nothing yet — the whole conversation is still in the window\n",
         );
@@ -271,20 +329,28 @@ pub fn context_report(agent: &Agent) -> String {
     }
 
     // --- estimate vs. reality ------------------------------------------
-    if let Some(measured) = agent.measured_prompt_tokens() {
+    if panel {
         out.push_str(&format!(
-            "\n  measured   last round billed {measured} prompt tokens; estimate ×{calib:.2} → ~{calibrated} / {budget} ({percent}%, ~{left} left)\n"
+            "\nAuto-compact at {}% · target {}% · /compact\n",
+            Agent::compact_threshold_percent(),
+            Agent::compact_target_percent(),
         ));
     } else {
-        out.push_str(
-            "\n  measured   none yet — the estimate assumes 4 chars ≈ 1 token, tool catalog included\n",
-        );
+        if let Some(measured) = agent.measured_prompt_tokens() {
+            out.push_str(&format!(
+                "\n  measured   last round billed {measured} prompt tokens; estimate ×{calib:.2} → ~{calibrated} / {budget} ({percent}%, ~{left} left)\n"
+            ));
+        } else {
+            out.push_str(
+                "\n  measured   none yet — the estimate assumes 4 chars ≈ 1 token, tool catalog included\n",
+            );
+        }
+        out.push_str(&format!(
+            "  policy     auto-compact at {}% of the budget (down to {}%); over-budget rounds plain-trim oldest-first, /compact summarizes instead\n",
+            Agent::compact_threshold_percent(),
+            Agent::compact_target_percent()
+        ));
     }
-    out.push_str(&format!(
-        "  policy     auto-compact at {}% of the budget (down to {}%); over-budget rounds plain-trim oldest-first, /compact summarizes instead\n",
-        Agent::compact_threshold_percent(),
-        Agent::compact_target_percent()
-    ));
     let current = format!("{}/{}", agent.nick(), agent.provider_model());
     if let Some((id, tokens, source)) = agent.fallback_budget().filter(|(id, _, _)| id != &current)
     {
@@ -486,6 +552,26 @@ mod tests {
     }
 
     #[test]
+    fn context_panel_puts_estimate_and_last_measurement_first() {
+        let mut agent = report_agent(60_000);
+        agent.measured_prompt = Some(2_500);
+        agent.token_calib = 1.25;
+        let panel = context_panel(&agent);
+        let rows = panel.lines().collect::<Vec<_>>();
+        assert!(rows[0].contains("60000 tokens") && rows[0].contains(" left"));
+        assert!(rows[1].contains(agent.context_budget_source()));
+        assert!(rows[2].contains("2500 tokens measured") && rows[2].contains("×1.25"));
+        assert!(rows.len() <= 14 && panel.contains("/compact") && !panel.starts_with("context"));
+        assert_eq!(context_percent(1, 60_000), "<0.1%");
+        assert_eq!(context_percent(30_720, 128_000), "24%");
+        assert_eq!(context_percent(2_541, 60_000), "4.2%");
+        assert_eq!(
+            context_percent(u64::MAX, 1),
+            format!("{}%", u128::from(u64::MAX) * 100)
+        );
+    }
+
+    #[test]
     fn context_report_names_what_was_dropped_and_who_summarized() {
         use crate::agent::{CompactionRecord, TrimRecord};
         use crate::llm::Message;
@@ -583,6 +669,7 @@ mod tests {
             after_tokens: 600,
         });
         assert!(context_report(&agent).contains("last trim"));
+        assert!(context_panel(&agent).contains("last trim"));
 
         // what a session restore does: swap in a fresh History, then drop the
         // previous conversation's accounting (the method is crate-visible for

@@ -8,6 +8,9 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 pub fn draw_shortcuts(frame: &mut Frame, area: Rect, theme: Theme, text: &str) {
+    if area.is_empty() {
+        return;
+    }
     let line = shortcut_line(area, theme, text, |_, _| {});
     frame.render_widget(line, area);
 }
@@ -122,8 +125,13 @@ fn shortcut_line(
             }
             continue;
         }
-        if gap > 0 {
-            line.push_span(Span::styled("   ", Style::default().fg(theme.border)));
+        // Keep the exit at a predictable right edge. Use the same offsets
+        // for pointer dispatch, and leave the entire gap inert.
+        if item.starts_with("Esc ") && items.peek().is_none() && line.width() > 1 {
+            let pad = width.saturating_sub(line.width() + item.width());
+            line.push_span(Span::raw(" ".repeat(pad.saturating_sub(1).max(gap))));
+        } else if gap > 0 {
+            line.push_span(Span::raw("   "));
         }
         let (key, action) = item.split_once(' ').unwrap_or((item, ""));
         record(line.width()..line.width() + item.width(), key);

@@ -420,12 +420,12 @@ fn keep_one_active_surface_and_stable_reading_columns() {
         let input = home
             .hits
             .iter()
-            .find(|h| h.action == "draft" && h.area.y != base.y)
+            .find(|h| h.action == "draft" && h.area.y == base.bottom())
             .unwrap()
             .area;
         assert_eq!(base.y + 1, input.y);
         assert_eq!(anchor.height, 2);
-        assert!(lines(&home)[(base.y - 1) as usize].trim().is_empty());
+        assert!(lines(&home)[(base.y - 1) as usize].contains("Example"));
         for id in [
             "draft",
             "progress",
@@ -450,7 +450,8 @@ fn keep_one_active_surface_and_stable_reading_columns() {
                 .unwrap()
                 .area;
             assert_eq!((status.x, status.y), (base.x, base.y));
-            assert!(rows[(status.y - 1) as usize].trim().is_empty());
+            assert_eq!(status.y + 2, h);
+            assert!(!rows[(status.y + 1) as usize].contains("Shortcuts"));
             if id != "draft" {
                 let part = |name| s.parts.iter().find(|p| p.action == name).unwrap().area;
                 let prompt = part("UserTurn");
@@ -805,9 +806,14 @@ fn prompt_and_shortcuts_share_one_surface_without_moving_a_turn() {
             let input = status.y + 1;
             let choices = status.y - 1;
             assert_eq!(prompt.height, 2);
+            assert_eq!((prompt.x, prompt.right()), (3, w - 3));
+            let left = if ascii { "+" } else { "╭" };
+            let right = if ascii { "+" } else { "╮" };
+            assert_eq!(plain.grid[(2, status.y)].symbol(), left);
+            assert_eq!(plain.grid[(w - 3, status.y)].symbol(), right);
             assert_eq!(prompt.y, status.y);
             assert_eq!(status.x, prompt.x + 2);
-            assert_eq!(status.bottom() + 2, h);
+            assert_eq!(status.bottom() + 1, h);
             let draft = draw("long_draft", w, h, ascii);
             assert_eq!(region(&draft, "StatusLine"), status);
             assert_eq!(region(&draft, "Composer"), prompt);
@@ -820,29 +826,33 @@ fn prompt_and_shortcuts_share_one_surface_without_moving_a_turn() {
                 .enumerate()
             {
                 if a != b {
-                    assert!(input == row as u16, "draft changed row {row}");
+                    assert!(
+                        [input, choices].contains(&(row as u16)),
+                        "draft changed row {row}"
+                    );
                     first += 1;
                 }
             }
-            assert_eq!(first, 1);
+            assert_eq!(first, 2); // Only the send action and entered text change.
+            assert!(lines(&draft)[0].contains('?'));
             let meta = &lines(&plain)[status.y as usize];
-            let wide = status.width >= 96;
-            let place = if wide {
-                meta.clone()
-            } else {
-                lines(&plain)[usize::from(h > 24)].clone()
-            };
+            let place = &lines(&plain)[0];
             assert!(place.contains("~/Code/kazi") && place.contains("main"));
-            assert!(meta.contains("magpie/"));
-            assert_eq!(meta.contains("写入前审阅"), status.width >= 65);
-            assert_eq!(meta.contains("~/Code/kazi"), wide);
+            assert!(meta.contains("审阅") && !meta.contains("写入前审阅"));
+            for hidden in ["~/Code/kazi", "magpie/", "30.7k", "上下文"] {
+                assert!(!meta.contains(hidden));
+            }
             if status.width >= 108 {
                 assert_eq!(meta.contains('━'), !ascii);
             }
             assert!(lines(&plain)
                 .iter()
                 .any(|line| line.contains("7.5s") && line.contains("$0.0004")));
-            assert!(lines(&plain)[usize::from(choices - 1)].trim().is_empty());
+            assert!(lines(&plain)[usize::from(choices)].trim().is_empty());
+            let idle = &lines(&plain)[usize::from(input)];
+            assert!(!["继续提问", "快捷键", "命令", "文件"]
+                .iter()
+                .any(|word| idle.contains(word)));
             for id in [
                 "long",
                 "long_7",
@@ -861,31 +871,28 @@ fn prompt_and_shortcuts_share_one_surface_without_moving_a_turn() {
                 let searching = id.starts_with("find_");
                 assert_eq!(region(&s, "StatusLine"), status);
                 let typing = &text[input as usize];
-                for y in [choices, input + 1] {
-                    assert!(text[y as usize].trim().is_empty(), "{id} {w}x{h} row {y}");
-                    assert_eq!(s.grid[(status.x, y)].bg, Role::Base.token());
-                }
-                assert_eq!(
-                    s.grid[(status.x, input)].symbol(),
-                    if searching {
-                        "查"
-                    } else if id.starts_with("run_") {
-                        "补"
-                    } else {
-                        "继"
-                    }
-                );
+                let actions = &text[choices as usize];
+                assert_eq!(actions.contains("停止"), id.starts_with("run_"));
+                assert_eq!(actions.contains("End"), id == "long_7");
+                assert_eq!(s.grid[(status.x, choices)].bg, Role::Base.token());
+                let expected = if searching {
+                    "查"
+                } else if id.starts_with("run_") {
+                    "补"
+                } else {
+                    " "
+                };
+                assert_eq!(s.grid[(status.x, input)].symbol(), expected);
                 if searching {
                     assert!(row.contains("切换") && row.contains("定位") && row.contains("退出"));
                     assert_eq!(dock::expand(&mut s), None);
                     continue;
                 }
-                for field in ["deepseek-chat", "均衡", "审阅", "30.7k", "128k", "24%"] {
+                for field in ["deepseek-chat", "均衡", "审阅", "128k", "24%"] {
                     assert!(row.contains(field), "{id} {field} {row}");
                 }
                 assert!(!row.contains("命令") && !row.contains("测试") && !row.contains("改动"));
-                assert_eq!(typing.contains("停止"), id.starts_with("run_"));
-                assert_eq!(typing.contains("End"), id == "long_7");
+                assert!(!typing.contains("停止") && !typing.contains("End"));
                 assert_eq!(dock::expand(&mut s), Some(choices));
                 for (i, (a, b)) in before.content.iter().zip(&s.grid.content).enumerate() {
                     if a != b {
@@ -1024,19 +1031,14 @@ fn local_configuration_preserves_the_transcript_and_capacity() {
                     let y = r.y as usize;
                     assert_eq!(&original[..y], &after[..y]);
                     assert_eq!(&original[y + 1..], &after[y + 1..]);
-                    assert!(after[y].contains(["magpie/", "deepseek/", "ollama/"][i]));
+                    assert_eq!(after[y].contains("直连"), i == 1);
+                    assert!(!after[y].contains("30.7k") && !after[y].contains("magpie/"));
                     for item in [
                         if i == 2 { "qwen3" } else { "deepseek-chat" },
-                        ["审阅", "只读", "规划", "编辑", "自动批准"][j],
-                        "30.7k",
+                        ["审阅", "只读", "计划", "编辑", "自动批准"][j],
                         "128k",
                         "24%",
                     ] {
-                        let item = match (item, r.width < 65) {
-                            ("规划", true) => "计划",
-                            ("自动批准", true) => "免审",
-                            _ => item,
-                        };
                         assert!(after[y].contains(item), "{w} {i} {j} {item}: {}", after[y]);
                     }
                     let mut taken = HashSet::new();

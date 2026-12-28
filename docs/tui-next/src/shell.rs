@@ -52,10 +52,8 @@ fn draw_header(s: &mut Sheet, title: &str, home: bool, locked: bool) -> Rect {
 }
 
 /// Starting work keeps the same editing and status baselines.
-pub fn editor_area(s: &Sheet, r: Rect) -> Rect {
-    let roomy = crate::layout::footer_rows(s.area()) > 1;
-    let height = if roomy { 5 } else { 4 };
-    band(r, r.bottom() - height - u16::from(roomy), height)
+pub fn editor_area(_s: &Sheet, r: Rect) -> Rect {
+    band(r, r.bottom() - 3, 3)
 }
 
 pub fn editor(s: &mut Sheet, r: Rect, draft: &str, kind: &str, actions: &[Action]) {
@@ -65,7 +63,7 @@ pub fn editor(s: &mut Sheet, r: Rect, draft: &str, kind: &str, actions: &[Action
         "home" => "What should we work on?",
         "busy" | "retry" => "Queue a follow-up",
         "paused" => "Send a new task",
-        _ => "Ask a follow-up",
+        _ => "",
     };
     dock.prompt(s, placeholder, draft);
     // All actions remain bound. Only show the one relevant to this input.
@@ -119,11 +117,8 @@ pub fn editor(s: &mut Sheet, r: Rect, draft: &str, kind: &str, actions: &[Action
             },
         )
     };
-    dock.context(s, false, live, kind != "home");
-    let end = dock.input.x + cols(draft) + 1;
-    if end + 3 + cols(primary.0) + cols(primary.1) < dock.input.right() {
-        dock::right(s, dock.input, primary);
-    } else {
+    dock.context(s, false, live, true);
+    if !draft.is_empty() || live || kind == "home" || primary.0 != "?" {
         dock::right(s, row(dock.status, dock.status.y - 1), primary);
     }
 }

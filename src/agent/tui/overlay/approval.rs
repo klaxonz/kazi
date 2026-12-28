@@ -207,9 +207,6 @@ pub fn draw_approval(
     let separator = theme.glyph("  ·  ", "  |  ");
     if view.queue > 1 {
         context.push_str(&format!("{separator}{} waiting", view.queue));
-    } else if inner.width >= 62 {
-        context.push_str(separator);
-        context.push_str("Pending");
     }
     let room = usize::from(inner.width).saturating_sub(context.width() + 6);
     let question = if view.tool == "run_command" {

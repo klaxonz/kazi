@@ -490,11 +490,8 @@ pub fn tool_ctx(
         allow_commands: cfg.allow_commands.clone().unwrap_or_default(),
         approver,
         // write-ahead checkpoints live under the platform data dir
-        checkpointing: dirs::data_dir().map(|d| {
-            Arc::new(checkpoint::Checkpointing::new(
-                d.join("kazi").join("checkpoints"),
-            ))
-        }),
+        checkpointing: crate::config::state_dir()
+            .map(|d| Arc::new(checkpoint::Checkpointing::new(d.join("checkpoints")))),
         todos: Some(Arc::new(todo::TodoList::default())),
         permission: Permission::new(mode),
         subagent: None, // the agent wires its own runner in
@@ -621,11 +618,18 @@ pub fn call_summary(call: &ToolCall) -> String {
             }
         }
         "search_files" => {
+            let pattern = format!("{:?}", clip_line(text("pattern"), 60));
+            let root = text("path");
             let glob = text("glob");
-            if glob.is_empty() {
-                format!("{:?}", clip_line(text("pattern"), 60))
-            } else {
-                format!("{:?} in {glob}", clip_line(text("pattern"), 60))
+            match (root, glob) {
+                ("" | ".", "") => pattern,
+                ("" | ".", glob) => format!("{pattern} in {}", clip_line(glob, 40)),
+                (root, "") => format!("{pattern} in {}", clip_line(root, 40)),
+                (root, glob) => format!(
+                    "{pattern} in {} ({})",
+                    clip_line(root, 30),
+                    clip_line(glob, 30)
+                ),
             }
         }
         "delete_file" => {
@@ -1003,6 +1007,20 @@ mod tests {
         assert_eq!(
             call_summary(&call("todo_write", json!({"todos": [{}, {}]}))),
             "2 item(s)"
+        );
+        assert_eq!(
+            call_summary(&call(
+                "search_files",
+                json!({"pattern": "test", "path":"src", "glob":"*.rs"})
+            )),
+            "\"test\" in src (*.rs)"
+        );
+        assert_eq!(
+            call_summary(&call(
+                "search_files",
+                json!({"pattern": "test", "path":"."})
+            )),
+            "\"test\""
         );
         // unknown tools still get a readable summary
         assert!(!call_summary(&call("mystery", json!({"a": 1}))).is_empty());

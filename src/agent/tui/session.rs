@@ -853,6 +853,8 @@ mod tests {
         )));
         replay_history(&mut screen, &agent);
         assert_eq!(screen.transcript.tool_at(1).unwrap().output, "first result");
+        assert_eq!(screen.transcript.visible_owner(2), 2);
+        assert!(screen.transcript.toggle_group(1));
         assert_eq!(screen.transcript.visible_owner(2), 1);
         assert_eq!(screen.transcript.search("output end")[0].entry, 2);
         assert_eq!(screen.transcript.search("answer end")[0].entry, 3);

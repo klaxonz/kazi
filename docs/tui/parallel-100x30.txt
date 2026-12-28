@@ -1,30 +1,30 @@
- K   D:/tmp  /  fix-flaky-test                                        Ctrl+R Sessions    F2 Settings
+   K   fix-flaky-test                                                         D:/tmp  git main  F1  
                                                                                                     
-────────────────────────────────────────────────────────────────────────────────────────────────────
+     Plan  1/3 done · Check build and tests                                                         
+   › Check the failing build and review the patch                                                   
                                                                                                     
-▎                                                                                                   
-▎ You   Check the failing build and review the patch                                                
-▎                                                                                                   
+     ▾ Read (2)                                                                                     
+       ├⠋ src/lib.rs                                                                                
+       └⠋ src/main.rs                                                                               
                                                                                                     
-▸ 8 tool calls  4 queued                                                                            
-  ▶ Read     src/lib.rs                                                                             
+     ○ Queued cargo check                                                                           
                                                                                                     
+     ⠋ Edit src/lib.rs                                                                              
                                                                                                     
+     ○ Queued cargo test                                                                            
                                                                                                     
+     ○ Queued cargo fmt                                                                             
                                                                                                     
+     ⠋ Read build.log                                                                               
                                                                                                     
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
+     ○ Queued cargo doc                                                                             
                                                                                                     
                                                                                                     
-▎                                                                                                   
-▎ ❯  Queue a follow-up                                                                              
-▎                                                                                                   
-▎ Edit · deepseek/deepseek-chat  ·  balanced  ─────── 0%                               Enter Queue  
-▎                                                                                                   
                                                                                                     
-⠋ 8 tools pending                                                                           Esc Stop
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+                                                                                                    
+  ╭─ deepseek-chat  balanced  Edit                                    0% ────────────────── 60k ─╮  
+  ╰─                                                                                          ■ ─╯  

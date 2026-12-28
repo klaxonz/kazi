@@ -1,20 +1,20 @@
- K   D:/tmp  /  Session                               Ctrl+R
+   K   Session                        D:/tmp  git main  F1  
                                                             
-─────── kazi · sess · clinepass/deepseek-v4.1-flash ────────
+     │ external command                               │     
+     ╰────────────────────────────────────────────────╯     
                                                             
-▎ You   今天是什么日志                                      
+     ╭─ ✓ chcp 65001 >nul & powershell -NoProfile -… ─╮     
+     │ Active code page: 65001                        │     
+     │ 2026-10-22                                     │     
+     ╰────────────────────────────────────────────────╯     
                                                             
-▸ 5 commands  4 succeeded, 1 failed                         
-  ✗ Command wmic os get localdatetime          exit 1  12ms 
+     ╭─ ✓ git status --short ─────────────────────────╮     
+     │  M src/agent/tui.rs                            │     
+     │  M src/agent/tui/transcript.rs                 │     
+     │ ?? docs/tui/DESIGN.md                          │     
+     ╰────────────────────────────────────────────────╯     
                                                             
-▚ kazi                                                      
-今天是 2026年10月22日，星期四（当前时间约 16:12）。         
+     今天是 2026年10月22日，星期四（当前时间约 16:12）。    
                                                             
-                                                            
-                                                            
-                                                            
-                                                            
-▎ ❯  Queue a follow-up                                      
-▎                                                           
-▎ Auto-approve · deepseek-v4.1-flash  20.6%    Enter Queue  
-⠋ Writing a reply                                   Esc Stop
+  ╭─ deepseek-v4.1-…  balanced  Auto-approve  20.6% 60k ─╮  
+  ╰─                                                  ■ ─╯  

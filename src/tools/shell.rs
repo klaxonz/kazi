@@ -450,7 +450,7 @@ mod tests {
         let mut ctx = super::super::tests::test_ctx();
         ctx.timeout = std::time::Duration::from_millis(300);
         let cmd = if cfg!(windows) {
-            "powershell -NoProfile -Command \"Start-Sleep -Seconds 30\""
+            "powershell -NoProfile -NonInteractive -Command Start-Sleep -Seconds 30"
         } else {
             "sleep 30"
         };

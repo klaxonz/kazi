@@ -93,14 +93,9 @@ pub fn right(s: &mut Sheet, r: Rect, item: Action) -> u16 {
     x
 }
 
-/// Command and file actions stay put when help opens. “? 快捷键” and
-/// “Esc 收起” have the same cell width.
-fn input_actions(s: &mut Sheet, r: Rect, open: bool) {
-    let toggle = if open {
-        ("Esc", "收起", SHORTCUTS)
-    } else {
-        ("?", "快捷键", SHORTCUTS)
-    };
+/// The writing line only hosts help while the user requests it.
+fn input_actions(s: &mut Sheet, r: Rect) {
+    let toggle = ("Esc", "收起", SHORTCUTS);
     let gap = if r.width >= 66 { 4 } else { 2 };
     let x = right(s, r, toggle);
     let x = right(
@@ -129,11 +124,12 @@ pub fn conversation(s: &mut Sheet, area: Rect, newer: usize, running: Option<&st
         if running.is_some() {
             "补充要求…"
         } else {
-            "继续提问…"
+            ""
         },
         "",
     );
-    let r = dock.input;
+    let r = row(dock.status, dock.status.y - 1);
+    shortcut_trigger(s);
     if let Some(toggle) = running {
         for key in ["Tab", "t", "Ctrl+O"] {
             s.key(key, toggle);
@@ -147,10 +143,7 @@ pub fn conversation(s: &mut Sheet, area: Rect, newer: usize, running: Option<&st
         let link = Rect::new(start, r.y, r.right() - start, 1);
         s.hit(link, "long");
         s.part(link, "Latest");
-    } else {
-        input_actions(s, r, false);
     }
-    s.key("?", SHORTCUTS);
     s.key("/", COMMANDS[0]);
     s.key("@", FILES[0]);
     let items = if running.is_some() {
@@ -173,11 +166,33 @@ pub fn conversation(s: &mut Sheet, area: Rect, newer: usize, running: Option<&st
     });
 }
 
+fn shortcut_trigger(s: &mut Sheet) {
+    let header = s
+        .parts
+        .iter()
+        .find(|p| p.action == "WorkspaceHeader")
+        .unwrap()
+        .area;
+    hint(s, header.right() - 1, header.y, ("?", "", SHORTCUTS));
+}
+
 pub fn draft(s: &mut Sheet, area: Rect) {
+    shortcut_trigger(s);
+    s.legend = Some(Legend {
+        close: "收起",
+        items: [("Shift+Tab", "档位"), ("Ctrl+P", "权限"), ("Enter", "发送")]
+            .into_iter()
+            .map(|(key, label)| (key.into(), label.into()))
+            .collect(),
+    });
     let dock = Dock::new(s, area, "Composer");
     dock.context(s, true, false, true);
     dock.prompt(s, "", "帮我找一下前面提到「并行」的地方。");
-    right(s, dock.input, ("Enter", "发送", "find_parallel"));
+    right(
+        s,
+        row(dock.status, dock.status.y - 1),
+        ("Enter", "发送", "find_parallel"),
+    );
     s.key("Esc", "long");
 }
 
@@ -209,14 +224,22 @@ pub fn expand(s: &mut Sheet) -> Option<u16> {
         clear(s, Rect::new(first, input.y, input.right() - first, 1));
     }
     clear(s, r);
+    s.hits.retain(|hit| !hit.area.intersects(r));
     let local = s.keys.iter().any(|(_, target)| target == COMMANDS[0]);
     let stop = if local {
-        input_actions(s, input, true);
+        s.hits.retain(|item| {
+            !item.area.intersects(input) && !item.area.intersects(r) && item.action != SHORTCUTS
+        });
+        input_actions(s, input);
         r.right()
     } else {
         right(s, r, ("Esc", legend.close, SHORTCUTS)) - 2
     };
-    let gap = if r.width >= 64 { 4 } else { 2 };
+    let gap = match r.width {
+        0..=51 => 1,
+        52..=63 => 2,
+        _ => 4,
+    };
     let mut x = r.x;
     for (key, label) in legend.items {
         let Some((_, dest)) = s.keys.iter().find(|(k, _)| k == &key) else {

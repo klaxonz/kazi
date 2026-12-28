@@ -1,20 +1,20 @@
- K   D:/tmp  /  fix-flaky-test                        Ctrl+R
+   K   fix-flaky-test                 D:/tmp  git main  F1  
                                                             
-╰ let n = compact(&mut msgs);                              │
-                                                           │
-  $ Ran cargo test --lib test_7                       300ms│
-    │ test result: ok. 12 passed; 0 failed                 │
-                                                           │
-▎ You   question 8: why does the test fail?                │
-                                                           │
-▚ kazi                                                     │
-Answer 8.                                                  │
-                                                           │
-The compact() helper drops the pinned tail when the budget ▐
-is tight, so the model loses the instructions it got at the▐
-start.                                                     │
-                                                           │
-▎ ❯                                                         
-▎                                                           
-▎ Edit · deepseek-chat  ·  balanced  ━━━━━━─ 96.6%          
-i edit  Enter preview  y copy            ↓ 42 new · Ctrl+End
+     ╭─ ✓ cargo test --lib test_7 ────────────────────╮     
+     │ test result: ok. 12 passed; 0 failed           │     
+     ╰────────────────────────────────────────────────╯     
+                                                            
+                                                            
+   › question 8: why does the test fail?                    
+                                                            
+     Answer 8.                                              
+                                                            
+     The compact() helper drops the pinned tail when the    
+     budget is tight, so the model loses the instructions   
+     it got at the start.                                 │ 
+                                                          │ 
+     ╭─ rust                                 Open  Copy     
+     ╰ let n = compact(&mut msgs);                          
+     i edit  Enter preview  y copy             ↓ 42 new     
+  ╭─ deepseek-chat  balanced  Edit    96.6% ━━━━━━─ 60k ─╮  
+  ╰─                                                    ─╯  

@@ -226,6 +226,10 @@ impl Rewind {
         Action::None
     }
 
+    pub(super) fn reviewing(&self) -> bool {
+        self.review.is_some()
+    }
+
     fn keys(&self, width: u16) -> &'static str {
         if self.review.is_none() {
             if self.visible.is_empty() {
@@ -305,7 +309,13 @@ fn choice(f: &mut Frame, area: Rect, theme: Theme, selected: bool, enabled: bool
     );
 }
 
-pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, panel: &Rewind) -> Option<Hit> {
+pub(super) fn draw(
+    f: &mut Frame,
+    screen: Rect,
+    theme: Theme,
+    panel: &Rewind,
+    keys: bool,
+) -> Option<Hit> {
     panel.ready.set(false);
     if screen.width < 26 || screen.height < 9 {
         return None;
@@ -334,7 +344,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, panel: &Rewind) ->
             meta: "Step 1 of 2",
             filter: true,
             preview: 5,
-            footer: 1,
+            footer: u16::from(keys),
         },
     );
     ui::draw_field(
@@ -645,7 +655,7 @@ mod tests {
         terminal
             .draw(|f| {
                 let area = f.area();
-                hit = draw(f, area, Theme::default(), panel);
+                hit = draw(f, area, Theme::default(), panel, true);
             })
             .unwrap();
         (hit.unwrap(), frame_rows(&terminal))

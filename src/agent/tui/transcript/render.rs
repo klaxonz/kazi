@@ -198,13 +198,7 @@ impl Transcript {
             let (mut rows, mut actions) = if self.streaming.trim().is_empty() {
                 (Vec::new(), Vec::new())
             } else {
-                answer_lines(
-                    &self.streaming,
-                    theme,
-                    width as usize,
-                    entry,
-                    self.starts_reply(self.entries.len()),
-                )
+                answer_lines(&self.streaming, theme, width as usize, entry)
             };
             if gap && !rows.is_empty() {
                 rows.insert(0, Line::default());
@@ -248,7 +242,7 @@ impl Transcript {
         lines
             .iter()
             .position(matches)
-            .map(|row| row + usize::from(self.gap_before(entry)))
+            .map(|row| row + self.gap_before(entry))
     }
 
     /// Block rows (separator plus body) of one entry, measured on first use.
@@ -340,19 +334,15 @@ impl Transcript {
         (entry, row.saturating_add(remaining))
     }
 
-    /// Map anchors onto a stable track without laying out unseen history.
+    /// Both drawing and dragging use this scale without laying out unseen history.
     /// Heights known on first paint are exact. Off-screen blocks use a fixed
     /// weight until content or wrapping changes. Hidden cards occupy no space.
-    pub(in crate::agent::tui) fn scroll_coordinates(
-        &self,
-        theme: Theme,
-        width: u16,
-        top: Anchor,
-        tail: Anchor,
-    ) -> (usize, usize) {
-        let mut guard = self.with_layout(theme, width);
-        let layout = guard.as_mut().unwrap();
+    fn scroll_layout(&self, theme: Theme, width: u16) -> std::cell::RefMut<'_, Layout> {
+        let mut layout = std::cell::RefMut::map(self.with_layout(theme, width), |l| {
+            l.as_mut().expect("layout just created")
+        });
         if layout.prefix_rev != Some(self.rev.get()) {
+            let layout = &mut *layout;
             layout.prefix.clear();
             layout.prefix.push(0);
             let mut total = 0;
@@ -366,34 +356,66 @@ impl Transcript {
                             slot.stamp == self.stamps[i] && slot.latest == (latest == Some(i))
                         })
                         .unwrap_or_else(|| match &self.entries[i] {
-                            Entry::User { text } => {
-                                1 + usize::from(width >= 72)
-                                    + estimated_plain_rows(
-                                        text,
-                                        columns.saturating_sub(question_inset(columns) + 1).max(1),
-                                    )
-                            }
-                            Entry::Assistant { text } => {
-                                usize::from(self.starts_reply(i))
-                                    + estimated_plain_rows(text, columns)
+                            Entry::User { text } | Entry::Assistant { text } => {
+                                estimated_plain_rows(text, columns.saturating_sub(2).max(1))
                             }
                             _ => 1,
                         });
-                    total += height + usize::from(self.gap_before(i));
+                    total += height + self.gap_before(i);
                 }
                 layout.prefix.push(total);
             }
             layout.prefix_rev = Some(self.rev.get());
         }
+        layout
+    }
+
+    /// Seek on the same scale as the thumb. Equal offsets belong to hidden
+    /// entries. Skip them and measure only the block under the pointer.
+    pub(in crate::agent::tui) fn scroll_anchor(
+        &self,
+        theme: Theme,
+        width: u16,
+        position: usize,
+    ) -> Anchor {
+        let mut layout = self.scroll_layout(theme, width);
+        let i = layout.prefix.partition_point(|&start| start <= position) - 1;
+        let offset = position - layout.prefix[i];
+        if offset == 0 || i == self.entries.len() {
+            return (i, offset);
+        }
+        let estimate = layout.prefix[i + 1] - layout.prefix[i];
+        let (gap, body) = self.measure_block(&mut layout, theme, width, i);
+        let actual = gap + body;
+        let row = offset.saturating_mul(actual).div_ceil(estimate);
+        (i, row.min(actual.saturating_sub(1)))
+    }
+
+    pub(in crate::agent::tui) fn scroll_coordinates(
+        &self,
+        theme: Theme,
+        width: u16,
+        top: Anchor,
+        tail: Anchor,
+    ) -> (usize, usize) {
+        let layout = self.scroll_layout(theme, width);
         let coordinate = |(i, row): Anchor| {
             let start = layout.prefix[i];
             if row == 0 || i == self.entries.len() {
                 return start + row;
             }
-            let actual = layout.slots[i].body.unwrap_or(0) + usize::from(self.gap_before(i));
+            let actual = layout.slots[i].body.unwrap_or(0) + self.gap_before(i);
             start + row.saturating_mul(layout.prefix[i + 1] - start) / actual.max(1)
         };
-        (coordinate(top), coordinate(tail))
+        // A previously unseen block can contain more rows than its estimate.
+        // Keep the last reading position distinct from the live tail.
+        let range = coordinate(tail).max(usize::from(tail != (0, 0)));
+        let above = if top < tail {
+            coordinate(top).min(range.saturating_sub(1))
+        } else {
+            range
+        };
+        (above, range)
     }
 
     /// Rows of the frozen transcript starting at `top`, laid out exactly like
@@ -491,7 +513,7 @@ impl Transcript {
                     if out.lines.len() >= rows {
                         break;
                     }
-                    if gap == 1 && local == 0 {
+                    if local < gap {
                         out.lines.push(Line::default());
                         out.owner.push(usize::MAX);
                     } else if let Some(line) = cached.lines.get(local - gap) {
@@ -501,9 +523,8 @@ impl Transcript {
                 }
             }
             if self.is_group_header(index) {
-                // The live process and its tail are part of the folded
-                // header. A click there must never open the first call's
-                // unrelated result, even after scrolling past the title.
+                // The first child shares its owner's index with the title.
+                // Only the title toggles the whole tree.
                 let header_rows = layout.slots[index].group_rows;
                 let start = base + gap.saturating_sub(row);
                 let end = base + (gap + header_rows).saturating_sub(row);
@@ -585,7 +606,7 @@ impl Transcript {
             self.store_lines(layout, theme.name, index, stamp, latest_flag, lines);
         }
         let body = layout.slots[index].body.unwrap_or(0);
-        (usize::from(self.gap_before(index)), body)
+        (self.gap_before(index), body)
     }
 
     fn store_lines(
@@ -648,11 +669,6 @@ impl Transcript {
             .retain(|index, _| *index + CACHE_SLACK >= low && *index <= high + CACHE_SLACK);
     }
 
-    /// Consecutive assistant chunks form one reply, including the live tail.
-    fn starts_reply(&self, index: usize) -> bool {
-        index == 0 || !matches!(self.entries[index - 1], Entry::Assistant { .. })
-    }
-
     fn previous_visible(&self, index: usize) -> Option<usize> {
         let mut previous = index;
         while previous > 0 {
@@ -664,37 +680,63 @@ impl Transcript {
         None
     }
 
-    /// Jump to content, not the separator. The prompt's first blank row
-    /// belongs to the user block, other gaps sit outside their entries.
+    /// Separators have no owner, selection or click target. Search and
+    /// keyboard navigation always land on the first content row.
     pub(in crate::agent::tui) fn content_offset(&self, index: usize) -> usize {
-        usize::from(
-            index < self.entries.len()
-                && (matches!(self.entries[index], Entry::User { .. }) || self.gap_before(index)),
-        )
+        if index < self.entries.len() {
+            self.gap_before(index)
+        } else {
+            0
+        }
     }
 
     fn reply_gap(&self, index: usize) -> bool {
         self.previous_visible(index).is_some_and(|previous| {
-            matches!(self.entries[previous], Entry::Tool(_) | Entry::User { .. })
+            matches!(
+                self.entries[previous],
+                Entry::Tool(_) | Entry::User { .. } | Entry::Assistant { .. }
+            )
         })
     }
 
-    fn gap_before(&self, index: usize) -> bool {
-        let entry = &self.entries[index];
-        if !self.entry_visible(index) || matches!(entry, Entry::User { .. }) {
-            return false;
-        }
-        if matches!(entry, Entry::Assistant { .. }) {
-            return self.reply_gap(index);
-        }
-        self.previous_visible(index).is_some_and(|previous| {
-            let prev = &self.entries[previous];
-            if matches!(entry, Entry::Tool(_)) {
-                matches!(prev, Entry::Assistant { .. } | Entry::User { .. })
-            } else {
-                matches!(prev, Entry::Tool(_))
+    pub(in crate::agent::tui) fn animate_tool(
+        &self,
+        owner: usize,
+        line: &mut Line<'static>,
+        theme: Theme,
+        tick: usize,
+    ) {
+        if let Some(Entry::Tool(card)) = self.entries.get(owner) {
+            if card.state == super::ToolState::Running || self.is_group_header(owner) {
+                tool::animate(line, theme, tick);
             }
-        })
+        }
+    }
+
+    fn gap_before(&self, index: usize) -> usize {
+        if !self.entry_visible(index) {
+            return 0;
+        }
+        if matches!(self.entries[index], Entry::Assistant { .. }) {
+            return usize::from(self.reply_gap(index));
+        }
+        let Some(previous) = self.previous_visible(index) else {
+            return 0;
+        };
+        let prev = &self.entries[previous];
+        match &self.entries[index] {
+            Entry::User { .. } => 2,
+            Entry::Tool(_) => usize::from(
+                matches!(prev, Entry::Assistant { .. } | Entry::User { .. })
+                    || (matches!(prev, Entry::Tool(_))
+                        && self.run_starts[index] != self.run_starts[previous]),
+            ),
+            Entry::TaskReceipt(_) => usize::from(!matches!(prev, Entry::TaskReceipt(_))),
+            _ => usize::from(matches!(
+                prev,
+                Entry::Tool(_) | Entry::User { .. } | Entry::Assistant { .. }
+            )),
+        }
     }
 
     #[cfg(test)]
@@ -714,7 +756,7 @@ impl Transcript {
                 starts.push(out.len());
                 continue;
             }
-            if self.gap_before(idx) {
+            for _ in 0..self.gap_before(idx) {
                 out.push(Line::default());
                 owner.push(usize::MAX);
             }
@@ -732,16 +774,6 @@ impl Transcript {
     }
 }
 
-fn question_inset(width: usize) -> usize {
-    if width >= 45 {
-        8
-    } else if width >= 18 {
-        6
-    } else {
-        2
-    }
-}
-
 fn estimated_plain_rows(text: &str, columns: usize) -> usize {
     text.split('\n')
         .map(|line| UnicodeWidthStr::width(line).div_ceil(columns).max(1))
@@ -754,14 +786,13 @@ fn answer_lines(
     theme: Theme,
     width: usize,
     entry: usize,
-    starts_reply: bool,
 ) -> (Vec<Line<'static>>, Vec<RowActions>) {
-    let heading = usize::from(starts_reply);
+    let inset = width.saturating_sub(1).min(2);
     let mut actions = Vec::new();
-    let (mut rows, links) = markdown::render(text, theme, width, |header| {
+    let (mut rows, links) = markdown::render(text, theme, width.saturating_sub(inset), |header| {
         let hit = |col, copy| {
             (
-                col as u16,
+                (col + inset) as u16,
                 4,
                 ComposerAction::Code {
                     entry,
@@ -771,58 +802,42 @@ fn answer_lines(
             )
         };
         actions.push(RowActions {
-            row: header.row + heading,
+            row: header.row,
             hits: vec![hit(header.open, false), hit(header.copy, true)],
         });
     });
     for link in links {
         actions.push(RowActions {
-            row: link.row + heading,
+            row: link.row,
             hits: vec![(
-                link.col as u16,
+                (link.col + inset) as u16,
                 link.width as u16,
                 ComposerAction::Link(link.url),
             )],
         });
     }
-    if starts_reply && !rows.is_empty() {
-        rows.insert(
-            0,
-            Line::styled(theme.glyph("▚ kazi", "* kazi"), theme.heading_style()),
-        );
+    for row in &mut rows {
+        if !row.spans.is_empty() {
+            row.spans.insert(0, Span::raw(" ".repeat(inset)));
+        }
     }
     (rows, actions)
 }
 
-/// A full-width surface uses the same display cells for selection and search
-/// as the underlying text. Blank caps need no padding strings in the cache.
+/// A single leading mark distinguishes the question even in monochrome.
+/// Continuations, answers and the editor share the same text column.
 fn question(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
-    let pad = question_inset(width);
-    let mark = Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.user));
-    let surface = Style::default().bg(theme.panel_bg);
-    let mut lead = vec![mark.clone()];
-    if pad >= 6 {
-        lead.push(Span::styled(
-            " You",
-            theme.body().add_modifier(Modifier::BOLD),
-        ));
-    }
-    lead.push(Span::raw(
-        " ".repeat(pad.saturating_sub(super::text::spans_width(&lead))),
-    ));
-    let rest = vec![mark.clone(), Span::raw(" ".repeat(pad.saturating_sub(1)))];
-    let mut rows = wrap_plain(text, theme.body(), width.saturating_sub(1), lead, rest);
-    for line in &mut rows {
-        line.style = surface;
-    }
-    if width >= 72 {
-        let cap = Line::from(mark).style(surface);
-        rows.insert(0, cap.clone());
-        rows.push(cap);
-    } else {
-        rows.insert(0, Line::default());
-    }
-    rows
+    let mark = Span::styled(
+        theme.glyph("› ", "> "),
+        Style::default().fg(theme.user).add_modifier(Modifier::BOLD),
+    );
+    wrap_plain(
+        text,
+        theme.body().add_modifier(Modifier::BOLD),
+        width,
+        vec![mark],
+        vec![Span::raw("  ")],
+    )
 }
 
 /// Render one entry's rows (without the separator that may precede it).
@@ -841,43 +856,46 @@ impl Transcript {
         let out = &mut lines;
         let mut actions = Vec::new();
         let entry = &self.entries[index];
-        let indent = 0;
+        let indent = if width >= 20 { 2 } else { 0 };
         let inner = width.saturating_sub(indent);
         match entry {
             Entry::User { text } => out.extend(question(text, theme, width)),
             Entry::Assistant { text } => {
                 let id = self.appended - self.entries.len() + index;
-                let (lines, actions) =
-                    answer_lines(text, theme, width, id, self.starts_reply(index));
+                let (lines, actions) = answer_lines(text, theme, width, id);
                 return (lines, actions, 0);
             }
             Entry::Tool(card) => {
-                let card_indent = indent + 2 * usize::from(self.group_start(index).is_some());
-                match self.tool_view(index) {
-                    ToolView::Hidden => return (lines, actions, group_rows),
-                    ToolView::Card => {
-                        let compact = self.group_start(index).is_some();
-                        tool::render(card, theme, width, details, compact, card_indent, out);
+                if tool::command::has_panel(card) {
+                    actions.extend(tool::command::render(
+                        card, index, theme, width, indent, details, out,
+                    ));
+                    return (lines, actions, group_rows);
+                }
+                let view = self.tool_view(index);
+                if view == ToolView::Hidden {
+                    return (lines, actions, group_rows);
+                }
+                if let ToolView::GroupHead { folded } = view {
+                    if let Some(summary) = self.group_summary(index) {
+                        tool::render_group_head(&summary, theme, width, indent, folded, out);
                     }
-                    ToolView::GroupHead { folded } => {
-                        if let Some(summary) = self.group_summary(index) {
-                            actions.extend(tool::render_group_head(
-                                &summary, theme, width, indent, folded, details, out,
-                            ));
-                        }
-                        group_rows = out.len();
-                        if folded {
-                            if !ToolOutcome::of(card).is_failure() {
-                                return (lines, actions, group_rows);
-                            }
-                            tool::render_group_failure(card, theme, width, indent, out);
-                        } else {
-                            tool::render(card, theme, width, details, true, card_indent, out);
-                        }
+                    group_rows = out.len();
+                    if folded && !ToolOutcome::of(card).is_failure() {
+                        return (lines, actions, group_rows);
                     }
-                    ToolView::GroupFailure => {
-                        tool::render_group_failure(card, theme, width, indent, out)
-                    }
+                }
+                let branch = self
+                    .group_start(index)
+                    .map(|start| self.run_starts.get(index + 1) != Some(&start));
+                let card_indent = indent + 2 * usize::from(branch.is_some());
+                if matches!(
+                    view,
+                    ToolView::GroupFailure | ToolView::GroupHead { folded: true }
+                ) {
+                    tool::render_group_failure(card, theme, width, indent, out);
+                } else {
+                    tool::render(card, theme, width, details, branch, card_indent, out);
                 }
                 if card.expanded {
                     actions.extend(tool::render_expanded(

@@ -313,6 +313,11 @@ async fn reading_reports_and_retrying_an_empty_save_preserve_the_editor() {
     screen.scroll_up(15);
     terminal.draw(|frame| screen.draw(frame)).unwrap();
     let original = screen_text(&screen);
+    let anchor = screen.reading.get().unwrap();
+    assert_eq!(
+        anchor.entry,
+        (99 - 15 - usize::from(screen.body_area.get().height)).div_ceil(2)
+    );
     for command in ["status", "context", "plan", "usage", "usage models", "cost"] {
         run_command(
             command,
@@ -342,9 +347,10 @@ async fn reading_reports_and_retrying_an_empty_save_preserve_the_editor() {
         terminal.draw(|frame| screen.draw(frame)).unwrap();
         assert_eq!(screen.input.text, "a draft 文本");
         assert_eq!(screen.input.cursor, cursor);
+        let restored = screen.reading.get().unwrap();
         assert_eq!(
-            screen.reading.get().unwrap().entry,
-            50 - 15 - usize::from(screen.body_area.get().height)
+            (restored.entry, restored.offset),
+            (anchor.entry, anchor.offset)
         );
         assert_eq!(screen_text(&screen), original);
     }
@@ -856,11 +862,14 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
             20,
         );
 
-        // A wide workspace opens when work is present unless explicitly hidden.
-        assert!(s.sidebar);
+        // New sessions stay in one column, even if a task touched files.
+        assert!(!s.sidebar);
         let mut initial = Terminal::new(TestBackend::new(140, 34)).unwrap();
         initial.draw(|f| test_screen().draw(f)).unwrap();
         assert!(!frame_rows(&initial).join("\n").contains("Workspace"));
+        initial.draw(|f| s.draw(f)).unwrap();
+        assert!(!frame_rows(&initial).join("\n").contains("Workspace"));
+        s.sidebar = true;
         initial.draw(|f| s.draw(f)).unwrap();
         assert!(frame_rows(&initial).join("\n").contains("Workspace"));
         // Narrow screen (80 cols): sidebar collapses automatically

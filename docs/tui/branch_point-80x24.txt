@@ -1,24 +1,24 @@
- K   ~/Code/kazi  /  Session                                            Esc Back
+   K   Session                                       ~/Code/kazi  git main  F1  
                                                                                 
-Branch from gateway-retry                                      Choose a question
+  Branch from gateway-retry                                  Choose a question  
                                                                                 
-   1  Check gateway retry limits                                                
-❯  2  Verify the timeout in payments                                            
-   3  Compare fallback regions                                                  
-      Continue after the last message                                           
+     1  Check gateway retry limits                                              
                                                                                 
+  ❯  2  Verify the timeout in payments                                          
                                                                                 
+     3  Compare fallback regions                                                
                                                                                 
-                                                                                
-                                                                                
-                                                                                
-                                                                                
-  Keep 1 turn · Edit question 2 before sending.                                 
-  Original chat and files stay unchanged.                                       
+        Continue after the last message                                         
                                                                                 
                                                                                 
                                                                                 
                                                                                 
-────────────────────────────────────────────────────────────────────────────────
                                                                                 
- Up previous   Down next   Enter branch   Esc back                              
+                                                                                
+                                                                                
+                                                                                
+    Keep 1 turn · Edit question 2 before sending.                               
+    Original chat and files stay unchanged.                                     
+                                                                                
+                                                                                
+                                                                                

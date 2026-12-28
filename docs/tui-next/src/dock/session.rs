@@ -35,8 +35,6 @@ const BACKENDS: [(&str, &str); 3] = [
     ("ollama/", "qwen3"),
 ];
 const LABELS: [&str; 5] = ["审阅", "只读", "计划", "编辑", "自动批准"];
-const MODES_LONG: [&str; 5] = ["写入前审阅", "只读", "仅规划", "直接编辑", "自动批准"];
-const WITH_LOCATION: u16 = 96;
 
 #[derive(Default, Clone, Copy)]
 pub struct Choice {
@@ -131,9 +129,8 @@ pub fn choices(s: &mut Sheet, dock: &super::Dock, mode: &str) -> bool {
 /// These fields describe the reply. They travel with it, not with the input.
 pub fn receipt(s: &mut Sheet, area: Rect, next: u16, menu: u16) {
     let r = inset(area, 2);
-    let y = next.min(menu - 2);
-    // Keep a blank row ahead of the menu. If the full receipt would
-    // touch the command, use the free end of the final reply instead.
+    let y = next.min(menu - 1);
+    // The action row itself is the gap. Keep earlier replies in place.
     if next >= menu {
         let summary = "本轮 7.5s · $0.0004";
         let line = s
@@ -147,63 +144,39 @@ pub fn receipt(s: &mut Sheet, area: Rect, next: u16, menu: u16) {
         s.hit(Rect::new(x, line, cols(summary), 1), "performance");
         return;
     }
-    let text = if r.width >= 64 {
-        "本轮 7.5s   ·   输入 6.2k   输出 500   缓存 24k   ·   $0.0004"
+    let text = if s.ascii {
+        "7.5s | in 6.2k  out 500  cache 24k  $0.0004"
     } else {
-        "7.5s  ·  ↑6.2k  ↓500  缓存 24k  ·  $0.0004"
+        "7.5s · ↑6.2k  ↓500  缓存 24k  $0.0004"
     };
     let end = s.text(r.x, y, Muted, text);
     s.hit(Rect::new(r.x, y, end - r.x, 1), "performance");
 }
 
-/// Reserve the current session's token budget before adding optional detail.
-/// The progress line yields to the amount and limit in narrow terminals.
+/// One fraction, one limit. The exact used and remaining amounts are
+/// available from the entire meter, including the track between them.
 fn usage(s: &mut Sheet, r: Rect, left: u16, cn: bool) {
     let room = r.right() - left;
-    let label = if cn { "上下文" } else { "Context" };
-    let short = format!("{:.1}k/{}k", USED as f64 / 1000., LIMIT / 1000);
-    let long = format!("{:.1}k / {}k", USED as f64 / 1000., LIMIT / 1000);
     let percent = format!("{PERCENT}%");
-    let figures = if room >= 32 { &long } else { &short };
-    let title = if room >= cols(label) + cols(figures) + cols(&percent) + 3 {
-        label
-    } else if cn && room >= cols(figures) + cols(&percent) + 6 {
-        "已用"
-    } else {
-        ""
-    };
-    let gap = if room >= 32 { 2 } else { 1 };
-    let before = cols(figures)
-        + if title.is_empty() {
-            0
-        } else {
-            cols(title) + gap
-        };
-    let rest = room.saturating_sub(before + cols(&percent) + 2 * gap);
-    let bar = if rest >= 6 && !s.ascii {
-        rest.min(28)
+    let limit = format!("{}k", LIMIT / 1000);
+    let labels = cols(&percent) + cols(&limit) + 2;
+    let spare = room.saturating_sub(labels);
+    let bar = if spare >= 6 {
+        spare.min((r.width / 5).clamp(6, 24))
     } else {
         0
     };
-    let width = before + cols(&percent) + gap + if bar > 0 { bar + gap } else { 0 };
+    let width = labels + bar;
     let start = r.right() - width;
     assert!(start >= left, "context does not fit {r:?} {left}");
-    let mut x = start;
-    if !title.is_empty() {
-        x = s.text(x, r.y, Muted, title) + gap;
-    }
-    let n = s.text(x, r.y, Sub, figures);
+    let x = s.text(start, r.y, Sub, &percent) + 1;
     if bar > 0 {
-        let used = ((u32::from(bar) * USED + LIMIT / 2) / LIMIT) as u16;
-        s.text(n + gap, r.y, Good, &"━".repeat(usize::from(used)));
-        s.text(
-            n + gap + used,
-            r.y,
-            Rule,
-            &"─".repeat(usize::from(bar - used)),
-        );
+        let used = (u32::from(bar) * USED / LIMIT) as u16;
+        let (fill, rest) = if s.ascii { ("=", "-") } else { ("━", "─") };
+        s.text(x, r.y, Focus, &fill.repeat(usize::from(used)));
+        s.text(x + used, r.y, Rule, &rest.repeat(usize::from(bar - used)));
     }
-    s.end(r, r.y, Sub, &percent);
+    s.end(r, r.y, Sub, &limit);
     s.hit(
         Rect::new(start, r.y, width, 1),
         if cn { BUDGET } else { "performance" },
@@ -213,30 +186,29 @@ fn usage(s: &mut Sheet, r: Rect, left: u16, cn: bool) {
 pub fn location(s: &mut Sheet, x: u16, y: u16) -> u16 {
     let end = s.text(x, y, Sub, DIRECTORY);
     s.hit(Rect::new(x, y, end - x, 1), "session_switch");
-    let last = s.text(end + 2, y, Warn, "⑂ main");
+    let last = s.text(end + 2, y, Muted, "git main");
     s.hit(Rect::new(end + 2, y, last - end - 2, 1), "diff");
     last
 }
 
 impl Choice {
     pub fn line(self, s: &mut Sheet, r: Rect, cn: bool, live: bool, usage_visible: bool) {
-        let wide = r.width >= WITH_LOCATION;
         let y = r.y;
-        let mut x = r.x;
-        let (provider, model) = BACKENDS[self.model];
-        if cn || r.width >= 66 {
-            x = s.text(x, y, Muted, provider);
+        let (_, model) = BACKENDS[self.model];
+        let mut x = s.bold(r.x, y, Text, model);
+        // A deliberate switch to a second route for the same model needs
+        // a visible distinction. Other provider information lives in the picker.
+        if self.model == 1 && cn {
+            x = s.text(x + 1, y, Muted, "直连");
         }
-        x = s.bold(x, y, Text, model);
         if !live {
             s.hit(
                 Rect::new(r.x, y, x - r.x, 1),
                 if cn { OPEN_MODEL } else { "models" },
             );
         }
-        let gap = if r.width >= 80 { 2 } else { 1 };
-        s.text(x + gap, y, Muted, "·");
-        x += 1 + gap * 2;
+        let gap = 2;
+        x += gap;
         let preset = if cn {
             PRESETS[0]
         } else if r.width >= 62 {
@@ -250,17 +222,8 @@ impl Choice {
             s.key("Ctrl+P", OPEN_MODE);
         }
         x = s.text(x, y, Info, preset);
-        s.text(x + gap, y, Rule, "│");
-        x += 1 + gap * 2;
-        let review = if !cn {
-            "Review"
-        } else if r.width >= 65 {
-            MODES_LONG[self.mode]
-        } else if self.mode == 4 {
-            "免审"
-        } else {
-            LABELS[self.mode]
-        };
+        x += gap;
+        let review = if cn { LABELS[self.mode] } else { "Review" };
         let end = s.bold(x, y, if self.mode == 4 { Warn } else { Focus }, review);
         if !live {
             s.hit(
@@ -268,31 +231,12 @@ impl Choice {
                 if cn { OPEN_MODE } else { "perm_review" },
             );
         }
-        x = end;
-        if cn && wide {
-            s.text(x + gap, y, Rule, "│");
-            x = location(s, x + 1 + gap * 2, y);
-        }
         if usage_visible {
-            usage(s, r, x + if wide { 4 } else { 2 }, cn);
+            usage(s, r, end + 3, cn);
         }
     }
 }
 pub fn header(s: &mut Sheet, r: Rect) {
-    let y = r.y;
-    let end = r.right();
-    if r.width < WITH_LOCATION + 4 {
-        let path_width = cols(DIRECTORY) + 8;
-        let x = end - path_width;
-        location(s, x, y);
-        return;
-    }
-    let a = s.end(r, y, Sub, TOTAL_COST);
-    s.text(a - 6, y, Muted, "会话");
-    s.hit(Rect::new(a - 6, y, end - a + 6, 1), "performance");
-    s.text(a - 10, y, Rule, "│");
-    s.text(a - 15, y, Bad, "−2");
-    s.text(a - 19, y, Good, "+5");
-    s.text(a - 30, y, Muted, "2 个文件");
-    s.hit(Rect::new(a - 30, y, 17, 1), "diff");
+    let path_width = cols(DIRECTORY) + 10;
+    location(s, r.right() - path_width - 4, r.y);
 }

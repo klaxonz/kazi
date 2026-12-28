@@ -1,22 +1,19 @@
- K   D:/tmp  /  fix-flaky-test                                                                                                                          Esc Back
+   K   fix-flaky-test                                                                                                                     D:/tmp  git main  F1  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Tasks                                                                                                                                                  1 / 5  
                                                                                                                                                                 
-Tasks                                                                                                                                                      1 / 5
+   / Filter by goal or #number                                                                                                                                  
                                                                                                                                                                 
- / Filter by goal or #number                                                                                                                                    
+   ❯ ✓ #12  Keep pinned messages when compacting cont…      2 files   12.4s      Task #12  Task complete                                                        
                                                                                                                                                                 
- ❯ ✓ #12  Keep pinned messages when compacting context      2 files   12.4s      Task #12  Task complete                                                        
+     ✓ #11  Isolate the failing test                                  11.0s      Keep pinned messages when compacting context                                   
                                                                                                                                                                 
-   ✓ #11  Isolate the failing test                                    11.0s      Keep pinned messages when compacting context                                   
-                                                                                                                                                                
-   ✗ #10  运行回归测试                                 check failed   10.0s       2 files changed  +8 -0   Check passed                                         
+     ✗ #10  运行回归测试                               check failed   10.0s       2 files changed  +8 -0   Check passed                                         
                                                                                  src/agent/context.rs                                                           
-   ✓ #9   Explain how context trimming works                           9.0s      src/agent/context/tests.rs                                                     
+     ✓ #9   Explain how context trimming works                         9.0s      src/agent/context/tests.rs                                                     
                                                                                                                                                                 
-   ○ #8   Refactor the provider                           cancelled    8.0s                                                                                     
-                                                                                                                                                                
-                                                                                                                                                                
+     ○ #8   Refactor the provider                         cancelled    8.0s                                                                                     
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
@@ -39,6 +36,9 @@ Tasks                                                                           
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
                                                                                                                                                                 
- / filter   Enter details   d diff   e export   Esc back                                                                                                        
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                

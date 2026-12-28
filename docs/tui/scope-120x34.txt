@@ -1,6 +1,5 @@
- K   D:/tmp  /  fix-flaky-test                                                                                  Esc Back
-                                                                                                                        
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+   K   fix-flaky-test                                                                                 D:/tmp  git main  
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -22,8 +21,9 @@
             ▎ 2 files · Later edits to these files will be lost                                                         
             ▎ Restore  src/fixtures.rs                                                                                  
             ▎ Remove   tests/isolation.rs                                                                               
-            ▎  Up previous   Down next   Enter rewind   Esc back                                                        
+            ▎  Up previous   Down next   Enter rewind                                            Esc back               
             ▎                                                                                                           
+                                                                                                                        
                                                                                                                         
                                                                                                                         
                                                                                                                         

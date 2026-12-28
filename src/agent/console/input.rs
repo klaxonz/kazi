@@ -1,6 +1,6 @@
 /// Path of the persisted input-history file.
 fn history_path() -> Option<std::path::PathBuf> {
-    dirs::data_dir().map(|d| d.join("kazi").join("history.txt"))
+    crate::config::state_dir().map(|d| d.join("history.txt"))
 }
 
 /// One history entry → one file line (multi-line tasks escape their breaks).

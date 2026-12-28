@@ -5,7 +5,7 @@ use super::{frame_rows, test_screen};
 use crate::agent::tui::approval::PendingApproval;
 use crate::agent::tui::overlay::{self, Help, Overlay, Palette};
 use crate::agent::tui::settings::SettingsPanel;
-use crate::agent::tui::transcript::{TaskCheck, TaskReceipt, TaskStatus};
+use crate::agent::tui::transcript::{TaskAudit, TaskCheck, TaskReceipt, TaskStatus, TurnUsage};
 use crate::agent::tui::{next_ask_id, split_provider_desc, ApprovalAsk, AskOrigin, Screen};
 use crate::tools::PermissionMode;
 
@@ -18,7 +18,7 @@ fn scenarios() -> Vec<(&'static str, Snapshot, &'static str)> {
         (
             "idle",
             snap_idle,
-            "welcome with current project history and shortcuts",
+            "welcome with project history and a quiet editor",
         ),
         ("draft", snap_draft, "a multiline draft before sending"),
         (
@@ -59,7 +59,7 @@ fn scenarios() -> Vec<(&'static str, Snapshot, &'static str)> {
         (
             "commands",
             snap_commands,
-            "inline command selection and the action on Enter",
+            "inline command choices and the selected result",
         ),
         (
             "arguments",
@@ -141,7 +141,11 @@ fn scenarios() -> Vec<(&'static str, Snapshot, &'static str)> {
             snap_working,
             "plan compass, compact tool rows and live activity on the composer border",
         ),
-        ("long", snap_long, "a scrolled transcript, full width"),
+        (
+            "long",
+            snap_conversation,
+            "nine turns in the default conversation column",
+        ),
         (
             "shell",
             snap_shell,
@@ -176,7 +180,7 @@ fn scenarios() -> Vec<(&'static str, Snapshot, &'static str)> {
         (
             "nohits",
             snap_no_hits,
-            "empty search with recovery shortcuts",
+            "empty search with the current query",
         ),
         (
             "diff",
@@ -203,7 +207,11 @@ fn scenarios() -> Vec<(&'static str, Snapshot, &'static str)> {
             snap_expanded,
             "individual calls with one result expanded in place",
         ),
-        ("parallel", snap_parallel, "concurrent calls still running"),
+        (
+            "parallel",
+            snap_parallel_sidebar,
+            "concurrent calls with the optional plan sidebar",
+        ),
         (
             "progress",
             snap_progress,
@@ -251,6 +259,7 @@ fn scenarios() -> Vec<(&'static str, Snapshot, &'static str)> {
 fn sample(setup: Snapshot) -> Screen {
     let mut s = test_screen();
     s.session_name = "fix-flaky-test".into();
+    s.git_branch = Some("main".into());
     s.provider_desc = "openai-compatible deepseek-chat (https://api.deepseek.com/v1)".into();
     let (m, e) = split_provider_desc(&s.provider_desc.clone());
     s.provider_model = m;
@@ -319,6 +328,53 @@ fn every_scene_survives_resize_without_reusing_out_of_bounds_actions() {
 }
 
 #[test]
+fn menus_use_the_last_row_until_help_is_requested() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    for (name, setup, _) in scenarios() {
+        let mut s = sample(setup);
+        let Some(menu) = s.overlay.as_ref() else {
+            continue;
+        };
+        if !menu.can_toggle_keys() || matches!(menu, Overlay::Changeset(_)) {
+            continue;
+        }
+        for (w, h) in [(60, 20), (80, 24), (120, 34), (210, 57)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| s.draw(f)).unwrap();
+            let original = frame_rows(&term);
+            let quiet = s.overlay_hit.get().unwrap();
+            assert!(quiet.footer.is_empty(), "{name} {w}x{h}");
+            assert!(original[0].trim_end().ends_with("F1"));
+            assert!(!s.menu_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::CONTROL)));
+            let mut held = KeyEvent::from(KeyCode::F(1));
+            held.kind = KeyEventKind::Repeat;
+            assert!(s.menu_key(held) && !s.menu_keys);
+            assert!(s.menu_key(KeyCode::F(1).into()));
+            term.draw(|f| s.draw(f)).unwrap();
+            let open = s.overlay_hit.get().unwrap();
+            assert!(!open.footer.is_empty(), "{name} {w}x{h}");
+            assert_eq!(open.footer.bottom(), h);
+            assert!(
+                frame_rows(&term)[usize::from(open.footer.y)].contains("Esc"),
+                "{name} {w}x{h}"
+            );
+            // Hit areas cover only the displayed choices. Short lists
+            // may already show every item, even with the legend expanded.
+            assert!(quiet.shown >= open.shown, "{name} {w}x{h}");
+            if name == "settings" {
+                assert!(quiet.area.height > open.area.height, "{name} {w}x{h}");
+            }
+            assert!(s.menu_key(KeyCode::F(1).into()));
+            term.draw(|f| s.draw(f)).unwrap();
+            assert_eq!(frame_rows(&term), original, "{name} {w}x{h}");
+        }
+        assert!(s.menu_key(KeyCode::F(1).into()));
+        s.close_overlay();
+        assert!(!s.menu_keys);
+    }
+}
+
+#[test]
 fn confirmations_do_not_survive_an_invisible_overlay() {
     use ratatui::crossterm::event::KeyCode;
     for (name, setup, _) in scenarios().into_iter().filter(|(name, ..)| {
@@ -369,6 +425,134 @@ fn confirmations_do_not_survive_an_invisible_overlay() {
                 w >= 60,
                 "{name} at {w}x{h}"
             );
+        }
+    }
+}
+
+#[path = "dialogue.rs"]
+mod dialogue;
+
+fn snap_conversation(s: &mut Screen) {
+    s.cwd = "~/Code/kazi".into();
+    s.provider_model = "deepseek-chat".into();
+    s.model_provider = Some("magpie".into());
+    s.mode = PermissionMode::Review;
+    s.max_context = 128_000;
+    s.est_tokens = 30_720;
+    for (index, (_, prompt, answers)) in dialogue::HISTORY.iter().enumerate() {
+        s.transcript.push_user(*prompt);
+        for answer in *answers {
+            s.transcript.push_assistant(*answer);
+        }
+        if index + 1 == dialogue::HISTORY.len() {
+            s.transcript
+                .push_assistant("$ cargo test --lib -- context::pinned context::compact");
+        }
+        let audit = TaskAudit {
+            usage: Some(TurnUsage {
+                input: 6200,
+                output: 500,
+                cached: 0,
+                usd: Some(0.0004),
+            }),
+            ..Default::default()
+        };
+        s.transcript.push_task_receipt(TaskReceipt {
+            audit,
+            id: index as u64 + 1,
+            goal: (*prompt).into(),
+            elapsed: std::time::Duration::from_millis(7500),
+            status: TaskStatus::Completed,
+            check: None,
+            changes: None,
+            undone: false,
+        });
+    }
+}
+
+/// Drive all four composer states with the same Chinese conversation as the
+/// offline prototype. The test renders the production widgets, including
+/// Markdown, receipts, cursor placement and scrolling at every size.
+#[test]
+fn single_column_conversation() {
+    use ratatui::backend::Backend;
+
+    let export = std::env::var_os("KAZI_TUI_STUDY").map(std::path::PathBuf::from);
+    if let Some(path) = &export {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let mut s = sample(snap_conversation);
+    for (state, draft, running) in [
+        ("empty", "", false),
+        ("one", "保留并行，先跑完这两个用例。", false),
+        (
+            "two",
+            "保留并行，先跑完这两个用例。\n再检查临时目录有没有清理干净。",
+            false,
+        ),
+        ("running", "", true),
+    ] {
+        s.input.clear();
+        s.input.insert_str(draft);
+        s.busy = running;
+        if running {
+            s.transcript.push_user("保留并行，先跑完这两个用例。");
+            s.transcript.append_delta("正在检查两个用例的输出。");
+        }
+        for (w, h) in [
+            (60, 20),
+            (80, 24),
+            (100, 30),
+            (120, 34),
+            (140, 40),
+            (160, 44),
+            (210, 57),
+        ] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| s.draw(f)).unwrap();
+            let rows = frame_rows(&term);
+            let cursor = term.backend_mut().get_cursor_position().unwrap();
+            if let Some(path) = &export {
+                let record =
+                    serde_json::json!({"grid":styled_frame(&term),"cursor":[cursor.x,cursor.y]});
+                std::fs::write(
+                    path.join(format!("{state}-{w}.json")),
+                    serde_json::to_vec(&record).unwrap(),
+                )
+                .unwrap();
+            }
+            assert_eq!(cursor.y, h - 1, "{state} at {w}");
+            let top = h as usize - if state == "two" { 3 } else { 2 };
+            let meta = &rows[top];
+            assert!(
+                ["deepseek-chat", "balanced", "Review", "24%", "128k"]
+                    .iter()
+                    .all(|v| meta.contains(v)),
+                "{meta}"
+            );
+            let text = rows[..top].join("\n");
+            assert!(text.contains("context::compact"), "{text}");
+            assert_eq!(
+                text.matches("$0.0004").count(),
+                usize::from(!running),
+                "{text}"
+            );
+            assert!(
+                !text.contains(" You ") && !text.contains("▚ kazi"),
+                "{text}"
+            );
+            if state == "empty" {
+                assert!(rows[top - 1].trim().is_empty());
+            } else if running {
+                assert!(rows[top - 1].trim().is_empty() && text.contains("正在检查"));
+                assert!(rows[top + 1].contains('■') && !rows[top + 1].contains("Queue"));
+            } else {
+                assert!(rows[top - 1].trim().is_empty());
+                assert!(!text.contains("Enter Send") && !text.contains("Ctrl+J new line"));
+                for (i, line) in draft.lines().enumerate() {
+                    assert!(rows[top + 1 + i].contains(line));
+                }
+            }
         }
     }
 }
@@ -424,7 +608,16 @@ fn tui_snapshots() {
             let mut s = sample(setup);
             let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
             term.draw(|f| s.draw(f)).unwrap();
-            let text = frame_rows(&term).join("\n");
+            let rows = frame_rows(&term);
+            assert_eq!(rows.len(), usize::from(h), "{name}-{w}x{h}");
+            for (i, row) in rows.iter().enumerate() {
+                assert_eq!(
+                    unicode_width::UnicodeWidthStr::width(row.as_str()),
+                    usize::from(w),
+                    "{name}-{w}x{h} row {i}"
+                );
+            }
+            let text = rows.join("\n");
             if frames.is_some() {
                 // Preserve real per-theme decisions (including monochrome's
                 // inverse video), not just substitutions in a dark frame.
@@ -575,7 +768,6 @@ fn snap_reader(s: &mut Screen) {
 }
 
 fn snap_progress(s: &mut Screen) {
-    s.sidebar = true;
     s.transcript
         .push_user("Fix the flaky test and run the suite");
     s.transcript
@@ -617,6 +809,16 @@ fn snap_progress(s: &mut Screen) {
     s.queued.push_back("Update test notes".into());
     s.queued.push_back("Run clippy".into());
     s.busy = true;
+}
+
+fn snap_parallel_sidebar(s: &mut Screen) {
+    snap_parallel(s);
+    s.sidebar = true;
+    s.todos = vec![
+        ("Find the failing target".into(), "completed".into()),
+        ("Check build and tests".into(), "in_progress".into()),
+        ("Review the patch".into(), "pending".into()),
+    ];
 }
 
 fn snap_parallel(s: &mut Screen) {
@@ -676,8 +878,7 @@ fn snap_groups(s: &mut Screen) {
 
 fn snap_expanded(s: &mut Screen) {
     snap_groups(s);
-    s.toggle_tools(1);
-    s.transcript.toggle_output(1);
+    assert!(s.transcript.toggle_output(1));
 }
 
 fn snap_preview(s: &mut Screen) {
@@ -791,7 +992,15 @@ pub(super) fn snap_completed(s: &mut Screen) {
         "Pinned messages now survive compaction. I added a regression test for a tight context budget.",
     );
     s.transcript.push_task_receipt(TaskReceipt {
-        audit: Default::default(),
+        audit: TaskAudit {
+            usage: Some(TurnUsage {
+                input: 8234,
+                output: 195,
+                cached: 7400,
+                usd: Some(0.0008),
+            }),
+            ..Default::default()
+        },
         id: 12,
         goal: goal.into(),
         elapsed: std::time::Duration::from_millis(12_400),
@@ -846,7 +1055,15 @@ pub(super) fn snap_receipt(s: &mut Screen) {
     s.transcript
         .push_assistant("The fixture shares a mutable directory between tests.");
     s.transcript.push_task_receipt(TaskReceipt {
-        audit: Default::default(),
+        audit: TaskAudit {
+            usage: Some(TurnUsage {
+                input: 2489,
+                output: 92,
+                cached: 1630,
+                usd: Some(0.0003),
+            }),
+            ..Default::default()
+        },
         id: 3,
         goal: "Explain why the test sometimes fails".into(),
         elapsed: std::time::Duration::from_millis(2400),

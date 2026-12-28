@@ -36,7 +36,15 @@ impl Screen {
             if self.browse.get() {
                 self.focus.set(Some(owner));
             }
-            self.scroll_to_entry(owner);
+            let row = self.hit_owner.borrow().iter().position(|&i| i == owner);
+            if let Some(row) = row {
+                // Keep the title under the pointer, leaving room for at
+                // least the first child when opening near the lower edge.
+                let height = usize::from(self.body_area.get().height);
+                self.position_entry(owner, row.min(height.saturating_sub(2)));
+            } else {
+                self.scroll_to_entry(owner);
+            }
         }
     }
 
