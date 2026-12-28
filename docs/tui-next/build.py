@@ -118,6 +118,12 @@ def build():
         print("Snapshot text, index, application and prototype data match.")
         return
 
+    pages = sum(not row[1].startswith("~") for row in data["catalog"])
+    print(f"{pages} scenes / {len(data['catalog'])} states / {len(frames)} frames")
+    bundle()
+
+
+def bundle():
     # The single-file copy is disposable. Source and snapshots remain reviewable.
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     css = (ROOT / "studio.css").read_text(encoding="utf-8")
@@ -129,8 +135,14 @@ def build():
     out = ROOT / "target" / "kazi-ui.html"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html, encoding="utf-8", newline="\n")
-    pages = sum(not row[1].startswith("~") for row in data["catalog"])
-    print(f"{pages} scenes / {len(data['catalog'])} states / {len(frames)} frames")
+    # A direct local-file link can lose its fragment in a desktop client.
+    out.with_name("kazi-conversation.html").write_text(
+        html.replace("<body>", '<body data-start="long">', 1), encoding="utf-8", newline="\n"
+    )
+    out.with_name("kazi-single.html").write_text(
+        html.replace("<body>", '<body data-start="long" data-flow>', 1),
+        encoding="utf-8", newline="\n"
+    )
     print(out)
 
 

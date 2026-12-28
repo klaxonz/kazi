@@ -13,10 +13,10 @@
     kazi <span>TUI</span>
   </button>
   <nav aria-label="设计稿">
-    <button data-tab="scenes"><i data-icon="play"></i>交互原型</button>
-    <button data-tab="app"><i data-icon="screen"></i>程序界面</button>
+    <button data-tab="scenes"><i data-icon="play"></i>交互稿</button>
+    <button data-tab="app"><i data-icon="screen"></i>程序现版</button>
     <button data-tab="components"><i data-icon="grid"></i>组件库</button>
-    <button data-tab="style"><i data-icon="palette"></i>视觉规范</button>
+    <button data-tab="style"><i data-icon="palette"></i>设计说明</button>
   </nav>
   <div class="utilities">
     <button id="overview" title="场景总览 (G)" aria-label="场景总览"><i data-icon="grid"></i><span>总览</span></button>
@@ -33,6 +33,18 @@
   <section id="controls">
     <button id="menu" title="切换目录" aria-label="切换目录"><i data-icon="panel"></i></button>
     <div id="crumb"></div>
+    <div id="flow" role="group" aria-label="单栏场景" hidden>
+      <button data-page="long" title="回到对话 (1)">对话</button>
+      <button data-page="progress" title="执行中 (2)">执行中</button>
+      <button data-page="completed" title="完成回执 (3)">已完成</button>
+      <button data-page="search" title="搜索对话 (4)">搜索</button>
+    </div>
+    <div id="directions" role="group" aria-label="对话布局" hidden>
+      <button data-layout="plain" title="单栏 (1)"><i data-icon="plain"></i>单栏</button>
+      <button data-layout="chat" title="左右对话 (2)"><i data-icon="chat"></i>气泡</button>
+      <button data-layout="work" title="工作区 (3)"><i data-icon="work"></i>工作区</button>
+      <button data-layout="previous" title="上一版交互稿 (4)"><i data-icon="previous"></i>上一版</button>
+    </div>
     <div id="tools">
       <label class="select" id="sizes"><i data-icon="monitor"></i><select id="size" aria-label="终端尺寸"></select><i data-icon="down"></i></label>
       <label class="select" id="themes"><i id="color"></i><select id="theme" aria-label="主题"></select><i data-icon="down"></i></label>
@@ -40,6 +52,7 @@
       <span class="divider"></span>
       <button id="inspect" aria-label="标注组件" title="标注组件 (I)" aria-pressed="false"><i data-icon="inspect"></i></button>
       <button id="zoom" aria-label="原始字号" title="原始字号 / 适应窗口 (Z)" aria-pressed="false"><i data-icon="zoom"></i></button>
+      <button id="study" title="只看对话" aria-label="只看对话" hidden><i data-icon="inspect"></i></button>
     </div>
   </section>
   <div id="desk">
@@ -51,6 +64,7 @@
   <footer>
     <div id="desc"></div>
     <div class="stepper">
+      <button id="peek" title="按住 X 或按住此处，对照程序现版" aria-pressed="false"><kbd>X</kbd> 按住对照</button>
       <button id="prev" title="上一个场景 (←)" aria-label="上一个场景"><i data-icon="left"></i></button>
       <span id="counter"></span>
       <button id="next" title="下一个场景 (→)" aria-label="下一个场景"><i data-icon="right"></i></button>

@@ -1,80 +1,86 @@
-# Kazi 终端界面对照
+# Kazi 终端交互设计
 
-用浏览器打开[程序界面](index.html#app/idle)或[交互原型](index.html#idle)，按 `Shift+X` 切换，同一场景的尺寸、主题和字形保持不变。另有[实装预览](../tui/preview.png)、[审批与文件审阅](../tui/review.png)及[设计稿预览](preview.png)。
+[多轮对话](index.html#long) · [120×34 实图](conversation.png) · [新会话与执行中](preview.png) · [七组设计对照](index.html#refinements) · [窄屏对照图](compare.png) · [程序现版](index.html#app/idle)
 
-- **程序界面**来自主程序的 `Screen::draw`。每个场景使用固定样例数据，逐格保留前景、底色、字重与显示宽度。此页只读，实际操作请运行 `kazi chat`。
-- **交互原型**可以按预设路径演示，使用示例编号与结果。这里的场景说明和点击区域用于演示。浏览器不会连接模型、执行命令、写入文件或读取用户会话。
-- **组件库与视觉规范**说明设计意图。正式的 [Rust 组件库](../../src/agent/tui/ui/mod.rs)、[接入方法和布局规则](../tui/DESIGN.md)与[程序快照](../tui/README.md)随应用维护。
+直接在浏览器打开 `index.html`。按住 **X** 看同尺寸的程序快照，松开回到刚才选中的文件、步骤或审批项。按 **Shift+X** 切换并停留在另一套画面。左右键翻场景，G 打开总览，P 演示，I 标注组件，Z 切换原始字号，Shift+T 换主题。
 
-## 在交互原型中走一遍主流程
+本轮只改交互稿与评审页。原型沿用程序的五套配色、字标和波纹，重点调整阅读顺序、操作反馈、措辞与间距。原型以 Review 演示写入前审阅，程序仍默认使用 Edit。
 
-| 想检查什么 | 操作与可见结果 |
+## 多轮对话
+
+从首页点第一条最近会话，或打开[多轮对话](index.html#long)。单栏是默认布局。九轮中文问答共用同一条左边线。滚轮或 ↑↓ 按轮翻阅，End 返回最新一轮。按 d 查看文件改动，按 t 查看测试输出，Esc 回到对话。
+
+构建后的 `target/kazi-single.html` 直接打开单栏稿。顶部的对话、执行中、已完成、搜索是评审入口，分别对应数字 1 至 4。切回对话会保留上次读到的轮次。左上角可以打开完整目录。对照布局在目录里的多轮对话和 `target/kazi-conversation.html` 中，原生预览用 F6 切换。
+
+本轮参考本机 OMP 19.8.14 的框式输入区和逐轮用量显示。用独立示例在不同宽度下观察空闲、撰写、多行和回看状态，保留 Kazi 的权限与请求档位。模型、目录、分支、用量、价格及改动均为演示数据。会话的 24% 代表已用 30,720 个 token，上限为 128,000。本轮耗时、输入、输出、缓存和费用放在最新回复下方。排满时把耗时和费用放到回复右边，点击上下文可查其余用量。
+
+- 点击输入框上沿的模型名或权限，选择会在上方展开。方向键或点击只移动选项，按 Enter 或点「选用」后才更新示例。Esc 保留原值。可用 Ctrl+P 打开权限，用 Shift+Tab 在「均衡、深入、快速」间切换。选择只影响可编辑的单栏示例，执行回放和完整设置页使用各自的固定数据。
+- 点击右端的上下文，原地看已用和剩余 token。按 Enter 打开用量明细。点击路径看会话，点击分支看补丁。
+- 在最新一轮按 **?** 或点「快捷键」，原地查看常用操作。命令和文件留在原位，右端的「? 快捷键」换成等宽的「Esc 收起」。再按 ? 或 Esc 收起。运行中先收起提示，再按 Esc 才会停止任务。
+- 在单栏按 / 选择命令，或按 @ 引用这次改动中的文件。用方向键切换，Enter 选择，Esc 取消，保留当前轮次。示例只展示三个命令和两个文件。
+- 在独立单栏页点击「继续提问」试写。开始输入就收起行尾提示。Ctrl+J 或 Shift+Enter 换行，Enter 本地预览，Esc 回到编辑，再按一次 Esc 退出试写。文字只保存在当前页面内存里。原生预览和目录中的交互稿用固定追问演示。
+- 按 Tab 试填一条[示例追问](index.html#long_draft)。Esc 清空，Enter 显示「并行」的三处匹配。
+- 按 r 回看[执行中](index.html#run_suite)，Tab 就地展开测试日志，Esc 停止，再按 r 重跑。
+- 按 v 看[完成回执](index.html#suite_passed)。点文件名查看对应的补丁。
+- 按 f 在[原文中查找](index.html#find_parallel)“并行”。↑↓ 切换三处命中，Enter 定位到该轮，Esc 返回。查找使用预设关键词。
+
+在同一段对话末尾切换窗口尺寸。60×20 可以读完两轮，80×24 三轮，120×34 四轮。缩放时保留正在看的那一轮，从它向前逐轮计算折行后的高度。上一轮放不下时，留在回看范围内，屏幕边缘不截半句。这里的轮数取决于示例文字长度。
+
+## 一次任务怎么走
+
+| 场景 | 操作与预期 |
 | --- | --- |
-| 从哪里开始 | [新会话](index.html#idle)在顶部展示最近记录，输入区固定在底部。按 Tab 填入示例，Enter 进入分析。 |
-| 写入的范围 | 再按 Enter 进入[审查](index.html#review_changes)。上下键切换预览，空格改变勾选，n 清空，a 全选。空选时不提供应用。 |
-| 命令有没有启动 | 全选后按 Enter 到[审批](index.html#approval)。再按 Enter 不提交。方向键选择后才可确认，y 仅同意本次，n 或 Esc 拒绝，r 填写示例理由。另可查看[高风险命令](index.html#risk)。 |
-| 运行期间怎么查看进度 | [执行中](index.html#progress)按 Ctrl+B 比较单栏和工作区。点文件看补丁，点队列看目标模型。方向右键进入完成回执。 |
-| 能否查清改动 | [完成回执](index.html#completed)按 d 查看补丁，按 [ 或 ] 换文件，n 切换行号。Esc 回到回执。撤销前还要看范围。 |
-| 出错后的去向 | 对照[请求失败](index.html#failure)、[输出中断](index.html#interrupted)和[中断队列](index.html#queue)。已经产生结果时先复查，不直接重发。 |
-| 返回是否丢失内容 | [搜索](index.html#search)按 Ctrl+E 预览，Esc 退回查找，再按 Esc 看恢复的草稿。[回退](index.html#rewind)先选问题，再选对话、文件或两者。 |
+| [新会话](index.html#idle) | Tab 填入示例，Enter 开始。按 Enter 审阅改动，或点文件名直接预览。 |
+| [审阅](index.html#review_changes) | ↑↓ 切换预览，空格改变写入范围。文件行、预览标题、增删统计和应用数量同时反映当前选择。n 清空后不能提交。a 全选，再按 Enter。 |
+| [审批](index.html#approval) | 初始回车无效。y 只允许一次，a 只允许本会话相同目录下的相同命令。n 或 Esc 拒绝，r 查看附理由拒绝。另看[高风险审批](index.html#risk)。 |
+| [执行](index.html#progress) | Tab 查看步骤，Ctrl+O 展开输出，Ctrl+B 切换侧栏。Alt+↑ 打开队列，Enter 添加示例追问，Esc 返回。切换单栏时仍有三条追问。按 → 看完成画面。 |
+| [回执](index.html#completed) | d 复查补丁，按 [ 和 ] 切换文件，n 切换行号。Esc 回到回执。u 先预览撤销范围。 |
+| [异常与恢复](index.html#interrupted) | 有部分结果时先检查已完成的工作。中断会暂停后续消息，[重试队首](index.html#queue)只恢复第一条。 |
+| [查找](index.html#search) | ↑↓ 切换命中，Ctrl+E 打开内容，Esc 回到原命中。再按 Esc 恢复草稿。命令、参数和文件引用也支持方向键。 |
 
-页面顶部的**总览**提供 50 个场景缩略图。左右方向键翻页，P 进入演示，I 标注组件，Z 切换原始字号，Shift+T 换主题。当前画面占用小写快捷键时可用大写。浏览器会占用部分终端键位，直接点文字或从目录进入相同场景。蓝色标注可点进组件规范，示例标题可返回整屏。进入终端原型后按 q 退出。
+除单栏页的自由试写外，交互稿使用预设路径，包括追问和拒绝理由示例。点击目录可重新打开场景，左右键只用于翻页。程序页来自主程序 `Screen::draw` 的固定测试数据，只读。两套样例中的文件、模型和任务编号各自独立。网页不访问用户会话，不连接模型、执行命令或写入文件。浏览器可能占用部分终端快捷键，可点按对应文字或从目录进入。
 
-## 版式决策
+## 布局与文案
 
-1. **首页和对话共用底部输入区。** 第一行显示目录和会话名，字标、波纹及最近会话从上往下排列。进入对话后，消息取代欢迎内容。单行输入位置不变，多行草稿向上展开。最后一行显示快捷键。
-2. **任务、操作和结果分层。** 用户消息有浅底，回答排在原底色上。工具按动词、对象和结果对齐。运行期间只保留最新输出，结束后以检查状态、变更文件和复查入口收尾。
-3. **临时查找贴近输入，大量内容独立阅读。** 命令、文件、参数和搜索共用筛选行。会话、设置、任务历史和回退共用列表与说明。源代码、补丁使用整页。执行命令时，风险、目录与授权范围始终在同一视区。
-4. **颜色只做辅助。** 石墨黑为默认提案。青柠色标焦点与操作，蓝色标代码信息，薄荷色表示成功和新增，琥珀色表示等待和风险，珊瑚色表示失败和删除。保留文字、符号、行号和下划线。另有纸白、Nord、Solarized、单色与 ASCII 回退。
-
-| 网格或阈值 | 排布 |
+| 区域 | 约定 |
 | --- | --- |
-| 60×20、80×24 | 单栏，首行保留目录和会话入口。执行时计划和队列压成单行。列表与补丁上下排列。 |
-| 100×30 | 设置、任务和会话可左右看列表及详情。命令候选与原草稿仍各自占行。 |
-| 110 列起 | 文件列表与补丁左右并排。复选框只控制应用范围，光标只控制预览。 |
-| 116 列起 | 执行样例展开 30 至 36 列的工作区。保留 Ctrl+B 单栏切换。 |
-| 140 列起 | 补丁以修改前、修改后对照显示。较高窗口额外显示本次修改的局部预览。 |
-| 160×44、210×57 | 页面不留外边距。顶栏、单栏对话、输入区和整页工具分别使用 160 列或 210 列。 |
+| 对话 | 100 列以下两侧各留 2 列，100 列起各留 4 列，单栏最多 144 列并居中。提问、回复、命令和输入文字都从主区内第 3 列开始。提问略加粗，首行前用 › 标记，续行与正文对齐。 |
+| 间距 | 段内折行、日志连续排列。问答之间、同一轮的连续回复之间各留 1 行，下一轮提问前留 2 行。回看时在输入区上方至少留 1 行。 |
+| 首页和编辑 | 100×30 起字标与最近会话并排，整体最多 112 列。小窗口上下排，优先保留标题和时间。框的上沿展示模型、档位和权限，第二行专供输入。空闲时操作提示靠右。 |
+| 单栏底部 | 状态与输入紧邻，各占一行。108 列起将目录与分支放在框的中段，顶部展示改动统计与会话费用。小窗口把目录与分支移至标题右端。上下文数字优先于进度线。命令、引用与快捷键共用框上方的一行，状态值与输入基线保持不动。 |
+| 执行 | 先读提问和诊断，再看当前步骤与命令。已完成步骤合成一行，追问队列靠近输入区。默认单栏。执行页满 116 列、26 行时可以按 Ctrl+B 展开侧栏。 |
+| 选择与确认 | 设置和会话列表在 100 列起并排显示详情，整体最多 112 列。光标表示正在查看的条目，Current 表示已应用的值。审批面板最多 80 列，命令、目录、影响与授权范围同屏。 |
+| 补丁 | 110 列起清单与补丁并排，140 列起对照修改前后。短补丁后直接放操作提示。冲突时撤下普通应用动作，只有 o 明确覆盖。 |
 
-评审页有 7 档实际字符网格。终端演示选取能容纳的最大一档并居中。正式布局还会考虑实际可用高度、动态内容和已有偏好。原型示例选择 Review，程序保留原来的默认权限 Edit。
+界面里每个事实尽量只出现一次。状态留在对象旁，键位提示说明下一步。涉及写入、权限、暂停或重试的内容保留作用范围和后果。组件示例直接裁取终端字符网格，见[组件库](index.html#Composer)、[布局规范](index.html#grids)和[交互规则](index.html#behavior)。
 
-## 组件如何复用
+## 源文件与验证
 
-[组件库](index.html#Composer)列出 36 个可检查的区域与状态组合。每个示例直接引用整屏中的区域，尺寸按列和行标注。切换主题时，页面与组件读取[同一组色值](src/theme.rs)。[视觉规范](index.html#colors)同时给出角色、色值、对比度、网格、字形和交互原则。
+[原型绘制](src/lib.rs)与[程序组件](../../src/agent/tui/ui/mod.rs)分开维护，共用 [layout.rs](../../src/agent/tui/ui/layout.rs) 的基础网格和断点、[tokens.rs](../../src/agent/tui/ui/tokens.rs) 的颜色、[signature.rs](../../src/agent/tui/ui/signature.rs) 的字标和波纹。原型不进入主程序的依赖图。程序基线与真实操作约束见[现版规范](../tui/DESIGN.md)。
 
-| 层次 | 当前可用的代码 | 原型中的职责 |
-| --- | --- | --- |
-| 色彩与基础绘制 | [theme.rs](src/theme.rs)、[kit.rs](src/kit.rs) | 20 个颜色角色、显示宽度、选择行、按键、点击区域、组件边界。每次绘制检查越界和文字覆盖。 |
-| 终端输出 | [native.rs](src/native.rs) | `Preview` 实现 Ratatui 的 `Widget`，绘制时将语义色转换为终端颜色。 |
-| 会话与编辑 | [brand.rs](src/brand.rs)、[shell.rs](src/shell.rs)、[input.rs](src/input.rs) | 页头、输入、提问、回答、筛选与草稿保留。 |
-| 执行与反馈 | [work.rs](src/work.rs)、[activity.rs](src/activity.rs) | 任务进度、工具结果、命令输出、队列、错误、回执。 |
-| 选择、审批、阅读 | [picker.rs](src/picker.rs)、[review.rs](src/review.rs)、[reader.rs](src/reader.rs) | 共享列表与说明，风险决策区，文件勾选与补丁，代码、表格和帮助。 |
-| 评审工具 | [scenes.tsv](scenes.tsv)、[library.js](library.js)、[studio.js](studio.js) | 场景目录、组件用法、浏览器导航。以 `~` 开头的分组指向所属页面，不重复计入主场景。 |
+[目录](scenes.tsv)含 50 个主场景和 119 个交互状态。网页有 7 档标准尺寸，自动适配时另有 13 档纵向尺寸。原型共 8,200 份网格，程序共 3,150 份彩色、ASCII 和单色画面。原生预览从 60×20 起按实际窗口排版。浏览器根据参考色模拟单色模式，真实终端的字体和行距可能不同。
 
-原型和主程序共用[页面布局与侧栏分配](../../src/agent/tui/ui/layout.rs)、[tokens.rs](../../src/agent/tui/ui/tokens.rs) 与 [signature.rs](../../src/agent/tui/ui/signature.rs)。主程序使用自己的键盘、鼠标与状态管理，审批、冲突、撤销和回退保留请求身份、文件校验和事务逻辑。浏览器不参与真实授权。组件库当前作为 Kazi 内部模块维护。
-
-## 构建与复核
-
-直接看网页不需要安装任何依赖。独立的 Cargo 包不会进入主程序的依赖图。
-
-从仓库根目录运行 `python docs/tui-next/build.py --check` 可以重新绘制两套画面，对照参考文本、场景目录和已打包的浏览器数据。检查只在构建目录生成临时文件，不改写参考文件。若已完成当前版本的采集，可加 `--frames target/tui-gallery` 复用。
-
-确认改动符合预期后，按[评审方式](../tui/DESIGN.md)更新参考文本。下列命令可演示原型、检查组件、重新打包评审页。
+从仓库根目录执行下列命令。原型演示按 q 退出。
 
 ```sh
-cargo run --locked --manifest-path docs/tui-next/Cargo.toml -- progress
+cargo run --locked --manifest-path docs/tui-next/Cargo.toml -- long
 cargo test --locked --manifest-path docs/tui-next/Cargo.toml -- --nocapture
 cargo clippy --locked --manifest-path docs/tui-next/Cargo.toml --all-targets -- -D warnings
-python docs/tui-next/build.py --capture
-```
-
-[build.py](build.py) 通过 `--capture` 调用主项目的快照测试，读取 `target/tui-gallery` 下的终端格子，按行去重后写出 `application.js`。使用 `--frames <目录>` 可复用同版本的 `KAZI_TUI_FRAMES` 数据。不带参数时保留已有程序画面，仅重建原型数据 `frames.js` 并打包单文件 `target/kazi-ui.html`。浏览器需支持 `DecompressionStream`。用 `KAZI_PREVIEW_IMAGES=docs/tui` 运行下面的浏览器测试可刷新截图。
-
-[契约测试](tests/contracts.rs) 对照当前仓库中的快照名称，检查所有预设的文字边界、区域、键位去向、颜色和单色字形。另用 Ratatui TestBackend 比较绘制结果。安装 Python Playwright 和 Chromium 的环境可运行以下浏览器检查。使用已有浏览器时可把 `KAZI_PREVIEW_CHROMIUM` 指向可执行文件。
-
-```sh
+python docs/tui-next/build.py
+python docs/tui-next/build.py --check
 python docs/tui-next/tests/studio.py
 python docs/tui-next/tests/studio.py docs/tui-next/target/kazi-ui.html
+python docs/tui-next/tests/studio.py docs/tui-next/target/kazi-conversation.html
+python docs/tui-next/tests/studio.py docs/tui-next/target/kazi-single.html
 ```
 
-程序界面与交互原型各有 50 个主场景、7 档尺寸。程序界面包含 4 套彩色主题的常规与 ASCII 字形，以及单色模式，共 3,150 份渲染结果。原型另有 65 个演示状态，共 1,610 份网格。浏览器按参考色显示单色模式，实际终端的默认颜色、字体和行距可能不同。
+- [构建脚本](build.py)重绘原型数据，并在 `docs/tui-next/target/` 下生成三份离线单文件。`kazi-single.html` 打开单栏稿，`kazi-conversation.html` 对照各版布局，`kazi-ui.html` 打开完整目录。`--check` 重新采集程序网格并核对参考数据，不改写基准。只有更新程序基准时使用 `--capture`。
+- [契约测试](tests/contracts.rs)检查消息的起始列、实际空行、回看覆盖、文字边界、命中区域、对比度、焦点与键位，并覆盖 126 组断点附近的窗口尺寸。
+- [浏览器测试](tests/studio.py)使用 Python Playwright 和 Chromium。已有浏览器可用 `KAZI_PREVIEW_CHROMIUM` 指定路径。设置 `KAZI_PROTOTYPE_IMAGES=docs/tui-next` 刷新三张设计图，设置 `KAZI_PREVIEW_IMAGES=docs/tui` 刷新程序图。
+
+Windows 可选跑[原生终端回放](tests/conpty.py)。它在独立的 ConPTY 中操作原型，检查多轮回看、非预设窗口、审阅、审批、输出、缩放、队列和退出。运行需要 Python 的 pywinpty 和 pyte。
+
+```sh
+cargo build --locked --manifest-path docs/tui-next/Cargo.toml
+uv run --python 3.12 --with pywinpty --with pyte python docs/tui-next/tests/conpty.py
+```

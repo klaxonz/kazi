@@ -1,4 +1,4 @@
-use crate::{kit::*, shell::*};
+use crate::{kit::*, shell::*, work::FILES};
 
 pub fn approval(s: &mut Sheet, id: &str) {
     let risk = id.starts_with("risk");
@@ -8,52 +8,31 @@ pub fn approval(s: &mut Sheet, id: &str) {
         ["allow", "allow_all", "deny", "reason_choice"]
     };
     let selected = states.iter().position(|&item| id == item);
-    let r = header(s, if risk { "release" } else { "fix-flaky-test" }, false);
-    let tall = r.height >= 24;
-    let h = if tall { 18 } else { 13 };
-    // Keep the request next to the decision on tall screens as well.
-    let top = r.y + r.height.saturating_sub(h + 9) / 2;
-    let p = band(r, (top + 8).min(r.bottom() - h - u16::from(tall)), h);
-    if r.height > h + 5 {
-        question(
-            s,
-            band(r, top, 3),
-            if risk {
-                "Publish my branch to the shared repository."
-            } else {
-                "Fix the flaky test and run the suite."
-            },
-        );
-        answer(
-            s,
-            band(r, top + 4, 2),
-            &[if risk {
-                "The remote branch diverged from the local one."
-            } else {
-                "The patch is ready. I'll check it against the suite."
-            }],
-        );
-    } else {
-        s.text(
-            r.x,
-            r.y,
-            Sub,
-            if risk {
-                "Remote history has diverged."
-            } else {
-                "Patch applied. Waiting to run the tests."
-            },
-        );
-    }
-    s.fill(p, Panel);
-    let inner = inset(p, 2);
+    let page = decision_header(s, if risk { "release" } else { "fix-flaky-test" });
+    let roomy = page.height >= 24;
+    let p = center(page, 80, if roomy { 21 } else { 16 });
+    let inner = inset(p, if roomy { 3 } else { 2 });
     let x = inner.x;
-    let y = p.y + 1;
-    let a = s.tag(x, y, OnFocus, Warn, "?");
-    s.bold(a + 2, y, Text, "Run this command?");
+    let y = p.y + if roomy { 2 } else { 1 };
+    s.fill(p, Panel);
+    if risk {
+        s.rail(p, Warn);
+    }
+    s.bold(
+        x,
+        y,
+        if risk { Warn } else { Text },
+        if risk {
+            "Allow force push?"
+        } else {
+            "Run tests?"
+        },
+    );
     s.end(inner, y, Muted, "Task #12  ·  Pending");
-    let c = y + if tall { 3 } else { 2 };
-    s.fill(row(inner, c), Field);
+    s.part(row(inner, y), "ApprovalHeader");
+
+    let c = y + 2;
+    s.fill(band(inner, c, 2), Field);
     s.text(x + 1, c, Muted, "$");
     s.bold(
         x + 3,
@@ -65,23 +44,24 @@ pub fn approval(s: &mut Sheet, id: &str) {
             "cargo test --lib"
         },
     );
-    s.text(x + 1, c + 1, Muted, "in  ~/Code/kazi");
-    let alert = c + if tall { 3 } else { 2 };
-    s.fill(row(inner, alert), WarnBg);
-    s.bold(
-        x + 1,
-        alert,
-        Warn,
-        if risk {
-            "▲ This can overwrite commits on origin/main."
-        } else {
-            "▲ Runs project code with your local permissions."
-        },
-    );
-    s.part(band(inner, c, alert - c + 1), "RiskSummary");
-    let opt = alert + if tall { 2 } else { 1 };
+    s.text(x + 3, c + 1, Sub, "~/Code/kazi");
+    let alert = c + 3;
+    if risk {
+        s.fill(row(inner, alert), WarnBg);
+    }
+    let note = if risk {
+        "▲ May overwrite commits on origin/main."
+    } else {
+        "▲ Runs project code with your local permissions."
+    };
+    s.bold(x + 1, alert, if risk { Warn } else { Sub }, note);
+    s.part(band(inner, c, 4), "RiskSummary");
+
+    let opt = alert + if roomy { 3 } else { 2 };
+    let foot = p.bottom() - if roomy { 3 } else { 2 };
+    let deny = if risk { "risk_declined" } else { "denied" };
     if matches!(id, "reason" | "risk_reason") {
-        s.text(x, opt, Sub, "Reason for denying this command");
+        s.bold(x, opt, Text, "Reason for denial");
         s.fill(band(inner, opt + 1, 2), Field);
         s.text(
             x + 2,
@@ -95,64 +75,59 @@ pub fn approval(s: &mut Sheet, id: &str) {
         );
         s.actions(
             inner,
-            p.bottom() - 2,
+            foot,
             &[
-                (
-                    "Enter",
-                    "Deny with reason",
-                    if risk { "risk_declined" } else { "denied" },
-                ),
+                ("Enter", "Deny with reason", deny),
                 ("Esc", "Back", if risk { "risk" } else { "approval" }),
             ],
         );
     } else {
+        let allow = if risk { "published" } else { "progress" };
         let opts = [
-            (
-                "y",
-                "Allow once",
-                if risk { "published" } else { "progress" },
-            ),
-            (
-                "a",
-                "Allow this exact command for this session",
-                if risk { "published" } else { "progress" },
-            ),
-            ("n", "Deny", if risk { "risk_declined" } else { "denied" }),
+            ("y", "Allow once", allow),
+            ("a", "Allow for this session", allow),
+            ("n", "Deny", deny),
             (
                 "r",
                 "Deny with a reason",
                 if risk { "risk_reason" } else { "reason" },
             ),
         ];
+        let gap = u16::from(roomy);
         for (i, &(key, label, target)) in opts.iter().enumerate() {
-            let yy = opt + i as u16;
-            if selected == Some(i) {
+            let yy = opt + i as u16 + if i >= 2 { gap } else { 0 };
+            let chosen = selected == Some(i);
+            if chosen {
                 s.fill(row(inner, yy), Selected);
                 s.bold(x, yy, Focus, "›");
                 s.key("Enter", target);
             }
-            s.bold(x + 2, yy, Focus, key);
-            s.text(x + 6, yy, Text, label);
-            s.hit(row(inner, yy), target);
+            s.bold(x + 2, yy, if chosen { Focus } else { Sub }, key);
+            let mut end = s.text(x + 5, yy, Text, label);
+            if i == 1 {
+                end = s.text(end + 2, yy, Muted, "Same command & folder");
+            }
+            // Pointer hits start at the key and stop at the end of the label.
+            s.hit(Rect::new(x + 2, yy, end - x - 2, 1), target);
             s.key(key, target);
         }
-        s.part(band(inner, opt, 4), "DecisionList");
-        s.text(
-            x,
-            p.bottom() - 2,
-            Muted,
-            if selected.is_some() {
-                "↑↓ Select   Enter Confirm"
-            } else {
-                "↑↓ Select   No default"
-            },
-        );
-        s.end(inner, p.bottom() - 2, Sub, "Esc Deny");
+        s.part(band(inner, opt, 4 + gap), "DecisionList");
+        s.text(x, foot, Muted, "↑↓ Choose");
+        if let Some(i) = selected {
+            let hint = ["Allow once", "Allow in session", "Deny", "Add reason"][i];
+            s.actions(
+                Rect::new(x + 13, foot, inner.width - 23, 1),
+                foot,
+                &[("Enter", hint, opts[i].2)],
+            );
+        } else {
+            s.text(x + 13, foot, Muted, "No default");
+        }
+        s.link(inner.right() - 8, foot, Sub, "Esc Deny", deny);
         s.key("Down", states[selected.map_or(0, |i| (i + 1) % 4)]);
         s.key("Up", states[selected.map_or(3, |i| (i + 3) % 4)]);
-        s.key("Esc", if risk { "risk_declined" } else { "denied" });
+        s.key("Esc", deny);
     }
-    s.part(row(inner, y), "ApprovalHeader");
 }
 
 // The two columns share the same hunk as the unified view. For an unequal
@@ -228,55 +203,66 @@ pub fn patch(s: &mut Sheet, id: &str) {
         _ => [true, true],
     };
     let count = checked.iter().filter(|v| **v).count();
-    let r = header(
-        s,
-        if read {
-            "Diff"
-        } else if conflict {
-            "Conflict"
-        } else {
-            "Review changes"
-        },
-        false,
-    );
+    let r = if read {
+        header(s, "Diff", false)
+    } else if conflict {
+        decision_header(s, "Conflict")
+    } else {
+        decision_header(s, "Review changes")
+    };
     let wide = s.area().width >= crate::layout::REVIEW;
     let tall = r.height >= 24;
     let y = r.y;
     let caption = if conflict {
-        "Disk changed · Not applied".into()
+        "Disk changed. Nothing written.".into()
     } else if read {
-        "Task #12  /  2 files".into()
+        "2 files changed".into()
     } else {
-        format!("Task #12  /  {count} of 2 selected")
+        format!("{count} of 2 selected")
     };
-    s.bold(r.x, y, if conflict { Warn } else { Text }, &caption);
-    if !conflict {
-        s.text(r.right() - 7, y, Good, "+5");
-        s.end(r, y, Bad, "−2");
+    let end = s.bold(r.x, y, if conflict { Warn } else { Text }, &caption);
+    if !conflict && count > 0 {
+        let mut x = s.text(
+            end + 3,
+            y,
+            Good,
+            match checked {
+                [true, true] => "+5",
+                [true, false] => "+3",
+                _ => "+2",
+            },
+        );
+        x = s.text(x + 2, y, Bad, if count == 2 { "−2" } else { "−1" });
+        debug_assert!(x < r.right() - 9);
     }
-    let top = y + if tall { 3 } else { 2 };
-    let h = r.bottom() - top - if tall { 5 } else { 3 };
-    let files = if wide {
-        Rect::new(r.x, top, 34, h.min(12))
-    } else {
-        band(r, top, 2)
-    };
+    s.end(r, y, Muted, "Task #12");
+
+    let top = y + 2;
+    let left = if wide { 34 } else { r.width };
+    let files = Rect::new(
+        r.x,
+        top,
+        left,
+        if wide {
+            6
+        } else if conflict {
+            1
+        } else {
+            2
+        },
+    );
     let body = if wide {
-        Rect::new(files.right() + 3, top, r.width - 37, h)
+        Rect::new(files.right() + 3, top, r.width - 37, r.bottom() - top - 3)
     } else {
-        band(r, top + 3, h - 3)
+        band(r, files.bottom() + 1, r.bottom() - files.bottom() - 4)
     };
     s.fill(files, Panel);
     if wide {
         s.bold(
             files.x + 2,
-            files.y + 1,
+            top,
             Sub,
-            if conflict {
-                "Changed on disk"
-            } else {
-                "src/agent/context/"
-            },
+            if conflict { "Changed on disk" } else { "Files" },
         );
     }
     let mut file_actions = if !numbers {
@@ -304,28 +290,36 @@ pub fn patch(s: &mut Sheet, id: &str) {
         toggles = ["one_first", "other_two"];
         file_actions = ["review_none", "none_two"];
     }
-    for (i, file) in ["fixtures.rs", "tests.rs"]
-        .iter()
-        .enumerate()
-        .take(if conflict { 1 } else { 2 })
-    {
-        let yy = files.y + if wide { 3 } else { 0 } + i as u16;
+    let all = if two { "review_two" } else { "review_changes" };
+    let none = if two { "none_two" } else { "review_none" };
+    if wide && !read && !conflict {
+        s.actions(
+            Rect::new(files.right() - 17, top, 17, 1),
+            top,
+            &[("a", "All", all), ("n", "None", none)],
+        );
+    }
+    for (i, &(file, add, del)) in FILES.iter().enumerate().take(if conflict { 1 } else { 2 }) {
+        let yy = top + if wide { 2 } else { 0 } + i as u16;
         let x = files.x;
         if i == usize::from(two) {
             s.fill(row(files, yy), Selected);
             s.bold(x + 1, yy, Focus, "›");
         }
-        if !read {
-            s.text(x + 3, yy, Focus, if checked[i] { "[x]" } else { "[ ]" });
-            if !conflict {
-                s.hit(Rect::new(x + 3, yy, 3, 1), toggles[i]);
-            }
+        if !read && !conflict {
+            s.text(
+                x + 3,
+                yy,
+                if checked[i] { Focus } else { Muted },
+                if checked[i] { "[x]" } else { "[ ]" },
+            );
+            s.hit(Rect::new(x + 3, yy, 3, 1), toggles[i]);
         }
-        let x = x + if read { 3 } else { 7 };
-        s.text(x, yy, Text, file);
+        let x = x + if read || conflict { 3 } else { 7 };
+        s.text(x, yy, if i == usize::from(two) { Text } else { Sub }, file);
         let m = files.right() - 8;
-        s.text(m, yy, Good, if i == 0 { "+3" } else { "+2" });
-        s.text(m + 4, yy, Bad, "−1");
+        s.text(m, yy, Good, add);
+        s.text(m + 4, yy, Bad, del);
         if !conflict {
             s.hit(Rect::new(x, yy, files.right() - x, 1), file_actions[i]);
         }
@@ -333,30 +327,22 @@ pub fn patch(s: &mut Sheet, id: &str) {
     s.part(files, "FileList");
     let x = body.x;
     let y = body.y;
-    s.bold(
-        x,
-        y,
-        Sub,
+    let x_file = s.text(x, y, Muted, "src/agent/context/");
+    s.bold(x_file, y, Text, FILES[usize::from(two)].0);
+    let state = if read {
         if two {
-            "src/agent/context/tests.rs"
+            "2 / 2"
         } else {
-            "src/agent/context/fixtures.rs"
-        },
-    );
-    if body.width >= 64 {
-        s.end(
-            body,
-            y,
-            Muted,
-            if two {
-                "2 / 2"
-            } else if conflict {
-                "1 / 1"
-            } else {
-                "1 / 2"
-            },
-        );
-    }
+            "1 / 2"
+        }
+    } else if conflict {
+        "Not applied"
+    } else if checked[usize::from(two)] {
+        "Included"
+    } else {
+        "Excluded"
+    };
+    s.end(body, y, Muted, state);
     let lines: &[(&str, &str)] = if two {
         &[
             ("", "@@ -52,4 +52,5 @@"),
@@ -381,7 +367,7 @@ pub fn patch(s: &mut Sheet, id: &str) {
     if s.area().width >= crate::layout::COMPARISON {
         compare(s, body, lines, numbers, read, conflict);
     } else {
-        let y = y + if tall { 3 } else { 1 };
+        let y = y + if tall { 2 } else { 1 };
         for (i, (n, v)) in lines.iter().enumerate() {
             let yy = y + i as u16;
             let (c, bg) = match v.chars().next().unwrap() {
@@ -398,10 +384,15 @@ pub fn patch(s: &mut Sheet, id: &str) {
         }
         s.part(band(body, body.y, y + lines.len() as u16 - body.y), "Patch");
     }
+    // Keep action keys at a stable distance below either file. Short diffs
+    // should not detach the decision from its evidence on a tall screen.
+    let foot = (body.y + if tall { 13 } else { 11 }).min(r.bottom() - 1);
+    let hint_y = foot - 2;
     if conflict {
-        footer(
-            s,
+        s.text(r.x, hint_y, Warn, "Overwrite replaces the file on disk.");
+        s.actions(
             r,
+            foot,
             &[
                 ("r", "Reread", "one_first"),
                 ("o", "Overwrite 1", "saved_first"),
@@ -413,11 +404,11 @@ pub fn patch(s: &mut Sheet, id: &str) {
             (true, true) => "diff_plain_two",
             (true, false) => "diff_plain",
             (false, true) => "diff_two",
-            _ => "diff",
+            (false, false) => "diff",
         };
-        footer(
-            s,
+        s.actions(
             r,
+            foot,
             &[
                 ("[", "Prev", file_actions[0]),
                 ("]", "Next", file_actions[1]),
@@ -426,23 +417,29 @@ pub fn patch(s: &mut Sheet, id: &str) {
             ],
         );
     } else {
-        let label = format!("Apply {count}");
+        let label = if count == 1 {
+            "Apply 1 file"
+        } else {
+            "Apply 2 files"
+        };
         let mut keys = vec![
-            ("Space", "Toggle", toggles[usize::from(two)]),
-            ("Esc", "Discard", "no_write"),
             (
-                "a",
-                "All",
-                if two { "review_two" } else { "review_changes" },
+                "Space",
+                if checked[usize::from(two)] {
+                    "Exclude"
+                } else {
+                    "Include"
+                },
+                toggles[usize::from(two)],
             ),
-            ("n", "None", if two { "none_two" } else { "review_none" }),
+            ("Esc", "Discard", "no_write"),
         ];
         if count > 0 {
             keys.insert(
                 0,
                 (
                     "Enter",
-                    &label,
+                    label,
                     if count == 2 {
                         "approval"
                     } else if checked[0] {
@@ -453,21 +450,18 @@ pub fn patch(s: &mut Sheet, id: &str) {
                 ),
             );
         }
-        s.actions(r, r.bottom() - 1, &keys);
+        s.actions(r, foot, &keys);
+        if !wide {
+            s.actions(
+                Rect::new(r.right() - 15, hint_y, 15, 1),
+                hint_y,
+                &[("a", "All", all), ("n", "None", none)],
+            );
+        }
         if count == 0 {
-            s.text(
-                r.x,
-                r.bottom() - 3,
-                Warn,
-                "Select at least one file to apply.",
-            );
-        } else if tall {
-            s.text(
-                r.x,
-                r.bottom() - 3,
-                Muted,
-                "↑↓ Preview     Changes stay in memory until you apply.",
-            );
+            s.text(r.x, hint_y, Warn, "Select a file to apply changes.");
+        } else {
+            s.text(r.x, hint_y, Muted, "↑↓ Preview file");
         }
         s.key("Up", file_actions[0]);
         s.key("Down", file_actions[1]);

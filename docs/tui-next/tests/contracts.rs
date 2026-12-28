@@ -1,11 +1,16 @@
+use kazi_ui_preview::dock::session;
 use kazi_ui_preview::{
-    draw,
+    dock, draw, draw_with_layout,
     kit::{cols, fit, Role, Sheet},
     native::Preview,
     theme::{self, THEMES},
-    CATALOG, SIZES,
+    ConversationLayout, CATALOG, PORTRAIT, SIZES,
 };
-use ratatui::{backend::TestBackend, style::Color, Terminal};
+use ratatui::{
+    backend::TestBackend,
+    style::{Color, Modifier},
+    Terminal,
+};
 use std::{collections::HashSet, path::PathBuf};
 
 fn scenes() -> Vec<(&'static str, &'static str)> {
@@ -74,7 +79,7 @@ fn all_frames_are_well_formed_and_legible() {
         if let Some(page) = group.strip_prefix('~') {
             assert!(ids.contains(page));
         }
-        for &(w, h) in &SIZES {
+        for (w, h) in SIZES.into_iter().chain(PORTRAIT) {
             for ascii in [false, true] {
                 let s = draw(id, w, h, ascii);
                 frames += 1;
@@ -101,7 +106,16 @@ fn all_frames_are_well_formed_and_legible() {
                 {
                     assert!(
                         ids.contains(target.as_str())
-                            || matches!(target.as_str(), "@back" | "@theme"),
+                            || matches!(
+                                target.as_str(),
+                                "@back"
+                                    | "@theme"
+                                    | session::EFFORT
+                                    | session::OPEN_MODEL
+                                    | session::OPEN_MODE
+                                    | session::APPLY
+                            )
+                            || dock::panels(&s).contains(&target.as_str()),
                         "unknown action {target} from {id}"
                     );
                     destinations.insert(target.to_owned());
@@ -198,6 +212,7 @@ fn rendering_to_ratatui_preserves_styles_and_anchor_positions() {
                 "idle",
                 "progress",
                 "reading",
+                "long",
                 "approval",
                 "diff",
                 "session_switch",
@@ -253,10 +268,24 @@ fn cell_width_and_breakpoints() {
         (270, 72),
     ] {
         let progress = draw("progress", w, h, false);
+        assert!(!progress.parts.iter().any(|t| t.action == "WorkspaceRail"));
+        for name in ["PlanLine", "QueueLine"] {
+            assert!(progress.parts.iter().any(|p| p.action == name));
+        }
+        let sidebar = draw("sidebar", w, h, false);
         assert_eq!(
-            progress.parts.iter().any(|t| t.action == "WorkspaceRail"),
+            sidebar.parts.iter().any(|t| t.action == "WorkspaceRail"),
             w >= 116
         );
+        for (frame, other) in [(&progress, "sidebar"), (&sidebar, "progress")] {
+            assert_eq!(
+                frame
+                    .keys
+                    .iter()
+                    .any(|(k, to)| k == "Ctrl+B" && to == other),
+                w >= 116
+            );
+        }
         let review = draw("review_changes", w, h, false);
         let area = |name: &str| review.parts.iter().find(|t| t.action == name).unwrap().area;
         assert_eq!(area("FileList").y == area("Patch").y, w >= 110);
@@ -267,5 +296,892 @@ fn cell_width_and_breakpoints() {
             .map(|c| c.symbol())
             .collect::<String>();
         assert_eq!(text.contains("Proposed"), w >= 140);
+    }
+}
+
+fn lines(sheet: &Sheet) -> Vec<String> {
+    sheet
+        .grid
+        .content
+        .chunks_exact(sheet.area().width as usize)
+        .map(|row| {
+            // A wide glyph occupies two cells. Only its first cell has text.
+            let mut x = 0;
+            let mut text = String::new();
+            while x < row.len() {
+                text.push_str(row[x].symbol());
+                x += usize::from(cols(row[x].symbol()).max(1));
+            }
+            text
+        })
+        .collect()
+}
+
+#[test]
+fn review_scope_and_decision_targets_follow_visible_content() {
+    for (w, h) in SIZES {
+        for ascii in [false, true] {
+            for (id, scope, delta, state, submit) in [
+                ("review_changes", 2, "+5", "Included", Some("approval")),
+                ("review_other", 1, "+2", "Excluded", Some("saved_second")),
+                ("review_one", 1, "+3", "Excluded", Some("saved_first")),
+                ("one_first", 1, "+3", "Included", Some("saved_first")),
+                ("other_two", 1, "+2", "Included", Some("saved_second")),
+                ("none_two", 0, "", "Excluded", None),
+                ("review_none", 0, "", "Excluded", None),
+            ] {
+                let sheet = draw(id, w, h, ascii);
+                let rows = lines(&sheet);
+                let summary = rows.iter().find(|v| v.contains("of 2 selected")).unwrap();
+                assert!(summary.contains(&format!("{scope} of 2 selected")));
+                if scope == 0 {
+                    assert!(!summary.contains('+'));
+                    assert!(!rows.iter().any(|v| v.contains("Enter Apply")));
+                } else {
+                    assert!(summary.contains(delta));
+                    assert!(rows
+                        .iter()
+                        .any(|v| v.contains(&format!("Apply {scope} file"))));
+                }
+                assert!(rows.iter().any(|v| v.contains(state)));
+                assert_eq!(
+                    sheet
+                        .keys
+                        .iter()
+                        .find(|(key, _)| key == "Enter")
+                        .map(|t| t.1.as_str()),
+                    submit
+                );
+            }
+            for id in [
+                "risk",
+                "approval",
+                "risk_allow",
+                "allow_all",
+                "risk_reason",
+                "conflict",
+                "undo",
+                "exit_draft",
+            ] {
+                let sheet = draw(id, w, h, ascii);
+                let rows = lines(&sheet);
+                for t in &sheet.hits {
+                    assert!(!matches!(
+                        t.action.as_str(),
+                        "idle" | "settings" | "session_switch" | "palette"
+                    ));
+                    if matches!(
+                        t.action.as_str(),
+                        "published" | "progress" | "saved_first" | "undone"
+                    ) {
+                        let line = &rows[t.area.y as usize];
+                        assert!(
+                            t.area.right() <= cols(line.trim_end()),
+                            "trailing whitespace is actionable: {id} {line}"
+                        );
+                    }
+                }
+                if matches!(id, "approval" | "risk") {
+                    assert!(!sheet.keys.iter().any(|(k, _)| k == "Enter"));
+                    let text = rows.join("\n");
+                    for cue in [
+                        "Allow once",
+                        "this session",
+                        "No default",
+                        "Esc Deny",
+                        "~/Code/kazi",
+                    ] {
+                        assert!(text.contains(cue), "{id} {w} missing {cue}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn keep_one_active_surface_and_stable_reading_columns() {
+    for (w, h) in SIZES {
+        let home = draw("idle", w, h, false);
+        let editor = |s: &Sheet| {
+            s.parts
+                .iter()
+                .find(|p| p.action == "Composer")
+                .unwrap()
+                .area
+        };
+        let anchor = editor(&home);
+        let base = home
+            .parts
+            .iter()
+            .find(|p| p.action == "StatusLine")
+            .unwrap()
+            .area;
+        let input = home
+            .hits
+            .iter()
+            .find(|h| h.action == "draft" && h.area.y != base.y)
+            .unwrap()
+            .area;
+        assert_eq!(base.y + 1, input.y);
+        assert_eq!(anchor.height, 2);
+        assert!(lines(&home)[(base.y - 1) as usize].trim().is_empty());
+        for id in [
+            "draft",
+            "progress",
+            "sidebar",
+            "progress_output",
+            "progress_tools",
+            "completed",
+            "denied",
+        ] {
+            let s = draw(id, w, h, false);
+            let r = editor(&s);
+            assert_eq!(
+                (r.x, r.y, r.height),
+                (anchor.x, anchor.y, anchor.height),
+                "{id} {w}"
+            );
+            let rows = lines(&s);
+            let status = s
+                .parts
+                .iter()
+                .find(|p| p.action == "StatusLine")
+                .unwrap()
+                .area;
+            assert_eq!((status.x, status.y), (base.x, base.y));
+            assert!(rows[(status.y - 1) as usize].trim().is_empty());
+            if id != "draft" {
+                let part = |name| s.parts.iter().find(|p| p.action == name).unwrap().area;
+                let prompt = part("UserTurn");
+                let reply = part("Reply");
+                let left = r.x + 2;
+                assert_eq!(
+                    rows[prompt.y as usize]
+                        .trim_start_matches([' ', '›'])
+                        .find("Fix the flaky"),
+                    Some(0)
+                );
+                assert_eq!(s.grid[(left, prompt.y)].symbol(), "F");
+                assert_eq!(s.grid[(r.x, prompt.y)].symbol(), "›");
+                assert_eq!(s.grid[(left, prompt.y)].bg, Role::Base.token());
+                assert!(s.grid[(left, prompt.y)].modifier.contains(Modifier::BOLD));
+                assert_eq!(prompt.height, 1);
+                assert_eq!(reply.y, prompt.bottom() + 1);
+                assert_eq!(s.grid[(left - 1, reply.y)].symbol(), " ");
+                assert!(s.grid[(left, reply.y)]
+                    .symbol()
+                    .starts_with(char::is_uppercase));
+                assert!(!rows[reply.y as usize].contains("kazi"));
+                for child in ["Receipt", "CommandOutput"] {
+                    if let Some(panel) = s.parts.iter().find(|p| p.action == child) {
+                        assert_eq!((panel.area.x, panel.area.width), (r.x, r.width));
+                    }
+                }
+            }
+            if id.starts_with("progress") {
+                let text = rows.join("\n");
+                assert_eq!(text.matches("8.2s").count(), 1);
+                assert_eq!(text.matches("cargo test --lib").count(), 1);
+                assert!(!text.contains("passed"));
+                let command = s
+                    .parts
+                    .iter()
+                    .find(|p| p.action == "CommandOutput")
+                    .unwrap()
+                    .area;
+                assert!(command.bottom() <= r.y);
+                assert!(s.keys.iter().all(|(key, _)| key != "Enter"));
+            }
+        }
+        for id in [
+            "working",
+            "working_tools",
+            "approval",
+            "risk",
+            "review_changes",
+            "search",
+            "mentions",
+        ] {
+            let s = draw(id, w, h, false);
+            assert!(!s.parts.iter().any(|p| p.action == "Composer"));
+        }
+        for id in [
+            "commands",
+            "arguments",
+            "mentions",
+            "palette",
+            "search",
+            "prompts",
+            "nohits",
+        ] {
+            let s = draw(id, w, h, false);
+            let saved = s
+                .parts
+                .iter()
+                .find(|p| p.action == "SavedDraft")
+                .unwrap()
+                .area;
+            assert_eq!(saved.height, 1);
+            assert!(lines(&s)[saved.y as usize].contains("Show me the diff"));
+            assert!(s
+                .keys
+                .iter()
+                .any(|(k, v)| k == "Esc" && v == "restored_draft"));
+        }
+    }
+}
+
+#[test]
+fn transcript_uses_real_line_heights_and_separates_turns() {
+    let mut seen_continuation = false;
+    let mut seen_followup = false;
+    let mut wrapped_question = false;
+    for (w, h) in SIZES
+        .into_iter()
+        .chain([(61, 25), (93, 33), (137, 35), (173, 46)])
+    {
+        for ascii in [false, true] {
+            for (id, group) in scenes() {
+                if group != "~long" && id != "long" && id != "browse" && id != "copied" {
+                    continue;
+                }
+                let s = draw(id, w, h, ascii);
+                let editor = s
+                    .parts
+                    .iter()
+                    .find(|p| p.action == "Composer")
+                    .unwrap()
+                    .area;
+                let content = s
+                    .parts
+                    .iter()
+                    .filter(|p| {
+                        matches!(
+                            p.action.as_str(),
+                            "UserTurn" | "Reply" | "Code" | "ToolRows"
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(content[0].action, "UserTurn");
+                let count = content.iter().filter(|p| p.action == "UserTurn").count();
+                assert!(count >= 2, "{id} {w}x{h}, only {count} turns");
+                if id == "long" {
+                    let minimum = match (w, h) {
+                        (120, 34) => 4,
+                        (80, 24) | (100, 30) => 3,
+                        (140, 40) => 5,
+                        (210, 57) => 8,
+                        _ => 2,
+                    };
+                    assert!(count >= minimum, "{w}x{h}: {count} < {minimum}");
+                    assert_eq!(content.last().unwrap().action, "Code");
+                    assert!(lines(&s).iter().any(|line| line
+                        .contains("cargo test --lib -- context::pinned context::compact")));
+                }
+                for item in &content {
+                    let r = item.area;
+                    assert_eq!((r.x, r.width), (editor.x, editor.width));
+                    assert!(r.bottom() < editor.y);
+                    let question = item.action == "UserTurn";
+                    wrapped_question |= question && r.height > 1;
+                    for y in r.y..r.bottom() {
+                        if question {
+                            let mark = if y > r.y {
+                                " "
+                            } else if ascii {
+                                ">"
+                            } else {
+                                "›"
+                            };
+                            assert_eq!(s.grid[(r.x, y)].symbol(), mark);
+                            assert_eq!(s.grid[(r.x + 1, y)].bg, Role::Base.token());
+                            assert!(s.grid[(r.x + 2, y)].modifier.contains(Modifier::BOLD));
+                        }
+                        if item.action == "Reply" {
+                            assert_eq!(s.grid[(r.x, y)].symbol(), " ");
+                            assert_eq!(s.grid[(r.x + 1, y)].bg, Role::Base.token());
+                        }
+                        assert_ne!(
+                            s.grid[(editor.x + 2, y)].symbol(),
+                            " ",
+                            "indent {id} {w}x{h} row {y}"
+                        );
+                        let text = (r.x..r.right())
+                            .map(|x| s.grid[(x, y)].symbol())
+                            .collect::<String>();
+                        assert!(
+                            !text.contains("You ")
+                                && !text.contains("kazi ")
+                                && !text.contains('…'),
+                            "{text}"
+                        );
+                    }
+                }
+                for pair in content.windows(2) {
+                    let (prev, next) = (pair[0], pair[1]);
+                    let gap = if next.action == "UserTurn" { 2 } else { 1 };
+                    seen_continuation |= prev.action == "Reply" && next.action == "Reply";
+                    seen_followup |= prev.action == "Reply" && next.action == "UserTurn";
+                    assert_eq!(
+                        prev.area.bottom() + gap,
+                        next.area.y,
+                        "{id} {w}x{h} {} to {}",
+                        prev.action,
+                        next.action
+                    );
+                    for y in prev.area.bottom()..next.area.y {
+                        for x in editor.x..editor.right() - 1 {
+                            assert_eq!(s.grid[(x, y)].symbol(), " ");
+                            assert_eq!(s.grid[(x, y)].bg, Role::Base.token());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrapped_question && seen_continuation && seen_followup);
+}
+
+#[test]
+fn layout_switches_keep_the_current_turn_and_distinct_targets() {
+    use ConversationLayout::{Plain, Previous, Work, WorkTests};
+    let catalog = scenes();
+    let last_question = |s: &Sheet| {
+        let q = s
+            .parts
+            .iter()
+            .rfind(|p| p.action == "UserTurn")
+            .unwrap()
+            .area;
+        (q.y..q.bottom())
+            .flat_map(|y| (q.x + 2..q.right() - 2).map(move |x| s.grid[(x, y)].symbol()))
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<String>()
+    };
+    let mut count = 0;
+    for (w, h) in
+        SIZES
+            .into_iter()
+            .chain(PORTRAIT)
+            .chain([(60, 25), (93, 33), (112, 26), (116, 26)])
+    {
+        for &(id, group) in &catalog {
+            if id != "long" && group != "~long" {
+                continue;
+            }
+            for ascii in [false, true] {
+                let plain = draw(id, w, h, ascii);
+                let anchor = last_question(&plain);
+                assert!(!anchor.is_empty());
+                for view in ConversationLayout::ALL.into_iter().chain([WorkTests]) {
+                    let s = draw_with_layout(id, w, h, ascii, view);
+                    count += 1;
+                    assert_eq!(last_question(&s), anchor, "{id} {view:?} {w}x{h}");
+                    let mut covered = HashSet::new();
+                    for t in &s.hits {
+                        for y in t.area.y..t.area.bottom() {
+                            for x in t.area.x..t.area.right() {
+                                assert!(
+                                    covered.insert((x, y)),
+                                    "overlapping actions {id} {view:?} {w}x{h} {x},{y}"
+                                );
+                            }
+                        }
+                    }
+                    let has =
+                        |k: &str, v: &str| s.keys.iter().any(|(key, value)| key == k && value == v);
+                    if matches!(view, Work | WorkTests) {
+                        assert!(has("d", if view == Work { "diff" } else { "diff_two" }));
+                        assert_eq!(
+                            has("Tab", if view == Work { "@tests" } else { "@fixture" }),
+                            w >= 112 && h >= 26
+                        );
+                    } else {
+                        assert!(!s.parts.iter().any(|p| p.action == "WorkspaceRail"));
+                    }
+                    let q = s
+                        .parts
+                        .iter()
+                        .find(|p| p.action == "UserTurn")
+                        .unwrap()
+                        .area;
+                    if view == Previous {
+                        assert_eq!(s.grid[(q.x + 1, q.y)].bg, Role::Panel.token());
+                    }
+                    if view == Plain {
+                        assert_eq!(s.grid, plain.grid);
+                    }
+                    if matches!(id, "long" | "long_draft") {
+                        assert!(lines(&s).iter().any(|line| line
+                            .contains("cargo test --lib -- context::pinned context::compact")));
+                    } else {
+                        assert!(has("End", "long"));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(count, (SIZES.len() + PORTRAIT.len() + 4) * 9 * 2 * 5);
+}
+
+#[test]
+fn replay_keeps_the_input_and_search_on_one_baseline() {
+    for (w, h) in SIZES
+        .into_iter()
+        .chain(PORTRAIT)
+        .chain([(60, 25), (93, 33), (116, 26)])
+    {
+        let part = |s: &Sheet, name: &str| s.parts.iter().find(|p| p.action == name).unwrap().area;
+        let input = part(&draw("long", w, h, false), "Composer");
+        let mut anchor = None;
+        for id in ["run_suite", "run_log", "suite_stopped", "suite_passed"] {
+            let s = draw(id, w, h, false);
+            assert_eq!(part(&s, "Composer"), input);
+            let reply = s.parts.iter().rfind(|p| p.action == "Reply").unwrap().area;
+            if id != "run_log" {
+                let prompt = s
+                    .parts
+                    .iter()
+                    .rfind(|p| p.action == "UserTurn")
+                    .unwrap()
+                    .area;
+                assert_eq!(*anchor.get_or_insert(prompt), prompt, "{id} {w}x{h}");
+            }
+            let block = part(
+                &s,
+                match id {
+                    "suite_stopped" => "Notice",
+                    "suite_passed" => "Receipt",
+                    _ => "CommandOutput",
+                },
+            );
+            assert_eq!(block.y, reply.bottom() + 1);
+            assert!(block.bottom() < input.y);
+            let text = lines(&s).join("\n");
+            assert!(text.contains("保持并行"));
+            assert_eq!(text.contains("全部通过"), id == "suite_passed");
+            assert_eq!(text.contains("running 48 tests"), id == "run_log");
+        }
+        for (state, turn) in [
+            ("find_group", "long_2"),
+            ("find_serial", "long_6"),
+            ("find_parallel", "long_8"),
+        ] {
+            let s = draw(state, w, h, false);
+            assert_eq!(part(&s, "Query"), input);
+            let hit = s
+                .grid
+                .content
+                .iter()
+                .filter(|c| {
+                    c.modifier.contains(Modifier::UNDERLINED) && !c.symbol().trim().is_empty()
+                })
+                .map(|c| c.symbol())
+                .collect::<String>();
+            assert_eq!(hit, "并行");
+            assert!(s.keys.iter().any(|(k, d)| k == "Enter" && d == turn));
+            assert!(s.keys.iter().any(|(k, d)| k == "Esc" && d == "@back"));
+        }
+    }
+    assert_eq!(action("run_suite", "Tab").as_deref(), Some("run_log"));
+    assert_eq!(action("run_log", "Esc").as_deref(), Some("suite_stopped"));
+    assert_eq!(action("suite_stopped", "r").as_deref(), Some("run_suite"));
+}
+
+#[test]
+fn prompt_and_shortcuts_share_one_surface_without_moving_a_turn() {
+    let region = |s: &Sheet, name: &str| s.parts.iter().find(|p| p.action == name).unwrap().area;
+    for (w, h) in SIZES
+        .into_iter()
+        .chain(PORTRAIT)
+        .chain([(60, 24), (60, 25), (93, 33)])
+    {
+        for ascii in [false, true] {
+            let plain = draw("long", w, h, ascii);
+            let prompt = region(&plain, "Composer");
+            let status = region(&plain, "StatusLine");
+            let input = status.y + 1;
+            let choices = status.y - 1;
+            assert_eq!(prompt.height, 2);
+            assert_eq!(prompt.y, status.y);
+            assert_eq!(status.x, prompt.x + 2);
+            assert_eq!(status.bottom() + 2, h);
+            let draft = draw("long_draft", w, h, ascii);
+            assert_eq!(region(&draft, "StatusLine"), status);
+            assert_eq!(region(&draft, "Composer"), prompt);
+            let mut first = 0;
+            for (row, (a, b)) in plain
+                .grid
+                .content
+                .chunks_exact(w.into())
+                .zip(draft.grid.content.chunks_exact(w.into()))
+                .enumerate()
+            {
+                if a != b {
+                    assert!(input == row as u16, "draft changed row {row}");
+                    first += 1;
+                }
+            }
+            assert_eq!(first, 1);
+            let meta = &lines(&plain)[status.y as usize];
+            let wide = status.width >= 96;
+            let place = if wide {
+                meta.clone()
+            } else {
+                lines(&plain)[usize::from(h > 24)].clone()
+            };
+            assert!(place.contains("~/Code/kazi") && place.contains("main"));
+            assert!(meta.contains("magpie/"));
+            assert_eq!(meta.contains("写入前审阅"), status.width >= 65);
+            assert_eq!(meta.contains("~/Code/kazi"), wide);
+            if status.width >= 108 {
+                assert_eq!(meta.contains('━'), !ascii);
+            }
+            assert!(lines(&plain)
+                .iter()
+                .any(|line| line.contains("7.5s") && line.contains("$0.0004")));
+            assert!(lines(&plain)[usize::from(choices - 1)].trim().is_empty());
+            for id in [
+                "long",
+                "long_7",
+                "run_suite",
+                "run_log",
+                "suite_stopped",
+                "suite_passed",
+                "find_group",
+                "find_serial",
+                "find_parallel",
+            ] {
+                let mut s = draw(id, w, h, ascii);
+                let before = s.grid.clone();
+                let text = lines(&s);
+                let row = &text[status.y as usize];
+                let searching = id.starts_with("find_");
+                assert_eq!(region(&s, "StatusLine"), status);
+                let typing = &text[input as usize];
+                for y in [choices, input + 1] {
+                    assert!(text[y as usize].trim().is_empty(), "{id} {w}x{h} row {y}");
+                    assert_eq!(s.grid[(status.x, y)].bg, Role::Base.token());
+                }
+                assert_eq!(
+                    s.grid[(status.x, input)].symbol(),
+                    if searching {
+                        "查"
+                    } else if id.starts_with("run_") {
+                        "补"
+                    } else {
+                        "继"
+                    }
+                );
+                if searching {
+                    assert!(row.contains("切换") && row.contains("定位") && row.contains("退出"));
+                    assert_eq!(dock::expand(&mut s), None);
+                    continue;
+                }
+                for field in ["deepseek-chat", "均衡", "审阅", "30.7k", "128k", "24%"] {
+                    assert!(row.contains(field), "{id} {field} {row}");
+                }
+                assert!(!row.contains("命令") && !row.contains("测试") && !row.contains("改动"));
+                assert_eq!(typing.contains("停止"), id.starts_with("run_"));
+                assert_eq!(typing.contains("End"), id == "long_7");
+                assert_eq!(dock::expand(&mut s), Some(choices));
+                for (i, (a, b)) in before.content.iter().zip(&s.grid.content).enumerate() {
+                    if a != b {
+                        let (x, y) = (i as u16 % w, i as u16 / w);
+                        assert!(
+                            [choices, input].contains(&y)
+                                && (status.x..status.right()).contains(&x)
+                        );
+                    }
+                }
+                assert_eq!(&lines(&s)[status.y as usize], row);
+                let after = &lines(&s)[choices as usize];
+                assert_eq!(after.contains("测试"), !id.starts_with("run_"));
+                let bottom = &lines(&s)[input as usize];
+                for label in ["命令", "文件", "收起"] {
+                    assert!(bottom.contains(label), "{bottom}");
+                }
+                for label in ["改动", "查找"] {
+                    assert!(after.contains(label), "{id} {w} {after}");
+                }
+                assert!(!after.contains("deepseek-chat"));
+                if !id.starts_with("run_") {
+                    assert!(after.contains("Shift+Tab") && after.contains("Ctrl+P"));
+                }
+                let legend = ratatui::layout::Rect {
+                    y: choices,
+                    ..status
+                };
+                let mut taken = HashSet::new();
+                for hit in s.hits.iter().filter(|t| t.area.intersects(legend)) {
+                    assert_eq!(hit.area.intersection(legend), hit.area);
+                    assert!(s.keys.iter().any(|(_, target)| target == &hit.action));
+                    for x in hit.area.x..hit.area.right() {
+                        assert!(taken.insert(x), "overlapping hint at {x}");
+                    }
+                }
+                assert!(s
+                    .keys
+                    .iter()
+                    .any(|(k, t)| k == "Esc" && t == dock::SHORTCUTS));
+            }
+        }
+    }
+}
+
+#[test]
+fn picker_only_changes_the_input_and_preserves_its_actions() {
+    for (w, h) in SIZES
+        .into_iter()
+        .chain(PORTRAIT)
+        .chain([(60, 24), (60, 25), (93, 33)])
+    {
+        for ascii in [false, true] {
+            let mut s = draw("long", w, h, ascii);
+            let status = s
+                .parts
+                .iter()
+                .find(|p| p.action == "StatusLine")
+                .unwrap()
+                .area;
+            let stable = s.grid.clone();
+            let panels = dock::panels(&s);
+            for &name in &panels {
+                let range = dock::show(&mut s, name).unwrap();
+                assert_eq!(range, status.y - 1..status.y + 2);
+                for (y, (a, b)) in stable
+                    .content
+                    .chunks_exact(w.into())
+                    .zip(s.grid.content.chunks_exact(w.into()))
+                    .enumerate()
+                {
+                    if !range.contains(&(y as u16)) || y == status.y as usize {
+                        assert_eq!(a, b);
+                    }
+                }
+                if name == dock::SHORTCUTS {
+                    continue;
+                }
+                let mut covered = HashSet::new();
+                for hit in &s.hits {
+                    assert!(range.contains(&hit.area.y));
+                    for x in hit.area.x..hit.area.right() {
+                        assert!(
+                            covered.insert((x, hit.area.y)),
+                            "collision in {name} {w}x{h}"
+                        );
+                    }
+                }
+                for (key, target) in &s.keys {
+                    if target.starts_with('@') {
+                        assert!(
+                            panels.contains(&target.as_str())
+                                || matches!(
+                                    target.as_str(),
+                                    "@theme"
+                                        | dock::CANCEL
+                                        | session::EFFORT
+                                        | session::OPEN_MODEL
+                                        | session::OPEN_MODE
+                                        | session::APPLY
+                                )
+                        );
+                    }
+                    if key == "Esc" {
+                        assert_eq!(target, dock::CANCEL);
+                    }
+                }
+                assert!(s.keys.iter().any(|(k, _)| k == "Enter"));
+                assert!(s.keys.iter().any(|(k, _)| k == "Esc"));
+                let close = if name == session::BUDGET {
+                    "收起"
+                } else {
+                    "取消"
+                };
+                assert!(lines(&s)[(status.y - 1) as usize].contains(close));
+            }
+        }
+    }
+}
+
+#[test]
+fn local_configuration_preserves_the_transcript_and_capacity() {
+    for w in [
+        60, 67, 73, 74, 80, 88, 94, 98, 100, 103, 107, 108, 109, 120, 140, 160, 210,
+    ] {
+        for ascii in [false, true] {
+            let mut s = draw("long", w, 32, ascii);
+            let original = lines(&s);
+            let mut settings = session::Choice::default();
+            for (i, provider) in session::MODELS.iter().enumerate() {
+                for (j, policy) in session::MODES.iter().enumerate() {
+                    settings.commit(provider);
+                    settings.commit(policy);
+                    let r = settings.paint(&mut s).unwrap();
+                    let after = lines(&s);
+                    let y = r.y as usize;
+                    assert_eq!(&original[..y], &after[..y]);
+                    assert_eq!(&original[y + 1..], &after[y + 1..]);
+                    assert!(after[y].contains(["magpie/", "deepseek/", "ollama/"][i]));
+                    for item in [
+                        if i == 2 { "qwen3" } else { "deepseek-chat" },
+                        ["审阅", "只读", "规划", "编辑", "自动批准"][j],
+                        "30.7k",
+                        "128k",
+                        "24%",
+                    ] {
+                        let item = match (item, r.width < 65) {
+                            ("规划", true) => "计划",
+                            ("自动批准", true) => "免审",
+                            _ => item,
+                        };
+                        assert!(after[y].contains(item), "{w} {i} {j} {item}: {}", after[y]);
+                    }
+                    let mut taken = HashSet::new();
+                    for hit in s.hits.iter().filter(|h| h.area.intersects(r)) {
+                        for x in hit.area.x..hit.area.right() {
+                            assert!(taken.insert(x), "overlap at {x}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn preset_switch_only_changes_the_selected_label() {
+    use dock::session::{apply_preset, EFFORT, PRESETS};
+    for w in 60..=210 {
+        for ascii in [false, true] {
+            let mut s = draw("long", w, 32, ascii);
+            let before = s.grid.clone();
+            let r = s.hits.iter().find(|h| h.action == EFFORT).unwrap().area;
+            assert!(s
+                .keys
+                .iter()
+                .any(|(key, t)| key == "Shift+Tab" && t == EFFORT));
+            assert_eq!(r.width, 4);
+            for (i, label) in PRESETS.iter().enumerate() {
+                apply_preset(&mut s, i);
+                assert!(lines(&s)[r.y as usize].contains(label));
+                for (j, (a, b)) in s.grid.content.iter().zip(&before.content).enumerate() {
+                    if a != b {
+                        assert!(r.contains(((j as u16) % w, (j as u16) / w).into()));
+                    }
+                }
+            }
+            apply_preset(&mut s, 0);
+            assert_eq!(s.grid, before);
+        }
+    }
+}
+
+#[test]
+fn paging_back_never_loses_a_turn() {
+    for (w, h) in SIZES {
+        let mut current = "long".to_owned();
+        let mut seen = HashSet::new();
+        let mut all_prompts = HashSet::new();
+        loop {
+            assert!(seen.insert(current.clone()), "cycle at {current}");
+            let frame = draw(&current, w, h, false);
+            let rows = lines(&frame);
+            for p in frame.parts.iter().filter(|p| p.action == "UserTurn") {
+                let text = rows[p.area.y as usize..p.area.bottom() as usize].join("");
+                all_prompts.insert(text.trim_matches([' ', '│']).to_owned());
+            }
+            let Some((_, prev)) = frame.keys.iter().find(|(key, _)| key == "Up") else {
+                break;
+            };
+            let prior = draw(prev, w, h, false);
+            assert!(prior
+                .keys
+                .iter()
+                .any(|(key, dest)| key == "Down" && dest == &current));
+            assert!(prior
+                .keys
+                .iter()
+                .any(|(key, dest)| key == "End" && dest == "long"));
+            current = prev.clone();
+        }
+        assert_eq!(all_prompts.len(), 9, "{w}x{h}");
+    }
+}
+
+#[test]
+fn cursor_navigation_is_reversible_and_does_not_commit() {
+    for id in [
+        "settings",
+        "models",
+        "session_switch",
+        "tasks",
+        "permissions",
+        "scope",
+        "search",
+        "mentions",
+        "commands",
+        "arguments",
+        "palette",
+        "prompts",
+    ] {
+        let next = action(id, "Down").unwrap();
+        assert_ne!(next, id);
+        assert_eq!(action(&next, "Up").as_deref(), Some(id));
+        let prev = action(id, "Up").unwrap();
+        assert_eq!(action(&prev, "Down").as_deref(), Some(id));
+    }
+    assert_eq!(action("model_current", "Enter"), None);
+    assert_eq!(action("mention_tui", "Tab").as_deref(), Some("file_two"));
+    assert_eq!(
+        action("search_answer", "Ctrl+E").as_deref(),
+        Some("reading")
+    );
+    assert_eq!(
+        action("prompt_pinned", "Tab").as_deref(),
+        Some("pinned_draft")
+    );
+}
+
+#[test]
+fn shared_layout_survives_thresholds_between_presets() {
+    for w in [
+        60, 73, 74, 77, 78, 99, 100, 109, 110, 115, 116, 139, 140, 211,
+    ] {
+        for h in [20, 24, 25, 26, 28, 29, 30, 32, 40] {
+            for (id, _) in scenes() {
+                let s = std::panic::catch_unwind(|| draw(id, w, h, false))
+                    .unwrap_or_else(|_| panic!("layout failure: {id} {w}x{h}"));
+                for t in s.parts.iter().chain(&s.hits) {
+                    assert!(
+                        t.area.right() <= w && t.area.bottom() <= h,
+                        "{id} {w}x{h} {:?}",
+                        t.area
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn output_toggle_reveals_more_log_lines_at_every_size() {
+    for (w, h) in SIZES {
+        for base in ["progress", "sidebar"] {
+            let log_count = |id: &str| {
+                lines(&draw(id, w, h, false))
+                    .iter()
+                    .filter(|line| {
+                        line.contains("test context::") || line.contains("running 48 tests")
+                    })
+                    .count()
+            };
+            assert!(
+                log_count(&format!("{base}_output")) > log_count(base),
+                "{base} {w}x{h}"
+            );
+        }
     }
 }

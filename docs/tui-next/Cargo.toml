@@ -8,5 +8,6 @@ publish = false
 # Design workbench only. No dependency on the agent, providers, or user config.
 [dependencies]
 ratatui = "0.29.0"
+unicode-segmentation = "1.12"
 unicode-width = "=0.2.0"
 serde_json = "1"

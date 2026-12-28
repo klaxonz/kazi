@@ -29,7 +29,7 @@ pub fn fit(s: &str, w: u16, ascii: bool) -> String {
 pub fn fallback(s: &str) -> String {
     s.chars()
         .map(|c| match c {
-            '│' | '▎' | '▏' | '▌' | '▐' => '|',
+            '│' | '▎' | '▏' | '▕' | '▌' | '▐' => '|',
             '─' | '━' | '−' | '–' => '-',
             '·' | '•' | '…' | '⋅' => '.',
             '❯' | '›' | '▸' | '→' | '▶' => '>',
@@ -48,7 +48,8 @@ pub fn fallback(s: &str) -> String {
             '█' | '▰' => '#',
             '▱' => '-',
             '⌁' => '~',
-            '└' | '┌' | '├' | '╰' => '+',
+            '└' | '┌' | '├' | '╰' | '╭' | '╮' | '╯' => '+',
+            '⑂' => '#',
             '↳' => '\\',
             '⠋' | '⠙' => '*',
             '▚' => 'K',
@@ -72,6 +73,7 @@ pub struct Sheet {
     pub hits: Vec<Target>,
     pub parts: Vec<Target>,
     pub keys: Vec<(String, String)>,
+    pub legend: Option<crate::dock::Legend>,
 }
 impl Sheet {
     pub fn new(w: u16, h: u16, ascii: bool) -> Self {
@@ -81,6 +83,7 @@ impl Sheet {
             ascii,
             hits: vec![],
             keys: vec![],
+            legend: None,
             parts: vec![],
         };
         s.fill(area, Base);
@@ -127,6 +130,16 @@ impl Sheet {
     pub fn mark(&mut self, x: u16, y: u16, c: Role, v: &str) -> u16 {
         self.run(x, y, c, v, Modifier::BOLD | Modifier::UNDERLINED)
     }
+    /// Apply the search style to an existing run without inserting another
+    /// copy of the match between two messages.
+    pub fn highlight(&mut self, area: Rect) {
+        self.grid.set_style(
+            area,
+            Style::new()
+                .fg(Focus.token())
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        );
+    }
     pub fn end(&mut self, r: Rect, y: u16, c: Role, v: &str) -> u16 {
         let x = r.right() - cols(v);
         self.text(x, y, c, v);
@@ -158,6 +171,16 @@ impl Sheet {
             self.keys.retain(|(k, _)| k != key);
             self.keys.push((key.to_owned(), action.to_owned()));
         }
+    }
+    /// One cursor model drives keyboard focus, row style and submission.
+    pub fn cursor(&mut self, id: &str, states: &[&str]) -> usize {
+        let i = states
+            .iter()
+            .position(|&state| state == id)
+            .expect("missing cursor state");
+        self.key("Up", states[(i + states.len() - 1) % states.len()]);
+        self.key("Down", states[(i + 1) % states.len()]);
+        i
     }
     pub fn part(&mut self, r: Rect, name: &str) {
         assert!(self.area().intersection(r) == r, "{name}: {r:?}");
@@ -197,8 +220,10 @@ impl Sheet {
                 continue;
             }
             self.hit(Rect::new(x, y, len, 1), action);
-            x = self.bold(x, y, Focus, key) + 1;
-            x = self.text(x, y, Sub, label) + if r.width >= 78 { 4 } else { 2 };
+            let primary = x == r.x && !matches!(key, "Esc" | "Ctrl+C" | "o");
+            x = self.bold(x, y, if primary { Focus } else { Sub }, key) + 1;
+            x = self.text(x, y, if primary { Text } else { Muted }, label)
+                + if r.width >= 78 { 4 } else { 2 };
         }
         self.part(row(r, y), "KeyStrip");
     }

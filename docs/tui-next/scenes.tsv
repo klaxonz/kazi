@@ -1,41 +1,41 @@
-idle	主流程	新会话	按 Tab 填入示例，再按 Enter 开始修复测试。字标下方可打开最近会话。
-working	主流程	分析任务	对话中只保留当前阶段和一条工具摘要。点击 Review changes 检查拟写入的两处改动。
-review_changes	主流程	审查改动	点文件名预览，空格勾选。110 列起左右分栏，140 列起对照修改前后。Enter 应用已选文件。
-approval	主流程	命令审批	初始没有选项，直接回车无效。按 y 允许这一次，或按 n 拒绝。所有操作只切换样稿。
-progress	主流程	执行中	右栏集中展示计划、文件与队列。点击命令展开输出，Ctrl+B 收起右栏。点下一页查看运行结果。
-completed	主流程	完成回执	先给结论，再列验证和变更。按 d 看补丁，点 Undo 先核对恢复范围。
-diff	主流程	查看补丁	同一次改动只显示一份文件标题。用 [ 和 ] 切换文件，n 切换行号。Esc 回到来源。
-draft	输入与查找	编辑草稿	Tab 只填入示例，Enter 才发送。命令、搜索与普通草稿保留各自的位置。
-commands	输入与查找	斜杠命令	候选贴近光标。按上下键选择，Enter 先补全，完整命令再执行。
-arguments	输入与查找	参数补全	命令和参数共用一个列表。Tab 轮换候选，Enter 只填入当前参数。
-mentions	输入与查找	引用文件	高亮匹配片段，保留可区分的目录。点文件或按 Tab 插入路径，句尾文本仍保留。
-palette	输入与查找	命令面板	筛选行与原草稿分开。按 Enter 只填入命令，Esc 退出时保留原草稿。
-prompts	输入与查找	最近提问	空查询按时间倒序列出问题。Enter 定位，Tab 复用原文。点击查询行查看关键词示例。
-search	输入与查找	对话搜索	用户、工具和回复共用命中样式。预览原文后按 Esc 回到命中行。
-nohits	输入与查找	无匹配结果	空状态保留查询与草稿。清空关键词后回到最近问题，不移动对话。
+idle	主流程	新会话	Tab 填入示例，Enter 发送。也可以直接打开最近会话。
+working	主流程	分析任务	Tab 查看分析步骤，Enter 审阅改动。此时尚未写入文件。
+review_changes	主流程	审查改动	↑↓ 预览文件，空格改变勾选。Enter 只应用已勾选的文件。
+approval	主流程	命令审批	直接回车不会批准。y 仅允许一次，n 拒绝，r 填写拒绝理由。
+progress	主流程	执行中	Tab 查看步骤，Ctrl+O 展开输出，Ctrl+B 打开侧栏。按 → 看结果。
+completed	主流程	完成回执	按 d 看补丁，u 先核对撤销范围。
+diff	主流程	查看补丁	用 [ 和 ] 切换文件，n 切换行号。Esc 回到来源。
+draft	输入与查找	编辑草稿	Enter 发送示例，Esc 清空示例并回到首页。
+commands	输入与查找	斜杠命令	↑↓ 或 Tab 换一项，Enter 补全，再次按 Enter 才执行。
+arguments	输入与查找	参数补全	↑↓ 选择权限，Enter 先填入命令。
+mentions	输入与查找	引用文件	↑↓ 选择同名文件，Tab 插入路径并保留句尾。
+palette	输入与查找	命令面板	↑↓ 选择命令，Esc 取回原草稿。
+prompts	输入与查找	最近提问	Enter 定位，Tab 复用选中的问题。点查询行查看搜索示例。
+search	输入与查找	对话搜索	↑↓ 切换命中，Ctrl+E 打开原文，Esc 返回。
+nohits	输入与查找	无匹配结果	Ctrl+U 清空查询，Esc 返回原草稿。
 parallel	执行与队列	并行工具	先看正在运行的四个调用，再看排队数量。总时间不累加并发耗时。
 groups	执行与队列	工具分组	失败和停止分别计数。折叠后仍显示失败、拒绝、取消和未启动的明细。
 expanded	执行与队列	展开工具	成功项压成单行，失败项原位展开。点击诊断行查看任务检查结果。
 shell	执行与队列	命令输出	保留命令、耗时和最后几行输出。完整输出和紧凑预览共用一处入口。
-plan	执行与队列	任务计划	进行中的步骤用指针和文字标出，已完成与未开始有不同的字形。
-jobs	执行与队列	后台作业	作业按当前状态分组，选中项显示命令、路径和最近输出。
-followups	执行与队列	中断与追问	中断同时暂停后续任务。正在编辑的内容仍是草稿，发送新任务不会自动恢复队列。
-queue	执行与队列	暂停队列	队首中断项单独重试，后续任务继续暂停。目标模型和权限跟随选择变化。
-risk	审查与恢复	高风险审批	将命令、工作目录与具体后果放在一起。无默认授权，Esc 拒绝，r 可给出理由。
+plan	执行与队列	任务计划	按 Enter 看执行输出，Esc 回到来源。
+jobs	执行与队列	后台作业	按 Enter 查看当前命令的输出，Esc 返回。
+followups	执行与队列	中断与追问	中断后队列暂停。按 Alt+↑ 管理队列，草稿仍在。
+queue	执行与队列	暂停队列	按 p 只重试队首。第二项保持暂停。
+risk	审查与恢复	高风险审批	先核对命令、目录和受影响的分支。Esc 拒绝，r 可以附上理由。
 conflict	审查与恢复	磁盘冲突	磁盘变化后撤下普通应用动作。按 r 重读，只有 o 明确选择覆盖。
 receipt	审查与恢复	检查失败	区分任务结束和检查通过。先看失败的断言，再生成修复草稿。
-failure	审查与恢复	请求失败	尚无输出时可重试。先解释原因，技术信息留在详情里。
-interrupted	审查与恢复	响应中断	已产生部分结果时先复查任务，避免意外重复执行。没有直接重发按钮。
+failure	审查与恢复	请求失败	按 m 查看备用模型，e 查看原始错误，r 重试。
+interrupted	审查与恢复	响应中断	按 t 复查已完成的工作，再决定是否重试。
 retrying	审查与恢复	自动重试	退避阶段只保留倒计时、重试次数和停止操作，不向对话反复追加提示。
 diagnostic	审查与恢复	诊断详情	原始服务响应独立阅读，诊断文字与建议操作分开。
 recovered	审查与恢复	恢复成功	历史错误折为一行，可回看原因。新回答恢复正常层级。
 reading	阅读与历史	图文回答	中英混排行按显示列换行。表格在窄屏改成键值对，代码保持缩进。
 reader	阅读与历史	代码阅读	代码独占阅读区。命中词有下划线，n 切换行号，Esc 退回来源。
 browse	阅读与历史	浏览模式	焦点留在原工具行，新增消息计数停在底部。按 i 返回编辑。
-long	阅读与历史	长对话	回看期间保持当前位置。右侧细轨显示相对位置，底部提供返回最新消息的入口。
+long	阅读与历史	多轮对话	↑↓ 按轮回看，End 回到最新消息。单栏下按 ? 查看快捷键，Tab 试填追问。
 copied	阅读与历史	复制反馈	短暂反馈占用提示行，不往对话追加记录，也不改变输入焦点。
-tasks	阅读与历史	任务记录	先按任务号查找，再看结果与变更。任务完成但检查失败时明确标出。
-session_switch	会话管理	切换会话	当前、上一会话和有草稿的会话分开标记。列表里不展示私有草稿内容。
+tasks	阅读与历史	任务记录	↑↓ 选择任务，Enter 查看详情。检查失败与任务中断分开显示。
+session_switch	会话管理	切换会话	↑↓ 查看会话摘要，按 / 查找历史消息。
 sessions	会话管理	跨会话查找	列表显示来源，预览提供命中附近上下文。F3 先预览，Enter 才切换。
 preview	会话管理	会话预览	预览期间原会话不变。命中词沿用搜索高亮，Esc 返回列表。
 branch_point	会话管理	分支起点	按用户提问选择边界。创建分支后把目标问题放回草稿，原会话与磁盘保持不变。
@@ -43,12 +43,20 @@ rewind	会话管理	回退问题	第一步只选问题。Enter 进入范围核�
 scope	会话管理	回退范围	对话、文件与两者分开选择。列出将保留、还原和移除的具体内容。
 undo	会话管理	撤销文件	明确检查点、所属会话和文件动作。单独撤销文件不会截断对话。
 exit_draft	会话管理	带草稿退出	保留、保存并退出、放弃三种后果分开。Esc 是无损返回路径。
-settings	偏好与帮助	设置	先区分会话和全局范围。主题可就地切换，权限先预览影响。
-permissions	偏好与帮助	权限模式	当前值和选中值分离，预览不改变权限。Enter 应用，Esc 取消。
-models	偏好与帮助	模型选择	模型、提供商与可用性在同一层级比较。默认和备用身份单列说明。
+settings	偏好与帮助	设置	↑↓ 预览设置，Enter 打开当前项。在主题行按 Enter 就地换色。
+permissions	偏好与帮助	权限模式	Current 标记已应用的权限。上下键预览，Enter 应用，Esc 取消。
+models	偏好与帮助	模型选择	↑↓ 查看可用性。Enter 只切换模型，重试需要单独选择。
 performance	偏好与帮助	模型用量	耗时、吞吐与费用按模型列出。未配置价格时不推算金额。
 help	偏好与帮助	快捷键与命令	快捷键按任务组织，Tab 切换命令索引。这里只展示 Kazi 的产品键位。
-focus	~progress	单栏执行	收起工作区后，当前步骤与暂停数量回到主列。Ctrl+B 可恢复。
+sidebar	~progress	侧栏执行	Ctrl+B 收起工作区，恢复单栏。
+long_draft	~long	试填追问	Enter 查看对话里的三处匹配，Esc 清空示例。
+long_2	~long	最早的对话	↓ 看下一轮，End 回到最新消息。
+long_3	~long	回看修改记录	↑↓ 按轮翻阅，End 回到最新消息。
+long_4	~long	回看目录检查	↑↓ 按轮翻阅，End 回到最新消息。
+long_5	~long	回看日志	↑↓ 按轮翻阅，End 回到最新消息。
+long_6	~long	回看备选方案	↑↓ 按轮翻阅，End 回到最新消息。
+long_7	~long	回看修改	↑↓ 按轮翻阅，End 回到最新消息。
+long_8	~long	回看测试结果	↑↓ 按轮翻阅，End 回到最新消息。
 review_two	~review_changes	第二个文件	移动只切换预览。空格切换当前文件，Enter 应用选中项。
 review_one	~review_changes	仅选第一个文件	只应用已勾选的文件。路径仍可预览，空格重新加入选择。
 review_other	~review_changes	仅选第二个文件	选中的文件已减少。空格重新加入，n 清空选择。
@@ -76,7 +84,7 @@ deny	~approval	拒绝执行	拒绝后保留会话与草稿，当前命令不运�
 reason	~approval	说明拒绝理由	理由在本次决定中提交，Esc 返回选择。
 denied	~approval	已拒绝	对话保留拒绝事实，并明确命令没有启动。
 queued	~queue	重试队首	队首单独重试，后续任务仍然暂停。
-queue_live	~queue	等待队列	当前任务结束后才处理队列。按 Enter 插入示例追问。
+queue_live	~queue	等待队列	Enter 把示例追问加到队尾，Esc 返回执行页。
 queue_added	~queue	已加入队列	新追问追加在当前队列尾部。当前任务不会被打断。
 restored_draft	~palette	恢复原稿	查询和临时命令已收起。保留刚才的草稿 Show me the diff。
 compacted	~commands	已压缩上下文	压缩上下文保留固定消息与未发送的草稿。
@@ -113,3 +121,49 @@ fix_draft	~receipt	修复草稿	生成修复草稿后可先编辑，再发送。
 branch_draft	~branch_point	分支草稿	问题成为新分支的草稿，不自动发送。
 resumed	~preview	已恢复会话	确认后才切换会话。草稿不会出现在预览中。
 help_commands	~help	命令索引	命令按常用用途分组，Tab 回到快捷键。
+working_tools	~working	查看分析步骤	Tab 收起明细。文件尚未写入，Enter 进入审阅。
+progress_tools	~progress	查看执行步骤	查看已完成的读、查找和编辑操作。Tab 收起。
+sidebar_tools	~progress	侧栏执行步骤	Tab 收起明细，Ctrl+B 切换侧栏。
+progress_output	~progress	展开执行输出	Ctrl+O 收起。查看输出不会结束测试。
+sidebar_output	~progress	侧栏执行输出	Ctrl+O 收起。队列仍在侧栏。
+mention_tui	~mentions	选择界面测试	Tab 插入所选的界面测试路径，句尾保留。
+mention_cli	~mentions	选择命令行测试	Tab 插入 tests/cli.rs，句尾保留。
+palette_permission	~palette	选择权限命令	Enter 继续选择权限模式。
+palette_settings	~palette	选择设置命令	Enter 填入 /settings。
+prompt_pinned	~prompts	选择测试问题	Tab 复用当前问题，Enter 跳转。
+prompt_budget	~prompts	选择用量问题	Tab 复用当前问题，Enter 跳转。
+pinned_draft	~prompts	复用测试问题	已放回输入区，尚未发送。
+budget_draft	~prompts	复用用量问题	已放回输入区，尚未发送。
+search_user	~search	提问命中	第一处命中来自提问。Esc 返回草稿。
+search_answer	~search	回答命中	第三处命中来自回答。Esc 返回草稿。
+search_last	~search	最后一处命中	最后一处命中来自回答。Esc 返回草稿。
+session_current	~session_switch	当前会话	Enter 返回当前会话。
+session_gateway	~session_switch	有草稿的会话	F3 先预览，Enter 切换。
+session_build	~session_switch	暂停的会话	Enter 查看暂停的队列。
+task_check	~tasks	失败的检查	Enter 查看失败原因。
+task_trace	~tasks	上下文任务	Enter 打开对应回答。
+task_gateway	~tasks	中断的任务	Enter 查看已暂停的后续消息。
+model_current	~models	当前模型不可用	保留错误详情入口，不允许重发。
+model_default	~models	默认模型	Enter 只切换模型，重试需要单独选择。
+default_selected	~models	已选默认模型	仅切换示例模型，没有重发请求。
+settings_model	~settings	模型偏好	Enter 选择本会话的模型。
+settings_theme	~settings	界面主题	Enter 直接切换主题，保留列表位置。
+settings_tools	~settings	工具显示	Enter 查看折叠工具的效果。
+settings_rail	~settings	侧栏显示	Enter 查看工作区。
+working_plan	~plan	写入前的计划	第一步已完成。Enter 审阅拟写入的文件，Esc 返回。
+added_progress	~progress	追问已排队	第三项已在队尾，当前命令继续运行。
+added_progress_tools	~progress	排队后的步骤	Tab 收起明细，队列保留三项。
+added_progress_output	~progress	排队后的输出	Ctrl+O 收起命令输出，队列保留三项。
+added_sidebar	~progress	侧栏追问队列	侧栏队列变为三项。
+added_sidebar_tools	~progress	侧栏追问与步骤	Tab 收起步骤，队列保留三项。
+added_sidebar_output	~progress	侧栏追问与输出	Ctrl+O 收起输出，队列保留三项。
+added_followups	~followups	暂停三条追问	本次运行中断，三条追问均已暂停。
+added_queue	~queue	三条暂停项	按 p 只重试队首。
+added_queued	~queue	两条继续暂停	重试首项不会自动执行其余两项。
+run_suite	~progress	运行库测试	Tab 展开命令输出，Esc 停止。按 v 查看完成回执。
+run_log	~progress	查看测试输出	Tab 收起，Esc 停止。
+suite_passed	~completed	库测试通过	d 查看两个文件的改动，t 查看完整输出。
+suite_stopped	~followups	库测试已停止	文件改动保留，按 r 再次运行。
+find_parallel	~search	定位并行测试要求	↑↓ 在原文中切换匹配，Enter 定位，Esc 退出。
+find_serial	~search	定位串行方案	↑↓ 在原文中切换匹配，Enter 定位，Esc 退出。
+find_group	~search	定位并行故障	↑↓ 在原文中切换匹配，Enter 定位，Esc 退出。

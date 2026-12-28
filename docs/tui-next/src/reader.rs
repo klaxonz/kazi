@@ -1,4 +1,4 @@
-use crate::{kit::*, shell::*};
+use crate::{conversation::*, kit::*, shell::*};
 
 fn code(s: &mut Sheet, r: Rect, numbered: bool, full: bool) {
     let p = inset(r, 2);
@@ -75,19 +75,14 @@ pub fn reading(s: &mut Sheet, id: &str) {
         );
         return;
     }
-    let r = header(s, "context-budget", false);
+    let r = page(s, "context-budget");
     let tall = r.height >= 24;
-    let x = r.x;
+    let x = r.x + INSET;
     let y = r.y;
-    s.bold(x, y, Focus, "▚ kazi");
-    s.bold(x, y + 1, Text, "缩小终端时，如何保留阅读位置？");
+    question(s, r, y, "缩小终端时，如何保留阅读位置？");
     if tall {
-        s.text(
-            x,
-            y + 3,
-            Sub,
-            "用消息编号和段落偏移定位。窗口变化时，先重新计算折行，再对齐原文。",
-        );
+        s.text(x, y + 2, Sub, "先记下消息编号和段落内的位置。");
+        s.text(x, y + 3, Sub, "窗口变化后重新折行，再对齐原文。");
         s.text(x, y + 5, Good, "✓");
         s.text(x + 3, y + 5, Sub, "切换主题，检查阅读位置");
         s.text(x, y + 6, Muted, "○");
@@ -120,27 +115,29 @@ pub fn reading(s: &mut Sheet, id: &str) {
     }
     let y = y + 5;
     code(s, band(r, y, if tall { 6 } else { 5 }), true, false);
+    let actions = [
+        ("b", "Open code", "reader"),
+        ("c", "Copy", "copied"),
+        ("Esc", "Back", "@back"),
+    ];
     if tall {
-        let h = 3;
-        composer(s, band(r, r.bottom() - h - 2, h), "", "idle");
+        let edit = editor_area(s, r);
+        let area = if edit.y > y + 6 {
+            edit
+        } else {
+            band(r, r.bottom() - 5, 5)
+        };
+        editor(s, area, "", "idle", &actions);
+    } else {
+        s.actions(r, r.bottom() - 1, &actions);
     }
-    s.actions(
-        r,
-        r.bottom() - 1,
-        &[
-            ("b", "Open code", "reader"),
-            ("c", "Copy", "copied"),
-            ("Esc", "Back", "@back"),
-        ],
-    );
 }
 
 pub fn browse(s: &mut Sheet, id: &str) {
     let preview = id == "preview";
     let resumed = id == "resumed";
-    let long = id == "long";
     let copied = id == "copied";
-    let r = header(
+    let r = page(
         s,
         if preview {
             "Preview"
@@ -149,9 +146,7 @@ pub fn browse(s: &mut Sheet, id: &str) {
         } else {
             "context-budget"
         },
-        false,
     );
-    let tall = r.height >= 24;
     let x = r.x;
     let y = r.y;
     if preview || resumed {
@@ -165,18 +160,32 @@ pub fn browse(s: &mut Sheet, id: &str) {
                 "Session resumed"
             },
         );
-        s.end(r, y, Muted, "gateway-retry   ·   2 messages");
-        let y = y + if tall { 4 } else { 2 };
-        question(s, band(r, y, 3), "Check the gateway timeout.");
-        s.text(x, y + 4, Muted, "1 match");
-        s.mark(x + 10, y + 4, Focus, "timeout");
+        s.end(
+            r,
+            y,
+            Muted,
+            if preview {
+                "gateway-retry   ·   1 match"
+            } else {
+                "2 messages"
+            },
+        );
+        let prompt = "Check the gateway timeout.";
+        let next = question(s, r, y + 2, prompt);
+        if preview {
+            let (prefix, _) = prompt.split_once("timeout").unwrap();
+            s.highlight(Rect::new(
+                x + INSET + cols(prefix),
+                y + 2,
+                cols("timeout"),
+                1,
+            ));
+        }
         answer(
             s,
-            band(r, y + 5, 3),
-            &[
-                "The backup replied after 320 ms.",
-                "The primary provider exceeded the request limit.",
-            ],
+            r,
+            next,
+            "The primary provider timed out.\nThe backup replied after 320 ms.",
         );
         if preview {
             footer(
@@ -189,12 +198,11 @@ pub fn browse(s: &mut Sheet, id: &str) {
                 ],
             );
         } else {
-            let footer = crate::layout::footer_rows(s.area());
-            let edit = if footer > 1 { 5 } else { 3 };
-            composer(s, band(r, r.bottom() - edit - footer, edit), "", "idle");
-            s.actions(
-                r,
-                r.bottom() - 1,
+            editor(
+                s,
+                editor_area(s, r),
+                "",
+                "idle",
                 &[
                     ("Ctrl+F", "Find", "search"),
                     ("Ctrl+R", "Sessions", "sessions"),
@@ -203,57 +211,42 @@ pub fn browse(s: &mut Sheet, id: &str) {
         }
         return;
     }
-    let body = r;
-    let y = r.y;
-    let h = if tall { 5 } else { 3 };
-    question(
-        s,
-        band(body, y, if tall { 3 } else { 1 }),
-        "Run the pinned message tests.",
-    );
-    let y = y + if tall { 4 } else { 2 };
-    s.fill(
-        band(body, y, 3),
-        if id == "browse" { Selected } else { Panel },
-    );
-    s.bold(
-        body.x + 1,
-        y + 1,
-        if long { Sub } else { Focus },
-        "›  Ran cargo test --lib pinned",
-    );
-    s.end(inset(body, 2), y + 1, Good, "✓ 140ms");
-    s.part(band(body, y, 3), "ToolRows");
-    s.hit(band(body, y, 3), "shell");
-    let y = y + if tall { 5 } else { 4 };
-    answer(
-        s,
-        band(body, y, 2),
-        &["The test passed. Pinned messages are retained."],
-    );
-    if tall {
-        question(
-            s,
-            band(body, y + 4, 3),
-            "What happens when the window shrinks?",
-        );
-        answer(
-            s,
-            band(body, y + 8, 2),
-            &["The cursor stays anchored to your message."],
-        );
+    let edit = editor_area(s, r);
+    let y = question(s, r, y, "Run the pinned message tests.");
+    let tool = row(r, y);
+    if !copied {
+        s.fill(tool, Selected);
     }
-    let edit = band(r, r.bottom() - h - crate::layout::footer_rows(s.area()), h);
-    composer(
+    s.bold(r.x, y, Focus, "›");
+    s.text(r.x + INSET, y, Sub, "cargo test --lib pinned");
+    s.end(inset(r, INSET), y, Good, "✓ 140ms");
+    s.part(tool, "ToolRows");
+    s.hit(tool, "shell");
+    let y = answer(
         s,
-        edit,
-        if copied { "Show me the diff." } else { "" },
-        "idle",
+        r,
+        y + MESSAGE_GAP + 1,
+        "The test passed. Pinned messages are retained.",
     );
+    let y = question(
+        s,
+        r,
+        y + TURN_GAP - MESSAGE_GAP,
+        "What happens when the window shrinks?",
+    );
+    answer(s, r, y, "The first visible sentence stays in place.");
+    let dock = crate::dock::Dock::new(s, edit, "Composer");
+    dock.prompt(
+        s,
+        "Ask a follow-up",
+        if copied { "Show me the diff." } else { "" },
+    );
+    let status = dock.status;
     if copied {
-        s.bold(x, r.bottom() - 1, Good, "✓ Copied");
+        s.bold(status.x, status.y, Good, "✓ Copied");
+        crate::dock::right(s, status, ("Enter", "Send", "progress"));
         s.key("Esc", "@back");
-        s.part(row(r, r.bottom() - 1), "Notice");
+        s.part(row(status, status.y), "Notice");
     } else {
         for i in r.y..edit.y - 1 {
             s.text(
@@ -267,19 +260,15 @@ pub fn browse(s: &mut Sheet, id: &str) {
                 "│",
             );
         }
-        s.actions(
-            r,
-            r.bottom() - 1,
-            &[
-                ("i", "Edit", "draft"),
-                ("Enter", "Open", "shell"),
-                ("y", "Copy", "copied"),
-            ],
-        );
-        s.end(r, r.bottom() - 1, Focus, "↓ 42 new");
-        s.hit(Rect::new(r.right() - 8, r.bottom() - 1, 8, 1), "completed");
+        s.key("i", "draft");
+        s.key("y", "copied");
+        s.hit(dock.input, "draft");
+        crate::dock::hint(s, status.x, status.y, ("Enter", "Open", "shell"));
+        let start = s.end(status, status.y, Focus, "↓ 42 new");
+        let latest = Rect::new(start, status.y, 8, 1);
+        s.hit(latest, "completed");
         s.key("Ctrl+End", "completed");
-        s.part(Rect::new(r.right() - 9, r.bottom() - 1, 9, 1), "Latest");
+        s.part(latest, "Latest");
     }
 }
 
@@ -319,14 +308,34 @@ pub fn info(s: &mut Sheet, id: &str) {
         let x = r.x;
         let y = r.y;
         let wide = r.width >= 78;
-        s.bold(x, y, Text, "Context");
-        s.end(r, y, Sub, "30,720 / 128,000  ·  24%");
-        s.bar(x, y + 2, r.width, 24, 100, Focus);
+        use crate::dock::session::{tokens, LIMIT, PERCENT, USED};
+        s.bold(x, y, Text, "Context used");
+        s.end(
+            r,
+            y,
+            Sub,
+            &format!("{} / {}  ·  {PERCENT}%", tokens(USED), tokens(LIMIT)),
+        );
+        if r.height > 20 {
+            s.text(
+                x,
+                y + 3,
+                Muted,
+                &format!("{} tokens remaining", tokens(LIMIT - USED)),
+            );
+        }
+        s.bar(x, y + 2, r.width, PERCENT, 100, Focus);
         s.part(band(r, y, 3), "Meter");
         let y = y + if r.height > 20 { 6 } else { 4 };
         for (i, (name, ok, first, rate, cost)) in [
             ("Model", "Success", "First", "Speed", "Cost"),
-            ("deepseek-chat", "3 / 3", "320ms", "70 t/s", "$0.0012"),
+            (
+                crate::dock::session::MODEL,
+                "3 / 3",
+                "320ms",
+                "70 t/s",
+                crate::dock::session::TOTAL_COST,
+            ),
             ("ollama/qwen3", "1 / 1", "1.2s", "24 t/s", "Unpriced"),
             ("magpie/primary", "0 / 1", "-", "-", "Unpriced"),
         ]

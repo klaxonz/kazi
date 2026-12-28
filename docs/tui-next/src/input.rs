@@ -1,15 +1,14 @@
 //! One anchored list for discovery, completion and transcript search.
-use crate::{kit::*, shell::*};
+use crate::{conversation::*, kit::*, shell::*};
 
 pub fn dock(s: &mut Sheet, id: &str) {
-    let r = header(s, "fix-flaky-test", false);
+    let r = page(s, "fix-flaky-test");
     let tall = r.height >= 24;
     let y = r.y;
     let x = r.x;
     let completed = id.ends_with("_draft") || matches!(id, "file_two" | "file_three");
-    let search = matches!(id, "prompts" | "search" | "nohits");
-    let h = if tall { 5 } else { 3 };
-    let edit = band(r, r.bottom() - h - crate::layout::footer_rows(s.area()), h);
+    let search = id.starts_with("prompt") || id.starts_with("search") || id == "nohits";
+    let edit = editor_area(s, r);
     let path = match id {
         "file_draft" => "Review @src/agent/context/tests.rs now",
         "command_draft" => "/permission review",
@@ -23,6 +22,8 @@ pub fn dock(s: &mut Sheet, id: &str) {
         "copy_draft" => "/copy",
         "cost_draft" => "/cost",
         "prompt_draft" => "What happens when the window shrinks?",
+        "pinned_draft" => "Run the pinned message tests",
+        "budget_draft" => "Which tests cover the context budget?",
         "restored_draft" => "Show me the diff",
         "fix_draft" => "Fix the message count and rerun cargo test --lib.",
         "branch_draft" => "Verify the payment timeout.",
@@ -33,19 +34,18 @@ pub fn dock(s: &mut Sheet, id: &str) {
     } else {
         "Check the context budget."
     };
-    question(s, band(r, y, if tall { 3 } else { 1 }), question_text);
-    let y = y + if tall { 4 } else { 2 };
+    let y = question(s, r, y, question_text);
     answer(
         s,
-        band(r, y, 2),
-        &[if search {
-            "Pinned messages stay in the context."
+        r,
+        y,
+        if search {
+            "The first visible sentence stays in place."
         } else {
-            "The budget is 128k tokens. We've used 24%."
-        }],
+            "We've used 24% of the 128k token budget."
+        },
     );
     if completed {
-        composer(s, edit, path, "draft");
         let to = match path {
             "/permission review" => "perm_review",
             "/permission read-only" => "perm_read",
@@ -57,16 +57,17 @@ pub fn dock(s: &mut Sheet, id: &str) {
             "Show me the diff" => "diff",
             _ => "working",
         };
-        s.key("Enter", to);
-        for hit in &mut s.hits {
-            if hit.action == "working" && edit.intersects(hit.area) {
-                hit.action = to.to_owned();
-            }
-        }
-        s.actions(
-            r,
-            r.bottom() - 1,
+        editor(
+            s,
+            edit,
+            path,
+            "draft",
             &[
+                (
+                    "Enter",
+                    if path.starts_with('/') { "Run" } else { "Send" },
+                    to,
+                ),
                 (
                     "Esc",
                     "Back",
@@ -76,27 +77,22 @@ pub fn dock(s: &mut Sheet, id: &str) {
                         "restored_draft"
                     },
                 ),
-                ("Enter", "Continue", to),
+                ("@", "Files", "mentions"),
             ],
         );
         return;
     }
-    let (title, query, opts, cursor): (&str, &str, &[Action], usize) = match id {
+    let (title, query, opts, states): (&str, &str, &[Action], &[&str]) = match id {
         "commands" | "cmd_two" | "cmd_three" | "cmd_four" => (
             "Command",
             "/c",
             &[
                 ("/context", "Inspect context usage", "context_draft"),
                 ("/compact", "Summarize older messages", "compact_draft"),
-                ("/copy", "Copy recent output", "copy_draft"),
-                ("/cost", "Show token usage and costs", "cost_draft"),
+                ("/copy", "Copy last answer", "copy_draft"),
+                ("/cost", "Usage and cost", "cost_draft"),
             ],
-            match id {
-                "cmd_two" => 1,
-                "cmd_three" => 2,
-                "cmd_four" => 3,
-                _ => 0,
-            },
+            &["commands", "cmd_two", "cmd_three", "cmd_four"],
         ),
         "arguments" | "args_two" => (
             "Argument",
@@ -105,9 +101,9 @@ pub fn dock(s: &mut Sheet, id: &str) {
                 ("review", "Review edits before writing", "command_draft"),
                 ("read-only", "Block edits and commands", "readonly_draft"),
             ],
-            usize::from(id == "args_two"),
+            &["arguments", "args_two"],
         ),
-        "mentions" => (
+        "mentions" | "mention_tui" | "mention_cli" => (
             "Files",
             "Review @test",
             &[
@@ -115,48 +111,52 @@ pub fn dock(s: &mut Sheet, id: &str) {
                 ("src/agent/tui/tests.rs", "Rust", "file_two"),
                 ("tests/cli.rs", "Rust", "file_three"),
             ],
-            0,
+            &["mentions", "mention_tui", "mention_cli"],
         ),
-        "palette" => (
+        "palette" | "palette_permission" | "palette_settings" => (
             "Command",
-            "mod",
+            "",
             &[
-                ("/model", "Switch, test or save a model", "model_draft"),
+                ("/model", "Choose a model", "model_draft"),
                 ("/permission", "Set permission mode", "arguments"),
-                (
-                    "/settings",
-                    "Change interface preferences",
-                    "settings_draft",
-                ),
+                ("/settings", "Interface preferences", "settings_draft"),
             ],
-            0,
+            &["palette", "palette_permission", "palette_settings"],
         ),
-        "prompts" => (
+        "prompts" | "prompt_pinned" | "prompt_budget" => (
             "Find",
             "",
             &[
                 ("What happens when the window shrinks?", "12m", "reading"),
                 ("Run the pinned message tests", "18m", "browse"),
-                ("Which tests cover the context budget?", "23m", "long"),
+                ("Which tests cover the context budget?", "23m", "recovered"),
             ],
-            0,
+            &["prompts", "prompt_pinned", "prompt_budget"],
         ),
-        "search" => (
+        "search_user" | "search" | "search_answer" | "search_last" => (
             "Find",
             "pinned",
             &[
-                ("You      Run the pinned message tests", "1", "browse"),
-                ("Tool     test context::pinned ... ok", "2", "shell"),
-                ("Answer   The pinned message test passed.", "3", "reading"),
-                ("Answer   Pinned messages stay in context.", "4", "long"),
+                ("Run the pinned message tests", "Prompt", "browse"),
+                ("test context::pinned ... ok", "Tool", "shell"),
+                ("The pinned message test passed.", "Answer", "reading"),
+                ("Pinned messages stay in context.", "Answer", "browse"),
             ],
-            1,
+            &["search_user", "search", "search_answer", "search_last"],
         ),
-        _ => ("Find", "unstaged hunks", &[], 0),
+        _ => ("Find", "unstaged hunks", &[], &[]),
+    };
+    let group = states.first().copied().unwrap_or("nohits");
+    let cursor = if states.is_empty() {
+        0
+    } else {
+        s.cursor(id, states)
     };
     let n = opts.len().max(2) as u16;
-    let top = edit.y - n - if tall { 4 } else { 2 };
-    let area = band(r, top, edit.y - top);
+    // The query takes over the typing area. The old draft only needs one line.
+    let saved = band(r, r.bottom() - crate::layout::footer_rows(s.area()) - 1, 1);
+    let top = saved.y - n - if tall { 4 } else { 3 };
+    let area = band(r, top, saved.y - top);
     s.fill(area, Panel);
     let p = inset(area, 1);
     let y = top + u16::from(tall);
@@ -164,110 +164,118 @@ pub fn dock(s: &mut Sheet, id: &str) {
     let a = s.bold(x, y, Focus, title);
     let a = s.text(a + 2, y, Text, query);
     s.text(a, y, Focus, "▏");
-    if id == "mentions" {
+    if group == "mentions" {
         s.text(a + 1, y, Sub, "now");
     } else if query.is_empty() {
-        s.text(a + 1, y, Muted, "Search this conversation");
+        s.text(
+            a + 1,
+            y,
+            Muted,
+            if search {
+                "Recent questions"
+            } else {
+                "Filter commands"
+            },
+        );
     }
-    let meta = if opts.is_empty() {
-        "0 results".into()
-    } else if id == "prompts" {
-        "Recent questions".into()
-    } else {
-        format!("{} / {}", cursor + 1, opts.len())
-    };
-    s.end(inset(r, 2), y, Muted, &meta);
-    if search {
-        s.hit(row(r, y), if id == "prompts" { "search" } else { "nohits" });
+    if !opts.is_empty() {
+        s.end(
+            inset(p, 1),
+            y,
+            Muted,
+            &format!("{} / {}", cursor + 1, opts.len()),
+        );
+    }
+    if search && !opts.is_empty() {
+        s.hit(
+            row(r, y),
+            if group == "prompts" {
+                "search"
+            } else {
+                "nohits"
+            },
+        );
     }
     s.part(row(r, y), "Query");
-    let y = y + if tall { 2 } else { 1 };
+    let y = y + 2;
     if opts.is_empty() {
-        s.text(x, y, Sub, "No matches in this conversation.");
-        s.link(x, y + 1, Focus, "Ctrl+U  Clear search", "prompts");
-        s.part(band(p, y, 2), "EmptyState");
+        s.text(x, y, Sub, "No matches. Try a shorter phrase.");
+        s.part(band(p, y, 1), "EmptyState");
     } else {
-        for (i, item) in opts.iter().enumerate() {
+        for (i, &(value, hint, target)) in opts.iter().enumerate() {
             let yy = y + i as u16;
-            if matches!(id, "search" | "mentions") {
-                if cursor == i {
-                    s.fill(row(p, yy), Selected);
-                    s.text(p.x + 1, yy, Focus, "›");
-                }
-                let needle = if id == "search" { "pinned" } else { "test" };
-                let pos = item.0.to_ascii_lowercase().find(needle).unwrap();
-                let a = s.text(p.x + 3, yy, Sub, &item.0[..pos]);
-                let a = s.mark(a, yy, Focus, &item.0[pos..pos + needle.len()]);
-                s.text(a, yy, Sub, &item.0[pos + needle.len()..]);
-                s.end(inset(p, 1), yy, Muted, item.1);
-                s.hit(row(p, yy), item.2);
-            } else {
-                s.option(p, yy, cursor == i, *item);
+            if cursor == i {
+                s.fill(row(p, yy), Selected);
+                s.text(p.x + 1, yy, Focus, "›");
             }
+            let a = p.x + 3;
+            let tone = if cursor == i { Text } else { Sub };
+            if matches!(group, "search_user" | "mentions") {
+                let needle = if search { "pinned" } else { "test" };
+                let pos = value.to_ascii_lowercase().find(needle).unwrap();
+                let a = s.text(a, yy, tone, &value[..pos]);
+                let a = s.mark(a, yy, Focus, &value[pos..pos + needle.len()]);
+                s.text(a, yy, tone, &value[pos + needle.len()..]);
+            } else {
+                s.text(a, yy, tone, value);
+            }
+            // Bind short descriptions to their command, even at 210 columns.
+            let offset = match group {
+                "prompts" => 42,
+                "mentions" => 31,
+                "search_user" => 36,
+                _ => 16,
+            };
+            s.text(a + offset, yy, Muted, hint);
+            s.hit(row(p, yy), target);
         }
         s.part(band(p, y, n), "ChoiceList");
         s.key("Enter", opts[cursor].2);
     }
-    s.fill(edit, Field);
-    let a = s.text(x, edit.y + h / 2, Muted, "Draft");
-    s.text(a + 2, edit.y + h / 2, Sub, path);
-    s.hit(edit, "restored_draft");
-    s.part(edit, "SavedDraft");
+    let a = s.text(x, saved.y, Muted, "Draft");
+    s.text(a + 2, saved.y, Sub, path);
+    s.hit(saved, "restored_draft");
+    s.part(saved, "SavedDraft");
     let last = r.bottom() - 1;
-    let close = ("Esc", "Close", "restored_draft");
-    match id {
-        "arguments" | "args_two" => s.actions(
+    let close = ("Esc", "Back", "restored_draft");
+    let selected = opts.get(cursor).map_or("", |item| item.2);
+    match group {
+        "prompts" => {
+            let reuse = ["prompt_draft", "pinned_draft", "budget_draft"][cursor];
+            s.actions(
+                r,
+                last,
+                &[("Enter", "Jump", selected), ("Tab", "Reuse", reuse), close],
+            );
+        }
+        "search_user" => s.actions(
             r,
             last,
             &[
                 (
-                    "Tab",
-                    "Next",
-                    if cursor == 0 { "args_two" } else { "arguments" },
+                    "Enter",
+                    "Jump",
+                    if cursor == 1 { "browse" } else { selected },
                 ),
-                ("Enter", "Insert", opts[cursor].2),
-                close,
-            ],
-        ),
-        "commands" | "cmd_two" | "cmd_three" | "cmd_four" => {
-            let next = ["cmd_two", "cmd_three", "cmd_four", "commands"][cursor];
-            s.actions(
-                r,
-                last,
-                &[
-                    ("Tab", "Next", next),
-                    ("Enter", "Insert", opts[cursor].2),
-                    close,
-                ],
-            );
-            s.key(
-                "Up",
-                ["cmd_four", "commands", "cmd_two", "cmd_three"][cursor],
-            );
-            s.key("Down", next);
-        }
-        "mentions" => s.actions(r, last, &[("Tab", "Insert", "file_draft"), close]),
-        "prompts" => s.actions(
-            r,
-            last,
-            &[
-                ("Enter", "Jump", "reading"),
-                ("Tab", "Reuse", "prompt_draft"),
-                ("Ctrl+R", "Sessions", "sessions"),
-                close,
-            ],
-        ),
-        "search" => s.actions(
-            r,
-            last,
-            &[
-                ("Enter", "Jump", "browse"),
-                ("Ctrl+E", "Open", "shell"),
+                ("Ctrl+E", "Open", selected),
                 ("Ctrl+U", "Clear", "prompts"),
                 close,
             ],
         ),
         "nohits" => s.actions(r, last, &[("Ctrl+U", "Clear", "prompts"), close]),
-        _ => s.actions(r, last, &[("Enter", "Insert", "model_draft"), close]),
+        "mentions" => s.actions(r, last, &[("Tab", "Insert", selected), close]),
+        _ => {
+            let next = states[(cursor + 1) % states.len()];
+            let label = if selected == "arguments" {
+                "Choose mode"
+            } else {
+                "Insert"
+            };
+            s.actions(
+                r,
+                last,
+                &[("Enter", label, selected), ("Tab", "Next", next), close],
+            );
+        }
     }
 }

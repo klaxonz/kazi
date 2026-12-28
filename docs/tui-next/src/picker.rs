@@ -13,7 +13,12 @@ struct Picker<'a> {
     actions: &'a [Action<'a>],
 }
 fn picker(s: &mut Sheet, p: Picker<'_>) {
-    let r = title(s, p.title, p.meta, "@back");
+    let page = measure(decision_header(s, "fix-flaky-test"), 112);
+    let top = page.y + page.height.saturating_sub(26) / 3;
+    s.bold(page.x, top, Text, p.title);
+    s.end(page, top, Muted, p.meta);
+    s.key("Esc", "@back");
+    let r = band(page, top + 2, page.bottom() - top - 2);
     let wide = s.area().width >= crate::layout::SPLIT;
     let tall = r.height >= 24;
     let y = r.y;
@@ -69,52 +74,103 @@ fn picker(s: &mut Sheet, p: Picker<'_>) {
         }
     }
     s.part(panel, "SelectionDetail");
-    footer(s, r, p.actions);
+    // Keep the action line near the content and stable as details change.
+    let end = panel.bottom().max(top + height);
+    let foot = (end + 2)
+        .max(y + if tall { 14 } else { 11 })
+        .min(r.bottom() - 1);
+    if foot >= end + 2 {
+        s.rule(r, foot - 1);
+    }
+    s.actions(r, foot, p.actions);
 }
 const BACK: Action = ("Esc", "Back", "@back");
 const CANCEL: Action = ("Esc", "Cancel", "@back");
 
 pub fn lists(s: &mut Sheet, id: &str) {
     let p = match id {
-        "session_switch" => Picker {
-            title: "Sessions",
-            meta: "This project  /  4",
-            query: "Find by title or text",
-            options: &[
-                ("★ context-budget", "Previous", "completed"),
-                ("  fix-flaky-test", "Current", "@back"),
-                ("  gateway-retry", "Draft", "preview"),
-                ("  build-pipeline", "2 paused", "queue"),
-            ],
-            cursor: 0,
-            detail: &[
-                "context-budget",
-                "~/Code/kazi  ·  18 messages",
-                "Keep pinned messages when the",
-                "context window gets smaller.",
-            ],
-            tone: Focus,
-            actions: &[
-                ("Enter", "Resume", "completed"),
-                ("/", "Find", "sessions"),
-                ("F4", "Branch", "branch_point"),
-                BACK,
-            ],
-        },
+        "session_switch" | "session_current" | "session_gateway" | "session_build" => {
+            let states = [
+                "session_switch",
+                "session_current",
+                "session_gateway",
+                "session_build",
+            ];
+            let cursor = s.cursor(id, &states);
+            Picker {
+                title: "Sessions",
+                meta: "This project  ·  4",
+                query: "Find by title or text",
+                options: &[
+                    ("  context-budget", "Previous", "session_switch"),
+                    ("★ fix-flaky-test", "Current", "session_current"),
+                    ("  gateway-retry", "Draft", "session_gateway"),
+                    ("  build-pipeline", "2 paused", "session_build"),
+                ],
+                cursor,
+                detail: match cursor {
+                    0 => &[
+                        "context-budget",
+                        "18 messages",
+                        "Keep pinned messages on compaction.",
+                    ],
+                    1 => &[
+                        "fix-flaky-test",
+                        "Current session",
+                        "Isolate the test directory.",
+                    ],
+                    2 => &[
+                        "gateway-retry",
+                        "Unsent draft",
+                        "Review the timeout policy.",
+                    ],
+                    _ => &[
+                        "build-pipeline",
+                        "2 paused tasks",
+                        "Check accounts and payments.",
+                    ],
+                },
+                tone: Focus,
+                actions: match cursor {
+                    0 => &[
+                        ("Enter", "Resume", "browse"),
+                        ("/", "Find", "sessions"),
+                        BACK,
+                    ],
+                    1 => &[
+                        ("Enter", "Return", "@back"),
+                        ("/", "Find", "sessions"),
+                        BACK,
+                    ],
+                    2 => &[
+                        ("Enter", "Resume", "resumed"),
+                        ("F3", "Preview", "preview"),
+                        ("F4", "Branch", "branch_point"),
+                        ("/", "Find", "sessions"),
+                        BACK,
+                    ],
+                    _ => &[
+                        ("Enter", "View queue", "queue"),
+                        ("/", "Find", "sessions"),
+                        BACK,
+                    ],
+                },
+            }
+        }
         "sessions" => Picker {
             title: "Search sessions",
             meta: "2 matches",
             query: "timeout▏",
             options: &[
-                ("★ gateway-retry", "Message", "preview"),
-                ("  build-pipeline", "Title", "tasks"),
+                ("gateway-retry", "Message", "preview"),
+                ("build-pipeline", "Message", "tasks"),
             ],
             cursor: 0,
             detail: &[
                 "gateway-retry",
-                "You      Check the gateway timeout.",
-                "kazi     The backup answered after",
-                "         320 ms.",
+                "Check the gateway timeout.",
+                "",
+                "The backup replied after 320 ms.",
             ],
             tone: Focus,
             actions: &[
@@ -205,6 +261,21 @@ pub fn lists(s: &mut Sheet, id: &str) {
                 actions: &[("Enter", "Confirm", "rewound"), ("Esc", "Back", "rewind")],
             }
         }
+        "working_plan" => Picker {
+            title: "Plan",
+            meta: "1 of 4 complete",
+            query: "",
+            options: &[
+                ("✓  Reproduce failure", "Done", ""),
+                ("   Isolate fixtures", "In review", "review_changes"),
+                ("○  Run test suite", "Next", ""),
+                ("○  Review results", "", ""),
+            ],
+            cursor: 1,
+            detail: &["Isolate fixtures", "2 files proposed. Nothing written."],
+            tone: Warn,
+            actions: &[("Enter", "Review changes", "review_changes"), BACK],
+        },
         "plan" => Picker {
             title: "Plan",
             meta: "2 of 4 complete",
@@ -212,25 +283,24 @@ pub fn lists(s: &mut Sheet, id: &str) {
             options: &[
                 ("✓  Reproduce failure", "Done", "groups"),
                 ("✓  Isolate fixtures", "Done", "diff"),
-                ("›  Run test suite", "Active", "progress"),
-                ("○  Review changes", "Next", "review_changes"),
+                ("   Run test suite", "Active", "progress_output"),
+                ("○  Review results", "Next", "completed"),
             ],
             cursor: 2,
             detail: &[
                 "Run test suite",
                 "$ cargo test --lib",
                 "48 tests  ·  8.2s elapsed",
-                "See the latest output in the workspace.",
             ],
             tone: Focus,
-            actions: &[("Enter", "View output", "shell"), BACK],
+            actions: &[("Enter", "View output", "progress_output"), BACK],
         },
         "jobs" => Picker {
             title: "Background jobs",
             meta: "1 running",
             query: "",
             options: &[
-                ("⠋  #04  Run tests", "8.2s", "shell"),
+                ("⠋  #04  Run tests", "8.2s", "progress_output"),
                 ("✓  #03  Build docs", "4.3s", "completed"),
             ],
             cursor: 0,
@@ -241,40 +311,51 @@ pub fn lists(s: &mut Sheet, id: &str) {
                 "test context::pinned ... ok",
             ],
             tone: Focus,
-            actions: &[("Enter", "View output", "shell"), BACK],
+            actions: &[("Enter", "View output", "progress_output"), BACK],
         },
-        "tasks" => Picker {
-            title: "Task history",
-            meta: "4 tasks",
-            query: "Filter by goal or #number",
-            options: &[
-                ("✓  #12  Isolate fixtures", "12.4s", "completed"),
-                ("✗  #11  Run checks", "Failed", "receipt"),
-                ("✓  #10  Trace compaction", "1.4s", "reading"),
-                ("○  #09  Inspect gateway", "Stopped", "followups"),
-            ],
-            cursor: 0,
-            detail: &[
-                "#12  ·  Checks passed",
-                "2 files changed    +5  −2",
-                "cargo test --lib",
-                "48 passed  ·  0 failed",
-            ],
-            tone: Good,
-            actions: &[
-                ("Enter", "Details", "completed"),
-                ("d", "Diff", "diff"),
-                BACK,
-            ],
-        },
+        "tasks" | "task_check" | "task_trace" | "task_gateway" => {
+            let states = ["tasks", "task_check", "task_trace", "task_gateway"];
+            let cursor = s.cursor(id, &states);
+            Picker {
+                title: "Task history",
+                meta: "4 tasks",
+                query: "Filter by goal or #number",
+                options: &[
+                    ("✓  #12  Isolate fixtures", "12.4s", "tasks"),
+                    ("✗  #11  Run checks", "Failed", "task_check"),
+                    ("✓  #10  Trace compaction", "1.4s", "task_trace"),
+                    ("○  #09  Inspect gateway", "Stopped", "task_gateway"),
+                ],
+                cursor,
+                detail: match cursor {
+                    0 => &[
+                        "#12  ·  Checks passed",
+                        "2 files changed    +5  −2",
+                        "cargo test --lib",
+                        "48 passed  ·  0 failed",
+                    ],
+                    1 => &[
+                        "#11  ·  Check failed",
+                        "cargo test --lib",
+                        "Expected 2 messages, found 1.",
+                    ],
+                    2 => &["#10  ·  Completed", "Pinned messages stay in context."],
+                    _ => &["#09  ·  Stopped", "2 follow-ups paused."],
+                },
+                tone: [Good, Bad, Good, Warn][cursor],
+                actions: match cursor {
+                    0 => &[
+                        ("Enter", "Details", "completed"),
+                        ("d", "Diff", "diff"),
+                        BACK,
+                    ],
+                    1 => &[("Enter", "Details", "receipt"), BACK],
+                    2 => &[("Enter", "Read", "reading"), BACK],
+                    _ => &[("Enter", "View queue", "followups"), BACK],
+                },
+            }
+        }
         "permissions" | "perm_review" | "perm_read" | "perm_plan" | "perm_yolo" => {
-            let cursor = match id {
-                "perm_plan" => 0,
-                "permissions" => 1,
-                "perm_review" => 2,
-                "perm_read" => 3,
-                _ => 4,
-            };
             let states = [
                 "perm_plan",
                 "permissions",
@@ -282,8 +363,7 @@ pub fn lists(s: &mut Sheet, id: &str) {
                 "perm_read",
                 "perm_yolo",
             ];
-            s.key("Up", states[(cursor + 4) % 5]);
-            s.key("Down", states[(cursor + 1) % 5]);
+            let cursor = s.cursor(id, &states);
             Picker {
                 title: "Permissions",
                 meta: "Session only",
@@ -297,21 +377,9 @@ pub fn lists(s: &mut Sheet, id: &str) {
                 ],
                 cursor,
                 detail: match cursor {
-                    0 => &[
-                        "Plan before editing",
-                        "No file writes or commands.",
-                        "The agent can propose a plan.",
-                    ],
-                    1 => &[
-                        "Apply edits immediately",
-                        "File changes skip review.",
-                        "Commands still need approval.",
-                    ],
-                    2 => &[
-                        "Review edits before saving",
-                        "No writes until you confirm.",
-                        "Commands also need approval.",
-                    ],
+                    0 => &["Plan before editing", "No file writes or commands."],
+                    1 => &["Apply edits immediately", "Commands still need approval."],
+                    2 => &["Review edits before saving", "Commands also need approval."],
                     3 => &[
                         "Inspect without changing files",
                         "No file writes or commands.",
@@ -326,53 +394,107 @@ pub fn lists(s: &mut Sheet, id: &str) {
                 actions: &[("Enter", "Apply", "mode_applied"), CANCEL],
             }
         }
-        "models" => Picker {
-            title: "Models",
-            meta: "Recently used",
-            query: "Provider or model",
-            options: &[
-                ("magpie / deepseek-chat", "Current", "failure"),
-                ("ollama / qwen3", "Backup", "recovered"),
-                ("deepseek / deepseek-chat", "Default", "recovered"),
-            ],
-            cursor: 1,
-            detail: &[
-                "Ready  ·  qwen3",
-                "ollama  /  local",
-                "Backup for this session.",
-                "Selecting does not resend a task.",
-            ],
-            tone: Good,
-            actions: &[
-                ("Enter", "Select", "model_selected"),
-                ("Ctrl+R", "Switch & retry", "recovered"),
-                CANCEL,
-            ],
-        },
-        "settings" => Picker {
-            title: "Settings",
-            meta: "Session and interface",
-            query: "",
-            options: &[
-                ("Model", "deepseek-chat", "models"),
-                ("Permissions", "Review", "permissions"),
-                ("Theme", "Ctrl+T", "@theme"),
-                ("Tool previews", "Compact", "groups"),
-                ("Workspace", "Ctrl+B", "progress"),
-            ],
-            cursor: 1,
-            detail: &[
-                "Review  ·  Session only",
-                "Check file changes before writing.",
-                "Confirm commands separately.",
-            ],
-            tone: Focus,
-            actions: &[
-                ("Enter", "Permissions", "permissions"),
-                ("Ctrl+T", "Theme", "@theme"),
-                BACK,
-            ],
-        },
+        "models" | "model_current" | "model_default" => {
+            let cursor = s.cursor(id, &["model_current", "models", "model_default"]);
+            Picker {
+                title: "Models",
+                meta: "This session",
+                query: "Provider or model",
+                options: &[
+                    ("magpie / deepseek-chat", "Current", "model_current"),
+                    ("ollama / qwen3", "Backup", "models"),
+                    ("deepseek / deepseek-chat", "Default", "model_default"),
+                ],
+                cursor,
+                detail: match cursor {
+                    0 => &[
+                        "Model unavailable",
+                        "Disabled by magpie.",
+                        "Choose another model to retry.",
+                    ],
+                    1 => &[
+                        "Ready  ·  qwen3",
+                        "Local  ·  ollama",
+                        "Switching alone won't retry the task.",
+                    ],
+                    _ => &[
+                        "Ready  ·  deepseek-chat",
+                        "Remote  ·  deepseek",
+                        "Switching alone won't retry the task.",
+                    ],
+                },
+                tone: if cursor == 0 { Bad } else { Good },
+                actions: match cursor {
+                    0 => &[("e", "Details", "diagnostic"), CANCEL],
+                    1 => &[
+                        ("Enter", "Switch", "model_selected"),
+                        ("Ctrl+R", "Switch & retry", "recovered"),
+                        CANCEL,
+                    ],
+                    _ => &[
+                        ("Enter", "Switch", "default_selected"),
+                        ("Ctrl+R", "Switch & retry", "recovered"),
+                        CANCEL,
+                    ],
+                },
+            }
+        }
+        "settings" | "settings_model" | "settings_theme" | "settings_tools" | "settings_rail" => {
+            let cursor = s.cursor(
+                id,
+                &[
+                    "settings_model",
+                    "settings",
+                    "settings_theme",
+                    "settings_tools",
+                    "settings_rail",
+                ],
+            );
+            Picker {
+                title: "Settings",
+                meta: "",
+                query: "",
+                options: &[
+                    ("Model", "deepseek-chat", "settings_model"),
+                    ("Permissions", "Review", "settings"),
+                    ("Theme", "Ctrl+T", "settings_theme"),
+                    ("Tool previews", "Compact", "settings_tools"),
+                    ("Sidebar", "Ctrl+B", "settings_rail"),
+                ],
+                cursor,
+                detail: match cursor {
+                    0 => &[
+                        "Model  ·  This session",
+                        "magpie / deepseek-chat",
+                        "Choose a provider and model.",
+                    ],
+                    1 => &[
+                        "Review  ·  This session",
+                        "Review files before writing.",
+                        "Approve commands separately.",
+                    ],
+                    2 => &["Theme  ·  Interface", "Change the palette in place."],
+                    3 => &[
+                        "Compact  ·  Interface",
+                        "Group finished calls.",
+                        "Keep failed checks visible.",
+                    ],
+                    _ => &[
+                        "Sidebar  ·  Interface",
+                        "Plan, changes and queued tasks.",
+                        "Requires at least 116 columns.",
+                    ],
+                },
+                tone: Focus,
+                actions: match cursor {
+                    0 => &[("Enter", "Choose model", "models"), BACK],
+                    1 => &[("Enter", "Permissions", "perm_review"), BACK],
+                    2 => &[("Enter", "Next theme", "@theme"), BACK],
+                    3 => &[("Enter", "Preview group", "groups"), BACK],
+                    _ => &[("Enter", "View workspace", "sidebar"), BACK],
+                },
+            }
+        }
         "receipt" => Picker {
             title: "Task #11",
             meta: "Finished  ·  2.4s",
@@ -399,7 +521,7 @@ pub fn lists(s: &mut Sheet, id: &str) {
 
 pub fn confirm(s: &mut Sheet, id: &str) {
     let exit = id == "exit_draft";
-    let r = measure(header(s, "fix-flaky-test", false), 76);
+    let r = measure(decision_header(s, "fix-flaky-test"), 76);
     let panel = center(r, r.width, if r.height >= 24 { 16 } else { 12 });
     let inner = inset(panel, 3);
     let y = panel.y + if panel.height > 12 { 2 } else { 1 };
@@ -497,6 +619,11 @@ pub fn result(s: &mut Sheet, id: &str) {
             "Permission selected",
             "Only this example session changes.",
             "settings",
+        ),
+        "default_selected" => (
+            "Model selected",
+            "deepseek / deepseek-chat  ·  No tasks resent.",
+            "models",
         ),
         "model_selected" => (
             "Model selected",

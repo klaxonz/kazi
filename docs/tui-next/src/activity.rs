@@ -1,27 +1,29 @@
-use crate::{kit::*, shell::*, work::command};
+use crate::{
+    conversation::*,
+    kit::*,
+    shell::*,
+    work::{finished_command, FOLLOW_UPS, REQUEST},
+};
 
 pub fn tools(s: &mut Sheet, id: &str) {
-    let r = header(s, "fix-flaky-test", false);
-    let tall = r.height >= 24;
-    let x = r.x;
-    let y = r.y;
+    let r = page(s, "fix-flaky-test");
+    let x = r.x + INSET;
     let shell = id == "shell";
     let live = id == "parallel";
     let open = id == "expanded";
-    question(
+    let y = question(
         s,
-        band(r, y, if tall { 3 } else { 1 }),
+        r,
+        r.y,
         if shell {
             "Run the full test suite."
         } else {
             "Check the failing build and review the patch."
         },
     );
-    let y = y + if tall { 5 } else { 2 };
     if shell {
-        s.bold(x, y, Good, "✓ Finished");
-        s.end(r, y, Muted, "Exit 0 · 5 lines");
-        command(s, band(r, y + 2, 8), true);
+        s.bold(x, y, Good, "Exit 0");
+        finished_command(s, band(r, y + 2, 8));
         s.actions(
             r,
             r.bottom() - 1,
@@ -43,7 +45,7 @@ pub fn tools(s: &mut Sheet, id: &str) {
     }
     s.hit(row(r, y), if open { "groups" } else { "expanded" });
     s.part(row(r, y), "ToolGroup");
-    let y = y + if tall { 3 } else { 2 };
+    let y = y + 2;
     let p = inset(r, 2);
     let x = p.x;
     let mut count = 0;
@@ -92,19 +94,21 @@ pub fn tools(s: &mut Sheet, id: &str) {
         }
     }
     s.part(band(p, y, count), "ToolRows");
-    let edit_h = if tall { 5 } else { 3 };
-    let edit = band(r, r.bottom() - edit_h - if tall { 2 } else { 1 }, edit_h);
-    composer(s, edit, "", if live { "busy" } else { "idle" });
+    let edit = editor_area(s, r);
     if live {
-        s.actions(
-            r,
-            r.bottom() - 1,
+        editor(
+            s,
+            edit,
+            "",
+            "busy",
             &[("Esc", "Stop", "followups"), ("v", "See results", "groups")],
         );
     } else {
-        s.actions(
-            r,
-            r.bottom() - 1,
+        editor(
+            s,
+            edit,
+            "",
+            "idle",
             &[
                 (
                     "Enter",
@@ -119,115 +123,102 @@ pub fn tools(s: &mut Sheet, id: &str) {
 }
 
 pub fn queue(s: &mut Sheet, id: &str) {
+    let extra = id.starts_with("added_");
+    let count = if extra { 3 } else { 2 };
+    let id = id.strip_prefix("added_").unwrap_or(id);
     let follow = id == "followups";
     let running = id == "queued";
-    let r = header(s, "fix-flaky-test", false);
+    let r = if follow {
+        page(s, "fix-flaky-test")
+    } else {
+        measure(decision_header(s, "fix-flaky-test"), 86)
+    };
     let tall = r.height >= 24;
     let x = r.x;
     let y = r.y;
     if matches!(id, "queue_live" | "queue_added") {
         let added = id == "queue_added";
         s.bold(x, y, Text, "Follow-ups");
-        s.end(r, y, Focus, if added { "3 waiting" } else { "2 waiting" });
-        s.text(x, y + 2, Sub, "Waiting for the current task to finish.");
-        let items = [
-            "01  Update test notes",
-            "02  Run clippy",
-            "03  Summarize the results",
-        ];
+        s.end(r, y, Muted, if added { "3 queued" } else { "2 queued" });
+        let items = FOLLOW_UPS;
         let len = if added { 3 } else { 2 };
+        let top = y + 2;
         for (i, v) in items.iter().enumerate().take(len) {
-            s.option(
-                r,
-                y + 4 + i as u16,
-                i == len - 1,
-                (v, if i == 2 { "Just added" } else { "Waiting" }, ""),
-            );
+            let yy = top + i as u16;
+            s.text(x, yy, Muted, &format!("{:02}", i + 1));
+            s.text(x + 4, yy, Sub, v);
+            if i == 2 {
+                s.end(r, yy, Good, "✓ Added");
+                s.part(row(r, yy), "Notice");
+            }
         }
-        s.part(band(r, y + 4, len as u16), "ChoiceList");
-        s.text(x, y + 8, Muted, "Target");
-        s.text(x + 10, y + 8, Sub, "deepseek-chat · balanced · Review");
+        s.part(band(r, top, len as u16), "ChoiceList");
         if !added {
-            composer(
-                s,
-                band(
-                    r,
-                    r.bottom() - if tall { 9 } else { 6 },
-                    if tall { 5 } else { 3 },
-                ),
-                "Summarize the results",
-                "busy",
-            );
-            footer(
-                s,
-                r,
-                &[("Enter", "Queue", "queue_added"), ("Esc", "Back", "@back")],
-            );
+            let edit = band(r, top + 4, if tall { 5 } else { 4 });
+            editor(s, edit, FOLLOW_UPS[2], "busy", &[("Esc", "Back", "@back")]);
         } else {
-            s.bold(x, y + 10, Good, "✓ Added to the queue");
-            s.part(band(r, y + 10, 1), "Notice");
-            footer(s, r, &[("Esc", "Back", "@back")]);
+            s.actions(r, top + 5, &[("Esc", "Back", "@back")]);
         }
         return;
     }
     if follow {
-        question(
-            s,
-            band(r, y, if tall { 3 } else { 1 }),
-            "Review both handlers.",
-        );
-        let y = y + if tall { 5 } else { 2 };
+        let y = question(s, r, y, REQUEST);
+        let x = r.x + INSET;
         s.bold(x, y, Warn, "○ Task stopped");
-        s.text(
-            x,
-            y + 1,
-            Sub,
-            "Waiting tasks were paused. Your draft is safe.",
-        );
-        let h = if tall { 5 } else { 3 };
-        let edit = band(r, r.bottom() - h - crate::layout::footer_rows(s.area()), h);
-        let list = band(r, edit.y - 6, 5);
+        s.text(x, y + 1, Sub, "File changes kept. Follow-ups paused.");
+        let edit = editor_area(s, r);
+        let list_h = 2 + count as u16;
+        let list = band(r, edit.y - list_h - 1, list_h);
         s.fill(list, Panel);
         s.rail(list, Warn);
-        s.bold(x + 2, list.y + 1, Warn, "2 paused");
-        s.end(inset(r, 2), list.y + 1, Sub, "Alt+Up Manage");
-        s.text(x + 2, list.y + 2, Text, "1  Check accounts.");
-        s.text(x + 2, list.y + 3, Text, "2  Check payments.");
+        s.bold(x, list.y, Warn, &format!("{count} paused"));
+        for (i, task) in FOLLOW_UPS.iter().take(count).enumerate() {
+            s.text(
+                x,
+                list.y + 1 + i as u16,
+                Text,
+                &format!("{}  {task}", i + 1),
+            );
+        }
+        let queue = if extra { "added_queue" } else { "queue" };
         s.part(list, "QueueLine");
-        s.hit(list, "queue");
-        composer(s, edit, "Summarize the results.", "paused");
-        s.actions(
-            r,
-            r.bottom() - 1,
-            &[
-                ("Enter", "Send now", "progress"),
-                ("Alt+Up", "Queue", "queue"),
-                ("Esc", "Back", "@back"),
-            ],
+        s.hit(list, queue);
+        editor(
+            s,
+            edit,
+            "Show me the diff",
+            "paused",
+            &[("Alt+Up", "Queue", queue), ("Esc", "Back", "@back")],
         );
         return;
     }
     s.bold(x, y, Text, "Follow-ups");
-    s.end(r, y, Warn, if running { "1 paused" } else { "2 paused" });
-    let y = y + if tall { 4 } else { 2 };
-    s.option(
+    let retry = if extra { "added_queued" } else { "queued" };
+    let queue = if extra { "added_queue" } else { "queue" };
+    s.end(
         r,
         y,
-        true,
-        (
-            "01   Check accounts.",
-            if running { "Running" } else { "Interrupted" },
-            "queued",
-        ),
+        Warn,
+        &format!("{} paused", count - usize::from(running)),
     );
-    s.option(
-        r,
-        y + 1,
-        false,
-        ("02   Check payments.", "Waiting", "followups"),
-    );
-    s.part(band(r, y, 2), "ChoiceList");
-    let y = y + if tall { 5 } else { 4 };
+    let y = y + 2;
+    for (i, task) in FOLLOW_UPS.iter().take(count).enumerate() {
+        let status = if i == 0 && running {
+            "Running"
+        } else if i == 0 {
+            "Interrupted"
+        } else {
+            "Paused"
+        };
+        s.option(
+            r,
+            y + i as u16,
+            i == 0,
+            (&format!("{:02}   {task}", i + 1), status, ""),
+        );
+    }
+    s.part(band(r, y, count as u16), "ChoiceList");
+    let y = y + count as u16 + 1;
     s.rule(r, y);
     let y = y + 2;
     s.text(x, y, Muted, "Target");
@@ -242,37 +233,37 @@ pub fn queue(s: &mut Sheet, id: &str) {
             "▲ Retrying #1 may repeat work."
         },
     );
-    s.text(x, y + 3, Sub, "The second task stays paused.");
+    s.text(
+        x,
+        y + 3,
+        Sub,
+        if extra {
+            "The other two tasks stay paused."
+        } else {
+            "The second task stays paused."
+        },
+    );
     s.part(band(r, y, 4), "SelectionDetail");
+    let foot = y + 5;
     if running {
-        footer(
-            s,
-            r,
-            &[("Esc", "Stop", "queue"), ("Enter", "View task", "progress")],
-        );
+        s.actions(r, foot, &[("Esc", "Stop", queue)]);
     } else {
-        footer(
-            s,
+        s.actions(
             r,
-            &[("p", "Retry #1", "queued"), ("Esc", "Back", "@back")],
+            foot,
+            &[("p", "Retry #1", retry), ("Esc", "Back", "@back")],
         );
     }
 }
 
 pub fn problem(s: &mut Sheet, id: &str) {
-    let r = header(s, "context-budget", false);
+    let r = page(s, "context-budget");
     let tall = r.height >= 24;
-    let x = r.x;
-    let y = r.y;
+    let x = r.x + INSET;
     let recovered = id == "recovered";
     let retry = id == "retrying";
     let partial = id == "interrupted";
-    question(
-        s,
-        band(r, y, if tall { 3 } else { 1 }),
-        "Which tests cover the context budget?",
-    );
-    let y = y + if tall { 5 } else { 3 };
+    let y = question(s, r, r.y, "Which tests cover the context budget?");
     if recovered {
         s.text(
             x,
@@ -283,24 +274,23 @@ pub fn problem(s: &mut Sheet, id: &str) {
         s.hit(row(r, y), "diagnostic");
         answer(
             s,
-            band(r, y + 3, 3),
-            &[
-                "Run cargo test --lib context.",
-                "This covers compaction and pinned messages.",
-            ],
+            r,
+            y + 2,
+            "Run cargo test --lib context.\nThis covers compaction and pinned messages.",
         );
     } else if retry {
         s.bold(x, y, Warn, "Rate limited");
-        s.end(r, y, Muted, "HTTP 429");
-        s.bar(x, y + 2, r.width, 2, 3, Warn);
+        s.end(inset(r, INSET), y, Muted, "HTTP 429");
+        s.bar(x, y + 2, r.width - 2 * INSET, 2, 3, Warn);
         s.text(x, y + 4, Sub, "Retry 2 of 3 in 8 seconds.");
         s.part(band(r, y, 5), "RetryStatus");
     } else {
-        if partial {
-            answer(s, band(r, y, 2), &["The first two tests cover"]);
-        }
-        let y = y + if partial { 3 } else { 0 };
-        let panel = band(r, y, if tall { 9 } else { 6 });
+        let y = if partial {
+            answer(s, r, y, "The first two tests cover")
+        } else {
+            y
+        };
+        let panel = band(r, y, if tall { 8 } else { 6 });
         s.fill(panel, Panel);
         s.rail(panel, Bad);
         let p = inset(panel, 2);
@@ -315,22 +305,19 @@ pub fn problem(s: &mut Sheet, id: &str) {
                 "✗ Model unavailable"
             },
         );
-        s.end(
-            p,
-            y + 1,
-            Muted,
-            if partial { "Stream closed" } else { "HTTP 404" },
-        );
+        if !partial {
+            s.end(p, y + 1, Muted, "HTTP 404");
+        }
         let yy = y + if tall { 3 } else { 2 };
         let lines = if partial {
             [
-                "The stream ended after a partial reply.",
-                "Review what ran before repeating this task.",
+                "Some steps may have finished.",
+                "Check the results before running this again.",
             ]
         } else {
             [
-                "This model is disabled for this provider.",
-                "Choose another model or enable it and retry.",
+                "The provider disabled this model.",
+                "Switch models or retry after enabling it.",
             ]
         };
         for (i, v) in lines.iter().enumerate() {
@@ -352,30 +339,25 @@ pub fn problem(s: &mut Sheet, id: &str) {
             ],
         );
     }
-    let h = if tall { 5 } else { 3 };
-    composer(
-        s,
-        band(r, r.bottom() - h - crate::layout::footer_rows(s.area()), h),
-        "",
-        if retry { "retry" } else { "idle" },
-    );
+    let edit = editor_area(s, r);
     if retry {
-        s.actions(
-            r,
-            r.bottom() - 1,
+        editor(
+            s,
+            edit,
+            "",
+            "retry",
             &[
                 ("Esc", "Stop", "followups"),
                 ("v", "See recovery", "recovered"),
             ],
         );
     } else {
-        s.actions(
-            r,
-            r.bottom() - 1,
-            &[
-                ("Ctrl+R", "Sessions", "session_switch"),
-                ("F2", "Settings", "settings"),
-            ],
+        editor(
+            s,
+            edit,
+            "",
+            "idle",
+            &[("Ctrl+F", "Find", "prompts"), ("F1", "Help", "help")],
         );
     }
 }

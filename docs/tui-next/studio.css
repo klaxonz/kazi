@@ -79,11 +79,28 @@ main{display:flex;flex-direction:column;grid-column:2;grid-row:2}
 .terminal .line{height:var(--ch);display:flex;align-items:stretch}
 .line span{display:block;flex:none;height:100%}
 .line .run{display:inline-block;transform-origin:left center}
+.line .han{font-family:"Noto Sans SC","PingFang SC","Microsoft YaHei UI",sans-serif;font-size:1.035em;letter-spacing:calc(2 * var(--cw) - 1em)}
 .line .strong{font-weight:700}
-.line .underline{text-decoration:underline;text-underline-offset:2px}
+.line .han.strong{font-weight:560}
+.line .underline{text-decoration:underline;text-underline-offset:2px;text-decoration-skip-ink:none}
+/* Keep the underline inside the cell, even with a tall fallback font. */
+.line .han.underline{text-decoration:none;box-shadow:inset 0 -2px currentColor}
 .terminal .target,.terminal .part{position:absolute;padding:0;border-radius:0;border:0;display:block}
 .terminal .target:hover,.terminal .target:focus-visible{outline:1px solid var(--focus);background:color-mix(in srgb,var(--focus) 8%,transparent)}
 .terminal .target:focus-visible{outline-offset:0}
+.terminal .dock-item:hover:not(:focus-visible){outline:none;background:color-mix(in srgb,var(--sub) 7%,transparent)}
+.terminal .dock-item:focus-visible{outline-offset:2px}
+.terminal .trial{position:absolute;padding:0 var(--cw);white-space:normal;background:var(--base);color:var(--text);font-family:"Cascadia Mono","SFMono-Regular",Consolas,"Liberation Mono","Noto Sans SC","PingFang SC","Microsoft YaHei UI",monospace}
+.trial textarea{display:block;outline:none;resize:none;border:0;padding:0;margin:0;background:transparent;appearance:none;color:inherit;caret-color:var(--focus);width:100%;font:inherit;line-height:var(--ch);tab-size:4;white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-width:none}
+.trial textarea::placeholder{color:var(--muted);opacity:1}
+.trial .wall{position:absolute;top:0;font:inherit;color:var(--muted);width:var(--cw);height:calc(var(--ch) * var(--extra));overflow:hidden;white-space:pre}
+.trial .left{left:calc(-2 * var(--cw))}
+.trial .right{right:calc(-2 * var(--cw))}
+.trial.submitted .left{left:calc(-1 * var(--cw));height:var(--ch);color:var(--focus)}
+.trial.submitted textarea{font-weight:700}
+.trial .undo{position:absolute;right:0;top:calc(100% + 2 * var(--ch));padding:0 var(--cw);width:100%;justify-content:end;white-space:pre;line-height:var(--ch);height:var(--ch);background:var(--base);color:var(--muted);border-radius:0}
+.trial .undo:hover{color:var(--text)}
+.terminal .target[hidden]{display:none}
 .terminal .part{box-shadow:inset 0 0 0 1px #589dffdd;background:#599cff0f;color:#fff}
 .terminal .part:hover{background:#589dff22}
 .part small{position:absolute;top:0;right:0;background:#286ece;color:white;padding:1px 4px;font:11px/14px var(--mono)}
@@ -166,3 +183,64 @@ article p{color:#515861;line-height:1.75;margin:0;font-size:14px}
 @media(max-width:540px){nav button{padding-inline:6px}header{padding-inline:7px}#overview{display:none}}
 @media(max-width:400px){nav button{padding-inline:5px;font-size:11px}#present{padding-inline:4px}}
 @media(max-width:335px){#present{display:none}#brand svg{width:18px}}
+
+.stepper #peek{width:auto;padding:0 10px;font-size:12px;gap:7px;color:#4d565a;user-select:none;touch-action:none}
+.stepper #peek[aria-pressed=true]{background:#202326;color:white}
+#peek kbd{font-size:11px}
+@media(max-width:900px){#peek kbd{display:none}}
+@media(max-width:630px){.stepper #peek{margin-right:auto}.stepper{gap:12px}}
+
+.revision{padding:26px 0 0;border-bottom:1px solid var(--line)}
+.revision h2{font-size:17px;line-height:1.5;margin:0 0 5px}
+.revision .pair{grid-template-columns:repeat(2,minmax(0,1fr));margin:12px 0 26px}
+.revision .spec{margin:0}
+.revision .surface{justify-content:safe center}
+@media(max-width:1050px){.revision .pair{grid-template-columns:minmax(0,1fr)}}
+
+/* The conversation review opens on the grid. The complete studio remains
+   available from the directory button, with the same viewport and turn. */
+#directions{display:flex;align-items:center;gap:3px;white-space:nowrap}
+#directions button{font-size:13px;font-weight:500;height:32px;padding-inline:13px;gap:7px}
+#directions i svg{height:15px;width:15px}
+#directions [data-layout="previous"]{margin-left:8px}
+#study{padding:0;width:32px}
+body.study{display:block;background:var(--base);color:var(--sub)}
+body.study main{height:100dvh}
+body.study>:is(header,aside),body.study main>footer,body.study :is(#inspect,#ascii,#tools .divider){display:none}
+body.study #stage{padding:clamp(8px,2vh,22px) clamp(8px,2vw,40px);background:var(--base)}
+body.study #screen{border-radius:0;box-shadow:none}
+#flow{display:flex;align-items:center;gap:4px;white-space:nowrap;color:var(--muted)}
+#flow button{font-size:13px;font-weight:500;height:32px;position:relative;padding-inline:14px}
+#flow button[aria-pressed=true]{color:var(--text);background:transparent}
+#flow button[aria-pressed=true]::after{content:"";position:absolute;inset:auto 14px -12px;height:2px;background:var(--focus)}
+@media(max-width:800px){
+  #flow{gap:0}
+  #flow button{padding-inline:10px}
+  #flow button[aria-pressed=true]::after{inset:auto 10px -6px}
+}
+@media(max-width:630px){
+  body.study[data-flow] #controls{padding:8px;gap:6px}
+  body.study[data-flow] #tools{width:auto;justify-content:flex-end}
+  body.study[data-flow] #tools .select{display:none}
+  #flow button{font-size:12px}
+}
+body.study #controls{width:100%;height:56px;padding:0 24px;margin:0;gap:18px;border-color:color-mix(in srgb,var(--rule) 55%,var(--base))}
+body.study :is(#menu,#tools,#directions){color:var(--muted)}
+body.study #directions button[aria-pressed="true"]{background:var(--field);color:var(--text)}
+body.study #directions button[aria-pressed="true"] i{color:var(--focus)}
+body.study #controls :is(button,.select):hover{background:var(--panel);color:var(--text)}
+body.study #tools .select{border-color:transparent}
+body.study #controls select{color:var(--sub)}
+body.study select option{background:var(--base);color:var(--text)}
+body.study #color{box-shadow:inset 0 0 0 1px var(--muted);background:var(--panel)!important}
+body.study dialog{color:var(--type)}
+body.study.present #stage{padding:6px}
+@media(max-width:1070px){#directions button{padding-inline:9px}#directions button i{display:none}#directions [data-layout="previous"]{margin-left:0}}
+@media(max-width:800px){body.study #controls,#controls:has(#directions:not([hidden])){height:auto;min-height:52px;padding:9px 14px;gap:4px;flex-wrap:wrap}
+  #controls:has(#directions:not([hidden])) #tools{gap:2px}#controls:has(#directions:not([hidden])) .divider{display:none}
+  body.study #tools .select{height:28px}
+}
+@media(max-width:590px){#controls:has(#directions:not([hidden])) #tools{width:100%;justify-content:flex-end}#controls:has(#directions:not([hidden])) #menu{margin-right:auto}
+  body.study #tools{justify-content:space-between!important}body.study #directions{margin-right:auto}
+  body.study #controls{padding-block:6px}#directions button{height:29px}
+}

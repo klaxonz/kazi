@@ -7,6 +7,10 @@ const el = (tag,cls,value) => {
   return n;
 };
 const paths = {
+  plain:"M4 5h16M4 10h10M4 15h16M4 20h12",
+  chat:"M8 4h13v5H8zM3 14h12v5H3z",
+  work:"M3 4h18v16H3zM14 4v16M6 8h5M6 12h3",
+  previous:"M3 12a9 9 0 1 0 2.3-6M3 3v6h6M12 7v5l3 2",
   screen:"M3 4h18v16H3z M3 9h18 M7 6.5h.1 M10 6.5h.1 M7 12l3 2.5L7 17m6 0h4",
   grid:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   palette:"M14 21a9 9 0 1 1 7-10c.4 3.6-2 4.3-5.5 4-2-.3-2.7 1.1-1.2 2.8Q16.4 20 14 21Z M7.2 12h.1 M9.2 7.8h.1 M14 7h.1 M17 10.8h.1",
@@ -39,19 +43,97 @@ function icon(key,n=el("i")){
 }
 document.querySelectorAll("[data-icon]").forEach(n=>icon(n.dataset.icon,n));
 let data, application, scenes, index, id="idle", tab="scenes", size=3, theme=0, ascii=false, inspect=false, zoom=false;
+const single=document.body.hasAttribute("data-flow");
+let layout="plain", focusStudy=document.body.dataset.start==="long";
+let automatic=true, portraitHeight=0, secondFile=false, panel="", preset=0, modelIndex=0, modeIndex=0;
+// Keep the layout comparison at its original size when a conversation
+// opens a search result, a patch or a command. The layout buttons take the
+// reader straight back to the originating turn.
+const studyOrigin=()=>stack.findLastIndex(k=>parentId(k)==="long");
+const inStudy=()=>tab==="scenes"&&(current()==="long"||!single&&focusStudy&&studyOrigin()>=0);
+const inFlow=()=>single&&focusStudy&&tab==="scenes";
+const autoFit=()=>automatic&&(inFlow()||focusStudy&&inStudy());
+let bookmark="long";
+function openFlow(key){
+  // Let Enter act on the terminal after switching from a toolbar button.
+  if($("flow").contains(document.activeElement))document.activeElement.blur();
+  stack.length=0;
+  const pages={long:bookmark,progress:"run_suite",completed:"suite_passed",search:"find_parallel"};
+  if(key!=="long")stack.push(bookmark);
+  go("scenes",pages[key],false);
+}
+function bestGrid(){
+  if(!autoFit())return false;
+  const desk=$("stage"), css=getComputedStyle(desk);
+  const aw=Math.max(1,desk.clientWidth-2*parseFloat(css.paddingLeft));
+  const ah=Math.max(1,desk.clientHeight-2*parseFloat(css.paddingTop));
+  let best=-Infinity, chosen;
+  for(const [w,h] of data.sizes.concat(data.portrait)) {
+    const cw=Math.min(aw/w,ah/(h*2+2),12);
+    const coverage=(cw*w/aw)*(cw*(h*2+2)/ah);
+    // Avoid shrinking text to fit a wide grid in a narrow side pane.
+    // A large empty margin on either side of a 116-column transcript
+    // shouldn't score better than the same text at a comfortable size.
+    const unused=single?Math.max(0,w-160)/340:0;
+    const score=coverage-Math.max(0,8.35-cw)*.32-Math.abs(cw-9.55)*.078-unused;
+    if(score>best){best=score;chosen=[w,h];}
+  }
+  const i=data.sizes.findIndex(v=>v[0]===chosen[0]);
+  const rows=data.sizes[i][1]===chosen[1]?0:chosen[1];
+  const changed=i!==size||portraitHeight!==rows;
+  size=i;portraitHeight=rows;
+  $("autoSize").textContent=chosen.join(" × ");
+  return changed;
+}
+function switchLayout(name) {
+  if(!inStudy()||!data.layouts.includes(name))return;
+  panel="";
+  if($("directions").contains(document.activeElement))document.activeElement.blur();
+  layout=name;
+  if(current()!=="long"){
+    const [origin]=stack.splice(studyOrigin());
+    go("scenes",origin,false);
+  }else render(false);
+}
 const stack=[], folds=new Set(), last={};
 const names=["石墨黑","纸白","Nord","Solarized","单色"];
-const tabs={scenes:"交互原型",app:"程序界面",components:"组件库",style:"视觉规范"};
-const keyName={ArrowUp:"Up",ArrowDown:"Down",Escape:"Esc"," ":"Space"};
+const tabs={scenes:"交互稿",app:"程序现版",components:"组件库",style:"设计说明"};
+const keyName={ArrowLeft:"Left",ArrowRight:"Right",ArrowUp:"Up",ArrowDown:"Down",Escape:"Esc"," ":"Space"};
 const isCompact=()=>matchMedia("(max-width:900px)").matches;
 function isScreen(){return tab==="scenes"||tab==="app"}
-function sceneFrame(name=id,mode=size){
-  if(tab==="app"){
+function sceneFrame(name=id,mode=size,source=tab){
+  if(source==="app"){
     const variant=theme===4?8:theme*2+Number(ascii);
     const ids=application.frames[name+"/"+data.sizes[mode][0]+"/"+variant];
     return [ids.map(i=>application.rows[i]),[],[],[]];
   }
-  return data.frames[name+"/"+data.sizes[mode][0]+"/"+Number(ascii||theme===4)];
+  const active=layout==="work"&&secondFile?"work-tests":layout;
+  const suffix=(active!=="plain"&&inStudy()&&parentId(name)==="long"?"~"+active:"")
+    +(!arguments.length&&autoFit()&&portraitHeight?"@"+portraitHeight:"");
+  const frame=data.frames[name+suffix+"/"+data.sizes[mode][0]+"/"+Number(ascii||theme===4)];
+  if(arguments.length)return frame;
+  let activeFrame=frame;
+  if(panel&&frame[4]?.[panel]){
+    const [y,lines,hits,keys]=frame[4][panel], rows=frame[0].slice();
+    rows.splice(y,lines.length,...lines);
+    activeFrame=[rows,hits,frame[2],keys,frame[4]];
+  }
+  const meta=activeFrame[2].find(t=>t[4]==="StatusLine");
+  if((modelIndex||modeIndex)&&meta&&activeFrame[1].some(t=>t[4]==="@switch-model")){
+    const k=[data.sizes[mode][0],Number(ascii||theme===4),modelIndex,modeIndex].join("/");
+    const [line,targets]=data.choices.variants[k], y=meta[1];
+    const rows=activeFrame[0].slice(), hits=activeFrame[1].filter(t=>t[1]!==y);
+    rows[y]=line;
+    for(const [x,w,a] of targets)hits.push([x,y,w,1,a]);
+    activeFrame=[rows,hits,...activeFrame.slice(2)];
+  }
+  if(preset&&meta){
+    // Frame rows are interned across sizes and menus. Copy only this row.
+    const y=meta[1], rows=activeFrame[0].slice();
+    rows[y]=rows[y].map(run=>run[0]===data.presets[0]?[data.presets[preset],...run.slice(1)]:run);
+    activeFrame=[rows,...activeFrame.slice(1)];
+  }
+  return activeFrame;
 }
 function paintTheme(){
   const vars=document.documentElement.style;
@@ -76,8 +158,12 @@ function paintLines(node,rows){
         n.style.color="var(--"+data.roles[fg]+")";
         if(bg) n.style.background="var(--"+data.roles[bg]+")";
       }
-      if(value.trim()){
+      if((/^▄+$|^▀+$/).test(value)&&fg===3&&bg===0){
+        const side=value[0]==="▄"?"top":"bottom";
+        n.style.background="linear-gradient(to "+side+",var(--selected) 50%,transparent 50%)";
+      }else if(value.trim()){
         const run=el("span","run"+(m&1?" strong":"")+(m&2?" underline":""),value);
+        if(/^[\u3000-\u303f\u3400-\u9fff\uff01-\uff60]+$/.test(value))run.classList.add("han");
         if(m&4)run.style.opacity=".7";
         if(m&8)run.style.fontStyle="italic";
         if(m&16)run.style.textDecoration="line-through";
@@ -90,12 +176,19 @@ function paintLines(node,rows){
   node.replaceChildren(frag);
 }
 function scale(node,w,h,cw){
-  node.style.setProperty("--cw",cw+"px");
-  node.style.setProperty("--ch",cw*2+"px");
-  node.style.setProperty("--fs",cw/0.599+"px");
-  node.style.width=cw*w+"px";node.style.height=cw*2*h+"px";
+  scaleGroup([[node,w,h,cw]]);
+}
+function scaleGroup(samples){
+  // Size every grid before measuring the text. A comparison page can show
+  // fourteen samples and should only have to lay out the page once.
+  for(const [node,w,h,cw] of samples){
+    node.style.setProperty("--cw",cw+"px");
+    node.style.setProperty("--ch",cw*2+"px");
+    node.style.setProperty("--fs",cw/0.599+"px");
+    node.style.width=cw*w+"px";node.style.height=cw*2*h+"px";
+  }
   const scales=[];
-  for(const n of node.querySelectorAll(".run")){
+  for(const [node] of samples)for(const n of node.querySelectorAll(".run")){
     const width=n.parentNode.getBoundingClientRect().width;
     const measured=n.offsetWidth;
     scales.push([n,width/Math.max(1,measured)]);
@@ -105,13 +198,15 @@ function scale(node,w,h,cw){
 function fit(){
   if(!data)return;
   if(!isScreen()){scaleSamples();return;}
-  const [w,h]=data.sizes[size], desk=$("stage"), css=getComputedStyle(desk);
+  const [w,baseHeight]=data.sizes[size], desk=$("stage"), css=getComputedStyle(desk);
+  const h=!peeking&&autoFit()&&portraitHeight?portraitHeight:baseHeight;
   const aw=desk.clientWidth-2*parseFloat(css.paddingLeft);
   const ah=desk.clientHeight-2*parseFloat(css.paddingTop);
   let cw=Math.min(aw/w,ah/(h*2+2),document.body.classList.contains("present")?24:15);
   if(zoom)cw=Math.max(cw,9.6);
   else if(aw<600)cw=Math.max(cw,5.0);
   scale($("screen"),w,h,Math.floor(Math.max(cw,1)*64)/64);
+  fitDraft();
 }
 function region(cls,a,hint,onClick){
   const [x,y,w,h]=a;
@@ -125,22 +220,166 @@ function parentId(key){
   return group?.startsWith("~")?group.slice(1):key;
 }
 function current(){return isScreen()?parentId(id):id}
-function nameOf(key){return index.get(key)?.[2]||({"@back":"返回","@theme":"切换主题"})[key]||key}
+function nameOf(key){
+  const m=data.choices.models.indexOf(key), p=data.choices.modes.indexOf(key);
+  if(m>=0)return ["magpie/deepseek-chat","deepseek/deepseek-chat","ollama/qwen3"][m];
+  if(p>=0)return ["审阅","只读","计划","编辑","自动批准"][p]+"模式";
+  return index.get(key)?.[2]||({
+    "@back":"返回","@shortcuts":panel==="@shortcuts"?"收起快捷键":"展开快捷键",
+    "@switch-model":"选择本轮模型","@switch-mode":"选择权限模式 · Ctrl+P","@budget":"查看上下文余量",
+    "@apply-choice":"确认选择","@effort":"切换请求档位 · Shift+Tab","@theme":"切换主题","@fixture":"预览 fixtures.rs","@tests":"预览 tests.rs",
+    "@context":"选择命令","@model":"选择模型命令","@permission":"选择权限命令",
+    "@fixtures":"选择文件","@tests_file":"选择 tests.rs","@cancel":"取消",
+    "@quote_fixtures":"引用 fixtures.rs","@quote_tests":"引用 tests.rs"
+  })[key]||key;
+}
+let peeking=false;
+function peek(on){
+  if(peeking===on || tab!=="scenes" || !data)return;
+  peeking=on;
+  $("peek").setAttribute("aria-pressed",on);
+  $("capture").textContent=on?"程序快照":"本地原型";
+  $("screen").ariaLabel=on?"程序界面，只读快照":"终端界面预览";
+  paintScreen();
+}
+// The single-column study also accepts a local draft. Use a real text field
+// for selection, wrapping, paste and IME. Nothing leaves the page.
+let editor=null;
+function beginDraft(){
+  editor=el("textarea");
+  editor.rows=1;
+  editor.placeholder="继续提问…";
+  editor.setAttribute("aria-label","本地试写");
+  editor.spellcheck=false;
+  editor.autocomplete="off";
+  editor.oninput=fitDraft;
+  editor.onkeydown=e=>{
+    if(e.isComposing||e.keyCode===229)return;
+    const k=e.key, ctrl=e.ctrlKey||e.metaKey;
+    if(k==="Escape"){
+      e.preventDefault();
+      if(e.repeat)return;
+      if(editor.readOnly)editor.readOnly=false;
+      else editor=null;
+      paintScreen();return;
+    }
+    if(!editor.readOnly&&((k==="Enter"&&e.shiftKey)||(ctrl&&k.toLowerCase()==="j"))){
+      e.preventDefault();
+      editor.setRangeText("\n",editor.selectionStart,editor.selectionEnd,"end");
+      fitDraft();
+      editor.scrollTop=editor.scrollHeight;
+      return;
+    }
+    if(k==="Enter"){
+      e.preventDefault();
+      if(!e.repeat&&editor.value.trim()){
+        editor.readOnly=!editor.readOnly;
+        paintScreen();
+      }
+      return;
+    }
+    if(k==="Tab"&&e.shiftKey){
+      e.preventDefault();
+      if(!e.repeat)activate("@effort");
+    }else if(ctrl&&k.toLowerCase()==="p"){
+      e.preventDefault();
+      activate("@switch-mode");
+    }else if(!editor.value&&["/","@","?"].includes(k)){
+      e.preventDefault();
+      const target=sceneFrame()[3].find(v=>v[0]===k)?.[1];
+      if(target)activate(target);
+    }
+  };
+  paintScreen();
+}
+function mountDraft(node,hits,parts){
+  const [x,y,w]=parts.find(p=>p[4]==="StatusLine");
+  const width=hits.find(v=>v[4]==="long_draft")[2]-2;
+  const box=el("div","trial");
+  Object.assign(box.dataset,{x,y,w,width});
+  box.style.left="calc(var(--cw) * "+(x-1)+")";
+  const mono=ascii||theme===4;
+  const left=el("span","wall left"),right=el("span","wall right");
+  left.textContent=right.textContent=((mono?"|":"│")+"\n").repeat(Math.ceil(y/3));
+  if(editor.readOnly){
+    box.classList.add("submitted");
+    left.textContent=mono?">":"›";
+    const undo=el("button","undo","本地预览    Esc 编辑");
+    undo.onclick=()=>{editor.readOnly=false;paintScreen();};
+    box.append(undo);
+  }else{
+    box.append(right);
+  }
+  box.append(left,editor);
+  node.append(box);
+  fitDraft();
+  editor.focus({preventScroll:true});
+}
+function fitDraft(){
+  if(!editor?.isConnected)return;
+  const box=editor.parentElement, node=$("screen");
+  const {y,w,width}=box.dataset, top=Number(y), preview=editor.readOnly;
+  const ch=parseFloat(node.style.getPropertyValue("--ch"));
+  const full=editor.value.length>0;
+  const textWidth=Number(full?w:width);
+  box.style.width="calc(var(--cw) * "+(textWidth+2)+")";
+  // The browser measures wrapped lines at the terminal's current font size.
+  const scroll=editor.scrollTop;
+  editor.style.height="0px";
+  const n=Math.min(Math.floor(top/3),Math.max(1,Math.round(editor.scrollHeight/ch)));
+  editor.style.height="calc(var(--ch) * "+n+")";
+  editor.scrollTop=scroll;
+  box.style.top="calc(var(--ch) * "+(top+2-n-(preview?3:0))+")";
+  box.style.setProperty("--extra",n-1);
+  const head=top>=22?4:2;
+  const lines=[...node.querySelectorAll(".line")];
+  // Consume unused rows before moving the transcript. Scroll old turns out
+  // as a whole instead of leaving the tail of a sentence under the header.
+  const last=lines.findLastIndex((l,i)=>i<top&&l.textContent.trim());
+  const shift=preview?n+2:n-1;
+  const historyShift=Math.max(0,shift-Math.max(0,top-2-last));
+  const turns=sceneFrame()[2].filter(p=>p[4]==="UserTurn").map(p=>p[1]);
+  const visible=turns.find(i=>i-historyShift>=head)??head+historyShift;
+  for(const [i,line] of lines.entries()){
+    if(i<head||i>top)continue;
+    const delta=i===top?(preview?0:shift):historyShift;
+    line.style.translate="0 "+(-delta*ch)+"px";
+    line.style.visibility=i<visible?"hidden":"";
+  }
+  for(const t of node.querySelectorAll(".target")){
+    const row=Number(t.dataset.row);
+    if(row<head)continue;
+    if(row<=top){
+      const delta=row===top?(preview?0:shift):historyShift;
+      t.style.translate="0 "+(-delta*ch)+"px";
+      t.hidden=row<visible;
+    }else t.hidden=full||t.dataset.action==="long_draft";
+  }
+}
 function paintScreen(){
-  const [rows,hits,parts]=sceneFrame(), node=$("screen");
+  const [rows,hits,parts]=peeking?sceneFrame(current(),size,"app"):sceneFrame(), node=$("screen");
   paintLines(node,rows);
   if(inspect){
     for(const part of parts){
       const name=part[4];
-      const n=region("part",part,name+"  "+part[2]+" × "+part[3],()=>go("components",name));
+      // The status has its own inspector. Keep the complete second line
+      // available to open the containing composer, even at a fractional zoom.
+      const [x,y,w,h]=part;
+      const area=(name==="Composer"||name==="Query")&&h===2?[x,y+1,w,1]:part;
+      const n=region("part",area,name+"  "+w+" × "+h,()=>go("components",name));
       n.append(el("small",null,name));node.append(n);
     }
   }else for(const hit of hits){
     const a=hit[4];
-    node.append(region("target",hit,nameOf(a),()=>activate(a)));
+    const editable=inFlow()&&!panel&&id==="long"&&a==="long_draft";
+    const button=region("target",hit,editable?"试写追问 · 仅本地预览":nameOf(a),editable?beginDraft:()=>activate(a));
+    button.dataset.action=a;button.dataset.row=hit[1];
+    if(parts.some(p=>p[4]==="StatusLine"&&Math.abs(hit[1]-p[1])<=1))button.classList.add("dock-item");
+    node.append(button);
   }
-  $("stage").scrollTo(0,0);
+  if(!peeking)$("stage").scrollTo(0,0);
   fit();
+  if(editor&&inFlow()&&!panel&&!peeking&&!inspect&&id==="long")mountDraft(node,hits,parts);
 }
 function list(){
   if(isScreen())return scenes;
@@ -181,11 +420,25 @@ function render(scroll=true){
   const items=list(),item=items.find(i=>i[0]===current())||items[0];
   if(!item)return;
   const isScene=isScreen();
+  const study=inStudy(), flow=inFlow(), focused=flow||study&&focusStudy;
+  document.body.classList.toggle("study",focused);
+  $("flow").hidden=!flow;
+  $("directions").hidden=!study||flow;
+  $("crumb").hidden=study||flow;
+  if(flow){
+    if(study)bookmark=id;
+    const buttons=[...$("flow").children];
+    const active=id==="suite_stopped"?"progress":[current(),...stack.slice().reverse().map(parentId)].find(k=>buttons.some(b=>b.dataset.page===k));
+    for(const b of buttons)b.setAttribute("aria-pressed",b.dataset.page===active);
+  }
+  $("study").hidden=!study||focused;
+  $("menu").title=$("menu").ariaLabel=focused?"打开设计目录":"切换目录";
+  for(const button of $("directions").children)button.setAttribute("aria-pressed",button.dataset.layout===layout);
   const detail=isScene?index.get(id)||item:item;
   document.title="kazi · "+item[2]+" — "+tabs[tab];
   $("crumb").replaceChildren(el("span",null,item[1]),icon("arrow"),el("b",null,item[2]));
   $("capture").textContent=tab==="app"?"程序快照":"本地原型";
-  const note=tab==="app"?"只读画面，来自 Kazi 的 Screen::draw。按 Shift + X 对照同场景的交互原型。":isScene?(id==="progress"&&size<3?"单栏时当前步骤回到对话上方，队列靠近输入区。切到 120 × 34 可查看右栏。":detail[3]):tab==="components"?"点击示例标题可回到对应的完整界面。右侧数字表示组件占用的字符列数和行数。":"从同一份 Rust 布局和颜色定义生成。切换主题或字形可对照查看。";
+  const note=tab==="app"?"程序快照，只读。按 Shift + X 回到交互稿。":isScene?(id==="progress"&&size<3?"Tab 查看步骤，Ctrl+O 展开输出。切到 120 × 34 查看侧栏。":detail[3]):tab==="components"?"点击示例标题可回到对应的完整界面。右侧数字表示组件占用的字符列数和行数。":"示例由终端字符网格生成。点击标题查看整屏。";
   $("desc").replaceChildren(icon("info"),note);
   $("counter").textContent=String(items.indexOf(item)+1).padStart(2,"0")+" / "+items.length;
   $("query").placeholder="查找"+(isScene?"场景":tab==="components"?"组件":"规范");
@@ -193,17 +446,22 @@ function render(scroll=true){
   for(const n of document.querySelectorAll("nav button"))n.setAttribute("aria-current",n.dataset.tab===tab?"page":"false");
   for(const key of ["stage","inspect","zoom","sizes","present"])$(key).hidden=!isScene;
   $("inspect").hidden=tab!=="scenes";
+  $("peek").hidden=tab!=="scenes";
   $("screen").ariaLabel=tab==="app"?"程序界面，只读快照":"终端界面预览";
   $("doc").hidden=isScene;
   document.querySelector(".divider").hidden=!isScene;
   $("inspect").setAttribute("aria-pressed",inspect);
   $("zoom").setAttribute("aria-pressed",zoom);
-  $("size").value=size;
+  $("autoSize").hidden=!focused;
+  bestGrid();
+  $("size").value=autoFit()?"auto":size;
   paintTheme();tree(scroll);
   if(isScene)paintScreen();else showSample(id);
 }
 function go(next,key,remember=true){
   if(!data)return;
+  panel="";
+  if(peeking)peek(false);
   if(remember&&tab==="scenes"&&next==="scenes"&&parentId(key)!==parentId(id))stack.push(id);
   last[tab]=id;
   if(tab!=="scenes"&&next==="scenes"&&key!==last.scenes)inspect=false;
@@ -218,9 +476,41 @@ function go(next,key,remember=true){
   if(location.hash!==hash)history.replaceState(null,"",hash);
   render();
 }
+// Shift+X is a persistent comparison. Return to the exact selection, not
+// the parent scene, when inspecting an unchecked file or a pending decision.
+function compareView(){
+  const back=last.scenes;
+  if(tab==="app"){
+    go("scenes",back && parentId(back)===id ? back : id,false);
+  } else {
+    go("app",current(),false);
+  }
+}
 function activate(key){
-  if(key==="@theme"){theme=(theme+1)%5;render(false);}
-  else if(key==="@back")go("scenes",stack.pop()||"idle",false);
+  const {models,modes}=data.choices;
+  if(key==="@switch-model")key=models[modelIndex];
+  if(key==="@switch-mode")key=modes[modeIndex];
+  if(key==="@apply-choice"){
+    if(models.includes(panel))modelIndex=models.indexOf(panel);
+    if(modes.includes(panel))modeIndex=modes.indexOf(panel);
+    panel="";
+    paintScreen();
+  }
+  else if(key==="@effort"){
+    preset=(preset+1)%data.presets.length;
+    paintScreen();
+  }
+  else if(key==="@cancel"||tab==="scenes"&&sceneFrame()[4]?.[key]){
+    panel=key==="@cancel"||key===panel?"":key;
+    paintScreen();
+  }
+  else if(key==="@theme"){theme=(theme+1)%5;render(false);}
+  else if(key==="@fixture"||key==="@tests"){secondFile=key==="@tests";render(false);}
+  else if(key==="@back"){
+    const previous=stack.pop()||"idle";
+    const updated="added_"+previous;
+    go("scenes",id==="queue_added"&&index.has(updated)?updated:previous,false);
+  }
   else if(index.has(key))go("scenes",key);
 }
 function step(dir){
@@ -228,7 +518,7 @@ function step(dir){
   go(tab,items[(items.findIndex(i=>i[0]===current())+dir+items.length)%items.length][0]);
 }
 function route(){
-  const key=location.hash.slice(1);
+  const key=location.hash.slice(1)||document.body.dataset.start||"idle";
   if(key.startsWith("app/"))return go("app",parentId(key.slice(4)),false);
   go(Object.hasOwn(patterns,key)?"components":Object.hasOwn(guides,key)?"style":"scenes",key||"idle",false);
 }
@@ -276,7 +566,7 @@ function fitGallery(){
 function showKeys(){
   const commands=[["上一个 / 下一个","←  →"],["搜索目录","Ctrl + K"],["场景总览","G"],["切换主题","Shift + T"]];
   if(isScreen())commands.push(["程序与原型对照","Shift + X"],["演示模式","P"],["切换原始字号","Z"]);
-  if(tab==="scenes")commands.push(["组件标注","I"]);
+  if(tab==="scenes")commands.push(["按住查看现版","X"],["组件标注","I"]);
   if(tab==="scenes")for(const [key,target] of sceneFrame()[3]){
     if(["Ctrl+T","Ctrl+R","Ctrl+K","Ctrl+F","Alt+Up"].includes(key))continue;
     commands.push([nameOf(target),key]);
@@ -287,11 +577,12 @@ function showKeys(){
   $("dialog").showModal();
 }
 function onkey(e){
-  if(!data||$("dialog").open||$("gallery").open||e.isComposing)return;
+  if(e.target.tagName==='TEXTAREA'||!data||$("dialog").open||$("gallery").open||e.isComposing)return;
   if(e.altKey&&e.key!=="ArrowUp")return;
   const k=e.key, ctrl=e.ctrlKey||e.metaKey;
   if(ctrl&&k.toLowerCase()==="k"){
     e.preventDefault();if(document.body.classList.contains("present"))present();
+    if(inFlow()||inStudy()&&focusStudy){focusStudy=false;render();}
     document.body.classList.remove("hide");if(isCompact())document.body.classList.add("show");$("query").focus();return;
   }
   if(e.target===$("query")){
@@ -300,24 +591,47 @@ function onkey(e){
     return;
   }
   if(e.target.tagName==="SELECT")return;
+  if(!ctrl&&!e.shiftKey&&k.toLowerCase()==="x"&&tab==="scenes"){e.preventDefault();peek(true);return;}
+  if(peeking){e.preventDefault();return;}
+  if(!ctrl&&(inFlow()||inStudy())&&/^[1-4]$/.test(k)){
+    e.preventDefault();
+    if(inFlow())openFlow($("flow").children[+k-1].dataset.page);
+    else switchLayout(data.layouts[+k-1]);
+    return;
+  }
   if(!ctrl&&k==="T"){activate("@theme");return;}
   if(!ctrl&&k.toLowerCase()==="g"){gallery();return;}
   if((k==="Enter"||k===" ")&&e.target.tagName==="BUTTON"&&e.target.matches(":focus-visible"))return;
   if(ctrl&&["r","f","w"].includes(k.toLowerCase()))return;
-  if(k==="ArrowRight"||k==="ArrowLeft"){e.preventDefault();step(k==="ArrowRight"?1:-1);return;}
+  if(k==="ArrowRight"||k==="ArrowLeft"){
+    e.preventDefault();
+    const target=panel&&sceneFrame()[3].find(([name])=>name===keyName[k])?.[1];
+    if(target)activate(target);else step(k==="ArrowRight"?1:-1);
+    return;
+  }
+  if(!ctrl&&k==="Escape"&&panel){
+    e.preventDefault();
+    if(!e.repeat)activate("@cancel");
+    return;
+  }
+  if(!ctrl&&k==="?"&&tab==="scenes"&&sceneFrame()[4]?.["@shortcuts"]){
+    e.preventDefault();
+    if(!e.repeat)activate("@shortcuts");
+    return;
+  }
   if(k==="?"&&!ctrl){showKeys();return;}
   if(k==="Escape"&&document.body.classList.contains("present")){present();return;}
   if(k==="Escape"&&document.body.classList.contains("show")){document.body.classList.remove("show");return;}
   if(!isScreen())return;
-  if(!ctrl&&e.shiftKey&&k.toLowerCase()==="x"){go(tab==="app"?"scenes":"app",current(),false);return;}
+  if(!ctrl&&e.shiftKey&&k.toLowerCase()==="x"){if(!e.repeat)compareView();return;}
   if(tab==="app"){
     if(!ctrl&&k.toLowerCase()==="p")present();
     if(!ctrl&&k.toLowerCase()==="z")$("zoom").click();
     return;
   }
-  const key=e.altKey?"Alt+Up":ctrl?"Ctrl+"+k.toUpperCase():keyName[k]||k;
+  const key=e.altKey?"Alt+Up":e.shiftKey&&k==="Tab"?"Shift+Tab":ctrl?"Ctrl+"+(k.length===1?k.toUpperCase():k):keyName[k]||k;
   const target=sceneFrame()[3].find(t=>t[0]===key)?.[1];
-  if(e.repeat&&["Enter","Space","y","a","n","o"].includes(key)){e.preventDefault();return;}
+  if(e.repeat&&["Enter","Space","Shift+Tab","y","a","n","o"].includes(key)){e.preventDefault();return;}
   if(target){e.preventDefault();activate(target);return;}
   if(!ctrl){
     if(k.toLowerCase()==="p")present();
@@ -339,9 +653,22 @@ async function start(){
   index=new Map(data.catalog.map(item=>[item[0],item]));
   if(matchMedia("(max-width:630px)").matches)size=0;
   else if(matchMedia("(max-width:950px)").matches)size=2;
+  const autoSize=new Option("自适应","auto");autoSize.id="autoSize";$("size").add(autoSize);
+  $("size").onfocus=()=>{autoSize.textContent="自适应";};
+  $("size").onblur=()=>{if(autoFit())bestGrid();};
   for(const [i,n] of data.sizes.entries())$("size").add(new Option(n.join(" × "),i));
   names.forEach((n,i)=>$("theme").add(new Option(n,i)));
-  $("size").onchange=e=>{size=+e.target.value;e.target.blur();render(false);};
+  $("size").onchange=e=>{automatic=e.target.value==="auto";if(!automatic)size=+e.target.value;e.target.blur();render(false);};
+  // A single trackpad gesture should not jump across the entire transcript.
+  let lastScroll=0;
+  $("screen").addEventListener("wheel",e=>{
+    if(editor?.isConnected||tab!=="scenes"||(current()!=="long"&&!id.startsWith("find_"))||zoom||inspect||peeking||e.ctrlKey||Math.abs(e.deltaY)<=Math.abs(e.deltaX))return;
+    e.preventDefault();
+    const time=performance.now();
+    if(time-lastScroll<150)return;
+    const target=sceneFrame()[3].find(t=>t[0]===(e.deltaY<0?"Up":"Down"))?.[1];
+    if(target){lastScroll=time;activate(target);}
+  },{passive:false});
   $("theme").onchange=e=>{theme=+e.target.value;e.target.blur();render(false);};
   $("ascii").onclick=()=>{ascii=!ascii;render(false);};
   $("inspect").onclick=()=>{inspect=!inspect;render(false);};
@@ -350,11 +677,24 @@ async function start(){
   $("filter").querySelector("kbd").textContent=/Mac/.test(navigator.platform)?"⌘ K":"Ctrl K";
   $("prev").onclick=$("before").onclick=()=>step(-1);
   $("next").onclick=$("after").onclick=()=>step(1);
-  $("menu").onclick=()=>document.body.classList.toggle(isCompact()?"show":"hide");
+  $("menu").onclick=()=>{
+    if(inFlow()||inStudy()&&focusStudy){
+      focusStudy=false;
+      document.body.classList.remove("hide");
+      if(isCompact())document.body.classList.add("show");
+      render();return;
+    }
+    document.body.classList.toggle(isCompact()?"show":"hide");
+  };
+  $("study").onclick=()=>{focusStudy=true;if(single)layout="plain";document.body.classList.remove("show");render();};
+  for(const button of $("flow").children)button.onclick=()=>openFlow(button.dataset.page);
+  for(const button of $("directions").children)button.onclick=()=>switchLayout(button.dataset.layout);
   $("brand").onclick=()=>go(tab==="app"?"app":"scenes","idle");
   for(const n of document.querySelectorAll("nav button"))n.onclick=()=>{
     const next=n.dataset.tab;
-    if(next!==tab)go(next,isScreen()&&(next==="app"||next==="scenes")?current():last[next]);
+    if(next===tab)return;
+    if(isScreen()&&(next==="app"||next==="scenes"))compareView();
+    else go(next,last[next]);
   };
   $("present").onclick=$("close").onclick=present;
   $("overview").onclick=gallery;
@@ -371,9 +711,20 @@ async function start(){
   });
   $("desk").addEventListener("click",()=>document.body.classList.remove("show"));
   document.addEventListener("keydown",onkey);
+  document.addEventListener("keyup",e=>{if(e.key.toLowerCase()==="x")peek(false)});
+  $("peek").onpointerdown=e=>{
+    if(e.button!==0)return;
+    e.preventDefault();
+    $("peek").setPointerCapture(e.pointerId);
+    peek(true);
+  };
+  $("peek").onlostpointercapture=()=>peek(false);
+  $("peek").onkeydown=e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();peek(true)}};
+  $("peek").onkeyup=()=>peek(false);
+  window.addEventListener("blur",()=>peek(false));
   window.addEventListener("hashchange",route);
   route();
-  new ResizeObserver(fit).observe($("desk"));
+  new ResizeObserver(()=>{if(bestGrid())paintScreen();else fit();}).observe($("desk"));
   document.fonts.ready.then(fit);
 }
 start().catch(e=>{$("stage").textContent="预览无法载入，请使用支持 DecompressionStream 的新版浏览器打开。";console.error(e);});
