@@ -70,7 +70,7 @@ impl Screen {
                 _ => ui::layout::workspace(area),
             };
             let header = ui::Header::new(content, false);
-            self.draw_session_heading(f, header.nav, false);
+            self.draw_session_heading(f, header.nav, false, false);
             ui::rule(f, header.rule, self.theme);
             self.overlay_body.set(header.body.height.saturating_sub(4));
             self.overlay_hit
@@ -237,10 +237,10 @@ impl Screen {
         if self.overlay.is_some() || approval.is_some() {
             self.composer_hits.borrow_mut().clear();
         }
-        if let Some(draft) = draft.filter(|_| self.overlay.is_none() || dock) {
-            self.draw_input(f, input, draft);
-        }
-        self.draw_session_heading(f, header.nav, home);
+        let location_in_editor = draft
+            .filter(|_| self.overlay.is_none() || dock)
+            .is_some_and(|draft| self.draw_input(f, input, draft));
+        self.draw_session_heading(f, header.nav, home, location_in_editor);
         if let Some(view) = approval {
             input.width = approval_width;
             if queue_rows == 0 && self.reading.get().is_none() && area.height >= 24 {

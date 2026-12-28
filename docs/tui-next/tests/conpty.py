@@ -56,16 +56,19 @@ def check(binary, scene="idle"):
     alt_up = "\x1b[1;3A"
     try:
         if scene == "long":
+            plain = bool(os.getenv("NO_COLOR"))
+            fast, balanced, deep = ("快速", "均衡", "深入") if plain else ("◔", "◐", "◕")
+            project = "~/Code/kazi  git main" if plain else "📁 ~/Code/kazi  ⑂ main"
             step(None, "fixtures.rs", "context::compact", "deepseek-chat", missing=["You ", "继续提问", "快捷键", "30.7k", "magpie/"])
             step("?", "收起", "改动", "测试", "查找", "deepseek-chat", "Shift+Tab", "Ctrl+P", "24%")
             step(escape, "deepseek-chat", "128k", "24%", "main", "审阅", missing=["收起","快捷键","30.7k"])
             saved = rows()
-            step("\x1b[Z", "深入", missing=["均衡"])
+            step("\x1b[Z", deep + " deepseek-chat", missing=[balanced + " deepseek-chat"])
             assert rows()[:-2] == saved[:-2] and rows()[-1:] == saved[-1:]
-            step("/", "深入", "上下文用量")
-            step("\x1b[Z", "快速", "上下文用量")
-            step(escape, "快速", "24%", missing=["上下文用量"])
-            step("\x1b[Z", "均衡", "24%")
+            step("/", deep + " deepseek-chat", "上下文用量")
+            step("\x1b[Z", fast + " deepseek-chat", "上下文用量")
+            step(escape, fast + " deepseek-chat", "24%", missing=["上下文用量"])
+            step("\x1b[Z", balanced + " deepseek-chat", "24%")
             assert rows() == saved
             step("/", "上下文用量")
             step(enter, "已用", "30,720", "97,280", "明细")
@@ -122,9 +125,10 @@ def check(binary, scene="idle"):
             resize(93, 33)
             step(None, "2 轮", "fixtures.rs", "End")
             assert "2 轮" in rows()[-3], rows()
-            assert "~/Code/kazi" in rows()[0] and "git main" in rows()[0]
+            assert project in rows()[-2] and "~/Code/kazi" not in rows()[0]
             resize(60, 20)
             step(None, "2 轮", "tests.rs", "End")
+            assert project in rows()[0] and "~/Code/kazi" not in rows()[-2]
             assert "继续提问" not in rows()[-1] and "End" in rows()[-3]
             assert all(s in rows()[-2] for s in ["deepseek-chat","128k","24%"])
             step("/", "/permission", "取消")

@@ -525,7 +525,7 @@ fn single_column_conversation() {
             let top = h as usize - if state == "two" { 3 } else { 2 };
             let meta = &rows[top];
             assert!(
-                ["deepseek-chat", "balanced", "Review", "24%", "128k"]
+                ["◐ deepseek-chat", "Review", "24%", "128k"]
                     .iter()
                     .all(|v| meta.contains(v)),
                 "{meta}"

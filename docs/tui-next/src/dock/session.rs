@@ -3,15 +3,21 @@ use crate::kit::*;
 
 pub const EFFORT: &str = "@effort";
 pub const PRESETS: [&str; 3] = ["均衡", "深入", "快速"];
+pub const DIALS: [&str; 3] = ["◐", "◕", "◔"];
+const INLINE_PROJECT: u16 = 88;
 
 /// Preview only. Keep the same cell width so a change never moves the meter.
 pub fn apply_preset(s: &mut Sheet, index: usize) {
     if let Some(hit) = s.hits.iter().find(|t| t.action == EFFORT) {
         let r = hit.area;
-        let label = PRESETS[index];
+        let label = if s.ascii {
+            PRESETS[index]
+        } else {
+            DIALS[index]
+        };
         assert_eq!(cols(label), r.width);
         super::clear(s, r);
-        s.text(r.x, r.y, Info, label);
+        s.text(r.x, r.y, Focus, label);
     }
 }
 
@@ -169,14 +175,14 @@ fn usage(s: &mut Sheet, r: Rect, left: u16, cn: bool) {
     let width = labels + bar;
     let start = r.right() - width;
     assert!(start >= left, "context does not fit {r:?} {left}");
-    let x = s.text(start, r.y, Sub, &percent) + 1;
+    let x = s.text(start, r.y, Focus, &percent) + 1;
     if bar > 0 {
         let used = (u32::from(bar) * USED / LIMIT) as u16;
         let (fill, rest) = if s.ascii { ("=", "-") } else { ("━", "─") };
         s.text(x, r.y, Focus, &fill.repeat(usize::from(used)));
         s.text(x + used, r.y, Rule, &rest.repeat(usize::from(bar - used)));
     }
-    s.end(r, r.y, Sub, &limit);
+    s.end(r, r.y, Focus, &limit);
     s.hit(
         Rect::new(start, r.y, width, 1),
         if cn { BUDGET } else { "performance" },
@@ -184,9 +190,16 @@ fn usage(s: &mut Sheet, r: Rect, left: u16, cn: bool) {
 }
 
 pub fn location(s: &mut Sheet, x: u16, y: u16) -> u16 {
-    let end = s.text(x, y, Sub, DIRECTORY);
+    let name = if s.ascii {
+        x
+    } else {
+        s.text(x, y, Focus, "📁 ")
+    };
+    let mut end = s.text(name, y, Muted, "~/Code/");
+    end = s.text(end, y, Focus, "kazi");
     s.hit(Rect::new(x, y, end - x, 1), "session_switch");
-    let last = s.text(end + 2, y, Muted, "git main");
+    let branch = s.text(end + 2, y, Focus, if s.ascii { "git " } else { "⑂ " });
+    let last = s.text(branch, y, Sub, "main");
     s.hit(Rect::new(end + 2, y, last - end - 2, 1), "diff");
     last
 }
@@ -195,7 +208,22 @@ impl Choice {
     pub fn line(self, s: &mut Sheet, r: Rect, cn: bool, live: bool, usage_visible: bool) {
         let y = r.y;
         let (_, model) = BACKENDS[self.model];
-        let mut x = s.bold(r.x, y, Text, model);
+        let preset = if !s.ascii {
+            DIALS[0]
+        } else if cn {
+            PRESETS[0]
+        } else if r.width >= 62 {
+            "balanced"
+        } else {
+            "bal."
+        };
+        let start = s.text(r.x, y, Focus, preset) + 1;
+        if cn && !live {
+            s.hit(Rect::new(r.x, y, cols(preset), 1), EFFORT);
+            s.key("Shift+Tab", EFFORT);
+            s.key("Ctrl+P", OPEN_MODE);
+        }
+        let mut x = s.bold(start, y, Focus, model);
         // A deliberate switch to a second route for the same model needs
         // a visible distinction. Other provider information lives in the picker.
         if self.model == 1 && cn {
@@ -203,28 +231,17 @@ impl Choice {
         }
         if !live {
             s.hit(
-                Rect::new(r.x, y, x - r.x, 1),
+                Rect::new(start, y, x - start, 1),
                 if cn { OPEN_MODEL } else { "models" },
             );
         }
-        let gap = 2;
-        x += gap;
-        let preset = if cn {
-            PRESETS[0]
-        } else if r.width >= 62 {
-            "balanced"
-        } else {
-            "bal."
-        };
-        if cn && !live {
-            s.hit(Rect::new(x, y, cols(preset), 1), EFFORT);
-            s.key("Shift+Tab", EFFORT);
-            s.key("Ctrl+P", OPEN_MODE);
+        let gap = if r.width >= 100 { 3 } else { 2 };
+        if cn && s.area().width >= INLINE_PROJECT {
+            x = location(s, x + gap, y);
         }
-        x = s.text(x, y, Info, preset);
         x += gap;
         let review = if cn { LABELS[self.mode] } else { "Review" };
-        let end = s.bold(x, y, if self.mode == 4 { Warn } else { Focus }, review);
+        let end = s.bold(x, y, if self.mode == 4 { Bad } else { Focus }, review);
         if !live {
             s.hit(
                 Rect::new(x, y, end - x, 1),
@@ -237,6 +254,8 @@ impl Choice {
     }
 }
 pub fn header(s: &mut Sheet, r: Rect) {
-    let path_width = cols(DIRECTORY) + 10;
-    location(s, r.right() - path_width - 4, r.y);
+    if s.area().width < INLINE_PROJECT {
+        let path_width = cols(DIRECTORY) + if s.ascii { 10 } else { 11 };
+        location(s, r.right() - path_width - 4, r.y);
+    }
 }

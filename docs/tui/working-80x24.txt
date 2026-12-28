@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                     D:/tmp  git main  F1  
+   K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
      Plan  2/4 done · patch the assertion                                       
        • patch the assertion                                                    
@@ -20,5 +20,5 @@
                                                                                 
      The failure was a stale let n = binding —                                  
      1 job                                                                      
-  ╭─ deepseek-chat  high  Edit                     73.3% ━━━━━━━━━━──── 60k ─╮  
+  ╭─ ◕ deepseek-chat  Edit                         73.3% ━━━━━━━━━━──── 60k ─╮  
   ╰─                                                                      ■ ─╯  

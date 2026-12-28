@@ -42,9 +42,11 @@ with sync_playwright() as p:
         meta = next(i for i, line in enumerate(original) if "deepseek-chat" in line)
         menu, entry = meta-1, meta+1
         assert entry == len(original)-1 and not original[menu].strip()
-        assert all(v in original[meta] for v in ("均衡", "审阅", "128k", "24%"))
+        assert all(v in original[meta] for v in ("◐", "审阅", "128k", "24%"))
         assert not any(t in original[entry] for t in ("快捷键","继续提问","命令","文件"))
-        assert not any(t in original[meta] for t in ("30.7k","上下文","magpie/","main"))
+        assert not any(t in original[meta] for t in ("30.7k","上下文","magpie/","均衡"))
+        inline = page.evaluate("data.sizes[size][0] >= 88")
+        assert ("⑂ main" in original[meta]) == inline
         assert not any(k in original[entry] for k in ("改动","测试","查找"))
         assert sum("main" in line and "~/Code/kazi" in line for line in original)==1
         assert any("7.5s" in line and "$0.0004" in line for line in original[:menu])
@@ -63,11 +65,11 @@ with sync_playwright() as p:
         key("Escape", "long")
         assert content() == original
         key("Shift+Tab","long")
-        assert content()[meta]==original[meta].replace("均衡","深入")
+        assert content()[meta]==original[meta].replace("◐","◕")
         assert content()[:meta]==original[:meta] and content()[entry:]==original[entry:]
         key("/","long")
         key("Shift+Tab","long")
-        assert content()[meta]==original[meta].replace("均衡","快速") and "/model" in content()[menu]
+        assert content()[meta]==original[meta].replace("◐","◔") and "/model" in content()[menu]
         key("Escape","long")
         page.locator('#screen button[title*="切换请求档位"]').click()
         assert content()==original
@@ -149,7 +151,7 @@ with sync_playwright() as p:
             assert abs(top-bar.bounding_box()["y"]-height)<1
             assert page.locator("#screen").bounding_box()==rect
             key("Shift+Tab", "long")
-            assert "深入" in bar.text_content() and editor.input_value()==value
+            assert "◕" in bar.text_content() and editor.input_value()==value
             key("Shift+Tab","long")
             key("Shift+Tab","long")
             key("Enter","long")

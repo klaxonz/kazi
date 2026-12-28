@@ -159,10 +159,13 @@ Chat and `run` share the same engine and sessions.
   File and permission confirmations keep their decision keys visible.
 - **Read one conversation column.** Questions start with `›`. The text of
   questions, replies and drafts shares a left edge. A blank line separates
-  replies and two lines separate turns. The header shows the session, working
-  directory and Git branch when available.
-- **Check the next request above the cursor.** The upper edge of the editor
-  shows the model, reasoning level, permission mode and estimated context use.
+  replies and two lines separate turns. The header shows the session name.
+- **Check the next request above the cursor.** The dial before the model
+  shows the reasoning preset. Click it to choose `◔ fast`, `◐ balanced` or
+  `◕ deep`. The balanced preset leaves the reasoning level to the provider.
+  The directory and Git branch sit next to the model when space allows,
+  moving into the header in narrow windows. Click the directory for its
+  full path. Permissions and estimated context use stay above the draft.
   Click a field for details or to change it when available. `/model` shows
   the full route and `/context` shows used and remaining tokens. The latest
   answer keeps a compact receipt with elapsed time and reported usage. Open

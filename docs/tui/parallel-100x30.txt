@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                                         D:/tmp  git main  F1  
+   K   fix-flaky-test                                                                           F1  
                                                                                                     
      Plan  1/3 done · Check build and tests                                                         
    › Check the failing build and review the patch                                                   
@@ -26,5 +26,5 @@
                                                                                                     
                                                                                                     
                                                                                                     
-  ╭─ deepseek-chat  balanced  Edit                                    0% ────────────────── 60k ─╮  
+  ╭─ ◐ deepseek-chat  📁 D:/tmp  ⑂ main  Edit                         0% ────────────────── 60k ─╮  
   ╰─                                                                                          ■ ─╯  

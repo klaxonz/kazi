@@ -836,10 +836,15 @@ fn prompt_and_shortcuts_share_one_surface_without_moving_a_turn() {
             assert_eq!(first, 2); // Only the send action and entered text change.
             assert!(lines(&draft)[0].contains('?'));
             let meta = &lines(&plain)[status.y as usize];
-            let place = &lines(&plain)[0];
+            let header = &lines(&plain)[0];
+            let place = if w >= 88 { meta } else { header };
             assert!(place.contains("~/Code/kazi") && place.contains("main"));
+            assert_ne!(meta.contains("main"), header.contains("main"));
+            if !ascii {
+                assert!(place.contains("📁 ~/Code/kazi  ⑂ main"), "{place}");
+            }
             assert!(meta.contains("审阅") && !meta.contains("写入前审阅"));
-            for hidden in ["~/Code/kazi", "magpie/", "30.7k", "上下文"] {
+            for hidden in ["magpie/", "30.7k", "上下文"] {
                 assert!(!meta.contains(hidden));
             }
             if status.width >= 108 {
@@ -888,7 +893,8 @@ fn prompt_and_shortcuts_share_one_surface_without_moving_a_turn() {
                     assert_eq!(dock::expand(&mut s), None);
                     continue;
                 }
-                for field in ["deepseek-chat", "均衡", "审阅", "128k", "24%"] {
+                let effort = if ascii { "均衡" } else { "◐" };
+                for field in ["deepseek-chat", effort, "审阅", "128k", "24%"] {
                     assert!(row.contains(field), "{id} {field} {row}");
                 }
                 assert!(!row.contains("命令") && !row.contains("测试") && !row.contains("改动"));
@@ -1055,7 +1061,7 @@ fn local_configuration_preserves_the_transcript_and_capacity() {
 
 #[test]
 fn preset_switch_only_changes_the_selected_label() {
-    use dock::session::{apply_preset, EFFORT, PRESETS};
+    use dock::session::{apply_preset, DIALS, EFFORT, PRESETS};
     for w in 60..=210 {
         for ascii in [false, true] {
             let mut s = draw("long", w, 32, ascii);
@@ -1065,8 +1071,9 @@ fn preset_switch_only_changes_the_selected_label() {
                 .keys
                 .iter()
                 .any(|(key, t)| key == "Shift+Tab" && t == EFFORT));
-            assert_eq!(r.width, 4);
-            for (i, label) in PRESETS.iter().enumerate() {
+            let values = if ascii { PRESETS } else { DIALS };
+            assert_eq!(r.width, if ascii { 4 } else { 1 });
+            for (i, label) in values.iter().enumerate() {
                 apply_preset(&mut s, i);
                 assert!(lines(&s)[r.y as usize].contains(label));
                 for (j, (a, b)) in s.grid.content.iter().zip(&before.content).enumerate() {

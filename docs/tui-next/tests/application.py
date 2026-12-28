@@ -148,7 +148,7 @@ def conversation(chat):
     marker = chat.project / "marker.txt"
     marker.write_text("original\n", encoding="utf8")
     rows = chat.wait(
-        "git main",
+        "⑂ main",
         "Review",
         MODELS[0],
         "60k",
@@ -156,12 +156,29 @@ def conversation(chat):
         predicate=empty_editor,
     )
     assert not rows[-3].strip()
+    assert "◐ " + MODELS[0] in rows[-2] and "📁 " in rows[-2] and "⑂ main" in rows[-2]
+    assert "⑂ main" not in rows[0]
+    # The provider reports explicit low/high effort after changing preset.
+    # Every dial must still open the selector, including the way back.
+    for dial, name, target in [
+        ("◐", "deep", "◕"),
+        ("◕", "fast", "◔"),
+        ("◔", "balanced", "◐"),
+    ]:
+        chat.click(dial, "Reasoning preset", "◔ fast", "◐ balanced", "◕ deep", "Saves to config")
+        chat.click(target + " " + name, "❯ " + target + " " + name)
+        chat.step(ENTER, target + " " + MODELS[0], missing=["Reasoning preset"])
+        assert f'preset = "{name}"' in (chat.home / "config.toml").read_text(encoding="utf8")
+    # The path appears temporarily above the draft. Wait for that feedback
+    # to clear before comparing the two Settings frames across an F1 toggle.
+    chat.click("📁", predicate=lambda frame: str(chat.project) in frame.splitlines()[-3])
+    chat.wait("◐ " + MODELS[0], predicate=lambda frame: not frame.splitlines()[-3].strip())
     settings = chat.step(
         "\x1bOQ", "Settings", "Theme", missing=["Enter open", "Esc close", "in chat"]
     )
     chat.click("F1", "Enter open", "Esc close", "Settings")
     restored = chat.step(F1, "Theme", missing=["Enter open", "Esc close"])
-    assert settings == restored
+    assert settings == restored, [(a, b) for a, b in zip(settings, restored) if a != b]
     chat.step(F1, "Enter open")
     chat.step(ESC, "Review", missing=["Theme", *TUTORIAL], predicate=empty_editor)
     for label, expected in [
@@ -171,7 +188,7 @@ def conversation(chat):
         ("F1", ("Ctrl+P", "Ctrl+J")),
     ]:
         chat.click(label, *expected)
-        chat.step(ESC, "Review", "git main", missing=TUTORIAL, predicate=empty_editor)
+        chat.step(ESC, "Review", "⑂ main", missing=TUTORIAL, predicate=empty_editor)
     chat.step("\x10", "Read-only")
     chat.step("/mo", "/model", missing=[*TUTORIAL, "Enter insert", "Esc hide"])
     chat.step(ESC, "/mo", missing=["/model"])
@@ -275,7 +292,7 @@ def conversation(chat):
 
 def work(chat):
     marker = chat.project / "marker.txt"
-    chat.wait("TWO-READY", "Review", "git main")
+    chat.wait("TWO-READY", "Review", "⑂ main")
     chat.step("/task 1" + ENTER, "起点 first", "2500 in", "12 out", "512 cached")
     chat.step(ESC, "TWO-READY", "60k", missing=["2500 in"])
     # The same terminal must pick up changes made outside the chat.
@@ -294,7 +311,7 @@ def work(chat):
     chat.step(" ", "1 of 1 selected", "Enter apply")
     chat.step(ENTER, "SAVED-LINE", "marker.txt", "Details", missing=["Review changes"])
     assert marker.read_text(encoding="utf8") == "KZ42\n"
-    chat.wait("git ui-check", "SAVED-LINE", missing=["git main"])
+    chat.wait("⑂ ui-check", "SAVED-LINE", missing=["⑂ main"])
     chat.step("/diff" + ENTER, "marker.txt", "KZ42", "original")
     chat.step(ESC, "SAVED-LINE", "60k")
     chat.step("check-command" + ENTER, "Run this command?", "echo kz-approved")
@@ -346,7 +363,7 @@ def work(chat):
 
 
 def stop(chat):
-    chat.wait("60k", "git ui-check", predicate=empty_editor, missing=TUTORIAL)
+    chat.wait("60k", "⑂ ui-check", predicate=empty_editor, missing=TUTORIAL)
     chat.step("cancel-test-key" + ENTER, "■", missing=TUTORIAL)
     chat.step("/mo", "/model", missing=["■", *TUTORIAL])
     chat.step(ESC, "/mo", "■", missing=["/model", "Task cancelled", *TUTORIAL])
@@ -365,7 +382,7 @@ def stop(chat):
 
 def scrolling(chat):
     """Drive the actual terminal mouse protocol, including off-axis drags."""
-    chat.wait("60k", "git ui-check", predicate=empty_editor)
+    chat.wait("60k", "⑂ ui-check", predicate=empty_editor)
     chat.step("scroll-sample" + ENTER, "check-120", missing=["■", "│", "┃", "▐"])
     draft = "看下失败的用例"
     tail = chat.step(draft, draft, "↑", missing=["┃", "│", "Ctrl+End"])

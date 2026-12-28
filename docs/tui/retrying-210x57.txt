@@ -1,4 +1,4 @@
-   K   Session                                                                                                                                                                         ~/Code/kazi  git main  F1  
+   K   Session                                                                                                                                                                                                F1  
                                                                                                                                                                                                                   
    › Explain the failing test                                                                                                                                                                                     
                                                                                                                                                                                                                   
@@ -53,5 +53,5 @@
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
      ⠋ Rate limited · Retry 2/3 in 8s                                                                                                                                                                             
-  ╭─ deepseek-v4.1-flash  high  Edit                                                                                                                                         6.4% ━─────────────────────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash   📁 ~/Code/kazi  ⑂ main   Edit                                                                                                                   6.4% ━─────────────────────── 1M ─╮  
   ╰─                                                                                                                                                                                                        ■ ─╯  

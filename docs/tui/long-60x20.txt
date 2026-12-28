@@ -1,4 +1,4 @@
-   K   fix-flaky-test            ~/Code/kazi  git main  F1  
+   K   fix-flaky-test           📁 ~/Code/kazi  ⑂ main  F1  
                                                             
                                                             
    › 保持并行，先把这两个用例连续跑 20                      
@@ -16,5 +16,5 @@
                                                             
      7.5s · ↑6.2k  ↓500  $0.0004                            
                                                             
-  ╭─ deepseek-chat  balanced  Review    24% ━───── 128k ─╮  
+  ╭─ ◐ deepseek-chat  Review        24% ━━──────── 128k ─╮  
   ╰─                                                    ─╯  

@@ -1,4 +1,4 @@
-   K   Session                                                                                                                       ~/Code/kazi  git main  F1  
+   K   Session                                                                                                                                              F1  
                                                                                                                                                                 
    › Review both handlers.                                                                                                                                      
                                                                                                                                                                 
@@ -40,5 +40,5 @@
      Queue  2 paused   1. Check accounts.                                                                                                                       
                        2. Check payments.                                                                                                                       
                                                                                                                                                                 
-  ╭─ deepseek-v4.1-flash  high  Edit                                                                                       6.4% ━─────────────────────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash   📁 ~/Code/kazi  ⑂ main   Edit                                                                 6.4% ━─────────────────────── 1M ─╮  
   ╰─ Summarize the results                                                                                                                         Send now ─╯  

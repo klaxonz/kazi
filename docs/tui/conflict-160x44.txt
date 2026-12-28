@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                                                                                                     D:/tmp  git main  F1  
+   K   fix-flaky-test                                                                                                                    📁 D:/tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                 
   Conflict · files changed on disk                                                                                                             1 of 1 selected  

@@ -1,4 +1,4 @@
-   K   Session                                                           ~/Code/kazi  git main  F1  
+   K   Session                                                                                  F1  
                                                                                                     
    › Which command checks the library?                                                              
                                                                                                     
@@ -26,5 +26,5 @@
                                                                                                     
                                                                                                     
                                                                                          Copied     
-  ╭─ deepseek-v4.1-flash  high  Edit                                 6.4% ━───────────────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash  📁 ~/Code/kazi  ⑂ main  Edit             6.4% ━───────────────── 1M ─╮  
   ╰─ Check the CLI too                                                                        ↑ ─╯  

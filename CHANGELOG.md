@@ -5,7 +5,7 @@
 ### Changed
 
 - The chat scrollbar hides at the latest message. Scroll up for a slim position marker, or move the pointer to the right margin to drag it or page through history. A short return action shows the new line count while you read.
-- Chat uses one full-width column with two-cell margins and preserves saved sidebar preferences. Questions, answers and drafts align. The bottom editor keeps the model, reasoning level, permissions and context together while the header shows the directory and Git branch.
+- Chat uses one full-width column with two-cell margins and preserves saved sidebar preferences. Questions, answers and drafts align. The editor uses the theme accent for its frame and model. Click the dial before the model to change reasoning presets. The folder and Git branch move to the header when the editor runs short of space.
 - The latest answer shows elapsed time and reported usage. Task details retain the counts and any known cost. Existing task records remain readable.
 - Chat keeps routine keyboard hints out of the editor. Press or click `F1` inside a menu or reader to toggle its shortcuts. Hidden shortcuts give their rows back to the list or document. Approval, discard and write decisions stay visible.
 - Chat groups repeated reads in a file tree and shows search hits and patch excerpts beside the call. A command keeps its own live panel, output tail and failure details. Click a running panel to see more rows.

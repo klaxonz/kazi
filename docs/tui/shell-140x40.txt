@@ -1,4 +1,4 @@
-   K   Session                                                                                                        D:/tmp  git main  F1  
+   K   Session                                                                                                                          F1  
                                                                                                                                             
      ─────────────────────────────────────────── kazi · sess · clinepass/deepseek-v4.1-flash ────────────────────────────────────────────   
                                                                                                                                             
@@ -36,5 +36,5 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-  ╭─ deepseek-v4.1-flash  balanced  Auto-approve                                                     20.6% ━━━━──────────────────── 60k ─╮  
+  ╭─ ◐ deepseek-v4.1-flash   📁 D:/tmp  ⑂ main   Auto-approve                                        20.6% ━━━━──────────────────── 60k ─╮  
   ╰─                                                                                                                                  ■ ─╯  

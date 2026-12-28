@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                                                                            ~/Code/kazi  git main  F1  
+   K   fix-flaky-test                                                                                                                   F1  
                                                                                                                                             
                                                                                                                                             
      context::pinned 和 context::compact 都从 fixtures.rs 取路径，拿到的是同一个目录。                                                      
@@ -36,5 +36,5 @@
                                                                                                                                             
      7.5s · ↑6.2k  ↓500  $0.0004                                                                                                            
                                                                                                                                             
-  ╭─ deepseek-chat  balanced  Review                                                                  24% ━━━━━─────────────────── 128k ─╮  
+  ╭─ ◐ deepseek-chat   📁 ~/Code/kazi  ⑂ main   Review                                                24% ━━━━━─────────────────── 128k ─╮  
   ╰─                                                                                                                                    ─╯  

@@ -130,7 +130,8 @@ function sceneFrame(name=id,mode=size,source=tab){
   if(preset&&meta){
     // Frame rows are interned across sizes and menus. Copy only this row.
     const y=meta[1], rows=activeFrame[0].slice();
-    rows[y]=rows[y].map(run=>run[0]===data.presets[0]?[data.presets[preset],...run.slice(1)]:run);
+    const marks=ascii||theme===4?data.presets:data.dials;
+    rows[y]=rows[y].map(run=>run[0]===marks[0]?[marks[preset],...run.slice(1)]:run);
     activeFrame=[rows,...activeFrame.slice(1)];
   }
   return activeFrame;

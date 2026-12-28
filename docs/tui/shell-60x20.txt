@@ -1,4 +1,4 @@
-   K   Session                        D:/tmp  git main  F1  
+   K   Session                       📁 D:/tmp  ⑂ main  F1  
                                                             
      │ external command                               │     
      ╰────────────────────────────────────────────────╯     
@@ -16,5 +16,5 @@
                                                             
      今天是 2026年10月22日，星期四（当前时间约 16:12）。    
                                                             
-  ╭─ deepseek-v4.1-…  balanced  Auto-approve  20.6% 60k ─╮  
+  ╭─ ◐ deepseek-v4.1-flash  Auto-approve      20.6% 60k ─╮  
   ╰─                                                  ■ ─╯  

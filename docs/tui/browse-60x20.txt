@@ -1,4 +1,4 @@
-   K   fix-flaky-test                 D:/tmp  git main  F1  
+   K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
      ╭─ ✓ cargo test --lib test_7 ────────────────────╮     
      │ test result: ok. 12 passed; 0 failed           │     
@@ -16,5 +16,5 @@
      ╭─ rust                                 Open  Copy     
      ╰ let n = compact(&mut msgs);                          
      i edit  Enter preview  y copy             ↓ 42 new     
-  ╭─ deepseek-chat  balanced  Edit    96.6% ━━━━━━─ 60k ─╮  
+  ╭─ ◐ deepseek-chat  Edit         96.6% ━━━━━━━━━─ 60k ─╮  
   ╰─                                                    ─╯  

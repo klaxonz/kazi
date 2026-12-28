@@ -27,10 +27,10 @@ impl Dock {
         let status = row(input, input.y - 1);
         let left = input.x - 3;
         let right = input.right() + 1;
-        s.text(left, status.y, Muted, "╭─");
-        s.text(right, status.y, Muted, "─╮");
-        s.text(left, input.y, Muted, "╰─");
-        s.text(right, input.y, Muted, "─╯");
+        s.text(left, status.y, Focus, "╭─");
+        s.text(right, status.y, Focus, "─╮");
+        s.text(left, input.y, Focus, "╰─");
+        s.text(right, input.y, Focus, "─╯");
         s.part(band(area, status.y, 2), part);
         s.part(status, "StatusLine");
         Self { input, status }

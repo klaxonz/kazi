@@ -1,4 +1,4 @@
-   K   Session                                                                               ~/Code/kazi  git main  F1  
+   K   Session                                                                                                      F1  
                                                                                                                         
                                                                                                                         
                                                                                                                         
@@ -30,5 +30,5 @@
     ❯ src/agent/context.rs                                                                                              
       src/agent/context/                                                                                                
                                                                                                                         
-  ╭─ deepseek-v4.1-flash  high  Edit                                                 6.4% ━───────────────────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash   📁 ~/Code/kazi  ⑂ main   Edit                           6.4% ━───────────────────── 1M ─╮  
   ╰─ Review @src/agent/co before running the tests                                                                  ─╯  

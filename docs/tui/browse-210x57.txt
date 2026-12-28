@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                                                                                                                                                       D:/tmp  git main  F1  
+   K   fix-flaky-test                                                                                                                                                                                         F1  
                                                                                                                                                                                                                   
      │ test result: ok. 12 passed; 0 failed                                                                                                                                                                 │     
      ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯     
@@ -53,5 +53,5 @@
      The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.                                                                                
                                                                                                                                                                                                                   
      i edit    Enter preview    y copy                                                                                                                                                               ↓ 42 new     
-  ╭─ deepseek-chat  balanced  Edit                                                                                                                                         96.6% ━━━━━━━━━━━━━━━━━━━━━━━─ 60k ─╮  
+  ╭─ ◐ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                                                                            96.6% ━━━━━━━━━━━━━━━━━━━━━━━─ 60k ─╮  
   ╰─                                                                                                                                                                                                          ─╯  

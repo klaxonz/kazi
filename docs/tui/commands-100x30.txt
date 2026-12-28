@@ -1,4 +1,4 @@
-   K   Session                                                           ~/Code/kazi  git main  F1  
+   K   Session                                                                                  F1  
                                                                                                     
                                                                                                     
                                                                                                     
@@ -26,5 +26,5 @@
       /copy             copy an answer, output, code or diff                                        
       /cost [reset]     show token usage and configured costs                                       
                                                                                                     
-  ╭─ deepseek-v4.1-flash  high  Edit                                 6.4% ━───────────────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash  📁 ~/Code/kazi  ⑂ main  Edit             6.4% ━───────────────── 1M ─╮  
   ╰─ /c                                                                                         ─╯  

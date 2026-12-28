@@ -1772,7 +1772,11 @@ async fn tui_inner(
                                             screen.report("Working directory", screen.cwd.clone());
                                         }
                                     }
-                                    ComposerAction::Effort=>{screen.overlay=Some(Overlay::Settings(super::settings::SettingsPanel::effort(sess.cfg.preset_names(),&screen.preset)));}
+                                    ComposerAction::Effort => {
+                                        screen.overlay = Some(Overlay::Settings(super::settings::SettingsPanel::effort(
+                                            sess.cfg.preset_names(), &screen.preset, sess.config_file.is_some(),
+                                        )));
+                                    }
                                     ComposerAction::Permissions => {
                                         screen.overlay = Some(Overlay::Settings(super::settings::SettingsPanel::permissions(screen.mode)));
                                     }

@@ -103,7 +103,7 @@ fn export() -> io::Result<()> {
         out,
         "{}",
         json!({"sizes":SIZES,"portrait":kazi_ui_preview::PORTRAIT,"catalog":catalog,"names":theme::NAMES,"themes":theme::THEMES,"roles":theme::ROLES,
-            "layouts": ConversationLayout::ALL.map(ConversationLayout::name), "presets": session::PRESETS,"choices":choices()})
+            "layouts": ConversationLayout::ALL.map(ConversationLayout::name), "presets": session::PRESETS, "dials":session::DIALS, "choices":choices()})
     )?;
     for &ascii in &[false, true] {
         for (w, h) in SIZES.into_iter().chain(kazi_ui_preview::PORTRAIT) {

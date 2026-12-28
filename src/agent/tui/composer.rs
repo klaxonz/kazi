@@ -70,6 +70,56 @@ impl ComposerAction {
 
 pub(super) type ComposerHits = ui::Targets<ComposerAction>;
 
+/// A dial shows the active preset (or the provider's explicit effort).
+/// Unknown custom values keep their name instead of guessing a level.
+pub(super) fn effort_dial(value: &str) -> Option<&'static str> {
+    match value {
+        "off" | "none" => Some("○"),
+        "minimal" => Some("◌"),
+        "fast" | "low" => Some("◔"),
+        "balanced" | "medium" => Some("◐"),
+        "deep" | "high" => Some("◕"),
+        "xhigh" | "max" => Some("●"),
+        _ => None,
+    }
+}
+
+struct Location {
+    directory: Line<'static>,
+    branch: Option<Line<'static>>,
+}
+
+impl Location {
+    fn width(&self) -> usize {
+        self.directory.width() + self.branch.as_ref().map_or(0, |b| b.width() + 2)
+    }
+
+    fn draw(self, bar: &mut ui::ActionRow<'_, '_, ComposerAction>, right: bool, active: bool) {
+        let area = bar.area;
+        let bg = bar.frame.buffer_mut()[(area.x, area.y)].bg;
+        let action = active.then_some(ComposerAction::Directory);
+        if right {
+            if let Some(branch) = self.branch {
+                bar.place(branch, None, true);
+            }
+            bar.place(self.directory, action, true);
+        } else {
+            bar.place(self.directory, action, false);
+            if let Some(branch) = self.branch {
+                bar.gap(2);
+                bar.place(branch, None, false);
+            }
+        }
+        // Ratatui resets the continuation cells of the folder glyph and
+        // wide path characters. Keep the original surface across both cells.
+        let x = if right { bar.area.right() } else { area.x };
+        let drawn = Rect::new(x, area.y, area.width - bar.area.width, 1);
+        bar.frame
+            .buffer_mut()
+            .set_style(drawn, Style::default().bg(bg));
+    }
+}
+
 impl ComposerHits {
     pub(super) fn link_at(&self, pos: Position) -> Option<(Rect, &str)> {
         match self.find(pos)? {
@@ -140,9 +190,10 @@ impl Screen {
         true
     }
 
-    pub(super) fn draw_input(&self, f: &mut Frame, area: Rect, draft: Draft) {
+    /// Tell the header whether the editor already shows the project.
+    pub(super) fn draw_input(&self, f: &mut Frame, area: Rect, draft: Draft) -> bool {
         if area.is_empty() {
-            return;
+            return false;
         }
         let theme = self.theme;
         if self.overlay.as_ref().is_some_and(super::Overlay::is_docked) {
@@ -150,7 +201,7 @@ impl Screen {
             ui::surface(f, area, theme, ui::Role::Field);
             let content = ui::inset(area, 2);
             if self.input.text.is_empty() {
-                return;
+                return false;
             }
             let raw = super::theme::sanitize_terminal(&self.input.text)
                 .replace('\n', theme.glyph(" ↵ ", " / "));
@@ -168,16 +219,21 @@ impl Screen {
             self.composer_hits
                 .borrow_mut()
                 .add(row, ComposerAction::key(KeyCode::Esc));
-            return;
+            return false;
         }
         let browse = self.browse.get() || self.overlay.is_some();
         let status = draft.with_status && area.height >= 2;
         let (edge, body) = ui::layout::split(area, u16::from(status));
         let inset = if draft.with_status { 3 } else { 0 };
+        let mut shows_location = false;
         if status {
             // Keep only the two ends of the frame. The intervening space
             // belongs to the settings, the meter and the draft itself.
-            let ink = Style::default().fg(if browse { theme.border } else { theme.faint });
+            let ink = Style::default().fg(if browse {
+                theme.border
+            } else {
+                theme.border_active
+            });
             let last = area.height - 1;
             for (i, left, right) in [
                 (0, theme.glyph("╭─", "+-"), theme.glyph("─╮", "-+")),
@@ -193,7 +249,7 @@ impl Screen {
                     f.render_widget(Line::styled(side, ink).right_aligned(), ui::row(area, i));
                 }
             }
-            self.draw_metadata(f, ui::inset(edge, inset));
+            shows_location = self.draw_metadata(f, ui::inset(edge, inset));
         }
         let text_offset = usize::from(inset);
         let first = draft
@@ -250,6 +306,7 @@ impl Screen {
                 body.y + (draft.caret_row - first) as u16,
             ));
         }
+        shows_location
     }
 
     pub(super) fn blocked_command(&self) -> Option<&str> {
@@ -266,7 +323,13 @@ impl Screen {
 
     /// The header carries persistent location and navigation. The editor
     /// status line is reserved for the current operation and model.
-    pub(super) fn draw_session_heading(&self, f: &mut Frame, area: Rect, home: bool) {
+    pub(super) fn draw_session_heading(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        home: bool,
+        location_in_editor: bool,
+    ) {
         use ComposerAction as Action;
         if area.is_empty() {
             return;
@@ -301,9 +364,7 @@ impl Screen {
             }
         }
         bar.gap(2);
-        let cwd = self.display_cwd.as_deref().unwrap_or(&self.cwd);
         let clean = |s: &str| super::theme::sanitize_terminal(s).replace('\n', " ");
-        let cwd = clean(cwd);
         let title = if self.has_generated_name() || self.session_name.is_empty() {
             if home {
                 "New session".into()
@@ -317,7 +378,7 @@ impl Screen {
         if tag {
             bar.place(Line::from(ui::tag(t, "K", t.accent)), None, false);
         }
-        let title_width = if cwd.is_empty() {
+        let title_width = if location_in_editor || self.cwd.is_empty() {
             bar.room(false)
         } else {
             bar.room(false) / 2
@@ -330,44 +391,76 @@ impl Screen {
             (!page).then(|| Action::ctrl('r')),
             false,
         );
-        if cwd.is_empty() {
-            return;
+        if !location_in_editor {
+            if let Some(place) = self.location(bar.room(!home), false) {
+                place.draw(&mut bar, !home, !page);
+            }
         }
+    }
+
+    /// Keep the folder and branch together. If the editor would hide the
+    /// project name, the header can give the pair its own width instead.
+    fn location(&self, room: usize, inline: bool) -> Option<Location> {
+        let t = self.theme;
+        let clean = |s: &str| super::theme::sanitize_terminal(s).replace('\n', " ");
+        let path = clean(self.display_cwd.as_deref().unwrap_or(&self.cwd));
+        if path.is_empty() || room == 0 {
+            return None;
+        }
+        let accent = Style::default().fg(t.accent);
+        let dim = Style::default().fg(t.dim);
+        let folder = if inline || room >= 12 {
+            t.glyph("📁 ", "")
+        } else {
+            ""
+        };
+        let mark = t.glyph("⑂ ", "git ");
         let branch = self
             .git_branch
             .as_deref()
             .map(clean)
-            .filter(|s| !s.is_empty());
-        let room = bar.room(false);
-        let branch = branch.filter(|_| room >= 17).map(|b| {
-            let label = ui::fit(&b, (room / 2).saturating_sub(3).min(30), t.glyphs.ellipsis);
-            format!("git {label}")
+            .filter(|b| !b.is_empty());
+        let leaf = path
+            .rsplit(std::path::is_separator)
+            .next()
+            .unwrap_or_default();
+        let min_path = path.width().min((leaf.width() + 2).clamp(10, 24));
+        let min_branch = branch
+            .as_ref()
+            .map_or(0, |b| 2 + mark.width() + b.width().min(10));
+        if inline && room < folder.width() + min_path + min_branch {
+            return None;
+        }
+        let branch = branch.filter(|_| inline || room >= 18).map(|b| {
+            let budget = room.saturating_sub(folder.width() + 2 + mark.width());
+            let available = if inline {
+                budget.saturating_sub(min_path)
+            } else {
+                budget / 2
+            };
+            Line::from(vec![
+                Span::styled(mark, accent),
+                Span::styled(
+                    ui::clip_middle(&b, available.min(30), t.glyphs.ellipsis),
+                    dim,
+                ),
+            ])
         });
-        let reserve = branch.as_ref().map_or(0, |s| s.width() + 2);
-        let path = directory_label(&cwd, room.saturating_sub(reserve).min(60), t.ascii());
-        if !home {
-            if let Some(branch) = &branch {
-                bar.place(
-                    Line::styled(branch.as_str(), Style::default().fg(t.dim)),
-                    None,
-                    true,
-                );
-            }
+        let reserve = branch.as_ref().map_or(0, |b| b.width() + 2);
+        let budget = room.saturating_sub(folder.width() + reserve).min(60);
+        let path = directory_label(&path, budget, t.ascii());
+        let start = path.rfind(std::path::is_separator).map_or(0, |i| i + 1);
+        let mut directory = Line::from(Span::styled(folder, accent));
+        if start > 0 {
+            directory.push_span(Span::styled(
+                path[..start].to_owned(),
+                Style::default().fg(t.faint),
+            ));
         }
-        bar.place(
-            Line::styled(path, Style::default().fg(t.dim)),
-            (!page).then_some(Action::Directory),
-            !home,
-        );
-        if home {
-            if let Some(branch) = branch {
-                bar.place(
-                    Line::styled(branch, Style::default().fg(t.dim)),
-                    None,
-                    false,
-                );
-            }
+        if start < path.len() {
+            directory.push_span(Span::styled(path[start..].to_owned(), accent));
         }
+        Some(Location { directory, branch })
     }
 
     /// Only add a route when the user has worked with multiple providers
@@ -387,9 +480,9 @@ impl Screen {
         name
     }
 
-    /// One line, two anchors. The right meter owns the context limit, the
-    /// left side reserves permission before clipping a long model name.
-    fn draw_metadata(&self, f: &mut Frame, area: Rect) {
+    /// Budget for the model, permissions and context before offering spare
+    /// width to the working directory. Never duplicate it in the header.
+    fn draw_metadata(&self, f: &mut Frame, area: Rect) -> bool {
         use ComposerAction as Action;
         let t = self.theme;
         let mut hits = self.composer_hits.borrow_mut();
@@ -405,56 +498,68 @@ impl Screen {
         let width = usize::from(area.width);
         let clean = |s: &str| super::theme::sanitize_terminal(s).replace('\n', " ");
         let model = clean(&self.model_label());
-        let effort = clean(self.reasoning_effort.as_deref().unwrap_or(&self.preset));
-        let mut gap = if width < 44 { 1 } else { 2 };
+        let value = self.reasoning_effort.as_deref().unwrap_or(&self.preset);
+        let dial = effort_dial(value).filter(|_| !t.ascii());
+        let effort = clean(dial.unwrap_or(value));
+        let gap = match width {
+            0..44 => 1,
+            44..100 => 2,
+            _ => 3,
+        };
         let min_left = mode.width() + gap + model.width().min(6);
+        let full_left = model.width() + 1 + effort.width() + gap + mode.width();
+        // Keep the project in place as the percentage gains a digit. Even
+        // with a long path, leave a visible break before the context meter.
+        let limit = compact_count(self.max_context);
+        let meter_min = if self.max_context > 0 {
+            5 + 2 + 8 + limit.width()
+        } else {
+            0
+        };
+        let location = (width >= 78)
+            .then(|| self.location(width.saturating_sub(full_left + gap + 6 + meter_min), true))
+            .flatten();
+        let project_width = location.as_ref().map_or(0, |p| p.width() + gap);
         if self.max_context > 0 && width >= min_left + 4 {
             let pct = crate::agent::console::context_percent(self.est_tokens, self.max_context);
-            let under_warning = u128::from(self.est_tokens) * 5 < u128::from(self.max_context) * 3;
-            let color = if under_warning {
-                t.dim
+            let color = if u128::from(self.est_tokens) * 5 < u128::from(self.max_context) * 3 {
+                t.accent
             } else {
                 t.usage_color(self.est_tokens, self.max_context)
             };
-            let limit = compact_count(self.max_context);
             let space = width.saturating_sub(min_left + 2);
             let mut meter = Line::styled(pct, Style::default().fg(color));
             if meter.width() + limit.width() < space {
-                // Keep the two groups visually distinct. In a narrow split,
-                // first spend the extra padding on the last characters of
-                // the model ID. Keep the normal spacing if it won't fit
-                // even with one cell between each pair of fields.
-                let labels =
-                    model.width() + effort.width() + mode.width() + meter.width() + limit.width();
-                let gaps = width.saturating_sub(labels + 2);
-                if (3..5).contains(&gaps) {
-                    gap = 1;
-                }
-                let reserve =
-                    (model.width() + effort.width() + mode.width() + 2 * gap + 4).max(min_left + 2);
+                let reserve = full_left + project_width + if location.is_some() { 6 } else { 4 };
                 let spare = width.saturating_sub(reserve + meter.width() + limit.width() + 2);
                 if spare >= 6 {
                     meter.push_span(" ");
                     let length = spare.min((width / 5).clamp(6, 24)) as u16;
-                    let fill = if under_warning { t.accent } else { color };
                     meter.spans.extend(
-                        ui::progress(t, length, self.est_tokens, self.max_context, fill).spans,
+                        ui::progress(t, length, self.est_tokens, self.max_context, color).spans,
                     );
-                    meter.push_span(" ");
-                } else {
-                    meter.push_span(if gaps > 2 * gap + 1 { "  " } else { " " });
                 }
-                meter.push_span(Span::styled(limit, Style::default().fg(t.dim)));
+                meter.push_span(" ");
+                meter.push_span(Span::styled(limit, Style::default().fg(t.accent)));
             }
             if meter.width() <= space {
                 bar.place(meter, Some(Action::Command("context")), true);
             }
         }
-        bar.gap(gap as u16);
-        let rest = bar.room(false).saturating_sub(mode.width() + gap);
-        let show_effort =
-            !effort.is_empty() && rest >= effort.width() + gap + model.width().min(10);
-        let budget = rest.saturating_sub(if show_effort { effort.width() + gap } else { 0 });
+        let rest = bar
+            .room(false)
+            .saturating_sub(mode.width() + gap + project_width);
+        let show_effort = !effort.is_empty() && rest >= effort.width() + 1 + model.width().min(6);
+        let budget = rest.saturating_sub(if show_effort { effort.width() + 1 } else { 0 });
+        let accent = Style::default().fg(t.accent);
+        if show_effort {
+            bar.place(
+                Line::styled(effort, accent),
+                (!self.busy).then_some(Action::Effort),
+                false,
+            );
+            bar.gap(1);
+        }
         if budget >= 3 {
             let name = if model.contains('/') {
                 ui::clip_middle(&model, budget, t.glyphs.ellipsis)
@@ -462,23 +567,23 @@ impl Screen {
                 ui::fit(&model, budget, t.glyphs.ellipsis)
             };
             bar.place(
-                Line::styled(name, t.body().add_modifier(Modifier::BOLD)),
+                Line::styled(name, accent.add_modifier(Modifier::BOLD)),
                 (!self.busy).then_some(Action::Command("model")),
                 false,
             );
         }
-        if show_effort {
-            bar.place(
-                Line::styled(effort, Style::default().fg(t.dim)),
-                (!self.busy && self.reasoning_effort.is_none()).then_some(Action::Effort),
-                false,
-            );
+        let shows_location = location.is_some();
+        if let Some(place) = location {
+            bar.gap(gap as u16);
+            place.draw(&mut bar, false, true);
         }
+        bar.gap(gap as u16);
         bar.place(
             Line::styled(mode, Style::default().fg(ink).add_modifier(Modifier::BOLD)),
             (!self.busy).then_some(Action::Permissions),
             false,
         );
+        shows_location
     }
 
     /// Keep ordinary controls on the writing line. A full-width draft

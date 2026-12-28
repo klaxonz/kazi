@@ -1,4 +1,4 @@
-  New session  ~/Code/kazi  git main                    F1  
+  New session  📁 ~/Code/kazi  ⑂ main                   F1  
                                                             
                                                             
    ██                      ██   ⣀               ⣀⣤⣶⣿⡿⣯⡢⡀    
@@ -14,7 +14,7 @@
                                                             
                                                             
                                                             
-  ╭─ deepseek-v4.1-flash  high  Edit    6.4% ━────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash  Edit     6.4% ━───────── 1M ─╮  
   │  Review the test isolation changes.                  │  
   │  Keep the fixtures independent and explain any       │  
   ╰─ failures.                                        ↑ ─╯  

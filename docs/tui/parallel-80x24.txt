@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                     D:/tmp  git main  F1  
+   K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
      Plan  1/3 done · Check build and tests                                     
    › Check the failing build and review the patch                               
@@ -20,5 +20,5 @@
      ○ Queued cargo doc                                                         
                                                                                 
                                                                                 
-  ╭─ deepseek-chat  balanced  Edit                    0% ────────────── 60k ─╮  
+  ╭─ ◐ deepseek-chat  Edit                            0% ────────────── 60k ─╮  
   ╰─                                                                      ■ ─╯  

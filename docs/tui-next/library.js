@@ -3,7 +3,7 @@
 const patterns = {
   Composer:["输入与导航","输入区","上沿交代下一次提问会用到的设置。输入文字、问题和回答从同一列开始。","long long_draft idle draft progress","dock::Dock","两行起步，空闲输入行只显示光标。独立单栏页可在本地试写，换行时向上生长。等待授权时收起输入区。"],
   Signature:["输入与导航","品牌字标","首页保留方块字标。宽屏将波纹收在字标下方，为最近会话留出独立一列。","idle idle:0","brand::signature + wave","字标为 26 列、5 行。波纹使用 2 × 4 点阵字符。ASCII 模式只保留字符字标和产品名。"],
-  WorkspaceHeader:["输入与导航","工作区标题","左边显示会话名。单栏对话右边为目录、分支和快捷键入口。","idle progress progress:0","shell::header","单栏对话与输入框左右各留 2 列，随窗口伸缩。待确认时保留位置，隐藏无关导航。"],
+  WorkspaceHeader:["输入与导航","工作区标题","左边显示会话名。单栏窗口变窄时，目录和分支移到标题右侧。","idle progress progress:0","shell::header","单栏对话与输入框左右各留 2 列，随窗口伸缩。待确认时保留位置，隐藏无关导航。"],
   RecentSessions:["输入与导航","最近会话","标题和时间在同一行。宽屏将摘要放在标题下方，缩窄时再移到标题旁。","idle idle:0","shell::welcome","100 × 30 起左右排布，整个欢迎区最多 112 列。60 列保留标题和时间。"],
   Query:["输入与导航","筛选行","在对话里查找，沿用原来的输入行和阅读列。查找结果直接标记在上下文里。","find_parallel find_serial:1 search prompts sessions","conversation::replay / input::dock / picker::lists","左侧保留查询和光标，右侧显示当前位置与命中总数。方向键切换，Enter 定位，Esc 退出。"],
   SavedDraft:["输入与导航","保留的草稿","打开命令面板或查找后，草稿变为可返回的低强调预览。","palette search:0","input::dock","暂时移除输入焦点。退出时恢复原有光标，不把查询文字带回草稿。"],
@@ -17,7 +17,7 @@ const patterns = {
   WorkspaceRail:["对话与工具","工作区侧栏","把会反复检查的状态集中到右侧，主列只保留正在阅读的内容。","sidebar","work::rail","默认收起。满 116 列、26 行时按 Ctrl+B 展开，宽 30 至 36 列。收起后计划与队列回到主列。"],
   PlanLine:["对话与工具","当前步骤","单栏时只显示完成数、当前步骤和查看全部的入口。","progress working","work::workspace","完成数在前，正在做的事紧跟其后。进度线只在侧栏出现。"],
   QueueLine:["对话与工具","队列摘要","暂停状态和正在等待的消息不能与草稿混在一起。","progress followups","work::workspace / activity::queue","单栏执行时固定在输入上方。中断时保留暂停总数和管理入口。"],
-  StatusLine:["对话与工具","状态行","上沿左边是短模型名、请求档位和权限，右边是上下文占比、进度和上限。","long long:0 long_draft run_suite long_7:1 find_parallel","dock::session / dock::expand","目录和分支在标题行。点击上下文查看已用和剩余数量。Shift+Tab 换档，Ctrl+P 选权限，? 查看常用键。"],
+  StatusLine:["对话与工具","状态行","模型名前的圆形图标表示推理档位。右侧显示上下文占比、进度和上限。","long long:0 long_draft run_suite long_7:1 find_parallel","dock::session / dock::expand","宽屏把目录与分支放在模型和权限之间。点击上下文查看已用和剩余数量。Shift+Tab 换档，Ctrl+P 选权限，? 查看常用键。"],
   Latest:["对话与工具","最新消息","回看时显示下方还有几轮，按 End 回到末尾。","long_7 browse","conversation::transcript / reader::browse","窗口缩放时保持当前轮次，按消息折行后的实际高度重新排版。"],
   ReviewNotice:["审查与反馈","待审查提示","在写入发生前说明待审查数量，并给出进入文件列表的入口。","working working:0","work::workspace","显示拟改动状态。只有收到写入结果后才可以显示已修改。"],
   FileList:["审查与反馈","文件选择","将当前预览目标和应用范围分开。文件名切换预览，复选框单独控制写入。","review_changes review_one:0 review_none:0","review::patch","110 列起放左侧，紧凑时移到上方。空选时撤下应用操作。"],

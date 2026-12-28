@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                     D:/tmp  git main  F1  
+   K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
        └─ src/main.rs                                                           
                                                                                 
@@ -20,5 +20,5 @@
                                                                                 
      ✗ Command cargo doc  not started                                           
                                                                                 
-  ╭─ deepseek-chat  balanced  Edit                    0% ────────────── 60k ─╮  
+  ╭─ ◐ deepseek-chat  Edit                            0% ────────────── 60k ─╮  
   ╰─                                                                        ─╯  

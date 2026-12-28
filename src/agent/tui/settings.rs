@@ -197,7 +197,14 @@ impl Default for SettingsPanel {
 }
 
 impl SettingsPanel {
-    pub(super) fn new(config_backed: bool, presets: Vec<String>) -> Self {
+    pub(super) fn new(config_backed: bool, mut presets: Vec<String>) -> Self {
+        // The dial fills from fast to deep. Keep user-defined names in order.
+        presets.sort_by_key(|name| match name.as_str() {
+            "fast" => 0,
+            "balanced" => 1,
+            "deep" => 2,
+            _ => 3,
+        });
         Self {
             config_backed,
             direct: false,
@@ -211,8 +218,8 @@ impl SettingsPanel {
         }
     }
 
-    pub(super) fn effort(presets: Vec<String>, current: &str) -> Self {
-        let mut panel = Self::new(false, presets);
+    pub(super) fn effort(presets: Vec<String>, current: &str, config_backed: bool) -> Self {
+        let mut panel = Self::new(config_backed, presets);
         panel.direct = true;
         panel.cursor = ROWS
             .iter()
@@ -666,11 +673,18 @@ pub(super) fn draw(
             let (style, hint) = draw_focus(f, area, theme, index == menu.cursor, true);
             let end = area.width.saturating_sub(9);
             let name_width = if area.width >= 20 { end } else { area.width };
+            let mut label_x = LABEL_X;
+            if row == Row::Effort && !theme.ascii() && name_width >= LABEL_X + 10 {
+                if let Some(dial) = super::composer::effort_dial(choice) {
+                    cell(f, area, LABEL_X, 1, dial, style);
+                }
+                label_x += 2;
+            }
             cell(
                 f,
                 area,
-                LABEL_X,
-                name_width.saturating_sub(LABEL_X),
+                label_x,
+                name_width.saturating_sub(label_x),
                 row.display_value(choice),
                 style,
             );
@@ -827,8 +841,9 @@ mod tests {
     #[test]
     fn effort_label_previews_the_current_preset_before_applying() {
         let mut panel = SettingsPanel::effort(
-            vec!["fast".into(), "balanced".into(), "deep".into()],
+            vec!["balanced".into(), "deep".into(), "fast".into()],
             "balanced",
+            false,
         );
         assert_eq!(panel.menu.as_ref().unwrap().cursor, 1);
         assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::Close);

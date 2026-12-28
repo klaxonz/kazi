@@ -1,4 +1,4 @@
-   K   fix-flaky-test                 D:/tmp  git main  F1  
+   K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
      Plan  2/4 done · Run test suite                        
        ├─ src/agent/context.rs                              
@@ -16,5 +16,5 @@
      ╰────────────────────────────────────────────────╯     
      Queue  2 waiting   1. Update test notes                
                                                             
-  ╭─ deepseek-chat  balanced  Edit    0% ────────── 60k ─╮  
+  ╭─ ◐ deepseek-chat  Edit            0% ────────── 60k ─╮  
   ╰─                                                  ■ ─╯  

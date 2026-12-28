@@ -1,4 +1,4 @@
-   K   fix-flaky-test                     D:/tmp  git main  
+   K   fix-flaky-test                    📁 D:/tmp  ⑂ main  
                                                             
      Plan  2/4 done · patch the assertion                   
      ✓ Patch src/agent/context.rs  +2  -1                   
