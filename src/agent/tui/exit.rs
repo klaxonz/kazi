@@ -43,8 +43,17 @@ impl Screen {
         if self.busy && !self.cancelling {
             losses.push("The running task will stop.".into());
         }
-        let draft = !self.input.saved_draft().0.is_empty();
         let queued = self.queued.len() + usize::from(self.state.inflight.is_some());
+        let drafts = match (
+            self.input.saved_draft().0.is_empty(),
+            self.input.stashed_draft().is_some(),
+        ) {
+            (false, true) => "Both drafts",
+            (true, true) => "Your stashed draft",
+            (false, false) if queued == 0 => "Your unsent draft",
+            (false, false) => "Your draft",
+            (true, false) => "",
+        };
         if self.state.persist_queue {
             // Only the explicit persistence option authorizes a local save.
             // Flush the debounce window while the user can still cancel.
@@ -54,10 +63,14 @@ impl Screen {
             }
         } else if queued > 0 {
             let noun = if queued == 1 { "message" } else { "messages" };
-            let prefix = if draft { "Your draft and " } else { "" };
+            let prefix = if drafts.is_empty() {
+                String::new()
+            } else {
+                format!("{drafts} and ")
+            };
             losses.push(format!("{prefix}{queued} queued {noun} will be lost."));
-        } else if draft {
-            losses.push("Your unsent draft will be lost.".into());
+        } else if !drafts.is_empty() {
+            losses.push(format!("{drafts} will be lost."));
         }
         if self.overlay.iter().chain(&self.overlay_parents).any(|overlay| {
             matches!(overlay, Overlay::Queue(panel) if panel.editor.as_ref().is_some_and(|editor| {
@@ -216,7 +229,7 @@ impl Screen {
             && !self.save_failed
             && self.parked.is_empty()
             && body.len() == 1
-            && (!self.input.saved_draft().0.is_empty() || !self.queued.is_empty());
+            && (self.input.has_unsent() || !self.queued.is_empty());
         prompt.save.set(can_save);
         let mut hint = if can_save {
             Some("Saving turns on local autosave for this chat.")
@@ -224,7 +237,7 @@ impl Screen {
             Some("Use Ctrl+R to return to sessions with unsent work.")
         } else if !self.state.persist_queue
             && self.state.enabled
-            && (!self.queued.is_empty() || !self.input.saved_draft().0.is_empty())
+            && (!self.queued.is_empty() || self.input.has_unsent())
         {
             Some("Run /queue persist on to save unsent work locally.")
         } else {
@@ -312,6 +325,26 @@ mod tests {
         s.overlay = None;
         s.handle_exit_key(&ctrl('d'), None);
         assert!(s.quit);
+    }
+
+    #[test]
+    fn quit_can_save_a_stash_alongside_the_active_draft() {
+        let mut s = test_screen();
+        s.state.enabled = true;
+        s.input.set_text("first".into());
+        s.input.swap_draft().unwrap();
+        for (text, label) in [("", "Your stashed draft"), ("second", "Both drafts")] {
+            s.input.set_text(text.into());
+            s.request_exit();
+            let view = draw(&s, 60, 20).join("\n");
+            assert!(
+                view.contains(label) && view.contains("Ctrl+S save and quit"),
+                "{view}"
+            );
+            s.handle_exit_key(&KeyCode::Esc.into(), None);
+            assert_eq!(s.input.stashed_draft(), Some(("first", 5)));
+            assert!(!s.state.persist_queue);
+        }
     }
 
     #[test]

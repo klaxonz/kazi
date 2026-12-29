@@ -22,6 +22,11 @@ pub(super) enum Action {
     Details,
     Result,
     Queue,
+    Recall,
+    Expand,
+    Fold,
+    Stash,
+    Prepend,
 }
 
 use Action::*;
@@ -33,6 +38,11 @@ const CHAT: &[(K, M, Action)] = &[
     (K::F(3), M::SHIFT, PreviousHit),
     (K::F(4), M::NONE, Agents),
     (K::F(5), M::NONE, Tasks),
+    (K::F(6), M::NONE, Recall),
+    (K::F(7), M::NONE, Expand),
+    (K::F(8), M::NONE, Fold),
+    (K::F(9), M::NONE, Stash),
+    (K::F(10), M::NONE, Prepend),
     (K::Char('p'), M::CONTROL, Permissions),
     (K::Char('t'), M::CONTROL, Models),
     (K::Char('n'), M::CONTROL, NewChat),

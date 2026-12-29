@@ -109,7 +109,7 @@ impl Screen {
         // Both /new and /resume replace the agent history before changing
         // the screen. Capture it only for unsaved sessions with pending work.
         self.state.pending_history = (!self.state.persist_queue
-            && (!self.queued.is_empty() || !self.input.saved_draft().0.is_empty())
+            && (!self.queued.is_empty() || self.input.has_unsent())
             && !stored(&self.session_name))
         .then(|| agent.history.clone());
         Ok(())
@@ -149,7 +149,8 @@ impl Screen {
             let pending = std::mem::take(&mut self.queued);
             let mut draft = std::mem::take(&mut self.input);
             draft.restore_draft();
-            if !self.state.persist_queue && (!pending.is_empty() || !draft.text.is_empty()) {
+            draft.cancel_history();
+            if !self.state.persist_queue && (!pending.is_empty() || draft.has_unsent()) {
                 self.parked.insert(
                     old,
                     ParkedSession {
@@ -162,9 +163,9 @@ impl Screen {
             if let Some(parked) = self.parked.remove(&self.session_name) {
                 self.queued = parked.queued;
                 self.input = parked.input;
+                self.input.history = crate::agent::console::load_entries();
             } else {
-                self.input =
-                    super::Input::with_history(crate::agent::console::load_input_history());
+                self.input = super::Input::with_history(crate::agent::console::load_entries());
             }
             self.todos.clear();
             self.state.reset_for_switch();

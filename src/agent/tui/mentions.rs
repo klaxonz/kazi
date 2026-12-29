@@ -14,7 +14,7 @@ pub(super) struct Mentions {
 }
 
 fn token(input: &Input) -> Option<&str> {
-    if !input.text.contains('@') || input.text.trim_start().starts_with('/') {
+    if !input.text.contains('@') || input.is_command() {
         return None;
     }
     let pos = input.byte_of(input.cursor);

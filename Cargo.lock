@@ -843,6 +843,7 @@ dependencies = [
  "async-trait",
  "clap",
  "crossterm",
+ "crossterm_winapi",
  "dirs",
  "futures",
  "ratatui",
@@ -858,6 +859,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "unicode-width 0.1.14",
+ "winapi",
 ]
 
 [[package]]

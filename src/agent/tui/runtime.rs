@@ -7,8 +7,7 @@ use futures::StreamExt;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as CtEvent, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
-    MouseEventKind,
+    Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -16,6 +15,9 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::layout::Position;
 use ratatui::Terminal;
+
+#[cfg(windows)]
+mod windows_input;
 
 use super::approval::{handle_approval, PendingApproval};
 use super::clipboard::{copy_entry, copy_text};
@@ -235,10 +237,8 @@ async fn launch_task(
     };
     owned.fallback_cfg = cfg.agent.auto_fallback.then(|| Arc::new(cfg.clone()));
     screen.current_task = id;
-    if screen.state.inflight.is_some() {
-        crate::agent::console::remember_input(&task);
-    }
     if retry.is_none() {
+        screen.record_input(&task, false);
         screen.record_direct_task(&task);
     }
     screen.begin_task(&task);
@@ -659,7 +659,10 @@ async fn tui_inner(
 
     // Owned by this alternate-screen session, including early returns.
     let mut pane = background::PaneBackground::detect();
-    let mut events = EventStream::new().peekable();
+    #[cfg(windows)]
+    let mut events = windows_input::events()?.peekable();
+    #[cfg(not(windows))]
+    let mut events = crossterm::event::EventStream::new().peekable();
     // Animate only while active. The guarded select below leaves an idle
     // transcript entirely asleep.
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(75));
@@ -763,7 +766,7 @@ async fn tui_inner(
                     BackgroundEvent::SessionsReady(id, ready) => {
                         let local = screen.memory_sessions();
                         let mut parked: Vec<_> = screen.parked.keys().cloned().collect();
-                        if !screen.queued.is_empty() || !screen.input.saved_draft().0.is_empty() {
+                        if !screen.queued.is_empty() || screen.input.has_unsent() {
                             parked.push(screen.session_name.clone());
                         }
                         let browser = match &mut screen.overlay {
@@ -995,6 +998,8 @@ async fn tui_inner(
             },
 
             maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| screen.command_click(event))) {
+                Some(Err(error)) => return Err(error.into()),
+                None => break,
                 Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
                     screen.link_pointer=None;
                     screen.scrollbar.set(None);
@@ -1069,6 +1074,15 @@ async fn tui_inner(
                         {
                             let ov = screen.overlay.as_mut().expect("checked");
                             match ov {
+                                Overlay::Recall(panel) => {
+                                    close = panel.key(key, &mut screen.input);
+                                    if close && key.code == KeyCode::Enter {
+                                        screen.focus_input();
+                                        screen.cmd_sel.set(0);
+                                        screen.hints_hidden = true;
+                                        screen.arguments = None;
+                                    }
+                                }
                                 Overlay::Settings(panel) => setting = panel.key(key),
                                 Overlay::Work(panel) if key.code==KeyCode::Char('r') && key.modifiers.is_empty() && key.kind==KeyEventKind::Press => retry_worker=panel.agent_index(),
                                 Overlay::Work(_) => screen.work_key(key, page),
@@ -1086,8 +1100,13 @@ async fn tui_inner(
                                         && screen.queued.front().is_some_and(changed) {
                                         panel.cursor = 0;
                                     } else {
+                                        if panel.editor.is_some() && key.code == KeyCode::Esc {
+                                            // Surface the explicit resume/review action after cancelling.
+                                            screen.menu_keys = true;
+                                        }
                                         close = panel.key(key, &mut screen.queued, &mut screen.queue_paused);
                                         if panel.editor.is_none() && (matches!(key.code, KeyCode::Char('p') | KeyCode::Delete | KeyCode::Enter)
+                                            || (key.code == KeyCode::Char('z') && key.modifiers == KeyModifiers::CONTROL)
                                             || (matches!(key.code, KeyCode::Up | KeyCode::Down) && key.modifiers.contains(KeyModifiers::SHIFT))) {
                                             if close || screen.queued.is_empty() { screen.state.step = false; }
                                             screen.queue_changed();
@@ -1551,6 +1570,17 @@ async fn tui_inner(
                                     screen.open_transcript_entry(idx);
                                 } else { screen.flash("No tool results yet"); }
                             }
+                            Action::Recall if screen.input.has_parked_draft() => screen.flash("Finish the command first"),
+                            Action::Recall => screen.push_overlay(Overlay::Recall(overlay::Recall::new(screen))),
+                            Action::Expand | Action::Fold | Action::Stash | Action::Prepend if screen.browse.get() => {},
+                            Action::Expand => screen.input.toggle_expanded(),
+                            Action::Fold => if !screen.input.toggle_fold() { screen.flash("No large paste to fold"); },
+                            Action::Stash => {
+                                if let Err(message) = screen.input.swap_draft() { screen.flash(message); }
+                                screen.arguments = None;
+                                screen.cmd_sel.set(0);
+                            }
+                            Action::Prepend => screen.queue_first(),
                             Action::Queue if screen.queued.is_empty() => screen.flash("Queue is empty"),
                             Action::Queue => screen.push_overlay(Overlay::Queue(overlay::Queue::default())),
                         }
@@ -1589,50 +1619,33 @@ async fn tui_inner(
                         code if super::input::is_newline(code, key.modifiers) => screen.input.newline(),
                         KeyCode::Enter | KeyCode::Tab if !key.modifiers.is_empty() => {}
                         KeyCode::Enter if screen.accept_suggestion() => {}
-                        KeyCode::Enter if !screen.busy => {
-                            if let Some(text) = screen.input.submit() {
-                                crate::agent::console::remember_input(&text);
-                                if let Some(cmdline) = text.strip_prefix('/') {
-                                    let follow = run_command(
-                                        cmdline.trim(),
-                                        screen,
-                                        &shared_agent,
-                                        sess,
-                                        session_allows,
-                                        permission,
-                                        bg_tx,
-                                    )
-                                    .await;
-                                    if let Some(task) = follow {
-                                        match launch_task(screen, &sess.cfg, &shared_agent, &tx, task, None).await {
-                                            Some((handle, cancel)) => {
-                                                runner = Some(handle);
-                                                current_cancel = Some(cancel);
-                                            }
-                                            None => screen.busy = false,
-                                        }
-                                    }
-                                } else {
-                                    match launch_task(screen, &sess.cfg, &shared_agent, &tx, text, None).await {
-                                        Some((handle, cancel)) => {
-                                            runner = Some(handle);
-                                            current_cancel = Some(cancel);
-                                        }
-                                        None => screen.busy = false,
-                                    }
-                                }
+                        KeyCode::Down if key.modifiers == KeyModifiers::ALT && screen.queue_paused
+                            && !screen.queued.is_empty() && !screen.input.is_command() => {
+                            if key.kind == KeyEventKind::Press {
+                                if let Some(text) = screen.input.submit() { screen.enqueue(text); }
                             }
                         }
                         KeyCode::Enter => {
-                            if screen.blocked_command().is_some() {
-                                continue;
-                            }
-                            if let Some(text) = screen.input.submit() {
-                                if let Some(cmdline) = text.strip_prefix('/') {
-                                    crate::agent::console::remember_input(&text);
-                                    run_command(cmdline.trim(), screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
-                                } else {
-                                    screen.enqueue(text);
+                            if screen.blocked_command().is_some() { continue; }
+                            let command = screen.input.is_command();
+                            let Some(text) = screen.input.submit() else {continue;};
+                            let task = if command {
+                                screen.record_input(&text, true);
+                                run_command(text[1..].trim(), screen, &shared_agent, sess,
+                                    session_allows, permission, bg_tx).await
+                            } else if screen.busy {
+                                screen.enqueue(text);
+                                None
+                            } else {
+                                Some(text)
+                            };
+                            if let Some(task) = task {
+                                match launch_task(screen, &sess.cfg, &shared_agent, &tx, task, None).await {
+                                    Some((handle, cancel)) => {
+                                        runner = Some(handle);
+                                        current_cancel = Some(cancel);
+                                    }
+                                    None => screen.busy = false,
                                 }
                             }
                         }
@@ -1641,102 +1654,28 @@ async fn tui_inner(
                             let token = crate::agent::console::pending_command(&screen.input.text);
                             if token.is_some() {
                                 screen.complete_command_input();
-                            } else if screen.input.text.trim_start().starts_with('/') {
+                            } else if screen.input.is_command() {
                                 screen.complete_argument(
                                     &sess.cfg,
                                     sess.provider.as_deref(),
                                     sess.model.as_deref(),
                                 );
                             } else {
-                                let pos = screen.input.byte_of(screen.input.cursor);
-                                if let Some(done) =
-                                    crate::agent::console::complete_at_path(&screen.input.text, pos)
-                                {
-                                    let tail = screen.input.chars_len() - screen.input.cursor;
-                                    screen.input.set_text(done);
-                                    screen.input.cursor = screen.input.chars_len().saturating_sub(tail);
-                                }
+                                screen.input.complete_path();
                             }
                         }
-                        KeyCode::Char('z') | KeyCode::Char('Z')
-                            if key.modifiers - KeyModifiers::SHIFT == KeyModifiers::CONTROL =>
-                        {
-                            if key.modifiers.contains(KeyModifiers::SHIFT) {
-                                screen.input.redo();
-                            } else {
-                                screen.input.undo();
-                            }
-                        }
-                        KeyCode::Char('y')
-                            if key.modifiers == KeyModifiers::CONTROL =>
-                        {
-                            screen.input.redo();
-                        }
-                        KeyCode::Left
-                            if key
-                                .modifiers
-                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                        {
-                            screen.input.word_left();
-                        }
-                        KeyCode::Right
-                            if key
-                                .modifiers
-                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-                        {
-                            screen.input.word_right();
-                        }
-                        KeyCode::Delete if key.modifiers == KeyModifiers::CONTROL => {
-                            screen.input.delete_word_forward()
-                        }
-                        KeyCode::Backspace if key.modifiers == KeyModifiers::CONTROL => {
-                            screen.input.delete_word()
-                        }
-                        KeyCode::Backspace => screen.input.backspace(),
-                        KeyCode::Delete => screen.input.delete(),
-                        KeyCode::Left => screen.input.left(),
-                        KeyCode::Right => screen.input.right(),
                         KeyCode::Home if key.modifiers == KeyModifiers::CONTROL => {
                             screen.scroll_to_top()
                         }
                         KeyCode::End if key.modifiers == KeyModifiers::CONTROL => {
                             screen.scroll_to_bottom()
                         }
-                        KeyCode::Home => {
-                            if screen.input.line_count() > 1 {
-                                screen.input.home_line()
-                            } else {
-                                screen.input.home()
-                            }
-                        }
-                        KeyCode::End => {
-                            if screen.input.line_count() > 1 {
-                                screen.input.end_line()
-                            } else {
-                                screen.input.end()
-                            }
-                        }
-                        KeyCode::Up | KeyCode::Down if screen.input.line_count() > 1
-                            && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                            if key.code == KeyCode::Up { screen.input.up(); } else { screen.input.down(); }
-                        }
-                        KeyCode::Up if key.modifiers.is_empty() => screen.input.history_prev(),
-                        KeyCode::Down if key.modifiers.is_empty() => screen.input.history_next(),
                         KeyCode::PageUp => screen.scroll_up(screen.page_rows()),
                         KeyCode::PageDown => screen.scroll_down(screen.page_rows()),
-                        KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL => {
-                            match c {
-                                'a' => screen.input.home(),
-                                'e' => screen.input.end(),
-                                'u' => screen.input.kill_to_start(),
-                                'x' => screen.input.kill_to_end(),
-                                'w' => screen.input.delete_word(),
-                                _ => {}
-                            }
-                        }
                         code => {
-                            if let Some(ch) = accepted_char(&code, key.modifiers) {
-                                screen.input.insert(ch);
+                            let budget = screen.input_budget();
+                            screen.input.edit_key(key, budget, true);
+                            if accepted_char(&code, key.modifiers).is_some() {
                                 drain_typed_text(&mut screen.input, &mut events).await;
                             }
                         }
@@ -1865,7 +1804,7 @@ async fn tui_inner(
                 Some(Ok(CtEvent::Paste(text))) => {
                     screen.draft_changed();
                     if screen.approval_draft_focus {
-                        screen.input.insert_str(&text);
+                        screen.input.paste(&text);
                     } else if !screen.has_approval() {
                         if let Some(reader) = screen.overlay.as_mut().and_then(Overlay::reader_mut) {
                             reader.paste(&text);
@@ -1884,10 +1823,11 @@ async fn tui_inner(
                             Some(Overlay::Edit(panel)) => panel.paste(&text),
                             Some(Overlay::Picker(p)) if !p.confirming() => p.paste_filter(&text),
                             Some(Overlay::Sessions(browser)) => browser.paste(&text),
+                            Some(Overlay::Recall(panel)) => panel.paste(&text, &screen.input),
                             Some(Overlay::Tasks(panel)) => panel.paste(&text, &screen.transcript),
                             Some(Overlay::Queue(panel)) => {
                                 if let Some(editor) = &mut panel.editor {
-                                    editor.insert_str(&text);
+                                    editor.paste(&text);
                                 }
                             }
                             None => {
@@ -1895,7 +1835,7 @@ async fn tui_inner(
                                 screen.hints_hidden = false;
                                 screen.cmd_sel.set(0);
                                 screen.arguments = None;
-                                screen.input.insert_str(&text);
+                                screen.input.paste(&text);
                             }
                             _ => {}
                         }
@@ -1993,6 +1933,17 @@ impl Screen {
         }
     }
 
+    fn record_input(&mut self, text: &str, command: bool) {
+        let entry = crate::agent::console::HistoryEntry {
+            text: text.into(),
+            command,
+            project: self.cwd.clone(),
+            session: self.session_name.clone(),
+        };
+        crate::agent::console::remember_entry(&entry);
+        self.input.remember(entry);
+    }
+
     pub(super) fn menu_key(&mut self, key: KeyEvent) -> bool {
         if key.code != KeyCode::F(1)
             || !key.modifiers.is_empty()
@@ -2083,6 +2034,7 @@ impl Screen {
                         Some(Overlay::Sessions(browser)) => {
                             browser.shortcut(hit, position, self.theme)
                         }
+                        Some(Overlay::Recall(panel)) => panel.shortcut(hit, position, self),
                         Some(Overlay::Queue(panel)) => panel.shortcut(hit, position, self),
                         _ => None,
                     };

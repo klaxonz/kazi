@@ -8,7 +8,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
-use super::super::input::{accepted_char, Input};
+use super::super::input::Input;
 use super::super::state::FollowUp;
 use super::super::state::Progress;
 use super::super::theme::sanitize_terminal;
@@ -20,6 +20,8 @@ use super::{draw_shortcuts, Hit};
 pub struct Queue {
     pub cursor: usize,
     pub editor: Option<Input>,
+    pub budget: std::cell::Cell<usize>,
+    pub removed: Vec<(usize, FollowUp)>,
 }
 
 impl Queue {
@@ -30,6 +32,7 @@ impl Queue {
         Self {
             cursor: index,
             editor: Some(editor),
+            ..Default::default()
         }
     }
 
@@ -37,14 +40,32 @@ impl Queue {
     // boundaries where only one direction of movement is possible.
     fn actions(&self, screen: &Screen) -> Vec<&'static str> {
         if let Some(input) = &self.editor {
-            return vec![if input.text.trim().is_empty() {
+            let mut actions = vec![if input.text.trim().is_empty() {
                 "Ctrl+J new line · Esc cancel"
             } else {
                 "Enter save · Ctrl+J new line · Esc cancel"
             }];
+            if let Some(folded) = input.folded() {
+                actions.push(if folded {
+                    "F8 show paste · F7 expand"
+                } else if input.expanded {
+                    "F8 fold paste · F7 shrink"
+                } else {
+                    "F8 fold paste · F7 expand"
+                });
+            } else if input.expanded {
+                actions.push("F7 shrink");
+            } else if screen.menu_keys || input.text.contains('@') {
+                actions.push("F7 expand · Tab complete path");
+            }
+            return actions;
         }
         let Some(item) = screen.queued.get(self.cursor) else {
-            return vec!["Esc close"];
+            return vec![if self.removed.is_empty() {
+                "Esc close"
+            } else {
+                "Ctrl+Z undo removal · Esc close"
+            }];
         };
         let current = screen.target();
         let changed = |item: &FollowUp| item.target.as_ref().is_some_and(|t| t != &current);
@@ -61,6 +82,9 @@ impl Queue {
             "p resume · Enter edit · Delete remove · Esc close"
         };
         let mut rows = vec![first];
+        if !self.removed.is_empty() {
+            rows.push("Ctrl+Z undo removal");
+        }
         if changed(item) {
             rows.push("t use current settings for this message");
         }
@@ -110,10 +134,17 @@ impl Queue {
         }
         if let Some(input) = self.editor.as_mut() {
             match key.code {
-                KeyCode::Esc => self.editor = None,
+                KeyCode::Esc => {
+                    // A subsequent Esc only closes the panel. Never let a
+                    // cancelled edit start the old version implicitly.
+                    *paused = true;
+                    self.editor = None;
+                }
                 code if super::super::input::is_newline(code, key.modifiers) => input.newline(),
                 KeyCode::Enter
-                    if key.kind == KeyEventKind::Press && !input.text.trim().is_empty() =>
+                    if key.kind == KeyEventKind::Press
+                        && key.modifiers.is_empty()
+                        && !input.text.trim().is_empty() =>
                 {
                     let Some(item) = tasks.get_mut(self.cursor) else {
                         return false;
@@ -125,34 +156,26 @@ impl Queue {
                     }
                     self.editor = None;
                 }
-                KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
-                    input.kill_to_start()
+                KeyCode::F(7) if key.kind == KeyEventKind::Press => input.toggle_expanded(),
+                KeyCode::F(8) if key.kind == KeyEventKind::Press => {
+                    input.toggle_fold();
                 }
-                KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => input.delete_word(),
-                KeyCode::Char('z') if key.modifiers == KeyModifiers::CONTROL => {
-                    input.undo();
-                }
-                KeyCode::Char('y') if key.modifiers == KeyModifiers::CONTROL => {
-                    input.redo();
-                }
-                KeyCode::Backspace => input.backspace(),
-                KeyCode::Delete => input.delete(),
-                KeyCode::Left => input.left(),
-                KeyCode::Right => input.right(),
-                KeyCode::Up => input.up(),
-                KeyCode::Down => input.down(),
-                KeyCode::Home => input.home_line(),
-                KeyCode::End => input.end_line(),
-                code => {
-                    if let Some(ch) = accepted_char(&code, key.modifiers) {
-                        input.insert(ch);
-                    }
-                }
+                KeyCode::Tab if key.modifiers.is_empty() => input.complete_path(),
+                _ => input.edit_key(key, self.budget.get().max(1), false),
             }
             return false;
         }
         match key.code {
             KeyCode::Esc => return true,
+            KeyCode::Char('z')
+                if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::CONTROL =>
+            {
+                if let Some((index, item)) = self.removed.pop() {
+                    self.cursor = index.min(tasks.len());
+                    tasks.insert(self.cursor, item);
+                    *paused = true;
+                }
+            }
             _ if tasks.is_empty() => {}
             KeyCode::Up | KeyCode::Down => {
                 let previous = self.cursor;
@@ -162,10 +185,12 @@ impl Queue {
                 }
             }
             KeyCode::Enter if key.kind == KeyEventKind::Press => {
-                *self = Self::editing_item(self.cursor, &tasks[self.cursor]);
+                self.editor = Self::editing_item(self.cursor, &tasks[self.cursor]).editor;
             }
             KeyCode::Delete if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
-                tasks.remove(self.cursor);
+                if let Some(item) = tasks.remove(self.cursor) {
+                    self.removed.push((self.cursor, item));
+                }
                 self.step(0, tasks.len());
                 if tasks.is_empty() {
                     *paused = false;
@@ -226,8 +251,10 @@ fn edit_cancel_reorder_pause_resume_and_remove() {
     assert_eq!(panel.editor.as_ref().unwrap().text, "first\n好\n");
     assert_eq!(tasks[1].text, "first\n好");
     panel.key(key(KeyCode::Esc), &mut tasks, &mut paused);
-    assert!(!panel.key(key(KeyCode::Char('p')), &mut tasks, &mut paused));
-    assert!(paused);
+    assert!(
+        paused,
+        "cancelling an edit holds the queue until explicit resume"
+    );
     assert!(panel.key(key(KeyCode::Char('p')), &mut tasks, &mut paused));
     assert!(!paused);
     paused = true;
@@ -247,7 +274,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
     if area.width < 12 || area.height < 4 {
         return None;
     }
-    let actions = if screen.menu_keys {
+    let actions = if screen.menu_keys || panel.editor.is_some() || !panel.removed.is_empty() {
         panel.actions(screen)
     } else {
         Vec::new()
@@ -290,7 +317,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
             title: &title,
             meta: state,
             filter: false,
-            preview: if count == 0 {
+            preview: if count == 0 || panel.editor.as_ref().is_some_and(|e| e.expanded) {
                 0
             } else if changed {
                 8
@@ -302,10 +329,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
     );
     let list = page.list;
     let width = page.detail.width.max(6);
-    let editor = panel
-        .editor
-        .as_ref()
-        .map(|input| input.visual_rows(usize::from(list.width.saturating_sub(5)).max(1)));
+    let editor = panel.editor.as_ref().map(|input| {
+        let budget = usize::from(list.width.saturating_sub(5)).max(1);
+        panel.budget.set(budget);
+        input.visual_rows(budget)
+    });
     let ascii = theme.glyphs.prompt == ">";
     let sep = if ascii { " | " } else { " · " };
     let mut details = Vec::new();
@@ -427,7 +455,15 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
             inner.x + (column as u16).min(inner.width.saturating_sub(1)),
             inner.y + (caret - first) as u16,
         ));
-        return Some(hit);
+        return Some(Hit {
+            area: inner,
+            start: first,
+            shown: lines
+                .len()
+                .saturating_sub(first)
+                .min(usize::from(inner.height)),
+            ..hit
+        });
     }
     if count == 0 {
         frame.render_widget(Line::styled(" Queue empty", theme.body()), ui::row(list, 0));
@@ -571,4 +607,38 @@ fn short_queues_fit_their_content_and_click_the_actions_they_show() {
         );
         assert!(editing.contains("Enter save") && !editing.contains("Delete remove"));
     }
+}
+
+#[test]
+fn cancel_twice_never_runs_the_old_message_and_undo_restores_full_item() {
+    let mut s = crate::agent::tui::tests::test_screen();
+    s.enqueue("B".into());
+    s.enqueue("D".into());
+    s.queued[0].last_attempt = Some(7);
+    s.queued[0].target.as_mut().unwrap().model = "other".into();
+    let original = serde_json::to_value(&s.queued).unwrap();
+    let mut panel = Queue::default();
+    let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    for code in [
+        KeyCode::Enter,
+        KeyCode::Char('C'),
+        KeyCode::Esc,
+        KeyCode::Esc,
+    ] {
+        panel.key(press(code), &mut s.queued, &mut s.queue_paused);
+    }
+    assert!(s.queue_paused && s.next_queued_task().is_none());
+    for _ in 0..2 {
+        panel.key(press(KeyCode::Delete), &mut s.queued, &mut s.queue_paused);
+    }
+    assert!(s.queued.is_empty());
+    for _ in 0..2 {
+        panel.key(
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL),
+            &mut s.queued,
+            &mut s.queue_paused,
+        );
+    }
+    assert_eq!(serde_json::to_value(&s.queued).unwrap(), original);
+    assert!(s.queue_paused);
 }

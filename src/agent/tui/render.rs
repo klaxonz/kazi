@@ -122,7 +122,8 @@ impl Screen {
                 .overlay
                 .as_ref()
                 .is_some_and(overlay::Overlay::is_docked);
-        let home = self.transcript.is_empty()
+        let home = !self.input.expanded
+            && self.transcript.is_empty()
             && !self.busy
             && !self.has_approval()
             && self.todos.is_empty()
@@ -132,7 +133,7 @@ impl Screen {
             && !self.browse.get()
             && area.width >= 47
             && area.height >= 16
-            && !self.input.text.trim_start().starts_with('/')
+            && !self.input.is_command()
             && self.command_hints().is_empty();
         let sidebar_room = self.sidebar
             && !dock
@@ -198,7 +199,9 @@ impl Screen {
                 view,
             )
         } else {
-            draft.as_ref().map_or(1, |d| d.height())
+            draft.as_ref().map_or(1, |d| {
+                d.height().min(workspace.height.saturating_sub(5).max(7))
+            })
         };
         let available = workspace.height.saturating_sub(footer_rows + plan_rows + 1);
         let queue_rows =

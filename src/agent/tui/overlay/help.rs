@@ -46,7 +46,13 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
         &[
             ("Ctrl+F", "find in chat · Enter jumps · Tab inserts"),
             ("Ctrl+R", "switch sessions or search across chats"),
+            ("F6", "find previous input · Enter inserts at the caret"),
+            ("F7", "expand or shrink the editor"),
+            ("F8", "fold or unfold the latest large paste"),
+            ("F9", "stash, restore or swap drafts in this chat"),
+            ("F10", "add a message to the front of the queue"),
             ("Alt+Up", "manage queued tasks"),
+            ("Alt+Down", "append to the paused queue"),
             ("Ctrl+O", "expand or collapse tool output"),
             ("Ctrl+G", "open the latest tool result"),
             ("Ctrl+B", "show or hide the sidebar on wide screens"),
@@ -71,13 +77,22 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
         "Editing and selection",
         &[
             ("Ctrl+Z / Ctrl+Y", "undo / redo"),
+            (
+                "Ctrl+Z in queue",
+                "restore a removed message before closing",
+            ),
+            ("Home / End", "start / end of the logical line"),
             ("Ctrl+← / Ctrl+→", "move by word"),
             ("Ctrl+A / Ctrl+E", "start / end of draft"),
             ("Ctrl+U / Ctrl+X", "delete to start / end of draft"),
             ("Ctrl+W", "delete previous word"),
-            ("Shift+↑/↓", "move within a multiline draft"),
             (
-                "Enter on /...",
+                "↑/↓",
+                "move by display row, then history · Esc restores draft",
+            ),
+            ("Shift+↑/↓", "move by display row without recalling history"),
+            (
+                "Enter on one-line /...",
                 "open a view or insert an action for review",
             ),
             ("Tab on welcome", "cycle through examples"),

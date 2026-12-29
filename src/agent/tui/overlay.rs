@@ -26,6 +26,8 @@ mod help;
 mod list;
 mod output;
 mod queue;
+mod recall;
+pub(super) use recall::Recall;
 mod sessions;
 mod tasks;
 mod work;
@@ -56,6 +58,7 @@ pub enum Overlay {
     Diff(DiffView),
     Output(OutputView),
     Queue(Queue),
+    Recall(Recall),
     Sessions(Sessions),
     Branch(BranchPoint),
     Edit(Editor),
@@ -113,7 +116,7 @@ impl Overlay {
     /// search owns the same space while the query is being edited.
     pub(super) fn can_toggle_keys(&self) -> bool {
         match self {
-            Self::Undo(_) | Self::Edit(_) => false,
+            Self::Undo(_) | Self::Edit(_) | Self::Recall(_) => false,
             Self::Picker(p) => !p.confirming(),
             Self::Rewind(r) => !r.panel.reviewing(),
             Self::Sessions(s) => {
@@ -143,6 +146,7 @@ impl Overlay {
                 | Self::Sessions(_)
                 | Self::Settings(_)
                 | Self::Queue(_)
+                | Self::Recall(_)
                 | Self::Rewind(_)
                 | Self::Changeset(_)
                 | Self::Help(_)
@@ -225,6 +229,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
         Overlay::Rewind(review) => rewind::draw(f, screen, theme, &review.panel, keys),
         Overlay::Branch(panel) => branch::draw(f, screen, theme, panel, keys),
         Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s, keys),
+        Overlay::Recall(panel) => recall::draw(f, screen, ui, panel),
         Overlay::Queue(panel) => queue::draw(f, screen, ui, panel),
         Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c, keys),
         Overlay::Search(s) => choices::draw_search(f, screen, ui, s),

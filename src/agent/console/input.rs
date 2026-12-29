@@ -3,19 +3,57 @@ fn history_path() -> Option<std::path::PathBuf> {
     crate::config::state_dir().map(|d| d.join("history.txt"))
 }
 
-/// One history entry → one file line (multi-line tasks escape their breaks).
+// Legacy entries replaced every newline with a literal backslash-n. No
+// reliable inverse exists for old paths. Keep their original interpretation,
+// but tag new JSON strings so even a quoted legacy prompt stays readable.
+const HISTORY_V2: &str = "kazi:v2\t";
+
 fn encode_history_entry(line: &str) -> String {
-    line.trim().replace('\n', "\\n")
+    format!(
+        "{HISTORY_V2}{}",
+        serde_json::to_string(line).expect("string is JSON")
+    )
 }
 
-/// One file line → one history entry.
 fn decode_history_entry(line: &str) -> String {
-    line.replace("\\n", "\n")
+    line.strip_prefix(HISTORY_V2)
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_else(|| line.replace("\\n", "\n"))
+}
+
+const HISTORY_V3: &str = "kazi:v3\t";
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct HistoryEntry {
+    pub text: String,
+    pub command: bool,
+    pub project: String,
+    pub session: String,
+}
+
+impl From<&str> for HistoryEntry {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            command: !text.contains('\n') && text.trim_start().starts_with('/'),
+            project: String::new(),
+            session: String::new(),
+        }
+    }
+}
+
+fn parse_entry(line: &str) -> HistoryEntry {
+    line.strip_prefix(HISTORY_V3)
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_else(|| HistoryEntry::from(decode_history_entry(line).as_str()))
 }
 
 /// Persisted input history, oldest first, capped to the newest entries.
-/// Multi-line entries are stored with `\n` escaped so one task stays one line.
 pub fn load_input_history() -> Vec<String> {
+    load_entries().into_iter().map(|e| e.text).collect()
+}
+
+pub(crate) fn load_entries() -> Vec<HistoryEntry> {
     const LIMIT: usize = 500;
     let Some(path) = history_path() else {
         return Vec::new();
@@ -23,10 +61,10 @@ pub fn load_input_history() -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let mut lines: Vec<String> = text
+    let mut lines: Vec<HistoryEntry> = text
         .lines()
         .filter(|l| !l.trim().is_empty())
-        .map(decode_history_entry)
+        .map(parse_entry)
         .collect();
     if lines.len() > LIMIT {
         lines.drain(0..lines.len() - LIMIT);
@@ -37,6 +75,20 @@ pub fn load_input_history() -> Vec<String> {
 /// Append one submitted task to the shared history file (best-effort, no
 /// consecutive duplicates, file stays bounded).
 pub fn remember_input(line: &str) {
+    if !line.trim().is_empty() {
+        append_history(encode_history_entry(line));
+    }
+}
+
+pub(crate) fn remember_entry(entry: &HistoryEntry) {
+    if !entry.text.trim().is_empty() {
+        if let Ok(json) = serde_json::to_string(entry) {
+            append_history(format!("{HISTORY_V3}{json}"));
+        }
+    }
+}
+
+fn append_history(entry: String) {
     const LIMIT: usize = 500;
     let Some(path) = history_path() else {
         return;
@@ -44,13 +96,12 @@ pub fn remember_input(line: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let entry = encode_history_entry(line);
-    if entry.is_empty() {
-        return;
-    }
     let mut text = std::fs::read_to_string(&path).unwrap_or_default();
     if text.lines().next_back() == Some(entry.as_str()) {
         return;
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
     }
     text.push_str(&entry);
     text.push('\n');
@@ -143,12 +194,21 @@ mod tests {
 
     #[test]
     fn history_entries_roundtrip_multiline_tasks() {
-        let task = "line one\nline two";
-        let encoded = encode_history_entry(task);
-        assert_eq!(encoded, "line one\\nline two");
-        assert_eq!(decode_history_entry(&encoded), task);
-        // blank submissions never enter the history
-        assert_eq!(encode_history_entry("   "), "");
+        for task in [
+            r"check C:\new\notes.txt",
+            r#"print("\n\\")"#,
+            "  \t代码\\n\nnext\n",
+            "kazi:v2\t\"x\"",
+        ] {
+            let encoded = encode_history_entry(task);
+            assert_eq!(encoded.lines().count(), 1);
+            assert_eq!(decode_history_entry(&encoded), task);
+        }
+        assert_eq!(
+            decode_history_entry(r"line one\nline two"),
+            "line one\nline two"
+        );
+        assert_eq!(decode_history_entry(r#""quoted""#), r#""quoted""#);
     }
 
     #[test]

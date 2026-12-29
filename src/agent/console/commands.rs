@@ -678,6 +678,9 @@ pub fn works_while_busy(verb: &str) -> bool {
 /// The command token being typed, if the input is still in command position
 /// (starts with `/`, no space yet). `None` once arguments begin.
 pub fn pending_command(input: &str) -> Option<&str> {
+    if input.contains('\n') {
+        return None;
+    }
     let t = input.trim_start();
     if t.starts_with('/') && !t.contains(char::is_whitespace) {
         Some(t)

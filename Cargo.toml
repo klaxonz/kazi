@@ -63,6 +63,10 @@ dirs = "6"
 ratatui = "0.29.0"
 crossterm = { version = "0.28.1", features = ["event-stream"] }
 
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi = "0.9.1"
+winapi = { version = "0.3", features = ["synchapi", "wincon"] }
+
 [profile.release]
 lto = true
 strip = true

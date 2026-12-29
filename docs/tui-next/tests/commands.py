@@ -112,10 +112,17 @@ def settings(chat):
     chat.step("\x14", "Models", "This session only")
     chat.step(ESC, "Review", missing=["Models"])
     assert 'theme = "light"' in config.read_text(encoding="utf8")
-    chat.step("/theme nord" + ENTER, "Review")
-    assert 'theme = "nord"' in config.read_text(encoding="utf8")
-    chat.step("/theme dark" + ENTER, "Review")
-    assert 'theme = "dark"' in config.read_text(encoding="utf8")
+    # Review is already visible before either command reaches the input loop.
+    for theme in ("nord", "dark"):
+        expected = f'theme = "{theme}"'
+        chat.step(
+            f"/theme {theme}" + ENTER,
+            "Review",
+            predicate=lambda _, value=expected: (
+                value in config.read_text(encoding="utf8")
+            ),
+        )
+        assert expected in config.read_text(encoding="utf8")
 
     chat.resize(40, 16)
     chat.step("/out" + ENTER, "Current · default", "Model maximum 20000")

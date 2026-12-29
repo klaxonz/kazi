@@ -641,3 +641,84 @@ fn active_exit_offer_saves_draft_and_cursor_to_discoverable_session() {
     assert_eq!(reopened.input.saved_draft(), ("draft only", 9));
     session::delete_exact(&current.session_name).unwrap();
 }
+
+#[test]
+fn preview_cannot_replace_a_memory_or_persisted_draft() {
+    let agent = stub_agent();
+    for persist in [false, true] {
+        let mut screen = named("preview");
+        screen.restore_state(&agent);
+        let name = screen.session_name.clone();
+        let path = screen.state_path("queue.json").unwrap();
+        screen.input.insert_str("新草稿");
+        screen.input.left();
+        if persist {
+            screen.set_persistence(true).unwrap();
+        }
+        screen.input.remember("old\nmessage");
+        screen.input.history_prev();
+        screen.draft_changed();
+        screen.persist_pending().unwrap();
+        assert_eq!(path.exists(), persist);
+        screen.change_session(format!("{name}-other"));
+        screen.change_session(name);
+        screen.restore_state(&agent);
+        assert_eq!(screen.input.saved_draft(), ("新草稿", 2));
+        assert!(!screen.input.previewing());
+        if persist {
+            screen.set_persistence(false).unwrap();
+            std::fs::remove_dir(path.parent().unwrap()).unwrap();
+        } else {
+            assert!(screen.input.undo());
+            assert!(screen.input.text.is_empty());
+        }
+    }
+}
+
+#[test]
+fn stash_is_scoped_to_its_chat_and_follows_the_existing_persistence_choice() {
+    let agent = stub_agent();
+    let mut screen = named("stash");
+    let name = screen.session_name.clone();
+    screen.restore_state(&agent);
+    let path = screen.state_path("queue.json").unwrap();
+    screen.input.insert_str("隐藏稿");
+    screen.input.left();
+    screen.input.swap_draft().unwrap();
+    screen.change_session(format!("{name}-other"));
+    assert!(!path.exists());
+    assert!(!screen.input.has_unsent());
+    screen.change_session(name);
+    screen.restore_state(&agent);
+    assert_eq!(screen.input.stashed_draft(), Some(("隐藏稿", 2)));
+    screen.set_persistence(true).unwrap();
+    assert_eq!(pending_label(&screen.session_name), Some("Draft"));
+    let mut reopened = named("stash");
+    reopened.restore_state(&agent);
+    assert!(reopened.input.text.is_empty());
+    reopened.input.swap_draft().unwrap();
+    assert_eq!(reopened.input.saved_draft(), ("隐藏稿", 2));
+    reopened.set_persistence(false).unwrap();
+    assert!(!path.exists());
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn prepend_preserves_pause_and_cannot_skip_a_required_review() {
+    let mut s = test_screen();
+    s.enqueue("waiting".into());
+    s.queue_paused = true;
+    s.input.set_text("urgent".into());
+    s.queued[0].progress = Progress::Interrupted;
+    s.queue_first();
+    assert_eq!(s.queued.len(), 1);
+    s.queued[0].progress = Progress::Pending;
+    s.queued[0].target.as_mut().unwrap().permission = "different".into();
+    s.queue_first();
+    assert_eq!(s.input.text, "urgent");
+    s.queued[0].target = Some(s.target());
+    s.queue_first();
+    assert_eq!(s.queued[0].text, "urgent");
+    assert_eq!(s.queued[1].text, "waiting");
+    assert!(s.input.text.is_empty() && s.queue_paused && s.next_queued_task().is_none());
+}

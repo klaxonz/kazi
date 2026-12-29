@@ -310,7 +310,7 @@ impl Screen {
         details: bool,
         cwd: &str,
     ) -> Self {
-        let input = Input::with_history(super::console::load_input_history());
+        let input = Input::with_history(super::console::load_entries());
         let transcript = Transcript::new();
         transcript.set_details(details);
         let (provider_model, provider_endpoint) = split_provider_desc(provider_desc);
@@ -1031,6 +1031,11 @@ impl Screen {
 
     /// Close the innermost interaction before handling a task interruption.
     fn dismiss_completion(&mut self) -> bool {
+        if self.input.cancel_history() {
+            self.cmd_sel.set(0);
+            self.arguments = None;
+            return true;
+        }
         if !self.command_hints().is_empty() {
             self.arguments = None;
             self.cmd_sel.set(0);
@@ -1046,7 +1051,7 @@ impl Screen {
     }
 
     fn command_hints(&self) -> Vec<(String, String)> {
-        if self.hints_hidden {
+        if self.hints_hidden || self.input.previewing() {
             return Vec::new();
         }
         if let Some(menu) = self.argument_menu() {
@@ -1138,6 +1143,9 @@ impl Screen {
     }
 
     fn selected_suggestion(&self) -> Option<String> {
+        if self.input.previewing() {
+            return None;
+        }
         if let Some(menu) = self.argument_menu() {
             return menu.choices.get(self.cmd_sel.get()).cloned();
         }
@@ -1279,7 +1287,19 @@ impl Screen {
             Overlay::Sessions(s) => s.select(idx),
             Overlay::Branch(panel) => panel.select(idx),
             Overlay::Rewind(review) => review.panel.select(idx),
-            Overlay::Queue(panel) => panel.select(idx),
+            Overlay::Queue(panel) => {
+                if let Some(editor) = &mut panel.editor {
+                    if let Some(at) = editor.caret_at_visual(
+                        idx,
+                        usize::from(position.x - hit.area.x),
+                        panel.budget.get(),
+                    ) {
+                        editor.set_cursor(at);
+                    }
+                } else {
+                    panel.select(idx);
+                }
+            }
             Overlay::Search(s) => s.cursor = idx,
             Overlay::Changeset(c) => {
                 c.cursor = idx;
@@ -1289,6 +1309,7 @@ impl Screen {
             }
             Overlay::Settings(panel) => panel.select(idx),
             Overlay::Receipt(panel) => panel.cursor = idx,
+            Overlay::Recall(panel) => panel.select(idx),
             Overlay::Tasks(panel) => panel.select(idx),
             Overlay::Work(panel) => panel.select(idx),
             Overlay::Edit(_)
@@ -1309,6 +1330,18 @@ impl Screen {
         match ov {
             Overlay::Palette(p) => p.move_cursor(delta),
             Overlay::Queue(panel) => panel.step(delta, self.queued.len()),
+            Overlay::Recall(panel) => {
+                if self
+                    .overlay_hit
+                    .get()
+                    .and_then(|hit| hit.feedback)
+                    .is_some_and(|area| area.contains(position))
+                {
+                    panel.scroll(delta);
+                } else {
+                    panel.step(delta);
+                }
+            }
             Overlay::Tasks(panel) => panel.step(delta),
             Overlay::Work(panel) => panel.step(delta),
             Overlay::Branch(panel) => panel.step(delta),

@@ -73,7 +73,7 @@ impl Progress {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub(super) struct FollowUp {
     pub text: String,
     pub target: Option<Target>,
@@ -96,6 +96,8 @@ impl From<&str> for FollowUp {
 struct SavedQueue<T, S, R> {
     items: T,
     draft: S,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stashed: Option<(S, usize)>,
     cursor: usize,
     running: Option<R>,
 }
@@ -166,7 +168,7 @@ pub(super) fn pending_label(name: &str) -> Option<&'static str> {
         Some("Interrupted")
     } else if !saved.items.is_empty() {
         Some("Paused")
-    } else if !saved.draft.is_empty() {
+    } else if !saved.draft.is_empty() || saved.stashed.is_some() {
         Some("Draft")
     } else {
         None
@@ -181,8 +183,8 @@ impl Screen {
     }
 
     pub(super) fn restore_state(&mut self, agent: &Agent) {
-        let private = !self.state.persist_queue
-            && (!self.queued.is_empty() || !self.input.saved_draft().0.is_empty());
+        let private =
+            !self.state.persist_queue && (!self.queued.is_empty() || self.input.has_unsent());
         self.current_task = 0;
         self.state = State {
             enabled: true,
@@ -266,6 +268,7 @@ impl Screen {
                 // the user's next change, never erase the recovered text.
                 self.input.text = saved.draft;
                 self.input.set_cursor(saved.cursor);
+                self.input.load_stash(saved.stashed);
                 if !self.input.text.is_empty() || self.queue_paused {
                     self.show_restored_queue();
                     self.state.recovery_stamp = self.transcript.last_notice_stamp();
@@ -389,6 +392,7 @@ impl Screen {
             let queue = SavedQueue {
                 items: &self.queued,
                 draft,
+                stashed: self.input.stashed_draft(),
                 cursor,
                 running: self.state.inflight.as_ref().or(self.state.direct.as_ref()),
             };
@@ -455,6 +459,32 @@ impl Screen {
             output: self.output_label(),
             permission: self.mode.as_str().into(),
             cwd: self.cwd.clone(),
+        }
+    }
+
+    pub(super) fn can_queue_first(&self) -> bool {
+        (self.busy || self.queue_paused)
+            && !self.input.is_command()
+            && !self.input.previewing()
+            && !self.input.has_parked_draft()
+            && !self.input.text.trim().is_empty()
+            && self.queued.front().is_some_and(|item| {
+                item.progress == Progress::Pending
+                    && item
+                        .target
+                        .as_ref()
+                        .is_none_or(|target| target == &self.target())
+            })
+    }
+
+    pub(super) fn queue_first(&mut self) {
+        if !self.can_queue_first() {
+            self.flash("Check the draft and waiting messages in /queue first");
+            return;
+        }
+        if let Some(text) = self.input.submit() {
+            self.enqueue(text);
+            self.queued.rotate_right(1);
         }
     }
 
@@ -593,6 +623,9 @@ impl Screen {
                 .chain(self.overlay_parents.iter_mut())
             {
                 if let Overlay::Queue(panel) = panel {
+                    for (index, _) in &mut panel.removed {
+                        *index += 1;
+                    }
                     if !self.queued.is_empty() {
                         panel.cursor += 1;
                     }

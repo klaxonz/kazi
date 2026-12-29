@@ -135,6 +135,7 @@ pub(super) struct InputHit {
     area: Rect,
     budget: usize,
     first: usize,
+    below: usize,
     text_offset: usize,
     /// End of the visible draft, including completion text and caret room.
     free: Rect,
@@ -146,11 +147,17 @@ pub(super) struct Draft {
     caret_col: usize,
     budget: usize,
     with_status: bool,
+    expanded: bool,
 }
 
 impl Draft {
     pub(super) fn height(&self) -> u16 {
-        self.rows.len().min(6) as u16 + u16::from(self.with_status)
+        let limit = if self.expanded {
+            usize::from(u16::MAX - 1)
+        } else {
+            6
+        };
+        self.rows.len().min(limit) as u16 + u16::from(self.with_status)
     }
 }
 
@@ -166,7 +173,12 @@ impl Screen {
             caret_col,
             budget,
             with_status,
+            expanded: self.input.expanded,
         }
+    }
+
+    pub(super) fn input_budget(&self) -> usize {
+        self.input_hit.get().map_or(usize::MAX, |hit| hit.budget)
     }
 
     pub(super) fn focus_input(&self) {
@@ -298,6 +310,10 @@ impl Screen {
             area: body,
             budget: draft.budget,
             first,
+            below: draft
+                .rows
+                .len()
+                .saturating_sub(first + usize::from(body.height)),
             text_offset,
             free,
         }));
@@ -312,7 +328,7 @@ impl Screen {
 
     pub(super) fn blocked_command(&self) -> Option<&str> {
         let verb = self.input.text.split_whitespace().next()?;
-        (self.busy && verb.starts_with('/') && !crate::agent::console::works_while_busy(verb))
+        (self.busy && self.input.is_command() && !crate::agent::console::works_while_busy(verb))
             .then_some(verb)
     }
 
@@ -602,8 +618,8 @@ impl Screen {
             return;
         };
         let text = self.input.text.trim();
-        let ready = !text.is_empty() && !text.starts_with('/');
-        let parked = self.input.has_parked_draft();
+        let ready = !text.is_empty() && !self.input.is_command();
+        let parked = self.input.has_parked_draft() || self.input.previewing();
         let stop = (self.busy && !self.cancelling && !parked).then(|| {
             let waiting = self.active_tools.is_empty()
                 && self.transcript.streaming().is_empty()
@@ -615,12 +631,20 @@ impl Screen {
                     .is_some_and(|wait| wait.borrow().is_some());
             stop_mark(self.theme, self.spinner.get(), waiting)
         });
+        let long =
+            hit.first + hit.below > 0 || self.input.expanded || self.input.folded().is_some();
         let send = if !ready {
             None
         } else if self.busy {
-            Some("Queue")
+            Some(if long && bar.area.width >= 40 {
+                "Enter queue"
+            } else {
+                "Queue"
+            })
         } else if self.queue_paused && !self.queued.is_empty() {
-            Some("Send now")
+            Some(if long { "Enter send now" } else { "Send now" })
+        } else if long {
+            Some("Enter send")
         } else {
             Some(self.theme.glyph("↑", ">"))
         };
@@ -647,7 +671,7 @@ impl Screen {
             let mut inline = ui::ActionRow::new(bar.frame, hit.free, self.theme, bar.hits);
             inline.gap(2);
             place(&mut inline);
-        } else if self.busy || (self.queue_paused && !self.queued.is_empty()) {
+        } else if long || self.busy || (self.queue_paused && !self.queued.is_empty()) {
             place(bar);
         }
     }
@@ -673,6 +697,24 @@ impl Screen {
         let browsing = self.browse.get();
 
         self.draw_input_actions(&mut bar, completing);
+        if !browsing
+            && !completing
+            && self.queue_paused
+            && !self.busy
+            && !self.queued.is_empty()
+            && !self.input.is_command()
+            && !self.input.text.trim().is_empty()
+        {
+            bar.shortcut(
+                "Alt+Down",
+                "queue",
+                Action::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::ALT)),
+                true,
+            );
+        }
+        if !browsing && self.input.previewing() {
+            bar.shortcut("Esc", "restore draft", Action::key(KeyCode::Esc), true);
+        }
         if browsing {
             bar.shortcut("i", "edit", key('i'), false);
         } else if !completing && self.input.has_parked_draft() {
@@ -688,6 +730,57 @@ impl Screen {
                 Some(Action::key(KeyCode::Esc)),
                 true,
             );
+        }
+        if !browsing && !completing && !self.input.has_parked_draft() {
+            if let Some(hit) = self.input_hit.get() {
+                if hit.first + hit.below > 0 || self.input.expanded {
+                    let toggle = if self.input.expanded {
+                        "shrink"
+                    } else {
+                        "expand"
+                    };
+                    let counts = if hit.first + hit.below > 0 {
+                        format!(
+                            "{}{} {}{} ",
+                            theme.glyph("↑", "^"),
+                            hit.first,
+                            theme.glyph("↓", "v"),
+                            hit.below
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let label = if 3 + counts.width() + toggle.len() <= bar.room(false) {
+                        format!("{counts}{toggle}")
+                    } else {
+                        counts.trim().to_owned()
+                    };
+                    bar.shortcut("F7", &label, Action::key(KeyCode::F(7)), false);
+                }
+            }
+            if let Some(folded) = self.input.folded() {
+                bar.shortcut(
+                    "F8",
+                    if folded { "show paste" } else { "fold paste" },
+                    Action::key(KeyCode::F(8)),
+                    false,
+                );
+            }
+            if self.input.stashed_draft().is_some() {
+                bar.shortcut(
+                    "F9",
+                    if self.input.text.is_empty() {
+                        "restore draft"
+                    } else {
+                        "swap drafts"
+                    },
+                    Action::key(KeyCode::F(9)),
+                    false,
+                );
+            }
+            if self.can_queue_first() {
+                bar.shortcut("F10", "queue first", Action::key(KeyCode::F(10)), true);
+            }
         }
         if self.reading.get().is_some() {
             let n = self.new_lines.get();
@@ -762,7 +855,7 @@ impl Screen {
         if self.selected_suggestion().is_some() {
             return;
         }
-        if self.input.text.trim_start().starts_with('/') {
+        if self.input.is_command() {
             if let Some(token) =
                 crate::agent::console::pending_command(&self.input.text).filter(|token| {
                     !crate::agent::console::is_builtin_command(token)

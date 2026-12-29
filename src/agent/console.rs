@@ -35,6 +35,7 @@ pub use commands::{
     no_arg_violation, pending_command, unknown_command_text, usage_for, works_while_busy,
 };
 pub use input::{at_path_completions, complete_at_path, load_input_history, remember_input};
+pub(super) use input::{load_entries, remember_entry, HistoryEntry};
 pub use providers::{
     all_model_choices, auth_report, model_catalog, model_choices_static, providers_text,
     resolve_model_arg,

@@ -791,6 +791,14 @@ fn queue_stays_with_the_prompt_and_stops_with_the_current_turn() {
     let rows = frame_rows(&term);
     assert!(rows.iter().any(|r| r.contains("2 paused")));
     assert!(rows[before].contains("Send now") && !rows[before].contains("Enter"));
+    assert!(rows.iter().any(|row| row.contains("Alt+Down queue")));
+    assert_eq!(
+        s.composer_hits.borrow().at(position_of(&term, "Alt+Down")),
+        Some(ComposerAction::Key(KeyEvent::new(
+            KeyCode::Down,
+            KeyModifiers::ALT
+        )))
+    );
     assert_eq!(
         s.composer_hits.borrow().at(position_of(&term, "Send now")),
         Some(ComposerAction::key(KeyCode::Enter))
@@ -2410,6 +2418,7 @@ fn draw_never_panics_at_small_or_odd_sizes() {
             Overlay::Queue(overlay::Queue {
                 cursor: 0,
                 editor: Some(s.input.clone()),
+                ..Default::default()
             }),
             Overlay::Search(Search::default()),
             Overlay::Diff(overlay::DiffView::new(
