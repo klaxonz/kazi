@@ -26,6 +26,9 @@ pub(super) struct State {
     direct: Option<FollowUp>,
     recovery_stamp: Option<u64>,
     pub step: bool,
+    pub retry_parent: Option<u64>,
+    pub continuing: bool,
+    pub confirmed: Option<u64>,
     pub dirty: bool,
     tasks_readonly: bool,
     queue_readonly: bool,
@@ -94,6 +97,8 @@ pub(super) struct FollowUp {
     pub progress: Progress,
     #[serde(default)]
     pub last_attempt: Option<u64>,
+    #[serde(default)]
+    pub edited_from: Option<u64>,
 }
 
 #[cfg(test)]
@@ -280,6 +285,7 @@ impl Screen {
                 }
                 self.current_task = receipts.back().map_or(0, |receipt| receipt.id);
                 self.transcript.restore_tasks(receipts);
+                self.transcript.restore_interruption(&agent.history.msgs);
             }
             Ok(None) => (),
             other => {
@@ -717,6 +723,7 @@ impl Screen {
             return None;
         }
         if !receipt.pending_followup() {
+            self.state.retry_parent = Some(id);
             return Some(receipt.goal.clone());
         }
         let Some(pos) = self.queued_attempt(receipt) else {
@@ -764,6 +771,20 @@ impl Screen {
             self.push_notice(Level::Warn, "Queue paused · model, reasoning, output limit, permission or folder changed. Open /queue to check the target. Press t to use current settings for the selected task.");
             return None;
         }
+        let head = self.queued.front()?;
+        let retry = head.last_attempt.or(head.edited_from);
+        if let Some(id) = retry {
+            if self.state.confirmed.take() != Some(id)
+                && self
+                    .transcript
+                    .task_receipt(id)
+                    .is_none_or(|r| r.review_before_retry())
+            {
+                self.queue_paused = true;
+                self.ask_recovery(id, super::recovery::Recovery::Head);
+                return None;
+            }
+        }
         let mut item = self.queued.pop_front()?;
         let previous = item.progress;
         item.progress = Progress::Running;
@@ -783,7 +804,8 @@ impl Screen {
             return None;
         }
         // Resuming a previously attempted message retries just that item.
-        self.state.step |= previous != Progress::Pending;
+        self.state.retry_parent = retry;
+        self.state.step |= previous != Progress::Pending || retry.is_some();
         self.state.inflight.as_ref().map(|task| task.text.clone())
     }
 

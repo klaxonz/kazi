@@ -181,8 +181,27 @@ pub fn draw_approval(
     let editing = view.reason_mode || view.draft.is_some();
     let reason_rows = u16::from(editing && inner.height >= 4);
     let risk_rows = u16::from(note.is_some() && inner.height >= 4 + reason_rows);
-    let guide_rows = u16::from(inner.height >= 6 + reason_rows);
-    let fixed = 1 + reason_rows + risk_rows + guide_rows;
+    // Denying this operation and cancelling its parent task have different
+    // effects. Keep both visible even when the command needs paging.
+    let escape = if view.reason_mode {
+        "Esc back to choices"
+    } else if inner.width >= 33 {
+        theme.glyph(
+            "Esc deny this · task may continue",
+            "Esc deny this | task may continue",
+        )
+    } else {
+        "Esc deny this action"
+    };
+    let stop = "Ctrl+C stop entire task";
+    let stacked = escape.width() + 3 + stop.width() > usize::from(inner.width);
+    let scope_rows = if inner.height >= 7 + reason_rows {
+        1 + u16::from(stacked)
+    } else {
+        0
+    };
+    let guide_rows = u16::from(inner.height >= 6 + reason_rows + scope_rows);
+    let fixed = 1 + reason_rows + risk_rows + guide_rows + scope_rows;
     let available = inner.height.saturating_sub(fixed);
     let action_rows = action_rows(&view, available).min(available.saturating_sub(1));
     let summary = sanitize_terminal(view.summary);
@@ -198,7 +217,7 @@ pub fn draw_approval(
     let body_y = top + 1 + before_command;
     let keys_y = inner
         .height
-        .saturating_sub(action_rows + below + guide_rows + before_guide);
+        .saturating_sub(action_rows + below + guide_rows + scope_rows + before_guide);
     let note_y = keys_y.saturating_sub(before_keys + risk_rows + reason_rows);
     let body = ui::band(inner, body_y, note_y.saturating_sub(body_y + before_note));
 
@@ -444,6 +463,19 @@ pub fn draw_approval(
         };
         if guide.width() <= usize::from(guide_space) {
             ui::end(f, guide_row, guide, Style::default().fg(theme.dim));
+        }
+    }
+    if scope_rows > 0 {
+        let first = ui::row(inner, keys_y + action_rows + before_guide + guide_rows);
+        f.render_widget(Line::styled(escape, theme.key_style()), first);
+        if stacked {
+            let next = Rect {
+                y: first.y + 1,
+                ..first
+            };
+            f.render_widget(Line::styled(stop, theme.key_style()), next);
+        } else {
+            ui::end(f, first, stop, theme.key_style());
         }
     }
     viewport

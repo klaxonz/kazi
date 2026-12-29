@@ -66,7 +66,15 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
             ("Tab in help", "switch between commands and shortcuts"),
             ("Ctrl+N", "idle · prepare /new · Enter confirms"),
             ("/theme", "preview theme · Enter applies"),
-            ("F5 /tasks", "task history, changes and details"),
+            ("F5 /tasks", "task history · F2 expand retry attempts"),
+            ("/retry", "regenerate · confirm possible repeated effects"),
+            (
+                "/retry continue",
+                "continue using saved answers and tool results",
+            ),
+            ("/retry edit", "edit the prompt · Esc restores the draft"),
+            ("/retry queue", "retry first · resume the rest on success"),
+            ("/retry skip", "review the next message before skipping"),
             ("/queue", "edit, reorder, remove or pause follow-ups"),
             ("/save", "retry saving this conversation"),
             (

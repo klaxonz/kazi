@@ -6,8 +6,8 @@
          ClinePass is disabled in Magpie.                   
          Enable it under Providers or choose another        
          model.                                             
-         /model  /retry  › Details                          
-                                                            
+         Before first answer                                
+         Switch model  /retry  /retry edit  Details  More   
                                                             
                                                             
                                                             

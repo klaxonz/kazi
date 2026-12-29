@@ -11,7 +11,6 @@
      The failure was a stale let n = binding —                                  
                                                                                 
      ?  Run this command?                                            task #3    
-                                                                                
      $ git push --force origin main                                             
        cwd: D:/Code/init/kazi                                                   
      ▲ Force push can overwrite commits.                                        
@@ -21,4 +20,5 @@
        n Deny                                                                   
        r Give a reason                                                          
                                                  ↑/↓ select · Enter confirm     
+    Esc deny this · task may continue                Ctrl+C stop entire task    
                                                                                 

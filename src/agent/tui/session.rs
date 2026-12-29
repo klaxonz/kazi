@@ -237,7 +237,15 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
     // make matches past the preview impossible to open in the reader.
     for m in &msgs[start..] {
         match m.role {
-            crate::llm::Role::User => screen.transcript.push_user(m.text()),
+            crate::llm::Role::User => {
+                screen
+                    .transcript
+                    .push_user(if m.text() == super::recovery::CONTINUE_PROMPT {
+                        "Continue"
+                    } else {
+                        m.text()
+                    })
+            }
             crate::llm::Role::Assistant => {
                 if !m.text().trim().is_empty() {
                     screen.transcript.push_assistant(m.text());

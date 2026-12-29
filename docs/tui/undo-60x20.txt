@@ -1,20 +1,20 @@
    K   fix-flaky-test                    📁 D:/tmp  ⑂ main  
-                                                            
-                                                            
-                                                            
- ▎ Undo file changes?                                       
- ▎                                                          
+ ▎ Undo file changes?                          1–12 of 13   
  ▎ fix-flaky-test · Current chat · This run                 
  ▎ Give each test a private fixture                         
  ▎ Remove   tests/isolation.rs                              
+ ▎ Review current contents · later edits may be overwritt   
+ ▎ en                                                       
+ ▎ @@ -1,1 +0,0 @@                                          
+ ▎ -new                                                     
  ▎ Restore  src/fixtures.rs                                 
+ ▎ Review current contents · later edits may be overwritt   
+ ▎ en                                                       
+ ▎ @@ -1,1 +1,1 @@                                          
+ ▎ -after                                                   
  ▎                                                          
- ▎ Later edits may be lost. Chats stay unchanged.           
+ ▎ Files backed up first · /undo restore reverses this ·    
+ ▎ chats unchanged.                                         
+ ▎  y confirm   Esc cancel   ↑/↓ scroll                     
  ▎                                                          
- ▎  y confirm                                 Esc cancel    
- ▎                                                          
-                                                            
-                                                            
-                                                            
-                                                            
                                                             

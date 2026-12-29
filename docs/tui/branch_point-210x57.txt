@@ -6,10 +6,10 @@
      1  Check gateway retry limits                                                                                                                                                                                
                                                                                                                                                                                                                   
   ❯  2  Verify the timeout in payments                                                                   Keep 1 turn · Edit question 2 before sending.                                                            
-                                                                                                         Original chat and files stay unchanged.                                                                  
-     3  Compare fallback regions                                                                                                                                                                                  
-                                                                                                         Verify the timeout in payments                                                                           
-        Continue after the last message                                                                                                                                                                           
+                                                                                                         Shared project files · no file restore or queue copy.                                                    
+     3  Compare fallback regions                                                                         Target ·                                                                                                 
+                                                                                                                                                                                                                  
+        Continue after the last message                                                                  Verify the timeout in payments                                                                           
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   

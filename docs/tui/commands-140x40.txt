@@ -30,7 +30,7 @@
                                                                                                                                             
     Command                                                                                            Enter run · Tab/Shift+Tab · 3 / 5    
                                                                                                                                             
-      /clear            clear chat and start a new session                                                                                  
+      /clear            hide or restore this view without changing the chat                                                                 
       /compact [force]  summarize earlier messages                                                                                          
     ❯ /context          inspect context usage                                                                                               
       /copy             copy an answer, output, code or diff                                                                                

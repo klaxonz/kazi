@@ -16,9 +16,9 @@
                                                                                 
                                                                                 
                                                                                 
-                                                                                
-                                                                                
    ❯ Draft a fix for the failed check                                           
+     Edit original prompt                                                       
+     Continue with saved results · Context unavailable                          
      View task record and patch                                                 
      Run this task again                                                        
      Back to conversation                                                       

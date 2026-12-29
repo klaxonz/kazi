@@ -139,6 +139,20 @@ pub(in crate::agent::tui) struct TaskAudit {
     pub boundary: Option<(usize, usize)>,
     pub epoch: Option<u64>,
     pub queued: bool,
+    #[serde(default)]
+    pub waiting: usize,
+    #[serde(default)]
+    pub has_text: bool,
+    #[serde(default)]
+    pub tools: Vec<super::super::recovery::ToolEffect>,
+    #[serde(default)]
+    pub turn: Option<super::super::recovery::Turn>,
+    #[serde(default)]
+    pub retry_of: Option<u64>,
+    #[serde(default)]
+    pub superseded: bool,
+    #[serde(default)]
+    pub continued: bool,
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -174,9 +188,11 @@ impl TaskReceipt {
     }
 
     pub(in crate::agent::tui) fn review_before_retry(&self) -> bool {
-        self.status == TaskStatus::Cancelled
-            || self.status.failure().is_some_and(|failure| failure.partial)
+        self.audit.tools.iter().any(|tool| tool.risky())
             || (self.changes.is_some() && !self.undone)
+            || self.audit.notes.iter().any(|n| {
+                n.starts_with("Checkpoint capture failed") || n.starts_with("Retained from #")
+            })
     }
 
     pub(in crate::agent::tui) fn outcome(&self) -> &str {
@@ -294,7 +310,8 @@ impl TaskReceipt {
         let panel = latest
             && (failure.is_some()
                 || self.changes.is_some()
-                || self.status == TaskStatus::Cancelled);
+                || self.status == TaskStatus::Cancelled
+                || self.check_failed());
         let top = out.len();
         let simple =
             self.status == TaskStatus::Completed && self.changes.is_none() && !self.check_failed();
@@ -442,13 +459,44 @@ impl TaskReceipt {
                     ]));
                 }
             }
-            actions.push(self.render_actions(failure, theme, available, pad, out));
         }
         if let Some(changes) = changed {
             self.render_files(changes, theme, width, indent, out);
             if let Some(row) = self.change_actions(changes, theme, width, indent, out) {
                 actions.push(row);
             }
+        }
+        if latest && self.interrupted() {
+            let pad = " ".repeat(indent + 2);
+            let budget = width.saturating_sub(pad.len());
+            let mut info = self.stopped_at();
+            if self.audit.has_text && !self.audit.tools.is_empty() && !self.check_failed() {
+                info.push_str(" · Partial answer saved");
+            }
+            if self.review_before_retry() {
+                info.push_str(" · May repeat actions");
+            }
+            for line in wrap_identifier(&info, budget, 2) {
+                out.push(Line::styled(format!("{pad}{line}"), dim));
+            }
+            if self.audit.waiting > 0 {
+                let affected = if self.audit.queued {
+                    "head"
+                } else {
+                    "current task"
+                };
+                let text = format!(
+                    "Queue paused · {affected} #{} · {} waiting",
+                    self.id, self.audit.waiting
+                );
+                for line in wrap_identifier(&text, budget, 2) {
+                    out.push(Line::styled(
+                        format!("{pad}{line}"),
+                        Style::default().fg(theme.warn),
+                    ));
+                }
+            }
+            self.recovery_actions(theme, width, &pad, out, &mut actions);
         }
         if panel {
             if cap {
@@ -581,78 +629,109 @@ impl TaskReceipt {
         Some(actions)
     }
 
-    fn render_actions(
+    fn recovery_actions(
         &self,
-        failure: &Failure,
         theme: Theme,
-        available: usize,
-        pad: String,
+        width: usize,
+        pad: &str,
         out: &mut Vec<Line<'static>>,
-    ) -> RowActions {
-        let mut actions = RowActions {
-            row: out.len(),
-            hits: Vec::new(),
-        };
-        let mut line = Line::raw(pad);
-        let details = format!("{} Details", theme.glyphs.open);
-        let retry = if self.review_before_retry() {
-            ("task", "Review work")
-        } else {
-            ("retry", "Try again")
-        };
-        let commands =
-            if failure.command.is_none() && !self.review_before_retry() && !self.audit.queued {
-                [Some(retry), Some(("retry edit", ""))]
-            } else {
-                [failure.command, Some(retry)]
-            };
-        let full_width = commands
-            .iter()
-            .flatten()
-            .map(|(key, label)| key.len() + label.len() + 5)
-            .sum::<usize>()
-            + details.width();
-        let show_labels = full_width <= available;
-        let gap = if show_labels { "   " } else { "  " };
-        let mut remaining = available.saturating_sub(details.width());
-        for (key, label) in commands.into_iter().flatten() {
-            let caption = show_labels && !label.is_empty();
-            let length = key.len() + 1 + if caption { label.len() + 1 } else { 0 };
-            if length + gap.len() > remaining {
-                continue;
+        actions: &mut Vec<RowActions>,
+    ) {
+        let mut items = Vec::new();
+        let failure = self.status.failure();
+        if self.check_failed() {
+            items.push(("Continue fix", ComposerAction::Command("retry continue")));
+            items.push(("Check output", ComposerAction::Command("retry check")));
+        } else if self.audit.has_text || !self.audit.tools.is_empty() {
+            items.push(("/retry continue", ComposerAction::Command("retry continue")));
+        }
+        if let Some((key, label)) = failure.and_then(Failure::recovery_command) {
+            if key != "retry edit" {
+                items.push((label, ComposerAction::Command(key)));
             }
-            actions.hits.push((
-                line.width() as u16,
-                length as u16,
-                ComposerAction::Command(key),
-            ));
-            line.spans.push(Span::styled(
-                format!("/{key}"),
-                theme.key_style().add_modifier(Modifier::BOLD),
-            ));
-            if caption {
-                line.spans.push(Span::styled(
-                    format!(" {label}"),
-                    Style::default().fg(theme.dim),
+            if key == "compact" {
+                items.push(("New chat", ComposerAction::Command("new")));
+            }
+        }
+        if self.pending_followup() {
+            items.push(("/retry only", ComposerAction::Command("retry")));
+            items.push(("/retry queue", ComposerAction::Command("retry queue")));
+            items.push(("/retry skip", ComposerAction::Command("retry skip")));
+        } else {
+            items.push(("/retry", ComposerAction::Command("retry")));
+        }
+        if self.audit.queued || self.status != TaskStatus::Cancelled || width < 54 {
+            items.push(("/retry edit", ComposerAction::Command("retry edit")));
+        }
+        if self.audit.waiting > 0 {
+            items.push(("/queue", ComposerAction::Command("queue")));
+        }
+        // At minimum widths keep short hit targets, even when no labels fit.
+        if width < pad.len() + 16 {
+            for (label, action) in [
+                ("/retry", ComposerAction::Command("retry")),
+                (
+                    "Details",
+                    failure.map_or(ComposerAction::TaskDetails(self.id), |_| {
+                        ComposerAction::FailureDetails(self.id)
+                    }),
+                ),
+                ("More", ComposerAction::TaskDetails(self.id)),
+            ] {
+                if label.len() > width {
+                    continue;
+                }
+                let left = pad.len().min(width - label.len());
+                actions.push(RowActions {
+                    row: out.len(),
+                    hits: vec![(left as u16, label.len() as u16, action)],
+                });
+                out.push(Line::styled(
+                    format!("{}{label}", " ".repeat(left)),
+                    theme.key_style(),
                 ));
             }
-            line.spans.push(Span::raw(gap));
-            remaining -= length + gap.len();
+            return;
         }
-        let details = if details.width() <= available {
-            details.as_str()
-        } else {
-            "Details"
-        };
-        actions.hits.push((
-            line.width() as u16,
-            details.width() as u16,
-            ComposerAction::FailureDetails(self.id),
-        ));
-        line.spans
-            .push(Span::styled(details.to_owned(), theme.key_style()));
+        if failure.is_some() {
+            let index = if width < 54 {
+                1.min(items.len())
+            } else {
+                items.len()
+            };
+            items.insert(index, ("Details", ComposerAction::FailureDetails(self.id)));
+        }
+        let mut line = Line::raw(pad.to_owned());
+        let mut hits = Vec::new();
+        let mut rows = 0;
+        let max_rows = if width < 54 { 2 } else { 3 };
+        for (label, action) in items {
+            if line.width() + label.width() + 6 > width && !hits.is_empty() {
+                if rows + 1 >= max_rows {
+                    break;
+                }
+                actions.push(RowActions {
+                    row: out.len(),
+                    hits: std::mem::take(&mut hits),
+                });
+                out.push(line);
+                rows += 1;
+                line = Line::raw(pad.to_owned());
+            }
+            if line.width() + label.width() + 6 > width {
+                continue;
+            }
+            hits.push((line.width() as u16, label.width() as u16, action));
+            line.spans.push(Span::styled(label, theme.key_style()));
+            line.spans.push(Span::raw("  "));
+        }
+        hits.push((line.width() as u16, 4, ComposerAction::TaskDetails(self.id)));
+        line.spans.push(Span::styled("More", theme.key_style()));
+        actions.push(RowActions {
+            row: out.len(),
+            hits,
+        });
         out.push(line);
-        actions
     }
 }
 

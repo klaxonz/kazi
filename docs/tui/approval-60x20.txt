@@ -7,7 +7,6 @@
          41  +     let n = msgs.len();                      
                                                             
      The failure was a stale let n = binding —              
-                                                            
      ?  Run this command?                        task #3    
      $ cargo test --lib                                     
        cwd: D:/Code/init/kazi                               
@@ -17,4 +16,5 @@
        n Deny                                               
        r Give a reason                                      
                              ↑/↓ select · Enter confirm     
-                                                            
+    Esc deny this · task may continue                       
+    Ctrl+C stop entire task                                 

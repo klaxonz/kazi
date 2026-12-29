@@ -59,7 +59,7 @@ impl HistoryReview {
             let mut receipts = screen
                 .transcript
                 .task_receipts()
-                .filter(|r| !r.audit.rewound);
+                .filter(|r| !r.audit.rewound && !r.audit.superseded);
             for &position in self.questions[index..].iter().rev() {
                 let receipt = receipts.next().ok_or(UNMATCHED)?;
                 let epoch = receipt.audit.epoch.ok_or(UNMATCHED)?;
@@ -132,7 +132,11 @@ impl Screen {
             .map(|&idx| messages[idx].text().to_owned())
             .collect();
         let mut changes = vec![None; questions.len()];
-        for r in self.transcript.task_receipts().filter(|r| !r.audit.rewound) {
+        for r in self
+            .transcript
+            .task_receipts()
+            .filter(|r| !r.audit.rewound && !r.audit.superseded)
+        {
             if let (Some((position, _)), Some(files)) = (r.audit.boundary, &r.changes) {
                 if let Ok(idx) = questions.binary_search(&position) {
                     if messages[position].text() == r.goal && changes[idx].is_none() {

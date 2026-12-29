@@ -578,7 +578,7 @@ fn owner_map_points_rows_at_entries() {
 }
 
 #[test]
-fn a_failed_check_leaves_one_actionable_row_without_changes() {
+fn a_failed_check_offers_recovery_and_output_without_changes() {
     let mut t = Transcript::new();
     t.start_tool("read", "read_file", "src/lib.rs");
     t.finish_tool("read", "read_file", false, "contents", None, 1);
@@ -609,11 +609,19 @@ fn a_failed_check_leaves_one_actionable_row_without_changes() {
     let r = t.rendered(Theme::default(), width);
     let span = r.starts[1]..r.starts[2];
     let rows = &r.lines[span.clone()];
-    assert_eq!(rows.len(), 1);
-    assert_eq!(&r.owner[span], &[1]);
-    assert!(rows[0].width() <= usize::from(width));
+    assert!((2..=4).contains(&rows.len()));
+    assert!(r.owner[span].iter().all(|&id| id == 1));
+    assert!(rows.iter().all(|line| line.width() <= usize::from(width)));
     let text = text_of(rows);
-    assert_eq!(text.trim(), "› Check failed");
+    for expected in [
+        "Check failed",
+        "cargo fmt --check",
+        "Continue fix",
+        "Check output",
+        "More",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
 }
 
 #[test]

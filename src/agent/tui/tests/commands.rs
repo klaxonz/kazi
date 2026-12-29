@@ -1134,7 +1134,7 @@ fn retry_returns_the_last_task() {
 }
 
 #[tokio::test]
-async fn retry_reviews_partial_work_and_keeps_the_draft() {
+async fn retry_text_directly_or_edit_without_losing_a_draft() {
     let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
     let mut screen = test_screen();
     super::snapshots::snap_interrupted(&mut screen);
@@ -1159,10 +1159,15 @@ async fn retry_reviews_partial_work_and_keeps_the_draft() {
             &sender,
         )
         .await;
-        assert!(follow.is_none());
-        assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 4));
+        assert!(screen.overlay.is_none());
+        if cmd == "retry" {
+            assert_eq!(follow.as_deref(), Some("Check the test results"));
+        } else {
+            assert!(follow.is_none());
+            assert_eq!(screen.input.text, "Check the test results");
+            assert!(screen.input.restore_draft());
+        }
         assert_eq!(screen.input.text, "my draft");
-        screen.close_overlay();
     }
 }
 

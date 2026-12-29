@@ -84,6 +84,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [快捷键回放](tests/shortcuts.py)核对编辑、候选和浏览焦点，检查权限预览、审批、变更审阅和退出保护。模型列表在 40×16 下逐字节比较取消前后的配置，核对重试与测试请求的次数、模型和内容。Windows 独立 ConPTY 已验证上述按键和中文字符输入。测试直接发送字符与转义序列，未覆盖中文输入法组字和选词、终端宿主截获按键，也未验证 macOS、Linux 或 tmux。如果组合键被拦截，可使用命令或点击界面入口。
 
+[恢复回放](tests/recovery.py)用本机模型服务控制流式中断、只读和写入工具、审批、命令、检查及队列失败。核对真实请求、文件、归档和重启结果，并在 40×16 的终端检查重试后的问题只出现一次。
+
 [输入框回放](tests/composer.py)用独立进程检查空闲、任务运行中和编辑队列三种状态。每种状态各测 LF、CRLF、CR，分别保留或省略末尾换行，核对模拟服务请求、草稿光标和队列文件。随后检查连续取消、删除撤销、暂停时追加与队首插入、最终执行顺序、历史筛选与插入、草稿交换与跨进程光标恢复。用 12 行中英混排文本验证折叠、删除、撤销、展开、窗口缩放与最终请求原文，并在队列编辑器验证文件补全和鼠标定位。
 
 Windows 11 26300 上另用 WezTerm 20240203 的独立 mux 服务执行 `cli send-text`，三种换行均只插入草稿，主动提交后收到一条含中文、制表符和末尾换行的消息。终端须支持并发送括号粘贴标记，未标记的回车与用户主动按键无法可靠区分。
@@ -96,6 +98,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/a
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/commands.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/shortcuts.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/composer.py
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/recovery.py
 uv run --python 3.12 --with pywin32 --with winrt-Windows.Data.Text --with winrt-Windows.Foundation --with winrt-Windows.Foundation.Collections --with pywinpty --with pyte python -B docs/tui-next/tests/windows_composer.py
 ```
 

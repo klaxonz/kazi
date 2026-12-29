@@ -152,7 +152,7 @@ impl Queue {
                     if item.text != input.text {
                         item.text = std::mem::take(&mut input.text);
                         item.progress = Progress::Pending;
-                        item.last_attempt = None;
+                        item.edited_from = item.last_attempt.take().or(item.edited_from);
                     }
                     self.editor = None;
                 }

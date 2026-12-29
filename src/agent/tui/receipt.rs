@@ -22,6 +22,10 @@ pub(super) enum ReceiptAction {
     Audit,
     Undo,
     Retry,
+    Edit,
+    Resume,
+    RetryQueue,
+    Skip,
     Continue,
 }
 
@@ -34,6 +38,10 @@ impl ReceiptAction {
             Self::Audit => "View task record and patch",
             Self::Undo => "Undo task changes…",
             Self::Retry => "Run this task again",
+            Self::Edit => "Edit original prompt",
+            Self::Resume => "Continue with saved results",
+            Self::RetryQueue => "Retry first, then continue queue",
+            Self::Skip => "Skip first and continue…",
             Self::Continue => "Back to conversation",
         }
     }
@@ -44,6 +52,17 @@ impl ReceiptAction {
         screen: &Screen,
     ) -> Option<&'static str> {
         match self {
+            Self::Retry | Self::Edit | Self::Resume | Self::RetryQueue | Self::Skip
+                if receipt.audit.superseded =>
+            {
+                Some("Earlier attempt")
+            }
+            Self::Resume if receipt.id != screen.current_task || receipt.audit.turn.is_none() => {
+                Some("Context unavailable")
+            }
+            Self::Edit | Self::Resume | Self::RetryQueue | Self::Skip if screen.busy => {
+                Some("Task running")
+            }
             Self::Retry | Self::FixCheck | Self::Undo if receipt.audit.rewound => {
                 Some("Rewound · view only")
             }
@@ -61,11 +80,16 @@ impl ReceiptAction {
             Self::Undo | Self::Retry | Self::FixCheck if screen.busy => {
                 Some("Available when work finishes")
             }
-            Self::Retry if receipt.pending_followup() => match screen.queued_attempt(receipt) {
-                Some(0) => None,
-                Some(_) => Some("Review order in /queue"),
-                None => Some("No longer in /queue"),
-            },
+            Self::Edit | Self::Resume | Self::Retry | Self::RetryQueue | Self::Skip
+                if receipt.pending_followup() =>
+            {
+                match screen.queued_attempt(receipt) {
+                    Some(0) => None,
+                    Some(_) if self == Self::Edit => None,
+                    Some(_) => Some("Review order in /queue"),
+                    None => Some("No longer in /queue"),
+                }
+            }
             _ => None,
         }
     }
@@ -122,6 +146,12 @@ impl ReceiptPanel {
         } else {
             text.push_str("No configured check ran");
         }
+        if let Some(parent) = receipt.audit.retry_of {
+            let _ = write!(text, "\nPrevious attempt · /task {parent}");
+        }
+        for tool in &receipt.audit.tools {
+            let _ = write!(text, "\n{}", tool.label());
+        }
         if receipt.audit.rewound {
             text.push_str("\nRewound · original task record");
         } else if receipt.review_before_retry() {
@@ -139,7 +169,10 @@ impl ReceiptPanel {
     }
 
     pub(super) fn actions(receipt: &TaskReceipt) -> &'static [ReceiptAction] {
-        use ReceiptAction::{Audit, Changes, Continue, Details, FixCheck, Retry, Undo};
+        use ReceiptAction::{
+            Audit, Changes, Continue, Details, Edit, FixCheck, Resume, Retry, RetryQueue, Skip,
+            Undo,
+        };
         if receipt.audit.rewound {
             return match (
                 receipt.status.failure().is_some(),
@@ -151,19 +184,34 @@ impl ReceiptPanel {
                 (false, false) => &[Audit, Continue],
             };
         }
+        if receipt.pending_followup() {
+            return if receipt.changes.is_some() {
+                &[
+                    Retry, RetryQueue, Edit, Skip, Resume, Changes, Undo, Audit, Continue,
+                ]
+            } else {
+                &[Retry, RetryQueue, Edit, Skip, Resume, Audit, Continue]
+            };
+        }
         match (
             receipt.status.failure().is_some(),
             receipt.changes.is_some(),
         ) {
-            (true, true) => &[Details, Changes, Audit, Undo, Retry, Continue],
-            (true, false) => &[Details, Audit, Retry, Continue],
+            (true, true) => &[Changes, Resume, Edit, Undo, Details, Audit, Retry, Continue],
+            (true, false) => &[Details, Edit, Resume, Audit, Retry, Continue],
             (false, true) if receipt.status == TaskStatus::Completed && receipt.check_failed() => {
-                &[Changes, FixCheck, Audit, Undo, Retry, Continue]
+                &[
+                    Changes, FixCheck, Edit, Resume, Audit, Undo, Retry, Continue,
+                ]
             }
             (false, false) if receipt.status == TaskStatus::Completed && receipt.check_failed() => {
-                &[FixCheck, Audit, Retry, Continue]
+                &[FixCheck, Edit, Resume, Audit, Retry, Continue]
             }
-            (false, true) => &[Changes, Audit, Undo, Retry, Continue],
+            (false, true) if receipt.interrupted() => {
+                &[Changes, Resume, Edit, Undo, Retry, Audit, Continue]
+            }
+            (false, false) if receipt.interrupted() => &[Resume, Retry, Edit, Audit, Continue],
+            (false, true) => &[Changes, Audit, Undo, Retry, Edit, Continue],
             (false, false) if receipt.review_before_retry() => &[Continue, Audit, Retry],
             (false, false) => &[Audit, Retry, Continue],
         }

@@ -25,6 +25,6 @@
                                                                                                     
                                                                                                     
      Queue  1 paused   Review the checklist                                                         
-                                                                                                    
+                                                              F10 queue first    Alt+Down queue     
   ╭─ ◕ deepseek-v4.1-flash  📁 ~/Code/kazi  ⑂ main  Edit             6.4% ━───────────────── 1M ─╮  
   ╰─ Check deployment on Thursday                                                      Send now ─╯  

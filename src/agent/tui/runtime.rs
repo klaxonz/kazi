@@ -199,6 +199,8 @@ async fn launch_task(
     task: String,
     retry: Option<usize>,
 ) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
+    let parent = screen.state.retry_parent.take();
+    let continuing = std::mem::take(&mut screen.state.continuing);
     if screen.rewind_conflict {
         if screen.state.inflight.is_none() && screen.input.text.is_empty() {
             screen.input.set_text(task);
@@ -247,13 +249,46 @@ async fn launch_task(
     } else {
         None
     };
+    if let Some(previous) = parent {
+        if let Err(message) = screen.prepare_attempt(&mut owned, previous, continuing) {
+            slot.lock().await.replace(owned);
+            screen.push_notice(Level::Warn, message);
+            screen.finish_queued(&TaskStatus::Cancelled);
+            return None;
+        }
+    }
     owned.fallback_cfg = cfg.agent.auto_fallback.then(|| Arc::new(cfg.clone()));
     screen.current_task = id;
+    let previous = parent
+        .filter(|_| continuing)
+        .and_then(|id| screen.transcript.task_receipt(id));
+    let goal = previous
+        .map(|r| r.goal.clone())
+        .unwrap_or_else(|| task.clone());
+    let effects = previous.map(|r| r.audit.tools.clone()).unwrap_or_default();
+    let previous_changes = previous
+        .filter(|r| r.changes.is_some() && !r.undone)
+        .map(|r| format!("Retained from #{} · {}", r.id, r.changes_label()));
     if retry.is_none() {
-        screen.record_input(&task, false);
-        screen.record_direct_task(&task);
+        if !continuing {
+            screen.record_input(&task, false);
+        }
+        screen.record_direct_task(&goal);
     }
-    screen.begin_task(&task);
+    screen.begin_task(if continuing { "Continue" } else { &task });
+    screen.last_task = Some(goal);
+    screen.audit.retry_of = parent;
+    if continuing {
+        screen.audit.tools = effects;
+        screen
+            .audit
+            .notes
+            .push("Continued with saved context".into());
+        screen.audit.continued = true;
+        if let Some(note) = previous_changes {
+            screen.audit.notes.push(note);
+        }
+    }
     screen.audit.boundary = Some((owned.history.msgs_len(), owned.history.head_dropped));
     // Clear the previous task's flag before exposing this one to Esc.
     owned.clear_cancel();
@@ -1070,6 +1105,16 @@ async fn tui_inner(
                     if next_branch_check.is_some() {
                         next_branch_check = Some(tokio::time::Instant::now());
                     }
+                    if let Some(agent) = shared_agent.lock().await.as_ref() {
+                        if let Some((pos, dropped))=screen.audit.boundary {
+                            let first=screen.audit.retry_of.filter(|_|screen.audit.continued)
+                                .and_then(|id|screen.transcript.task_receipt(id))
+                                .and_then(|r|r.audit.turn.as_ref()).map_or(pos,|t|t.start);
+                            if let Some(start)=first.checked_sub(agent.history.head_dropped.saturating_sub(dropped)) {
+                                screen.audit.turn=super::recovery::Turn::capture(&agent.history.msgs,start);
+                            }
+                        }
+                    }
                     screen.show_task_result(status, changes);
                     screen.retry_wait = None;
                     screen.finish_task_usage();
@@ -1126,6 +1171,28 @@ async fn tui_inner(
                         continue;
                     }
 
+                    if let Some(Overlay::Output(view))=&mut screen.overlay {
+                        if let Some((id,action))=view.recovery {
+                            if key.kind==KeyEventKind::Press && key.modifiers.is_empty() {
+                                match key.code {
+                                    KeyCode::Esc | KeyCode::Char('n') => screen.close_overlay(),
+                                    KeyCode::PageDown => view.scroll_page(1),
+                                    KeyCode::PageUp => view.scroll_page(-1),
+                                    KeyCode::Char('y') if screen.overlay_hit.get().is_some() => {
+                                        screen.close_overlay();
+                                        if let Some(task)=screen.recover(id,action,true) {
+                                            if let Some((handle,cancel))=launch_task(screen,&sess.cfg,&shared_agent,&tx,task,None).await {
+                                                runner=Some(handle);
+                                                current_cancel=Some(cancel);
+                                            }
+                                        }
+                                    }
+                                    _=>{}
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     if handle_switch_key(screen, key, &shared_agent, sess, session_allows, current_cancel.as_deref()).await {
                         continue;
                     }
@@ -1515,9 +1582,17 @@ async fn tui_inner(
                                 ReceiptAction::Changes | ReceiptAction::Undo => {
                                     screen.open_task_patch(id, action == ReceiptAction::Undo);
                                 }
-                                ReceiptAction::Retry => {
-                                    if let Some(task) = screen.retry_task(id, false) {
-                                        screen.leave_task_details();
+                                ReceiptAction::Retry | ReceiptAction::Edit | ReceiptAction::Resume | ReceiptAction::RetryQueue | ReceiptAction::Skip => {
+                                    use super::recovery::Recovery;
+                                    let intent=match action {
+                                        ReceiptAction::Edit=>Recovery::Edit,
+                                        ReceiptAction::Resume=>Recovery::Continue,
+                                        ReceiptAction::RetryQueue=>Recovery::Queue,
+                                        ReceiptAction::Skip=>Recovery::Skip,
+                                        _=>Recovery::Retry,
+                                    };
+                                    screen.leave_task_details();
+                                    if let Some(task) = screen.recover(id, intent,false) {
                                         screen.browse.set(false);
                                         screen.focus.set(None);
                                         if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task, None).await {
@@ -1696,6 +1771,17 @@ async fn tui_inner(
                         KeyCode::Esc => handle_work_area_escape(screen, current_cancel.as_deref()),
                         code if super::input::is_newline(code, key.modifiers) => screen.input.newline(),
                         KeyCode::Enter | KeyCode::Tab if !key.modifiers.is_empty() => {}
+                        KeyCode::Enter if screen.input.retry_id.is_some() => {
+                            let id=screen.input.retry_id.unwrap();
+                            if !screen.input.text.trim().is_empty() {
+                                if let Some(task)=screen.recover(id,super::recovery::Recovery::SubmitEdit,false) {
+                                    if let Some((handle,cancel))=launch_task(screen,&sess.cfg,&shared_agent,&tx,task,None).await {
+                                        runner=Some(handle);
+                                        current_cancel=Some(cancel);
+                                    }
+                                }
+                            }
+                        }
                         KeyCode::Enter if screen.accept_suggestion() => {}
                         KeyCode::Down if key.modifiers == KeyModifiers::ALT && screen.queue_paused
                             && !screen.queued.is_empty() && !screen.input.is_command() => {

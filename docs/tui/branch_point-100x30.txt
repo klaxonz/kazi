@@ -7,11 +7,11 @@
                                                                                                     
   ❯  2  Verify the timeout in payments               Keep 1 turn · Edit question 2 before           
                                                      sending.                                       
-     3  Compare fallback regions                     Original chat and files stay unchanged.        
+     3  Compare fallback regions                     Shared project files · no file restore or      
+                                                     queue copy.                                    
+        Continue after the last message              Target ·                                       
                                                                                                     
-        Continue after the last message              Verify the timeout in payments                 
-                                                                                                    
-                                                                                                    
+                                                     Verify the timeout in payments                 
                                                                                                     
                                                                                                     
                                                                                                     

@@ -7,9 +7,9 @@
        ✗ Response interrupted                               
          The stream ended before the reply was complete.    
          Review any partial output before retrying.         
-         /model  /task  › Details                           
-                                                            
-                                                            
+         Partial answer saved                               
+         /retry continue  Switch model  /retry              
+         /retry edit  Details  More                         
                                                             
                                                             
                                                             

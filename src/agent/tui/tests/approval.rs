@@ -8,6 +8,75 @@ use crate::agent::tui::{next_ask_id, ApprovalAsk, AskOrigin, SessionAllows, TuiA
 use crate::tools::{Approver, Decision};
 
 #[test]
+fn approval_shows_and_respects_the_scope_of_escape_and_interrupt() {
+    use ratatui::crossterm::event::KeyEvent;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for (width, height) in [(40, 16), (60, 20), (100, 30)] {
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        let mut screen = test_screen();
+        screen.busy = true;
+        let cancel = AtomicBool::new(false);
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for interrupt in [false, true] {
+            let (reply, mut rx) = tokio::sync::oneshot::channel();
+            screen.push_approval(PendingApproval {
+                ask: ApprovalAsk {
+                    id: next_ask_id(),
+                    task: 12,
+                    origin: AskOrigin::Main,
+                    tool: "run_command".into(),
+                    summary: format!("$ git push --force {}", "release/".repeat(300)),
+                    reply,
+                },
+                selection: None,
+                reason_mode: false,
+                reason: String::new(),
+                scroll: 0,
+            });
+            term.draw(|f| screen.draw(f)).unwrap();
+            let rows = super::frame_rows(&term).join("\n");
+            for expected in [
+                "Esc deny this",
+                "task may continue",
+                "Ctrl+C stop entire task",
+                "PgUp/PgDn",
+                "overwrite commits",
+                "y Allow once",
+            ] {
+                assert!(
+                    rows.contains(expected),
+                    "{width}x{height} · {expected}\n{rows}"
+                );
+            }
+            handle_approval(&mut screen, &press(KeyCode::Char('r')));
+            term.draw(|f| screen.draw(f)).unwrap();
+            let rows = super::frame_rows(&term).join("\n");
+            assert!(
+                rows.contains("Esc back to choices") && rows.contains("Ctrl+C stop entire task"),
+                "{rows}"
+            );
+            assert!(!rows.contains("Esc deny this"), "{rows}");
+            if interrupt {
+                let stop = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+                assert!(screen.handle_exit_key(&stop, Some(&cancel)));
+                assert!(screen.cancelling && cancel.load(Ordering::Relaxed));
+                assert!(matches!(rx.try_recv(), Ok(Decision::Deny(Some(_)))));
+            } else {
+                let esc = press(KeyCode::Esc);
+                handle_approval(&mut screen, &esc);
+                assert!(screen.has_approval() && rx.try_recv().is_err());
+                handle_approval(&mut screen, &esc);
+                assert_eq!(rx.try_recv().unwrap(), Decision::Deny(None));
+                assert!(screen.busy && !screen.cancelling && !cancel.load(Ordering::Relaxed));
+            }
+            assert!(!screen.has_approval());
+        }
+    }
+}
+
+#[test]
 fn approval_cannot_consume_the_rest_of_an_in_progress_draft() {
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     let mut screen = test_screen();

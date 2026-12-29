@@ -38,6 +38,7 @@ pub(super) struct Input {
     pub(super) history: Vec<HistoryEntry>,
     /// A palette command temporarily borrows the editor from an unsent draft.
     parked: Option<Box<Self>>,
+    pub(super) retry_id: Option<u64>,
     /// `Some(i)` while browsing history; the live draft is stashed meanwhile.
     hist_pos: Option<usize>,
     original: Option<Box<Self>>,
@@ -273,6 +274,13 @@ impl Input {
         self.set_text(format!("{command} "));
     }
 
+    pub(super) fn edit_retry(&mut self, id: u64, task: String) {
+        self.stage_command("");
+        self.set_text(task);
+        self.undo.clear();
+        self.retry_id = Some(id);
+    }
+
     pub(super) fn has_parked_draft(&self) -> bool {
         self.parked.is_some()
     }
@@ -339,6 +347,7 @@ impl Input {
 
     pub(super) fn clear(&mut self) {
         self.parked = None;
+        self.retry_id = None;
         self.text.clear();
         self.block = None;
         self.expanded = false;
@@ -691,7 +700,9 @@ impl Input {
     }
 
     pub(super) fn is_command(&self) -> bool {
-        !self.text.contains('\n') && self.text.trim_start().starts_with('/')
+        self.retry_id.is_none()
+            && !self.text.contains('\n')
+            && self.text.trim_start().starts_with('/')
     }
 
     pub(super) fn submit(&mut self) -> Option<String> {

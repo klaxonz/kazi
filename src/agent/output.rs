@@ -18,6 +18,26 @@ enum Repair {
 }
 
 impl Output {
+    /// A failed round never creates a tool call. Join any visible text to
+    /// the assistant prefix already retained for automatic continuation.
+    pub fn retain_partial(&self, history: &mut History, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(prefix) = history
+            .msgs
+            .last_mut()
+            .filter(|m| m.role == crate::llm::Role::Assistant && m.tool_calls.is_empty())
+        {
+            prefix
+                .content
+                .get_or_insert_with(String::new)
+                .push_str(&text);
+        } else if !text.trim().is_empty() {
+            history.push(Message::assistant(text));
+        }
+    }
+
     pub fn prepare(&self, req: &mut LlmRequest) {
         let Some(repair) = self.repair else { return };
         let instruction = match repair {

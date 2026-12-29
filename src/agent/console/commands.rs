@@ -313,8 +313,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/retry",
-        args: "[edit]",
-        help: "retry the last task or edit its prompt",
+        args: "[edit|continue|queue|skip|check]",
+        help: "regenerate, edit, continue or recover the paused queue",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -614,7 +614,10 @@ pub fn arg_completions(
         "/branch" => vec!["--from".into()],
         "/find" => vec!["--regex".into()],
         "/compact" => vec!["force".to_string()],
-        "/retry" => vec!["edit".to_string()],
+        "/retry" => ["edit", "continue", "queue", "skip", "check"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
         "/queue" => [
             "pause",
             "resume",

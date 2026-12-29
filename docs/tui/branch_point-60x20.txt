@@ -14,7 +14,7 @@
                                                             
                                                             
     Keep 1 turn · Edit question 2 before sending.           
-    Original chat and files stay unchanged.                 
-                                                            
-                                                            
+    Shared project files · no file restore or queue         
+    copy.                                                   
+    Target ·                                                
                                                             

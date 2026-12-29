@@ -147,7 +147,7 @@ async fn retry(screen: &mut Screen, command: &str) -> Option<String> {
 }
 
 #[tokio::test]
-async fn cancelled_prompts_can_be_edited_from_history_but_retry_still_requires_review() {
+async fn cancellation_before_output_supports_direct_retry_and_reversible_edit() {
     let mut screen = test_screen();
     screen.current_task = 7;
     screen.begin_task("检查配置\nand rerun the tests");
@@ -158,16 +158,17 @@ async fn cancelled_prompts_can_be_edited_from_history_but_retry_still_requires_r
     screen.last_task = None;
     screen.input.set_text("keep this draft".into());
     assert!(retry(&mut screen, "retry edit").await.is_none());
-    assert_eq!(screen.input.text, "keep this draft");
+    assert_eq!(screen.input.text, "检查配置\nand rerun the tests");
+    assert_eq!(screen.input.saved_draft(), ("keep this draft", 15));
     assert!(screen.overlay.is_none());
-    screen.input.set_text(String::new());
-    screen.state.persist_queue = true;
-    assert!(retry(&mut screen, "retry edit").await.is_none());
-    assert_eq!(screen.input.text, "检查配置\nand rerun the tests");
-    assert!(screen.overlay.is_none() && screen.draft_pending());
-    assert!(retry(&mut screen, "retry").await.is_none());
-    assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 7));
-    assert_eq!(screen.input.text, "检查配置\nand rerun the tests");
+    assert!(screen.input.restore_draft());
+    assert_eq!(screen.input.text, "keep this draft");
+    assert_eq!(
+        retry(&mut screen, "retry").await.as_deref(),
+        Some("检查配置\nand rerun the tests")
+    );
+    assert!(screen.overlay.is_none());
+    assert_eq!(screen.input.text, "keep this draft");
 }
 
 #[tokio::test]

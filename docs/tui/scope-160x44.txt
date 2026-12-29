@@ -23,7 +23,7 @@
                                 ▎                                                                                                                               
                                 ▎ Keep the first turn                                                                                                           
                                 ▎ The original chat will be backed up                                                                                           
-                                ▎ 2 files · Later edits to these files will be lost                                                                             
+                                ▎ 2 files · Later edits will be replaced · /undo restore for backup                                                             
                                 ▎ Restore  src/fixtures.rs                                                                                                      
                                 ▎ Remove   tests/isolation.rs                                                                                                   
                                 ▎  Up previous   Down next   Enter rewind                                            Esc back                                   

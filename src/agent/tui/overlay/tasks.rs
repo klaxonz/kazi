@@ -19,6 +19,7 @@ use super::{draw_shortcuts, Hit, Overlay};
 pub struct Tasks {
     query: String,
     editing: bool,
+    expanded: bool,
     ids: Vec<u64>,
     cursor: usize,
 }
@@ -79,6 +80,9 @@ impl Tasks {
         self.ids = transcript
             .task_receipts()
             .filter(|r| {
+                if needle.is_empty() && !self.expanded && r.audit.superseded {
+                    return false;
+                }
                 needle.is_empty()
                     || format!("#{}", r.id) == needle
                     || one_line(&r.goal).to_lowercase().contains(&needle)
@@ -113,6 +117,10 @@ impl Tasks {
         transcript: &Transcript,
     ) -> Option<TaskAction> {
         match key.code {
+            KeyCode::F(2) if key.modifiers.is_empty() => {
+                self.expanded = !self.expanded;
+                self.refresh(transcript);
+            }
             KeyCode::Up => self.step(-1),
             KeyCode::Down => self.step(1),
             KeyCode::PageUp => self.step(-(page as isize)),
@@ -160,6 +168,17 @@ impl Tasks {
             return "Enter details · Ctrl+U clear · Esc finish filter".into();
         }
         let mut keys = vec!["/ filter"];
+        if screen
+            .transcript
+            .task_receipts()
+            .any(|r| r.audit.superseded)
+        {
+            keys.push(if self.expanded {
+                "F2 group"
+            } else {
+                "F2 attempts"
+            });
+        }
         if let Some(receipt) = self.selected(&screen.transcript) {
             keys.push("Enter details");
             if receipt.changes.is_some() {
@@ -180,6 +199,16 @@ impl Tasks {
         screen: &Screen,
     ) -> Option<KeyEvent> {
         if hit.feedback.is_some_and(|r| r.contains(pos)) {
+            if !self.editing
+                && self.query.is_empty()
+                && pos.x < hit.area.x + 18
+                && screen
+                    .transcript
+                    .task_receipts()
+                    .any(|r| r.audit.superseded)
+            {
+                return Some(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE));
+            }
             return Some(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
         }
         ui::shortcut_event(hit.footer, screen.theme, &self.keys(screen), pos)
@@ -232,7 +261,12 @@ fn task_row(receipt: &TaskReceipt, theme: Theme, selected: bool, width: usize) -
         String::new()
     };
     let room = width.saturating_sub(line.width() + suffix.width());
-    let goal = theme.clip(&one_line(&receipt.goal), room);
+    let title = match receipt.audit.retry_of {
+        Some(id) => format!("Retry of #{id} · {}", one_line(&receipt.goal)),
+        None if receipt.audit.superseded => format!("Earlier · {}", one_line(&receipt.goal)),
+        None => one_line(&receipt.goal),
+    };
+    let goal = theme.clip(&title, room);
     let gap = room.saturating_sub(goal.width());
     line.push_span(goal);
     line.push_span(Span::styled(format!("{}{suffix}", " ".repeat(gap)), dim));
@@ -297,7 +331,19 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Tasks
         );
     } else {
         let hint = if panel.query.is_empty() {
-            "/ Filter by goal or #number"
+            if screen
+                .transcript
+                .task_receipts()
+                .any(|r| r.audit.superseded)
+            {
+                if panel.expanded {
+                    "F2 group attempts · / filter"
+                } else {
+                    "F2 show attempts · / filter"
+                }
+            } else {
+                "/ Filter by goal or #number"
+            }
         } else {
             &panel.query
         };

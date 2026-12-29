@@ -564,6 +564,38 @@ impl Transcript {
         self.archived = receipts;
     }
 
+    pub(super) fn supersede(&mut self, id: u64, answer: String) {
+        let mut next = Some(id);
+        for previous in self.archived.iter_mut().rev() {
+            if Some(previous.id) != next {
+                continue;
+            }
+            previous.audit.superseded = true;
+            if previous.id == id && !answer.is_empty() {
+                previous
+                    .audit
+                    .notes
+                    .push(format!("Previous answer\n{answer}"));
+            }
+            next = previous.audit.retry_of.filter(|_| previous.audit.continued);
+            if next.is_none() {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn restore_interruption(&mut self, messages: &[crate::llm::Message]) {
+        if self.archived.back().is_some_and(|r| {
+            r.interrupted()
+                && !r.audit.rewound
+                && !r.audit.superseded
+                && r.audit.turn.as_ref().is_some_and(|t| t.matches(messages))
+        }) {
+            let task = self.archived.pop_back().expect("checked last task");
+            self.push_task_receipt(task);
+        }
+    }
+
     /// If older receipts have no boundary they cannot safely be retried.
     pub(super) fn archive_history_cut(&mut self, cut: usize) {
         self.clear_view();

@@ -33,7 +33,6 @@
      $ git push --force origin main                                                                                                                                                                               
        cwd: D:/Code/init/kazi                                                                                                                                                                                     
                                                                                                                                                                                                                   
-                                                                                                                                                                                                                  
      ▲ Force push can overwrite commits.                                                                                                                                                                          
                                                                                                                                                                                                                   
        y Allow once                                                                                                                                                                                               
@@ -42,6 +41,7 @@
        r Give a reason                                                                                                                                                                                            
                                                                                                                                                                                                                   
                                                                      ↑/↓ select · Enter confirm                                                                                                                   
+    Esc deny this · task may continue                                    Ctrl+C stop entire task                                                                                                                  
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   

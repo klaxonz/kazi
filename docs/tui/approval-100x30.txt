@@ -18,7 +18,6 @@
      $ cargo test --lib                                                                             
        cwd: D:/Code/init/kazi                                                                       
                                                                                                     
-                                                                                                    
      ▲ Runs with your local permissions.                                                            
                                                                                                     
        y Allow once                                                                                 
@@ -27,4 +26,5 @@
        r Give a reason                                                                              
                                                                                                     
                                                                      ↑/↓ select · Enter confirm     
+    Esc deny this · task may continue                                    Ctrl+C stop entire task    
                                                                                                     

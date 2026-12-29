@@ -495,6 +495,7 @@ pub(in crate::agent::tui) enum Action {
 #[derive(Debug, Clone)]
 pub(in crate::agent::tui) struct OutputView {
     // Keep heading parts separate so ASCII mode never rewrites the payload.
+    pub(in crate::agent::tui) recovery: Option<(u64, crate::agent::tui::recovery::Recovery)>,
     pub(in crate::agent::tui) switch: Option<crate::agent::tui::session::Switch>,
     title: Vec<String>,
     kind: Kind,
@@ -577,6 +578,7 @@ impl OutputView {
             }
         }
         Self {
+            recovery: None,
             switch: None,
             title: vec![sanitize_terminal(&title)],
             language: Lang::Plain,
@@ -1024,6 +1026,9 @@ impl OutputView {
     }
 
     pub(in crate::agent::tui) fn shortcuts(&self) -> &'static str {
+        if self.recovery.is_some() {
+            return "y confirm · Esc cancel · PgUp/PgDn review";
+        }
         if let Some(choice) = &self.switch {
             return choice.keys();
         }

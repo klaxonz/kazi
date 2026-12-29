@@ -1138,22 +1138,25 @@ fn check_failure_offers_an_editable_fix_and_preserves_existing_drafts() {
 }
 
 #[test]
-fn partial_tasks_offer_review_instead_of_an_immediate_resend() {
+fn text_only_interruptions_offer_continuation_and_regeneration() {
     let mut screen = test_screen();
     screen.queued.push_back("next".into());
     super::snapshots::snap_interrupted(&mut screen);
     assert!(screen.queue_paused);
-    assert_eq!(screen.recovery_task(), None);
+    assert_eq!(screen.recovery_task(), Some(4));
     let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     terminal.draw(|frame| screen.draw(frame)).unwrap();
     let rows = frame_rows(&terminal).join("\n");
     assert!(
-        rows.contains("/task Review work") && !rows.contains("/retry"),
+        rows.contains("Partial answer saved")
+            && rows.contains("/retry continue")
+            && rows.contains("/retry edit")
+            && rows.contains("More"),
         "{rows}"
     );
     screen.open_task_receipt(None);
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    assert!(frame_rows(&terminal)
+    assert!(!frame_rows(&terminal)
         .join("\n")
         .contains("may repeat earlier actions"));
 }

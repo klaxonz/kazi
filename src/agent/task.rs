@@ -328,9 +328,6 @@ impl Agent {
         let mut pending_plan = None;
         for round in 0..self.max_rounds {
             if self.cancelled() {
-                if round == 0 {
-                    self.history.truncate_to(boundary);
-                }
                 // a cancelled task leaves no background job behind
                 self.stop_jobs();
                 return Err(AgentError::Cancelled);
@@ -356,17 +353,12 @@ impl Agent {
                     req.tools.retain(|tool| tool.name != "delegate");
                 }
                 output.prepare(&mut req);
-                // `produced` = the task has put ANYTHING in front of the user or
-                // committed a tool round: streamed text (including a partial tool
-                // block a future protocol client may expose) is final, and earlier
-                // rounds' tool calls are already executed. A fallback may only
-                // re-issue the very first round while the task is still silent —
-                // established opt-in behavior; later rounds are never replayed.
-                let mut produced = false;
-                let mut result = self
-                    .stream_round(&req, &mut |event| on_event(event), &mut produced)
-                    .await;
-                if round == 0 && !produced {
+                // Retain exactly the text delivered to the user if the stream
+                // breaks. Tool arguments are private to the provider until a
+                // complete response has passed whole-batch validation below.
+                let mut visible = String::new();
+                let mut result = self.stream_round(&req, &mut on_event, &mut visible).await;
+                if round == 0 && visible.is_empty() {
                     if let Err(error) = &result {
                         if let Some(event) = self.fallback_after(error, has_images) {
                             on_event(event);
@@ -375,7 +367,7 @@ impl Agent {
                             result = if self.cancelled() {
                                 Err(AgentError::Cancelled)
                             } else {
-                                self.stream_round(&req, &mut on_event, &mut produced).await
+                                self.stream_round(&req, &mut on_event, &mut visible).await
                             };
                         }
                     }
@@ -383,9 +375,7 @@ impl Agent {
                 let (resp, timing) = match result {
                     Ok(round) => round,
                     Err(error) => {
-                        if round == 0 {
-                            self.history.truncate_to(boundary);
-                        }
+                        output.retain_partial(&mut self.history, visible);
                         if matches!(&error, AgentError::Cancelled) {
                             self.stop_jobs();
                         }
@@ -414,17 +404,26 @@ impl Agent {
                 // (the work so far is still usable) instead of blowing a budget.
                 if let (Some(budget), Some(spent)) = (self.max_usd_per_task, self.cost_usd()) {
                     if spent >= budget {
+                        output.retain_partial(&mut self.history, visible);
                         return Err(AgentError::BudgetExceeded { spent, budget });
                     }
                 }
 
                 if self.cancelled() {
+                    output.retain_partial(&mut self.history, visible);
                     self.stop_jobs();
                     return Err(AgentError::Cancelled);
                 }
-                if let Some(event) =
-                    output.recover(&resp, &mut self.history, self.max_rounds - round - 1)?
+                let recovery =
+                    output.recover(&resp, &mut self.history, self.max_rounds - round - 1);
+                // Text continuations already commit their prefix in recover().
+                // A rejected batch or provider stop can carry visible prose too.
+                if !matches!(recovery, Ok(None))
+                    && (resp.has_tool_calls() || !resp.length_limited())
                 {
+                    output.retain_partial(&mut self.history, visible);
+                }
+                if let Some(event) = recovery? {
                     on_event(event);
                     continue;
                 }
@@ -748,14 +747,14 @@ impl Agent {
         &self,
         req: &LlmRequest,
         on_event: &mut impl FnMut(AgentEvent),
-        produced: &mut bool,
+        visible: &mut String,
     ) -> Result<(LlmResponse, RoundTiming), AgentError> {
         let (tx, mut rx) = mpsc::channel(64);
         let started = std::time::Instant::now();
         let mut ttft: Option<std::time::Duration> = None;
         let mut forward = |event| match event {
             StreamEvent::TextDelta(text) => {
-                *produced = true;
+                visible.push_str(&text);
                 ttft.get_or_insert_with(|| started.elapsed());
                 on_event(AgentEvent::TextDelta { text });
             }
@@ -846,7 +845,7 @@ fn tool_class(call: &ToolCall) -> ToolClass {
 /// Explicit terminal text for a call the task never let run (or cut short).
 fn cancelled_outcome(started: bool) -> ToolOutcome {
     ToolOutcome::err(if started {
-        "cancelled while running: the task was interrupted, so this call has no result and a file it was writing may be partial"
+        "cancelled while running: result unknown. Files may be partially written and external effects may have occurred. Verify the current state before retrying. Do not repeat a completed action."
     } else {
         "not started: the task was interrupted before this call began, so it had no effect"
     })

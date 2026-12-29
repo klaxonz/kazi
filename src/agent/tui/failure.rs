@@ -9,8 +9,8 @@ pub(super) struct Failure {
     pub status: Option<u16>,
     pub reason: String,
     pub hint: std::borrow::Cow<'static, str>,
-    #[serde(skip)]
-    pub command: Option<(&'static str, &'static str)>,
+    #[serde(default)]
+    recovery: Option<Remedy>,
     pub model: String,
     // Raw upstream responses and executable UI actions stay in this process.
     #[serde(skip)]
@@ -20,21 +20,30 @@ pub(super) struct Failure {
     pub model_state: Option<ModelState>,
 }
 
-const MODEL: Option<(&str, &str)> = Some(("model", "Switch model"));
-const AUTH: Option<(&str, &str)> = Some(("auth", "Check access"));
+/// Only a local recommendation is persisted. A provider or a session
+/// document cannot supply an executable command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Remedy {
+    Model,
+    Access,
+    Compact,
+    Edit,
+    Costs,
+}
 
 impl Failure {
     fn new(
         title: &'static str,
         reason: impl Into<String>,
         hint: &'static str,
-        command: Option<(&'static str, &'static str)>,
+        recovery: Option<Remedy>,
     ) -> Self {
         Self {
             title: title.into(),
             reason: reason.into(),
             hint: hint.into(),
-            command,
+            recovery,
             status: None,
             model: String::new(),
             details: String::new(),
@@ -50,7 +59,7 @@ impl Failure {
                 "Images unsupported",
                 format!("Image input is disabled for {nick}."),
                 "Choose a compatible model or start a session without attachments.",
-                MODEL,
+                Some(Remedy::Model),
             ),
             AgentError::DelegateFailed(reason) => Self::new(
                 "Agent retry failed",
@@ -74,7 +83,7 @@ impl Failure {
                 "Task budget reached",
                 format!("This task spent ${spent:.4} against a ${budget:.2} budget."),
                 "Review costs before continuing.",
-                Some(("cost", "View costs")),
+                Some(Remedy::Costs),
             ),
             AgentError::Cancelled => Self::new("Task cancelled", "", "", None),
         };
@@ -95,7 +104,17 @@ impl Failure {
     }
 
     pub fn can_switch(&self) -> bool {
-        matches!(self.command, MODEL | AUTH)
+        matches!(self.recovery, Some(Remedy::Model | Remedy::Access))
+    }
+
+    pub fn recovery_command(&self) -> Option<(&'static str, &'static str)> {
+        Some(match self.recovery? {
+            Remedy::Access => ("auth", "Check access"),
+            Remedy::Compact => ("compact", "Compact chat"),
+            Remedy::Edit => ("retry edit", "Edit prompt"),
+            Remedy::Model => ("model", "Switch model"),
+            Remedy::Costs => ("cost", "View costs"),
+        })
     }
 
     pub fn test_summary(&self) -> String {
@@ -148,7 +167,7 @@ impl Failure {
                     || "Wait a moment before trying again.".to_string(),
                     |ms| format!("Wait {}s before trying again.", ms.div_ceil(1000)),
                 );
-                let mut failure = Self::new("Rate limited", hint, "", MODEL);
+                let mut failure = Self::new("Rate limited", hint, "", Some(Remedy::Model));
                 failure.status = Some(429);
                 failure
             }
@@ -157,19 +176,19 @@ impl Failure {
                 "Connection failed",
                 "Could not reach the provider.",
                 "Check your connection and the provider address.",
-                MODEL,
+                Some(Remedy::Model),
             ),
             LlmError::Stream(_) => Self::new(
                 "Response interrupted",
                 "The stream ended before the reply was complete.",
                 "Review any partial output before retrying.",
-                MODEL,
+                Some(Remedy::Model),
             ),
             LlmError::Format(_) => Self::new(
                 "Unreadable response",
                 "The response did not match the expected format.",
                 "Check the provider configuration or switch models.",
-                MODEL,
+                Some(Remedy::Model),
             ),
         }
     }
@@ -179,7 +198,7 @@ impl Failure {
             "Request timed out",
             "The provider did not respond in time.",
             "Retry in a moment or switch models.",
-            MODEL,
+            Some(Remedy::Model),
         )
     }
 
@@ -242,7 +261,7 @@ impl Failure {
                 "Provider quota exhausted",
                 "The provider reports insufficient credit or quota.",
                 "Check billing or choose another provider.",
-                MODEL,
+                Some(Remedy::Model),
             )
         } else if has(&[
             "context_length_exceeded",
@@ -256,17 +275,25 @@ impl Failure {
             Self::new(
                 "Context limit reached",
                 "The conversation is too long for this model.",
-                "Compact the conversation or shorten your request.",
-                Some(("compact", "Compact chat")),
+                "Use /compact to shorten this chat or /new to start fresh.",
+                Some(Remedy::Compact),
             )
         } else if status == 401
-            || has(&["invalid_api_key", "invalid api key", "authentication_error"])
+            || has(&[
+                "invalid_api_key",
+                "invalid api key",
+                "incorrect api key",
+                "incorrect_api_key",
+                "invalid credentials",
+                "authentication_error",
+                "expired token",
+            ])
         {
             Self::new(
                 "Authentication failed",
                 "The provider did not accept the credentials.",
-                "Check the active provider and its API key.",
-                AUTH,
+                "Check the active key with /auth, then update the provider credentials.",
+                Some(Remedy::Access),
             )
         } else if let Some((name, service)) = message
             .split_once(" is switched off in ")
@@ -281,14 +308,14 @@ impl Failure {
                 } else {
                     "Choose another model or re-enable the provider."
                 },
-                MODEL,
+                Some(Remedy::Model),
             )
         } else if status == 403 || status == 0 || has(&["model_not_in_plan"]) {
             Self::new(
                 "Access denied",
                 reason("The provider rejected this request."),
                 "Check model permissions and plan access.",
-                MODEL,
+                Some(Remedy::Model),
             )
         } else if has(&[
             "model_not_found",
@@ -301,7 +328,7 @@ impl Failure {
                 "Model unavailable",
                 reason("The provider could not find the selected model."),
                 "Select an available model or check the model ID.",
-                MODEL,
+                Some(Remedy::Model),
             )
         } else {
             match status {
@@ -309,38 +336,38 @@ impl Failure {
                     "Resource not found",
                     reason("The provider could not find the requested resource."),
                     "Check the model ID and provider address.",
-                    MODEL,
+                    Some(Remedy::Model),
                 ),
                 408 | 504 => Self::timeout(),
                 429 => Self::new(
                     "Rate limited",
                     "Wait a moment before trying again.",
                     "",
-                    MODEL,
+                    Some(Remedy::Model),
                 ),
                 400 | 422 => Self::new(
                     "Request rejected",
                     reason("The provider could not process this request."),
-                    "",
-                    None,
+                    "Review the error details, then edit the prompt or request settings.",
+                    Some(Remedy::Edit),
                 ),
                 413 => Self::new(
                     "Request too large",
                     "The request exceeds the provider's size limit.",
                     "Shorten the prompt or remove large attachments.",
-                    None,
+                    Some(Remedy::Edit),
                 ),
                 500..=599 => Self::new(
                     "Provider error",
                     reason("The provider could not complete this request."),
                     "Try again later or switch models.",
-                    MODEL,
+                    Some(Remedy::Model),
                 ),
                 _ => Self::new(
                     "Request rejected",
                     reason("The provider did not accept this request."),
                     "Check the request and model settings.",
-                    MODEL,
+                    Some(Remedy::Model),
                 ),
             }
         };
@@ -394,7 +421,7 @@ mod tests {
             let failure = Failure::describe(&error.into());
             assert_eq!(failure.status, Some(status));
             assert_eq!(failure.title, title);
-            assert_eq!(failure.command.unwrap().0, command);
+            assert_eq!(failure.recovery_command().unwrap().0, command);
             assert!(!failure.reason.contains(['{', '<']));
         }
     }
@@ -415,6 +442,35 @@ mod tests {
         let failure = Failure::describe(&error.into());
         assert_eq!(failure.status, Some(429));
         assert!(failure.reason.contains("3s"));
+    }
+
+    #[test]
+    fn recovery_actions_follow_the_cause_and_survive_reopening() {
+        for (status, body, action) in [
+            (400, "Unknown parameter", Some(Remedy::Edit)),
+            (422, "Incorrect value", Some(Remedy::Edit)),
+            (413, "Attachment too large", Some(Remedy::Edit)),
+            (400, "Too many input tokens", Some(Remedy::Compact)),
+            (403, "Incorrect API key", Some(Remedy::Access)),
+            (403, "Model not in plan", Some(Remedy::Model)),
+            (429, "", Some(Remedy::Model)),
+            (503, "", Some(Remedy::Model)),
+        ] {
+            let error = LlmError::http_with(status, body, Some(5200));
+            let live = Failure::describe(&error.into());
+            assert_eq!(live.recovery, action);
+            let mut stored = serde_json::to_value(&live).unwrap();
+            stored["command"] = serde_json::json!(["quit", "Do not run"]);
+            let reopened: Failure = serde_json::from_value(stored).unwrap();
+            assert!(reopened.details.is_empty());
+            assert_eq!(reopened.recovery_command(), live.recovery_command());
+            if action == Some(Remedy::Compact) {
+                assert!(reopened.hint.contains("/compact") && reopened.hint.contains("/new"));
+            }
+            if status == 429 {
+                assert!(reopened.reason.contains("6s"));
+            }
+        }
     }
 
     #[test]

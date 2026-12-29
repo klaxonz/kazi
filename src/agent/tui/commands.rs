@@ -7,7 +7,7 @@ use super::preferences::Preference;
 use super::runtime::{BackgroundEvent, Compaction};
 use super::session::{export_session, export_task, resume_session};
 use super::theme::ThemeName;
-use super::transcript::{Level, TaskStatus};
+use super::transcript::Level;
 use super::{clip, first_lines, Agent, Screen, SessionAllows, SessionState};
 use crate::tools::PermissionMode;
 
@@ -1508,59 +1508,48 @@ pub(super) async fn run_command(
             }
         }
         "retry" => {
-            let edit = arg.eq_ignore_ascii_case("edit");
-            if !edit && !arg.is_empty() {
-                screen.flash(console::usage_for("/retry"));
+            use super::recovery::Recovery;
+            if arg == "check" {
+                if let Some(receipt) = screen.transcript.last_task_receipt() {
+                    let text = receipt
+                        .audit
+                        .notes
+                        .iter()
+                        .filter(|n| n.starts_with("Check "))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    screen.report("Check output", text);
+                }
                 return None;
             }
+            let intent = match arg.to_ascii_lowercase().as_str() {
+                "" => Recovery::Retry,
+                "edit" => Recovery::Edit,
+                "continue" => Recovery::Continue,
+                "queue" => Recovery::Queue,
+                "skip" => Recovery::Skip,
+                _ => {
+                    screen.flash(console::usage_for("/retry"));
+                    return None;
+                }
+            };
             let receipt = screen.transcript.last_task_receipt();
-            if receipt.is_some_and(|task| task.audit.rewound) {
-                screen.flash("The last task was rewound. Enter a new prompt.");
-                return None;
+            if let Some(task) = receipt {
+                return screen.recover(task.id, intent, false);
             }
-            if let Some(task) = receipt.filter(|task| task.pending_followup()) {
-                let Some(index) = screen.queued_attempt(task) else {
-                    screen.flash("This version is no longer in /queue");
-                    return None;
-                };
-                if edit {
-                    screen.queue_paused = true;
-                    screen.overlay = Some(Overlay::Queue(overlay::Queue::editing_item(
-                        index,
-                        &screen.queued[index],
-                    )));
-                    return None;
+            if let Some(previous) = screen.last_task.clone() {
+                match intent {
+                    Recovery::Retry => return Some(previous),
+                    Recovery::Edit if screen.input.text.is_empty() => {
+                        screen.input.set_text(previous);
+                        screen.focus_input();
+                        return None;
+                    }
+                    _ => {}
                 }
             }
-            if let Some(task) = receipt.filter(|task| {
-                (task.review_before_retry() || task.check_failed())
-                    && !(edit && task.status == TaskStatus::Cancelled)
-            }) {
-                screen.open_task_receipt(Some(task.id));
-                return None;
-            }
-            if !edit {
-                if let Some(task) = receipt {
-                    return screen.retry_task(task.id, false);
-                }
-                if screen.last_task.is_none() {
-                    screen.push_notice(Level::Info, "No task to retry in this conversation");
-                }
-                return screen.last_task.clone();
-            }
-            // Restored sessions retain the original prompt in the receipt.
-            // Editing never submits it or replaces an unrelated draft.
-            if !screen.input.text.is_empty() {
-                screen.flash("Finish your draft before editing the previous prompt");
-            } else if let Some(prompt) =
-                receipt.map(|task| &task.goal).or(screen.last_task.as_ref())
-            {
-                screen.input.set_text(prompt.clone());
-                screen.draft_changed();
-                screen.focus_input();
-            } else {
-                screen.flash("No previous prompt in this conversation");
-            }
+            screen.flash("No task to retry in this conversation");
             return None;
         }
         other => {

@@ -125,7 +125,13 @@ async fn partial_stream_is_delivered_even_when_the_request_fails_immediately() {
         Err(AgentError::Provider(LlmError::Stream(_)))
     ));
     assert_eq!(response, "partial response");
-    assert_eq!(agent.history_msgs_len(), 0);
+    assert_eq!(
+        agent.history.msgs,
+        [
+            crate::llm::Message::user("hello"),
+            crate::llm::Message::assistant(response),
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -164,7 +170,13 @@ async fn cancelling_after_a_delta_stops_the_stream_even_when_the_sender_closes()
         .await
         .unwrap();
     assert!(matches!(result, Err(AgentError::Cancelled)));
-    assert!(agent.history.msgs.is_empty());
+    assert_eq!(
+        agent.history.msgs,
+        [
+            crate::llm::Message::user("stop"),
+            crate::llm::Message::assistant("partial"),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -718,18 +730,19 @@ async fn denied_command_isolated_other_tools_still_run() {
 }
 
 #[tokio::test]
-async fn stop_before_first_poll_keeps_the_next_turn_clean() {
+async fn stop_before_first_poll_keeps_the_question_without_fabricating_an_answer() {
     let mut a = agent_with(vec![LlmResponse {
         content: Some("ready".into()),
         ..Default::default()
     }]);
-    let before = a.history.msgs_len();
     a.clear_cancel();
     a.cancel_token().store(true, Ordering::Relaxed);
     let out = a.run_prepared_task("cancel this", Vec::new(), |_| {}).await;
     assert!(matches!(out, Err(AgentError::Cancelled)));
-    assert_eq!(a.history.msgs_len(), before);
+    assert_eq!(a.history.msgs, [crate::llm::Message::user("cancel this")]);
     assert_eq!(a.run_task("continue", |_| {}).await.unwrap(), "ready");
+    assert_eq!(a.history.msgs_len(), 3);
+    assert_eq!(a.history.msgs[1].text(), "continue");
 }
 
 #[tokio::test]
@@ -1473,6 +1486,8 @@ async fn cancel_reports_queued_calls_as_not_started_and_keeps_history_valid() {
     assert_eq!(msgs[2].tool_call_id.as_deref(), Some("w1"));
     assert_eq!(msgs[3].tool_call_id.as_deref(), Some("w2"));
     assert!(msgs[2].is_error && msgs[3].is_error);
+    assert!(msgs[2].text().contains("result unknown"));
+    assert!(msgs[3].text().starts_with("not started"));
 }
 
 #[tokio::test]

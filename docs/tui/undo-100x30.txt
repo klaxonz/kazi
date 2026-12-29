@@ -4,24 +4,24 @@
                                                                                                     
                                                                                                     
                                                                                                     
-                                                                                                    
-                                                                                                    
-                                                                                                    
  ▎ Undo file changes?                                                                               
  ▎                                                                                                  
  ▎ fix-flaky-test · Current chat · This run                                                         
  ▎ Give each test a private fixture                                                                 
  ▎ Remove   tests/isolation.rs                                                                      
+ ▎ Review current contents · later edits may be overwritten                                         
+ ▎ @@ -1,1 +0,0 @@                                                                                  
+ ▎ -new                                                                                             
  ▎ Restore  src/fixtures.rs                                                                         
+ ▎ Review current contents · later edits may be overwritten                                         
+ ▎ @@ -1,1 +1,1 @@                                                                                  
+ ▎ -after                                                                                           
+ ▎ +before                                                                                          
  ▎                                                                                                  
- ▎ Later edits may be lost. Chats stay unchanged.                                                   
+ ▎ Files backed up first · /undo restore reverses this · chats unchanged.                           
  ▎                                                                                                  
  ▎  y confirm                                                                         Esc cancel    
  ▎                                                                                                  
-                                                                                                    
-                                                                                                    
-                                                                                                    
-                                                                                                    
                                                                                                     
                                                                                                     
                                                                                                     

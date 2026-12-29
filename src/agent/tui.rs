@@ -28,6 +28,7 @@ mod overlay;
 mod preferences;
 mod reader;
 mod receipt;
+mod recovery;
 mod render;
 mod rewind;
 mod runtime;
@@ -526,6 +527,7 @@ impl Screen {
                     self.activity_since = Some(std::time::Instant::now());
                 }
                 self.task_progress |= !text.is_empty();
+                self.audit.has_text |= !text.is_empty();
                 self.transcript.append_delta(&text);
             }
             AgentEvent::ChangesetPending { .. } => {
@@ -539,6 +541,7 @@ impl Screen {
                 if name == "delegate" {
                     self.workers.queue(&id, &summary, self.current_task);
                 }
+                self.audit.tool_started(&id, &name, &summary);
                 self.active_tools.insert(id.clone(), name.clone());
                 self.flush_streaming();
                 self.transcript.queue_tool(id, name, summary);
@@ -566,6 +569,7 @@ impl Screen {
                 diff,
                 elapsed_ms,
             } => {
+                self.audit.tool_ended(&id, &output, is_error);
                 self.active_tools.remove(&id);
                 if name == "delegate" {
                     self.workers
@@ -764,6 +768,7 @@ impl Screen {
             .unwrap_or_default();
         self.last_elapsed.set(Some(elapsed));
         self.finish_queued(&status);
+        self.audit.waiting = self.queued.len();
         self.state.dirty = true;
         let usage = transcript::TurnUsage {
             input: self

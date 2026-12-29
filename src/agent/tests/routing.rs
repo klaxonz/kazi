@@ -90,6 +90,110 @@ fn stream(delta: Value) -> (u16, String) {
     (200, format!("data: {data}\n\ndata: [DONE]\n\n"))
 }
 
+fn sse(events: &[Value]) -> (u16, String) {
+    (
+        200,
+        events.iter().map(|v| format!("data: {v}\n\n")).collect(),
+    )
+}
+
+#[tokio::test]
+async fn interrupted_stream_after_a_tool_survives_restart_on_both_wires() {
+    use crate::agent::session;
+    use crate::llm::{build_provider, ProviderKind};
+    for anthropic in [false, true] {
+        // An actual read, then a connection closed mid-write *arguments*.
+        // Only the read and the visible text may cross the restart.
+        let args = json!({"path":"notes.txt"});
+        let script = if anthropic {
+            vec![
+                sse(&[
+                    json!({"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"read","name":"read_file","input":args}}),
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"message_stop"}),
+                ]),
+                sse(&[
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"答复中"}}),
+                    json!({"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"unfinished","name":"write_file","input":{}}}),
+                    json!({"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":"}}),
+                ]),
+                sse(&[
+                    json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}),
+                    json!({"type":"message_stop"}),
+                ]),
+            ]
+        } else {
+            vec![
+                stream(
+                    json!({"tool_calls":[{"index":0,"id":"read","function":{"name":"read_file","arguments":args.to_string()}}]}),
+                ),
+                sse(&[
+                    json!({"choices":[{"delta":{"content":"答复中","tool_calls":[{"index":0,"id":"unfinished","function":{"name":"write_file","arguments":"{\"path\":"}}]}}]}),
+                ]),
+                stream(json!({"content":"done"})),
+            ]
+        };
+        let (cfg, server) = fixture_parts(script).await;
+        let mut settings = cfg.resolve(Some("gateway"), None).unwrap().settings;
+        if anthropic {
+            settings.kind = ProviderKind::Anthropic;
+            settings.api_key = Some("fixture".into());
+        }
+        let name = format!("partial-restart-{}-{anthropic}", std::process::id());
+        let mut agent = agent_with(vec![]);
+        agent.provider = build_provider(&settings).unwrap();
+        agent.ctx.cwd = scratch_named(&name);
+        let path = agent.ctx.cwd.join("notes.txt");
+        std::fs::write(&path, "verified").unwrap();
+        let mut started = Vec::new();
+        let result = agent
+            .run_task("read the notes", |event| {
+                if let AgentEvent::ToolStart { id, .. } = event {
+                    started.push(id);
+                }
+            })
+            .await;
+        assert!(
+            matches!(result, Err(AgentError::Provider(LlmError::Stream(_)))),
+            "{result:?}"
+        );
+        assert_eq!(started, ["read"]);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "verified");
+        session::save(&name, None, &agent.history.msgs).unwrap();
+        let mut resumed = agent_with(vec![]);
+        resumed.provider = build_provider(&settings).unwrap();
+        resumed.history.msgs = session::load(&name).unwrap().messages;
+        session::delete_exact(&name).unwrap();
+        assert_eq!(resumed.run_task("继续", |_| {}).await.unwrap(), "done");
+        let requests = server.await.unwrap();
+        let messages = &requests[2]["messages"];
+        assert!(!messages.to_string().contains("unfinished"));
+        if anthropic {
+            assert_eq!(messages.as_array().unwrap().len(), 5);
+            assert_eq!(messages[0]["content"][0]["text"], "read the notes");
+            assert_eq!(messages[1]["content"][0]["id"], "read");
+            assert_eq!(messages[2]["content"][0]["tool_use_id"], "read");
+            assert!(messages[2]["content"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("verified"));
+            assert_eq!(messages[3]["content"][0]["text"], "答复中");
+            assert_eq!(messages[4]["content"][0]["text"], "继续");
+        } else {
+            assert_eq!(messages.as_array().unwrap().len(), 6);
+            assert_eq!(messages[1]["content"], "read the notes");
+            assert_eq!(messages[2]["tool_calls"][0]["id"], "read");
+            assert_eq!(messages[3]["tool_call_id"], "read");
+            assert!(messages[3]["content"]
+                .as_str()
+                .unwrap()
+                .contains("verified"));
+            assert_eq!(messages[4]["content"], "答复中");
+            assert_eq!(messages[5]["content"], "继续");
+        }
+    }
+}
+
 #[tokio::test]
 async fn fallback_reuses_request_once_and_keeps_the_session_and_cancel_token() {
     let (mut agent, server) = fixture(vec![
@@ -121,8 +225,8 @@ async fn fallback_reuses_request_once_and_keeps_the_session_and_cancel_token() {
 async fn no_fallback_or_replay_after_an_earlier_round_produced_a_tool_call() {
     let tool = json!({"tool_calls":[{"index":0,"id":"t1","function":{"name":"missing","arguments":"{}"}}]});
 
-    // (a) round 0 fails before anything ran: one fallback, then the failed
-    //     first round is rewound so a manual retry starts clean.
+    // (a) round 0 fails before anything ran: one fallback, one retained
+    //     question and no invented answer.
     let (mut agent, server) = fixture(vec![(404, "gone".into()), (503, "down".into())]).await;
     let mut switches = 0;
     let result = agent
@@ -136,11 +240,7 @@ async fn no_fallback_or_replay_after_an_earlier_round_produced_a_tool_call() {
     assert_eq!(switches, 1);
     let requests = server.await.unwrap();
     assert_eq!(requests[1]["model"], "auto/backup");
-    assert_eq!(
-        agent.history_msgs_len(),
-        0,
-        "a failed first round is rewound, not left half-done"
-    );
+    assert_eq!(agent.history.msgs, [crate::llm::Message::user("try")]);
 
     // (b) round 0 commits a tool call and its result; round 1 then fails
     //     before producing anything. The task already has output, so the
