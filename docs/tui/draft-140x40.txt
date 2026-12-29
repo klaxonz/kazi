@@ -17,7 +17,7 @@
                        ██▀██▄  ██▀  ██  ▄██▀   ██                 ★  fix-flaky-test                                    12m ago              
                        ██  ▀██ ▀██▄███ ███▄▄▄▄ ██                    Isolate a shared test directory                                        
                                                                                                                                             
-                                v0.29.0                           ·  context-budget                                     2h ago              
+                                v0.32.0                           ·  context-budget                                     2h ago              
                                                                      Keep pinned messages on compaction                                     
               ⣶⣤⣤⣄⣀⣀⡀              ⣀⣀⣀⣀⣤⣤⣤⣤⣶⣶⣶⣶⣿⣿⣿⣿⣿⣿⣶⣶⣤⣄⡀                                                                                  
               ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣶⣶⣶⣶⣤⣴⣶⣾⣿⣿⡿⠿⠿⠿⠿⠛⠿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿        ·  gateway-retry                                   Yesterday              

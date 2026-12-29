@@ -1,9 +1,9 @@
    K   fix-flaky-test                                                                            📁 D:/tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                         
-  Commands                                                                                                       29/46  
+  Commands                                                                                                       29/48  
                                                                                                                         
-    /help                    show commands and shortcuts                                                                
+    /help [command]          show commands and shortcuts                                                                
     /undo [n]                restore files from the last n tasks                                                        
     /rewind [n]              go back to an earlier turn                                                                 
     /init [force]            write project guidance to KAZI.md                                                          
@@ -12,11 +12,12 @@
     /new [name]              start a new session                                                                        
     /clear                   clear chat and start a new session                                                         
     /compact [force]         summarize earlier messages                                                                 
-    /resume <prefix>         browse or resume a saved session                                                           
-    /provider <nick|#>       choose a provider                                                                          
+    /resume [prefix]         browse or resume a saved session                                                           
+    /provider [nick|#]       choose a provider                                                                          
     /model [name|action]     switch, test or save a model                                                               
     /yolo [on|off]           toggle command auto-approval                                                               
-    /permission [plan|read-only|review|edit|yolo]  cycle or set the permission mode                                     
+    /permission [plan|read-only|review|edit|yolo]  choose a permission mode (Ctrl+P cycles)                             
+    /agents                  view live sub-agents and retry failures (F4)                                               
     /plan                    see all steps in the current plan                                                          
     /allow [clear]           list or clear session approvals                                                            
     /context                 inspect context usage                                                                      
@@ -31,4 +32,3 @@
     /last [n]                open a recent tool result                                                                  
     /diff [n|task [epoch]]   review changes by tool or task                                                             
     /task [id]               review or rerun a finished task                                                            
-    /tasks [filter]          search finished tasks in this session                                                      

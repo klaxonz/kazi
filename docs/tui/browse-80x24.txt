@@ -20,5 +20,5 @@
                                                                                 
      ╭─ rust                                                     Open  Copy     
      i edit  Enter preview  y copy                                 ↓ 42 new     
-  ╭─ ◐ deepseek-chat  Edit                         96.6% ━━━━━━━━━━━━━─ 60k ─╮  
+  ╭─ ◎ deepseek-chat  Edit                         96.6% ━━━━━━━━━━━━━─ 60k ─╮  
   ╰─                                                                        ─╯  

@@ -6,7 +6,7 @@
                                                             
      ○ Queued cargo check                                   
                                                             
-     ⠋ Edit src/lib.rs                                      
+     ○ Queued Edit src/lib.rs                               
                                                             
      ○ Queued cargo test                                    
                                                             
@@ -16,5 +16,5 @@
                                                             
      ○ Queued cargo doc                                     
                                                             
-  ╭─ ◐ deepseek-chat  Edit            0% ────────── 60k ─╮  
+  ╭─ ◎ deepseek-chat  Edit            0% ────────── 60k ─╮  
   ╰─                                                  ■ ─╯  

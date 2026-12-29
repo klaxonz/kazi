@@ -20,5 +20,5 @@
                                                                                 
      ✗ Command cargo doc  not started                                           
                                                                                 
-  ╭─ ◐ deepseek-chat  Edit                            0% ────────────── 60k ─╮  
+  ╭─ ◎ deepseek-chat  Edit                            0% ────────────── 60k ─╮  
   ╰─                                                                        ─╯  

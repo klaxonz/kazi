@@ -1,8 +1,8 @@
    K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
-  Commands                                           16/79  
+  Commands                                           16/83  
                                                             
-    /help                    show commands and shortcuts    
+    /help [command]          show commands and shortcuts    
     /undo [n]                restore files from the last    
                              n tasks                        
     /rewind [n]              go back to an earlier turn     
@@ -14,7 +14,7 @@
     /clear                   clear chat and start a new     
                              session                        
     /compact [force]         summarize earlier messages     
-    /resume <prefix>         browse or resume a saved       
+    /resume [prefix]         browse or resume a saved       
                              session                        
-    /provider <nick|#>       choose a provider              
+    /provider [nick|#]       choose a provider              
     /model [name|action]     switch, test or save a model   

@@ -19,6 +19,6 @@
                                                                                 
                                                                                 
     Retrying #1 may repeat work. Only #1 will run.                              
-    magpie/remote-magpie/auto/deepseek-v4.1-flash · balanced · edit             
+    magpie/remote-magpie/auto/deepseek-v4.1-flash · high · edit                 
                                                                                 
                                                                                 

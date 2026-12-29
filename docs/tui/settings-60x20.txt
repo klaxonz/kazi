@@ -5,7 +5,7 @@
    Agent                                                    
    ❯ Provider       magpie                                  
      Model          auto/deepseek-v4.1-flash                
-     Reasoning      balanced                                
+     Reasoning      Provider default                        
      Permissions    Edit                                    
                                                             
    Interface                                                

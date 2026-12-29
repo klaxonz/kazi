@@ -8,14 +8,14 @@
                                                                                                                                                                               Plan  ▾                    1 / 3    
      ○ Queued cargo check                                                                                                                                                     ━━━━━━━━━━──────────────────────    
                                                                                                                                                                                                                   
-     ⠋ Edit src/lib.rs                                                                                                                                                        ✓  Find the failing target          
+     ○ Queued Edit src/lib.rs                                                                                                                                                 ✓  Find the failing target          
                                                                                                                                                                               ›  Check build and tests            
      ○ Queued cargo test                                                                                                                                                      ○  Review the patch                 
                                                                                                                                                                                                                   
      ○ Queued cargo fmt                                                                                                                                                                                           
                                                                                                                                                                               Changes  ▾                1 file    
      ⠋ Read build.log                                                                                                                                                                                             
-                                                                                                                                                                              src/lib.rs                     ▶    
+                                                                                                                                                                              src/lib.rs                     ○    
      ○ Queued cargo doc                                                                                                                                                                                           
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
@@ -53,5 +53,5 @@
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
-  ╭─ ◐ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                                        0% ──────────────────────── 60k ─╮                                         
-  ╰─                                                                                                                                                                 ■ ─╯                                         
+  ╭─ ◎ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                                                                               0% ──────────────────────── 60k ─╮  
+  ╰─                                                                                                                                                                                                        ■ ─╯  

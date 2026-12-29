@@ -16,5 +16,5 @@
      │ 2      show(answer);                                 
      ╰ 3  }                                                 
                                                             
-  ╭─ ◐ deepseek-chat  Edit            0% ────────── 60k ─╮  
+  ╭─ ◎ deepseek-chat  Edit            0% ────────── 60k ─╮  
   ╰─                                                    ─╯  
