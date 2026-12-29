@@ -110,7 +110,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/model",
         args: "[name|action]",
-        help: "switch, test or save a model",
+        help: "switch, test or save a model (Ctrl+T)",
         arg: ArgKind::Model,
     },
     CmdSpec {
@@ -122,7 +122,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/permission",
         args: "[plan|read-only|review|edit|yolo]",
-        help: "choose a permission mode (Ctrl+P cycles)",
+        help: "choose a permission mode (Ctrl+P)",
         arg: ArgKind::Permission,
     },
     CmdSpec {
@@ -242,7 +242,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/theme",
         args: "[name]",
-        help: "preview a colour theme (Ctrl+T cycles)",
+        help: "preview a colour theme",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -493,12 +493,12 @@ pub fn help_for_with(arg: &str, customs: &[custom::CustomCommand]) -> Option<Str
     if verb == "/model" {
         return Some(
             [
-                "/model · Enter switches for this session · F5 tests",
+                "/model · Enter switches for this session · F9 tests",
                 "/model provider/model · switch now",
                 "/model back · restore the previous model",
                 "/model test · ping the active model",
-                "/model default [provider/model] · F6 saves the launch default",
-                "/model backup [provider/model|off] · F7 saves a manual backup",
+                "/model default [provider/model] · F6 confirms the launch default",
+                "/model backup [provider/model|off] · F7 confirms a manual backup",
                 "/model auto [on|off] · allow resending history to the backup before any output",
                 "/model delegate [provider/model|off] · select the sub-task model",
                 "/usage models · compare speed, success and cost",

@@ -20,7 +20,7 @@ mod undo;
 pub(super) use branch::BranchPoint;
 pub(super) use undo::Review as UndoReview;
 mod choices;
-pub(super) use choices::command_rows;
+pub(super) use choices::{command_rows, ModelAction};
 mod diff;
 mod help;
 mod list;
@@ -73,6 +73,23 @@ impl Overlay {
     /// A resize can skip an entire overlay while leaving its state intact.
     /// Only Esc may dismiss it until a fresh frame publishes its geometry.
     pub(super) fn accepts_key(&self, hit: Option<Hit>, key: KeyEvent, theme: Theme) -> bool {
+        if key.code == KeyCode::Enter
+            && !key.modifiers.is_empty()
+            && !matches!(self, Self::Queue(q) if q.editor.is_some())
+        {
+            return false;
+        }
+        if matches!(key.code, KeyCode::F(_))
+            && !key.modifiers.is_empty()
+            && !(key.code == KeyCode::F(3)
+                && key.modifiers == KeyModifiers::SHIFT
+                && matches!(
+                    self,
+                    Self::Output(_) | Self::Diff(_) | Self::Receipt(_) | Self::Sessions(_)
+                ))
+        {
+            return false;
+        }
         if key.code == KeyCode::Esc {
             return true;
         }
@@ -97,6 +114,7 @@ impl Overlay {
     pub(super) fn can_toggle_keys(&self) -> bool {
         match self {
             Self::Undo(_) | Self::Edit(_) => false,
+            Self::Picker(p) => !p.confirming(),
             Self::Rewind(r) => !r.panel.reviewing(),
             Self::Sessions(s) => {
                 !s.confirming_delete() && !s.expanded.as_ref().is_some_and(|v| v.editing())

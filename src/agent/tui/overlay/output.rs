@@ -823,6 +823,7 @@ impl OutputView {
             K::Char('f') if key.modifiers == KeyModifiers::CONTROL => {
                 self.find.editing = Some(self.find.query.clone())
             }
+            _ if !(key.modifiers - KeyModifiers::SHIFT).is_empty() => return Action::Handled,
             K::F(3) => self.step(key.modifiers.contains(KeyModifiers::SHIFT)),
             K::Esc | K::Char('q') => return Action::Close,
             K::Char('c' | 'C') => return Action::Copy(self.raw().to_owned()),

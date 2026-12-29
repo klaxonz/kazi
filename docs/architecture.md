@@ -98,12 +98,11 @@ Ollama 复用前者;`RetryProvider` 直接转发。`/provider`、`/model` 和首
 
 TUI 先通过 `console::model_choices_static()` 打开列表，再由 `console::all_model_choices()`
 并发获取各提供商的目录。`Picker` 用完整模型标识保留当前选择。目录只提供候选名。
-`model_switch.rs` 记录当前进程中每个模型最近的请求或测试结果。用户按 `F5` 时，
+`model_switch.rs` 记录当前进程中每个模型最近的请求或测试结果。用户在模型列表按 `F9` 时，
 `Agent::probe_provider` 只发送 `ping`，测试不占用任务历史。迟到的测试结果不能覆盖
-更新的请求结果。`agent.fallback` 指定优先候选，`Enter` 只切换模型，`Ctrl+R`
-核对选择器和失败任务编号后才重发原任务。
+更新的请求结果。`agent.fallback` 指定优先候选，`Enter` 只切换模型，`F8` 展示失败任务和目标模型。按 `y` 确认后再次核对选择器和任务编号才重发。`Ctrl+R` 打开会话浏览器。
 
-`F6` 和 `F7` 分别设置启动默认模型与备用模型。`config/model_settings.rs`
+`F6` 和 `F7` 分别预览启动默认模型与备用模型的配置变更，按 `y` 保存，`Esc` 取消。`config/model_settings.rs`
 对当前配置或所选 profile 做局部 TOML 编辑，保留注释，再用同目录临时文件替换。
 最近使用的六个模型按配置路径保存在本机数据目录，健康状态只在本次运行中有效。
 

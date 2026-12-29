@@ -35,7 +35,7 @@
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-    Argument                                                                                                                                           1 / 2    
+    Argument                                                                                                                           Tab/Shift+Tab · 1 / 2    
                                                                                                                                                                 
     ❯ read-only                                                                                                                                                 
       review                                                                                                                                                    

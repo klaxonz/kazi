@@ -1020,19 +1020,30 @@ fn recovery_picker_shows_tested_status_and_clickable_actions() {
         let mut screen = test_screen();
         super::snapshots::snap_models(&mut screen);
         let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
-        reveal_menu_keys(&mut screen, &mut terminal);
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        let quiet = frame_rows(&terminal).join("\n");
+        assert!(
+            quiet.contains("F8 retry") && !quiet.contains("F9 test"),
+            "{quiet}"
+        );
+        assert_eq!(
+            screen.shortcut_event(click_label(&terminal, "F8 retry")),
+            Event::Key(KeyCode::F(8).into())
+        );
+        assert!(screen.menu_key(KeyCode::F(1).into()));
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
         let view = frame_rows(&terminal).join("\n");
         for label in [
             "current · Unavailable",
             "backup · Ready",
-            "Retry task #1",
-            "switch & retry",
+            "Failed task #1",
+            "Enter switches for this chat only.",
         ] {
             assert!(view.contains(label), "{view}");
         }
         for (label, code, modifiers) in [
-            ("switch & retry", KeyCode::Char('r'), KeyModifiers::CONTROL),
-            ("F5 test", KeyCode::F(5), KeyModifiers::NONE),
+            ("F8 retry", KeyCode::F(8), KeyModifiers::NONE),
+            ("F9 test", KeyCode::F(9), KeyModifiers::NONE),
             ("Enter select", KeyCode::Enter, KeyModifiers::NONE),
         ] {
             let event = screen.shortcut_event(click_label(&terminal, label));
@@ -1050,6 +1061,51 @@ fn recovery_picker_shows_tested_status_and_clickable_actions() {
         terminal.draw(|frame| screen.draw(frame)).unwrap();
         let filtered = frame_rows(&terminal).join("\n");
         assert!(filtered.contains("Unchecked"), "{filtered}");
+    }
+}
+
+#[test]
+fn model_decisions_require_a_visible_unmodified_press() {
+    use ratatui::crossterm::event::KeyEventKind;
+    for number in 6..=8 {
+        let mut screen = test_screen();
+        super::snapshots::snap_models(&mut screen);
+        let mut term = Terminal::new(TestBackend::new(40, 16)).unwrap();
+        term.draw(|frame| screen.draw(frame)).unwrap();
+        let overlay = screen.overlay.as_mut().unwrap();
+        let modified = KeyEvent::new(KeyCode::F(number), KeyModifiers::CONTROL);
+        assert!(!overlay.accepts_key(screen.overlay_hit.get(), modified, screen.theme));
+        let Overlay::Picker(p) = overlay else {
+            panic!()
+        };
+        p.request(number);
+        let yes = KeyEvent::from(KeyCode::Char('y'));
+        let mut tiny = Terminal::new(TestBackend::new(18, 6)).unwrap();
+        tiny.draw(|frame| screen.draw(frame)).unwrap();
+        assert!(screen.overlay_hit.get().is_none());
+        let Some(Overlay::Picker(p)) = &mut screen.overlay else {
+            panic!()
+        };
+        assert_eq!(
+            p.decision(yes, screen.overlay_hit.get(), screen.theme),
+            None
+        );
+        term.draw(|frame| screen.draw(frame)).unwrap();
+        let hit = screen.overlay_hit.get();
+        let Some(Overlay::Picker(p)) = &mut screen.overlay else {
+            panic!()
+        };
+        for key in [
+            KeyEvent::from(KeyCode::Enter),
+            KeyEvent::new(yes.code, KeyModifiers::CONTROL),
+            KeyEvent::new_with_kind(yes.code, KeyModifiers::NONE, KeyEventKind::Repeat),
+        ] {
+            assert_eq!(p.decision(key, hit, screen.theme), None);
+            assert!(p.confirming());
+        }
+        let chosen = p.selected_model().unwrap().to_owned();
+        assert_eq!(p.decision(yes, hit, screen.theme).unwrap().1, chosen);
+        assert_eq!(p.decision(yes, hit, screen.theme), None);
     }
 }
 

@@ -581,7 +581,7 @@ impl Screen {
         bar.gap(gap as u16);
         bar.place(
             Line::styled(mode, Style::default().fg(ink).add_modifier(Modifier::BOLD)),
-            (!self.busy).then_some(Action::Permissions),
+            Some(Action::Permissions),
             false,
         );
         shows_location

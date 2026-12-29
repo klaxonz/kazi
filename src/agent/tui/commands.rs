@@ -873,9 +873,7 @@ pub(super) async fn run_command(
         }
         "permission" => {
             if arg.is_empty() {
-                screen.push_overlay(Overlay::Settings(
-                    super::settings::SettingsPanel::permissions(permission.get()),
-                ));
+                screen.open_permissions();
             } else if let Some(mode) = PermissionMode::parse(arg) {
                 screen.set_permission(permission, mode);
             } else {

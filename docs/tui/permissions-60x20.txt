@@ -12,9 +12,9 @@
                                                             
                                                             
                                                             
-                                                            
-                                                            
     Review edits before saving. Confirm commands.           
                                                             
                                                             
                                                             
+                                                            
+   ↑/↓ move   Enter apply                      Esc cancel   

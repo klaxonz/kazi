@@ -1,5 +1,6 @@
-use ratatui::crossterm::event::KeyEvent;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Position, Rect};
+use ratatui::text::Line;
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
@@ -20,6 +21,68 @@ enum PickerRow {
     BackToRecent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum ModelAction {
+    Default,
+    Backup,
+    Retry(u64),
+}
+
+impl ModelAction {
+    fn keys(self) -> &'static str {
+        match self {
+            Self::Retry(_) => "y retry · Esc cancel",
+            _ => "y save · Esc cancel",
+        }
+    }
+
+    fn draw(self, f: &mut Frame, screen: Rect, ui: &Screen, model: &str) -> Option<Hit> {
+        let theme = ui.theme;
+        let (title, note) = match self {
+            Self::Default => (
+                "Save launch default".into(),
+                "Writes to config for future chats.",
+            ),
+            Self::Backup => (
+                "Save backup model".into(),
+                "Writes to config. Turns off automatic fallback.",
+            ),
+            Self::Retry(id) => (
+                format!("Retry task #{id}?"),
+                "Switch model and resend with chat history.",
+            ),
+        };
+        let width = super::modal_width(screen, 72).saturating_sub(4) as usize;
+        let mut lines = Vec::new();
+        for (text, style) in [(model, theme.heading_style()), (note, theme.body())] {
+            for part in super::wrap_identifier(text, width, usize::from(screen.height) + 1) {
+                lines.push(Line::styled(part, style));
+            }
+        }
+        if let Self::Retry(id) = self {
+            let task = ui.transcript.task_receipt(id)?;
+            let goal = super::super::theme::sanitize_terminal(&task.goal).replace('\n', " ");
+            for part in super::wrap_identifier(&goal, width, 2) {
+                lines.push(Line::styled(part, theme.body()));
+            }
+        }
+        // Never arm a clipped confirmation, including after a resize.
+        if width < 22 || title.width() > width || lines.len() + 4 > screen.height as usize {
+            ui::sheet(f, screen, theme, "Enlarge to confirm", "Esc");
+            return None;
+        }
+        let rect = super::centred(screen, 72, lines.len() as u16 + 4);
+        ui::sheet(f, rect, theme, &title, "");
+        let inner = ui::inset(rect, 2);
+        for (i, line) in lines.into_iter().enumerate() {
+            f.render_widget(line, ui::row(inner, i as u16 + 1));
+        }
+        let footer = ui::bottom(inner, 1);
+        super::draw_shortcuts(f, footer, theme, self.keys());
+        Some(Hit::footer(footer))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ModelPicker {
     id: u64,
@@ -29,6 +92,7 @@ struct ModelPicker {
     fallback: Option<String>,
     default_id: Option<String>,
     recovery: Option<u64>,
+    pending: Option<(ModelAction, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -90,6 +154,7 @@ impl Picker {
             fallback: None,
             default_id: None,
             recovery: None,
+            pending: None,
         }));
         picker
     }
@@ -155,6 +220,49 @@ impl Picker {
         self.failure = None;
     }
 
+    fn pending(&self) -> Option<&(ModelAction, String)> {
+        self.model.as_ref()?.pending.as_ref()
+    }
+
+    pub(in super::super) fn confirming(&self) -> bool {
+        self.pending().is_some()
+    }
+
+    pub(in super::super) fn request(&mut self, number: u8) {
+        let Some(id) = self.selected_model().map(str::to_owned) else {
+            return;
+        };
+        let Some(model) = &mut self.model else {
+            return;
+        };
+        let action = match (number, model.recovery) {
+            (6, _) => ModelAction::Default,
+            (7, _) => ModelAction::Backup,
+            (8, Some(id)) => ModelAction::Retry(id),
+            _ => return,
+        };
+        model.pending = Some((action, id));
+    }
+
+    pub(in super::super) fn decision(
+        &mut self,
+        key: KeyEvent,
+        hit: Option<Hit>,
+        theme: Theme,
+    ) -> Option<(ModelAction, String)> {
+        if !key.modifiers.is_empty() || key.kind != KeyEventKind::Press {
+            return None;
+        }
+        let (action, id) = self.pending()?;
+        let confirmed = key.code == KeyCode::Char('y')
+            && hit.is_some_and(|h| ui::shows_shortcut(h.footer, theme, action.keys(), key.code))
+            && self.selected_model() == Some(id);
+        if confirmed || key.code == KeyCode::Esc {
+            return self.model.as_mut()?.pending.take().filter(|_| confirmed);
+        }
+        None
+    }
+
     fn footer(&self, width: u16) -> String {
         if self
             .failure
@@ -173,12 +281,8 @@ impl Picker {
         if self.failure.is_some() {
             hints.push("F2 details");
         }
-        if let Some(chosen) = selected.filter(|_| self.recovery().is_some()) {
-            hints.push(if self.current.as_deref() == Some(chosen) {
-                "Ctrl+R retry"
-            } else {
-                "Ctrl+R switch & retry"
-            });
+        if selected.is_some() && self.recovery().is_some() {
+            hints.push("F8 retry");
         }
         if self.has_catalog_tabs() {
             hints.push(if self.model.as_ref().is_some_and(|m| m.browsing) {
@@ -191,7 +295,7 @@ impl Picker {
         }
         let exit = if width < 68 { "Esc" } else { "Esc close" };
         if selected.is_some() {
-            let tools = "F5 test · F6 default · F7 backup";
+            let tools = "F9 test · F6 default · F7 backup";
             // Measure the actual shortcuts, including the left inset and both
             // separators. Keep save actions together when they need a row.
             if hints.join(" · ").width() + tools.width() + exit.width() + 7 > usize::from(width) {
@@ -204,13 +308,35 @@ impl Picker {
         hints.join(" · ")
     }
 
+    fn legend(&self, width: u16, expanded: bool) -> String {
+        if expanded {
+            self.footer(width)
+        } else if self.recovery().is_some()
+            && self.selected_model().is_some()
+            && !self.scroll_details(0)
+        {
+            "Enter select · F8 retry · Esc".into()
+        } else {
+            String::new()
+        }
+    }
+
     pub(in super::super) fn shortcut(
         &self,
         hit: Hit,
         position: Position,
-        theme: Theme,
+        ui: &Screen,
     ) -> Option<KeyEvent> {
-        ui::shortcut_event(hit.footer, theme, &self.footer(hit.footer.width), position)
+        let theme = ui.theme;
+        if let Some((action, _)) = self.pending() {
+            return ui::shortcut_event(hit.footer, theme, action.keys(), position);
+        }
+        ui::shortcut_event(
+            hit.footer,
+            theme,
+            &self.legend(hit.footer.width, ui.menu_keys),
+            position,
+        )
     }
 
     pub(in super::super) fn model_id(&self) -> Option<u64> {
@@ -642,6 +768,9 @@ pub(super) fn draw_palette(
 
 pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) -> Option<Hit> {
     let theme = ui.theme;
+    if let Some((action, id)) = p.pending() {
+        return action.draw(f, screen, ui, id);
+    }
     let model = p.model.as_ref();
     let rows: Vec<(String, String)> = p
         .rows()
@@ -694,7 +823,7 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
             title,
             "Provider or model",
             if let Some(id) = model.recovery {
-                format!("Retry task #{id}")
+                format!("Failed task #{id}")
             } else if model.loading {
                 format!("Loading models{}", theme.glyphs.ellipsis)
             } else if count > 1 {
@@ -717,7 +846,7 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
     let failure = p.failure.as_ref();
     let description = if p.selected_model().is_some() {
         if p.recovery().is_some() {
-            Some("Switching models does not retry the task.")
+            Some("Enter switches for this chat only.")
         } else {
             Some("This session only")
         }
@@ -736,11 +865,7 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
             filter_query: &p.filter,
             filter_placeholder: placeholder,
             badge,
-            footer: if ui.menu_keys {
-                p.footer(screen.width)
-            } else {
-                String::new()
-            },
+            footer: p.legend(screen.width, ui.menu_keys),
             description,
             unfiltered_rows: p.all.len().max(1),
             failure: failure.map(|failure| ListFeedback {
@@ -823,7 +948,7 @@ mod tests {
                 !footer.contains("Tab") && !footer.contains('\n'),
                 "{footer}"
             );
-            for key in ["F5", "F6", "F7"] {
+            for key in ["F9", "F6", "F7"] {
                 assert!(footer.contains(key));
             }
         }

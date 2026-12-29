@@ -1173,7 +1173,7 @@ impl Transcript {
         })
     }
 
-    /// Index of the newest tool card with a result (Ctrl+E opens it).
+    /// Index of the newest tool card with a result (Ctrl+G opens it).
     pub fn last_tool(&self) -> Option<usize> {
         self.entries
             .iter()

@@ -1,6 +1,6 @@
    K   Session                       📁 ~/kazi  ⑂ main  F1  
                                                             
-  Recent models                              Retry task #1  
+  Recent models                             Failed task #1  
                                                             
    Find ▏ Provider or model                                 
                                                             
@@ -12,9 +12,9 @@
                                                             
                                                             
                                                             
-                                                            
-                                                            
     magpie/auto/deepseek-v4.1-flash                         
     backup · Ready                                          
-    Switching models does not retry the task.               
+    Enter switches for this chat only.                      
                                                             
+                                                            
+   Enter select   F8 retry   Esc                            

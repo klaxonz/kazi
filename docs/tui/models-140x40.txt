@@ -1,14 +1,14 @@
    K   Session                                                                                                       📁 ~/kazi  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                             
-  Recent models                                                                                                              Retry task #1  
+  Recent models                                                                                                             Failed task #1  
                                                                                                                                             
    Find ▏ Provider or model                                                                                                                 
                                                                                                                                             
      magpie/clinepass/cline-pass/deepseek-v4.1-flash  current · Unavailable      magpie/auto/deepseek-v4.1-flash                            
                                                                                                                                             
    ❯ magpie/auto/deepseek-v4.1-flash                  backup · Ready             backup · Ready                                             
-                                                                                 Switching models does not retry the task.                  
+                                                                                 Enter switches for this chat only.                         
      local/qwen3                                      Ready                                                                                 
                                                                                                                                             
      Browse all models                                                                                                                      
@@ -35,6 +35,6 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                             
-                                                                                                                                            
-                                                                                                                                            
+   Enter select   F8 retry   Esc                                                                                                            

@@ -231,7 +231,8 @@ def conversation(chat):
     ]:
         chat.click(label, *expected)
         chat.step(ESC, "Review", "⑂ main", missing=TUTORIAL, predicate=empty_editor)
-    chat.step("\x10", "Read-only")
+    chat.step("\x10", "Permissions", "Review edits")
+    chat.step(ESC + "[B" + ENTER, "Read-only", missing=["Permissions"])
     chat.step("/mo", "/model", missing=[*TUTORIAL, "Enter insert", "Esc hide"])
     chat.step(ESC, "/mo", missing=["/model"])
     chat.step("\x15", "60k", missing=TUTORIAL, predicate=empty_editor)
@@ -242,11 +243,11 @@ def conversation(chat):
         "/model" + ENTER,
         "test-spare",
         "deepseek-chat",
-        missing=["Enter select", "F5 test", "Esc close"],
+        missing=["Enter select", "F9 test", "Esc close"],
     )
-    chat.step("spare", "test-spare", "Find", missing=["Enter select", "F5 test"])
-    chat.step(F1, "test-spare", "F5 test")
-    chat.step(F1, "test-spare", missing=["F5 test"])
+    chat.step("spare", "test-spare", "Find", missing=["Enter select", "F9 test"])
+    chat.step(F1, "test-spare", "F9 test")
+    chat.step(F1, "test-spare", missing=["F9 test"])
     chat.step(ESC, "60k", missing=["test-spare", *TUTORIAL], predicate=empty_editor)
     rows = chat.step("起点 first", "起点 first", "↑", missing=TUTORIAL)
     assert not rows[-3].strip()

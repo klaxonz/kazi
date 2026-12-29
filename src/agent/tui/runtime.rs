@@ -29,6 +29,7 @@ use super::preferences::Preference;
 use super::receipt::{ReceiptAction, ReceiptPanel};
 use super::session::{replay_history, resume_session};
 use super::settings::{Setting, SettingsAction};
+use super::shortcuts::{self, Action};
 use super::theme;
 use super::transcript::{Level, TaskStatus};
 use super::{
@@ -854,7 +855,10 @@ async fn tui_inner(
                         }
                     }
                     BackgroundEvent::Choices { picker_id, rows } => {
-                        if let Some(Overlay::Picker(picker)) = screen.overlay.as_mut() {
+                        // Ctrl+R may have temporarily covered the picker.
+                        if let Some(Overlay::Picker(picker)) = screen.overlay.iter_mut()
+                            .chain(&mut screen.overlay_parents)
+                            .find(|view| matches!(view, Overlay::Picker(p) if p.model_id() == Some(picker_id))) {
                             picker.merge_models(picker_id, rows);
                         }
                     }
@@ -1042,18 +1046,6 @@ async fn tui_inner(
                         if !panel.accepts_key(screen.overlay_hit.get(), key, screen.theme) {continue;}
                         if screen.menu_key(key) {continue;}
                         if screen.reader_key(key) {continue;}
-                        if screen.overlay.as_mut().and_then(Overlay::reader_mut).is_some() && key.modifiers == KeyModifiers::CONTROL {
-                            let preference = match key.code {
-                                KeyCode::Char('t') => Some(Preference::Theme(screen.theme.name.cycle())),
-                                KeyCode::Char('o') => Some(Preference::ToolOutput(!screen.transcript.details())),
-                                KeyCode::Char('b') => Some(Preference::Sidebar(!screen.sidebar)),
-                                _ => None,
-                            };
-                            if let Some(preference) = preference {
-                                if key.kind == KeyEventKind::Press {screen.set_preference(sess, preference);}
-                                continue;
-                            }
-                        }
                         let mut close = false;
                         let mut accept = None;
                         let mut test_model = None;
@@ -1143,6 +1135,20 @@ async fn tui_inner(
                                         }
                                     }
                                 },
+                                Overlay::Picker(p) if p.confirming() => {
+                                    use overlay::ModelAction;
+                                    if let Some((action, model)) = p.decision(key, screen.overlay_hit.get(), screen.theme) {
+                                        match action {
+                                            ModelAction::Default => model_setting = Some(("default", model)),
+                                            ModelAction::Backup => model_setting = Some(("backup", model)),
+                                            ModelAction::Retry(id) => accept = Some((p.model_id(), model, Some(id))),
+                                        }
+                                    }
+                                    screen.overlay_hit.set(None);
+                                }
+                                Overlay::Picker(_) if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL => {
+                                    screen.open_sessions(bg_tx, "");
+                                }
                                 Overlay::Picker(p) => match key.code {
                                     KeyCode::Up => p.move_cursor(-1),
                                     KeyCode::Down => p.move_cursor(1),
@@ -1156,16 +1162,12 @@ async fn tui_inner(
                                     KeyCode::F(2) => {
                                         p.toggle_details();
                                     }
-                                    KeyCode::F(5) if key.kind == KeyEventKind::Press => {
+                                    KeyCode::F(9) if key.kind == KeyEventKind::Press && !p.scroll_details(0) => {
                                         test_model = p.selected_model().map(str::to_owned);
                                     }
-                                    KeyCode::F(number @ (6 | 7)) if key.kind == KeyEventKind::Press => {
-                                        model_setting = p.selected_model().map(|id| (if number == 6 { "default" } else { "backup" }, id.to_owned()));
-                                    }
-                                    KeyCode::Char('r') if key.modifiers == KeyModifiers::CONTROL && key.kind == KeyEventKind::Press => {
-                                        if let (Some(id), Some(chosen)) = (p.recovery(), p.selected_model()) {
-                                            accept = Some((p.model_id(), chosen.to_owned(), Some(id)));
-                                        }
+                                    KeyCode::F(number @ 6..=8) if key.kind == KeyEventKind::Press && !p.scroll_details(0) => {
+                                        p.request(number);
+                                        screen.overlay_hit.set(None);
                                     }
                                     KeyCode::Esc if p.scroll_details(0) => {
                                         p.toggle_details();
@@ -1193,6 +1195,7 @@ async fn tui_inner(
                                     KeyCode::End => h.scroll_by(isize::MAX),
                                     _ => {}
                                 },
+                                Overlay::Diff(_) if !(key.modifiers - KeyModifiers::SHIFT).is_empty() => {}
                                 Overlay::Diff(d) => match key.code {
                                     KeyCode::Char('u' | 'U') if d.undo_epoch.is_some() && !screen.busy => {
                                         screen.overlay_hit.set(None);
@@ -1495,12 +1498,9 @@ async fn tui_inner(
                                     if previous != sess.session_name {
                                         session_allows.lock().unwrap_or_else(|e| e.into_inner()).clear();
                                     }
-                                    screen.close_overlay();
-                                    // A successful switch also dismisses the originating
-                                    // in-chat search. Esc goes back to it instead.
-                                    if matches!(screen.overlay,Some(Overlay::Search(_))) {
-                                        screen.close_overlay();
-                                    }
+                                    // A successful switch also dismisses any search or
+                                    // model picker belonging to the previous conversation.
+                                    screen.close_all_overlays();
                                     if let Some((turn, term)) = found {
                                         if let Some(agent) = shared_agent.lock().await.as_ref() {
                                             screen.show_session_match(agent, turn, term);
@@ -1517,72 +1517,66 @@ async fn tui_inner(
                         continue;
                     }
 
-                    if key.code == KeyCode::Char('e') && key.modifiers == KeyModifiers::CONTROL
-                        || key.code == KeyCode::Enter && key.modifiers.is_empty() && (screen.browse.get() || screen.input.text.is_empty()) {
+                    // Ctrl+L used to evict searchable history. Keep it inert
+                    // without disturbing the current selection or draft.
+                    if key.code == KeyCode::Char('l') && key.modifiers == KeyModifiers::CONTROL {continue;}
+                    // The active completion gets first refusal, even during a task.
+                    if screen.completion_key(key) { continue; }
+                    if let Some(action) = shortcuts::chat(key) {
+                        if key.kind != KeyEventKind::Press { continue; }
+                        match action {
+                            Action::Help => screen.push_overlay(screen.help_overlay(true)),
+                            Action::Settings => screen.open_settings(sess),
+                            Action::NextHit | Action::PreviousHit => screen.repeat_search(action == Action::PreviousHit),
+                            Action::Agents => screen.open_agents(),
+                            Action::Tasks => screen.open_tasks(""),
+                            Action::Permissions => screen.open_permissions(),
+                            Action::Sessions => screen.open_sessions(bg_tx, ""),
+                            Action::Search => screen.open_search(),
+                            Action::Palette => screen.push_overlay(Overlay::Palette(Palette::new(&screen.customs))),
+                            Action::NewChat | Action::Models if screen.busy => screen.flash(BUSY_TEXT),
+                            Action::NewChat => {
+                                screen.input.stage_command("/new");
+                                screen.focus_input();
+                                screen.arguments = None;
+                                screen.cmd_sel.set(0);
+                            }
+                            Action::Models => {
+                                run_command("model", screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
+                            }
+                            Action::Sidebar => screen.set_preference(sess, Preference::Sidebar(!screen.sidebar)),
+                            Action::Details => screen.set_preference(sess, Preference::ToolOutput(!screen.transcript.details())),
+                            Action::Result => {
+                                if let Some(idx) = screen.transcript.last_tool() {
+                                    screen.open_transcript_entry(idx);
+                                } else { screen.flash("No tool results yet"); }
+                            }
+                            Action::Queue if screen.queued.is_empty() => screen.flash("Queue is empty"),
+                            Action::Queue => screen.push_overlay(Overlay::Queue(overlay::Queue::default())),
+                        }
+                        continue;
+                    }
+                    if key.code == KeyCode::Enter && key.modifiers.is_empty() && (screen.browse.get() || screen.input.text.is_empty()) {
                         if let Some(index) = screen.selected_hit() {
                             screen.open_transcript_entry(index);
                             continue;
                         }
                     }
-                    if !(key.modifiers == KeyModifiers::CONTROL && matches!(key.code, KeyCode::Char('t' | 'o' | 'b' | 'f' | 'r'))) {
-                        screen.highlight.set(None);
-                    }
-                    match (key.code, key.modifiers) {
-                        (KeyCode::F(4),KeyModifiers::NONE) => {
-                            screen.open_agents();
-                            continue;
-                        }
-                        (KeyCode::F(2), KeyModifiers::NONE) => {
-                            screen.open_settings(sess);
-                            continue;
-                        }
-                        (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-                            if key.kind == KeyEventKind::Press {
-                                screen.set_permission(permission, permission.get().cycle());
-                            }
-                            continue;
-                        }
-                        (KeyCode::BackTab, KeyModifiers::NONE | KeyModifiers::SHIFT)
-                        | (KeyCode::Tab | KeyCode::Up | KeyCode::Down, KeyModifiers::SHIFT) => {
-                            if key.kind == KeyEventKind::Press && !screen.busy {
-                                let step = if key.code == KeyCode::Down { -1 } else { 1 };
-                                set_effort(screen, &shared_agent, sess, EffortChoice::Step(step)).await;
-                            }
-                            continue;
-                        }
-                        _ => {}
-                    }
-
-                    if key.code == KeyCode::Char('r') && key.modifiers == KeyModifiers::CONTROL {
-                        screen.open_sessions(bg_tx, "");
-                        continue;
-                    }
-                    // 3) Ctrl+B toggles the workspace sidebar in both browse and editor modes
-                    if key.code == KeyCode::Char('b')
-                        && key.modifiers.contains(KeyModifiers::CONTROL)
-                    {
-                        if key.kind == KeyEventKind::Press {
-                            screen.set_preference(sess, Preference::Sidebar(!screen.sidebar));
-                        }
-                        continue;
-                    }
-
-                    if key.code == KeyCode::Esc && !screen.browse.get() && screen.dismiss_completion() {
-                        continue;
-                    }
                     if key.code == KeyCode::Esc && screen.busy {
                         handle_work_area_escape(screen, current_cancel.as_deref());
                         continue;
                     }
-
-                    // 4) browse mode owns the keyboard: the transcript is
-                    // being read, the composer is not being typed into
                     if screen.browse.get() {
                         handle_browse(screen, &key);
                         continue;
                     }
-
-                    // 4) the editor
+                    if shortcuts::backtab(key) {
+                        if key.kind == KeyEventKind::Press && !screen.busy {
+                            set_effort(screen, &shared_agent, sess, EffortChoice::Step(1)).await;
+                        }
+                        continue;
+                    }
+                    screen.highlight.set(None);
                     if !matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                         screen.hints_hidden = false;
                     }
@@ -1591,58 +1585,9 @@ async fn tui_inner(
                         screen.arguments = None;
                     }
                     match key.code {
-                        KeyCode::F(1) => {
-                            screen.overlay = Some(screen.help_overlay(true));
-                        }
-                        KeyCode::F(3) => screen.repeat_search(key.modifiers.contains(KeyModifiers::SHIFT)),
-                        KeyCode::Esc => {
-                            handle_work_area_escape(screen, current_cancel.as_deref());
-                        }
-
-                        KeyCode::Char('k')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                        {
-                            screen.overlay = Some(Overlay::Palette(Palette::new(&screen.customs)));
-                        }
-                        KeyCode::Char('f')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                        {
-                            screen.open_search();
-                        }
-                        KeyCode::Char('t')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                        {
-                            if key.kind == KeyEventKind::Press {
-                                screen.set_preference(sess, Preference::Theme(screen.theme.name.cycle()));
-                            }
-                        }
-                        KeyCode::Char('o')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                        {
-                            if key.kind == KeyEventKind::Press {
-                                screen.set_preference(sess, Preference::ToolOutput(!screen.transcript.details()));
-                            }
-                        }
-                        KeyCode::Char('e')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                        {
-                            if let Some(idx) = screen.transcript.last_tool() {
-                                screen.open_transcript_entry(idx);
-                            }
-                        }
-                        code if super::input::is_newline(code, key.modifiers) =>
-                        {
-                            screen.input.newline();
-                        }
-                        KeyCode::Char('l')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
-                        {
-                            screen.transcript.clear_view();
-                            if !screen.busy {
-                                screen.last_task = None;
-                            }
-                            screen.scroll_to_bottom();
-                        }
+                        KeyCode::Esc => handle_work_area_escape(screen, current_cancel.as_deref()),
+                        code if super::input::is_newline(code, key.modifiers) => screen.input.newline(),
+                        KeyCode::Enter | KeyCode::Tab if !key.modifiers.is_empty() => {}
                         KeyCode::Enter if screen.accept_suggestion() => {}
                         KeyCode::Enter if !screen.busy => {
                             if let Some(text) = screen.input.submit() {
@@ -1691,9 +1636,6 @@ async fn tui_inner(
                                 }
                             }
                         }
-                        KeyCode::Tab if screen.mentions.choices(&screen.input).is_some() => {
-                            screen.accept_suggestion();
-                        }
                         KeyCode::Tab if screen.can_choose_prompt() => screen.next_prompt(),
                         KeyCode::Tab => {
                             let token = crate::agent::console::pending_command(&screen.input.text);
@@ -1717,7 +1659,7 @@ async fn tui_inner(
                             }
                         }
                         KeyCode::Char('z') | KeyCode::Char('Z')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                            if key.modifiers - KeyModifiers::SHIFT == KeyModifiers::CONTROL =>
                         {
                             if key.modifiers.contains(KeyModifiers::SHIFT) {
                                 screen.input.redo();
@@ -1726,7 +1668,7 @@ async fn tui_inner(
                             }
                         }
                         KeyCode::Char('y')
-                            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                            if key.modifiers == KeyModifiers::CONTROL =>
                         {
                             screen.input.redo();
                         }
@@ -1744,20 +1686,20 @@ async fn tui_inner(
                         {
                             screen.input.word_right();
                         }
-                        KeyCode::Delete if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        KeyCode::Delete if key.modifiers == KeyModifiers::CONTROL => {
                             screen.input.delete_word_forward()
                         }
-                        KeyCode::Backspace if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        KeyCode::Backspace if key.modifiers == KeyModifiers::CONTROL => {
                             screen.input.delete_word()
                         }
                         KeyCode::Backspace => screen.input.backspace(),
                         KeyCode::Delete => screen.input.delete(),
                         KeyCode::Left => screen.input.left(),
                         KeyCode::Right => screen.input.right(),
-                        KeyCode::Home if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        KeyCode::Home if key.modifiers == KeyModifiers::CONTROL => {
                             screen.scroll_to_top()
                         }
-                        KeyCode::End if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        KeyCode::End if key.modifiers == KeyModifiers::CONTROL => {
                             screen.scroll_to_bottom()
                         }
                         KeyCode::Home => {
@@ -1774,35 +1716,20 @@ async fn tui_inner(
                                 screen.input.end()
                             }
                         }
-                        KeyCode::Up if key.modifiers == KeyModifiers::ALT && !screen.queued.is_empty() => {
-                            screen.overlay = Some(Overlay::Queue(overlay::Queue::default()));
+                        KeyCode::Up | KeyCode::Down if screen.input.line_count() > 1
+                            && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                            if key.code == KeyCode::Up { screen.input.up(); } else { screen.input.down(); }
                         }
-                        KeyCode::Up => {
-                            if !screen.command_hints().is_empty() {
-                                screen.move_command_sel(-1);
-                            } else if screen.input.line_count() > 1 {
-                                screen.input.up();
-                            } else {
-                                screen.input.history_prev();
-                            }
-                        }
-                        KeyCode::Down => {
-                            if !screen.command_hints().is_empty() {
-                                screen.move_command_sel(1);
-                            } else if screen.input.line_count() > 1 {
-                                screen.input.down();
-                            } else {
-                                screen.input.history_next();
-                            }
-                        }
+                        KeyCode::Up if key.modifiers.is_empty() => screen.input.history_prev(),
+                        KeyCode::Down if key.modifiers.is_empty() => screen.input.history_next(),
                         KeyCode::PageUp => screen.scroll_up(screen.page_rows()),
                         KeyCode::PageDown => screen.scroll_down(screen.page_rows()),
-                        KeyCode::Char(c) if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        KeyCode::Char(c) if key.modifiers == KeyModifiers::CONTROL => {
                             match c {
                                 'a' => screen.input.home(),
                                 'e' => screen.input.end(),
                                 'u' => screen.input.kill_to_start(),
-                                'k' => screen.input.kill_to_end(),
+                                'x' => screen.input.kill_to_end(),
                                 'w' => screen.input.delete_word(),
                                 _ => {}
                             }
@@ -1887,7 +1814,7 @@ async fn tui_inner(
                                         screen.open_effort(sess);
                                     }
                                     ComposerAction::Permissions => {
-                                        screen.overlay = Some(Overlay::Settings(super::settings::SettingsPanel::permissions(screen.mode)));
+                                        screen.open_permissions();
                                     }
                                     ComposerAction::Follow => screen.scroll_to_bottom(),
                                     ComposerAction::QueueItem(cursor) => {
@@ -1955,7 +1882,7 @@ async fn tui_inner(
                                 p.cursor = 0;
                             }
                             Some(Overlay::Edit(panel)) => panel.paste(&text),
-                            Some(Overlay::Picker(p)) => p.paste_filter(&text),
+                            Some(Overlay::Picker(p)) if !p.confirming() => p.paste_filter(&text),
                             Some(Overlay::Sessions(browser)) => browser.paste(&text),
                             Some(Overlay::Tasks(panel)) => panel.paste(&text, &screen.transcript),
                             Some(Overlay::Queue(panel)) => {
@@ -2141,7 +2068,7 @@ impl Screen {
                         Some(Overlay::Settings(panel)) => panel.shortcut(hit, position, self.theme),
                         Some(Overlay::Palette(panel)) => panel.shortcut(hit, position, self.theme),
                         Some(Overlay::Search(panel)) => panel.shortcut(hit, position, self),
-                        Some(Overlay::Picker(picker)) => picker.shortcut(hit, position, self.theme),
+                        Some(Overlay::Picker(picker)) => picker.shortcut(hit, position, self),
                         Some(Overlay::Tasks(panel)) => panel.shortcut(hit, position, self),
                         Some(Overlay::Work(panel)) => super::ui::shortcut_event(
                             hit.footer,
@@ -2276,18 +2203,22 @@ pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&Atomi
 /// Browse mode: the transcript owns the keyboard.
 pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event::KeyEvent) {
     use ratatui::crossterm::event::KeyCode as K;
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    if !key.modifiers.is_empty()
+        && !(key.modifiers == KeyModifiers::SHIFT && key.code == K::Char('G'))
+    {
+        return;
+    }
     let focus = screen.focus.get();
     match key.code {
-        K::Esc | K::Char('q') if !ctrl => {
+        K::Esc | K::Char('q') => {
             screen.focus_input();
         }
-        K::Enter if !ctrl => {
+        K::Enter => {
             if let Some(index) = focus {
                 screen.activate_entry(index);
             }
         }
-        K::Char(' ') if !ctrl => {
+        K::Char(' ') => {
             if let Some(index) = focus {
                 screen.toggle_tools(index);
             }
@@ -2297,8 +2228,7 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
                 screen.open_transcript_entry(index);
             }
         }
-        K::Char('f') if ctrl => screen.open_search(),
-        K::Char('i') if !ctrl => {
+        K::Char('i') => {
             screen.focus_input();
         }
         K::Char('j') | K::Down => {
@@ -2343,9 +2273,6 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
         K::PageDown => screen.scroll_down(screen.page_rows()),
         K::Home => screen.scroll_to_top(),
         K::End => screen.scroll_to_bottom(),
-        K::F(1) => screen.overlay = Some(screen.help_overlay(true)),
-        K::F(3) => screen.repeat_search(key.modifiers.contains(KeyModifiers::SHIFT)),
-        K::Char('c') if ctrl => screen.request_exit(),
         _ => {}
     }
 }

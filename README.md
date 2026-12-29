@@ -73,7 +73,7 @@ command that fixes it.
 provider = "deepseek"            # default when --provider is omitted
 
 [ui]
-theme = "dark"                   # dark | light | nord | solarized | mono (Ctrl+T / /theme switch live)
+theme = "dark"                   # dark | light | nord | solarized | mono (preview with /theme)
 # details = true                 # start with detailed tool previews (Ctrl+O)
 # bell = true                    # ring the terminal when a task finishes
 
@@ -179,7 +179,9 @@ Chat and `run` share the same engine and sessions.
   For example, `/res` opens the session list. Press `Enter` again to resume
   the selected chat. Actions such as `/clear`, `/exit`, `/yolo`, `/retry` and
   project commands are inserted for review. Fully typed commands run on
-  the first `Enter`. `Tab` only inserts the choice so you can add arguments.
+  the first `Enter`. For several inline choices, `Tab` and `Shift+Tab` move forward
+  and back. `→` at the end of the draft inserts the highlighted choice. `Tab`
+  fills a unique match. Inside the command palette, `Tab` always inserts.
   `Esc` cancels the selection. `Ctrl+K` preserves your draft and caret.
 - **Answers are rendered.** Markdown is formatted, fenced code is syntax
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
@@ -214,15 +216,15 @@ Chat and `run` share the same engine and sessions.
 - **Inspect a result in place.** Click an individual file or fetch to preview
   up to eight wrapped rows. `Ctrl+O` switches the default preview density.
 - **Read the full output.** Click `Full output` below a long preview or
-  `Ctrl+click` the tool. `Ctrl+E` opens the latest result and `/last [n]` opens
+  `Ctrl+click` the tool. `Ctrl+G` opens the latest result and `/last [n]` opens
   retained output. The full-screen reader wraps long lines. Press `w` to switch
   to aligned columns and scroll with `←` / `→`. Press `w` again to restore
   wrapping. `/diff [n]` opens a patch. In a patch, `[` and `]` move between
   files and `{` and `}` move between hunks. Press `n` to toggle line numbers
   in code and patches.
-- **Reference a file.** Type `@` and a local path prefix. Use the arrow keys to choose a match and press `Tab` or `Enter` to insert it. Select a directory to continue inside it. `Esc` hides the list and keeps the draft. References are separated by whitespace.
+- **Reference a file.** Type `@` and a local path prefix. Choose with `↑/↓` or `Tab`/`Shift+Tab`, then press `Enter` to insert it. Select a directory to continue inside it. `Esc` hides the list and keeps the draft. References are separated by whitespace.
 - **Look up a command while writing.** Press `Ctrl+K`, type to filter, then press
-  `Enter` to put the command in the editor. Add arguments before running it.
+  `Tab` to put the command in the editor. Add arguments before running it.
   An unfinished message returns with its caret when you run the command or
   press `Esc`. If suggestions are visible, `Esc` hides them first.
 - **Switch conversations.** Press `Ctrl+R` or click the session switcher. The previous conversation is selected when available. Search by name, folder or message, then use `F3` to preview or `Enter` to open the matching passage. The list marks unsent work and distinguishes saved drafts, paused queues and interrupted requests. It never searches draft or queue text. Switching back restores the draft and caret, pauses any queued work and returns to the reading position when the message still matches. By default drafts live only in this window. Use `/queue persist on` for local storage across restarts.
@@ -244,7 +246,7 @@ Chat and `run` share the same engine and sessions.
 - **Check a plan or job.** In `/plan` or `/jobs`, use the arrow keys to select an item. Press `Enter` for the full plan or the selected job's latest 60 lines. Press `Ctrl+F` to search, `c` to copy and `Esc` to return. The job list keeps your selection when a process finishes. `/jobs <id>` opens that job directly.
 - **Keep reading while changing settings.** In `F2` settings, use `Enter` or `Space` to toggle tool previews, the sidebar or the completion bell. Review permission changes before applying them with `Enter`. Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
 - **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models` and `/cost` open a reader. An empty plan or queue gives a brief message in the composer. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
-- **Recover from an error.** Use `/retry` to resend a request or `/retry edit` to restore the last prompt without sending it. An existing draft stays intact. For a model-specific failure, open `/model`. `Enter` only selects the model. When the picker shows `Retry task #N`, `Ctrl+R` selects the highlighted model and resends that task with the conversation. If the failed task already produced text or ran tools, review it in `/task` before choosing whether to run it again. Your draft stays intact.
+- **Recover from an error.** Use `/retry` to resend a request or `/retry edit` to restore the last prompt without sending it. An existing draft stays intact. For a model-specific failure, open `/model`. `Enter` only selects the model. When the picker shows `Failed task #N`, press `F8` to review the task and target model. Press `y` to resend with conversation history or `Esc` to cancel. `Ctrl+R` opens saved sessions and `Esc` returns to the picker. If the failed task already produced text or ran tools, review it in `/task` before choosing whether to run it again. Your draft stays intact.
 - **Inspect the cause.** Click `Details` to inspect a diagnostic and press `c` to copy the original response retained by the provider client. Starting another task folds the earlier error into one line. Reopen it with `/task [id]` and select `View error details`.
 - **Track progress.** The composer shows when kazi is waiting for a response, generating text, using tools or waiting to retry. Long foreground commands show elapsed time and up to three recent lines of output once they have run for a second. The live preview samples a 4 KiB tail from stdout and stderr. Buffered programs may be quiet until they flush. `/usage` includes first-round time to first token when measured. If a configured check fails, open the result and choose `Draft a fix for the failed check`. Review the draft and press `Enter` to send it.
 - **Review the result.** The latest change summary previews up to three files with available line counts and the configured check result. Click `View diff`, `Details` or `Undo` to review the patch, inspect the task or open a confirmation. Older results collapse to one line.
@@ -269,16 +271,33 @@ Chat and `run` share the same engine and sessions.
 - **Review interrupted work.** Nothing runs automatically on reopen. In `/queue`, check the first item for partial work. Press `p` to retry just that interrupted or failed item, then review the remaining paused messages. When all remaining messages are pending, `p` resumes the queue. A changed model, reasoning level, output limit, permission or working directory pauses the queue. Press `t` to use current settings for the selected item. A follow-up enters input history when it starts.
 - **Scrolling up pauses automatic scrolling.** The status line shows how many new lines arrived. Click that count or press `Ctrl+End` to return to the latest output.
 
-Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` completes
-commands, their arguments and `@path` (a unique command also shows a dim ghost
-remainder as you type) · `Ctrl+K` search built-in and project commands · `F1`
-shortcuts · `F2` settings · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat it) ·
-`Ctrl+R` session browser (`F3` opens the full preview, `Enter` resumes, `Delete` opens a named confirmation,
-and wide terminals show a preview) · `Ctrl+O` switch tool preview density · `Ctrl+B` toggle
-workspace sidebar · `Ctrl+E` open the latest tool result · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
-word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
-`Ctrl+P` switches to the next permission mode · `Shift+Tab` switches to the next reasoning setting while idle · `Esc` closes an overlay or interrupts a
-running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` stops the running task. At idle, `Ctrl+C` or `Ctrl+D` on an empty prompt requests exit. With text in the editor, `Ctrl+D` deletes the next character. If unsaved work would be lost, `Esc` returns to it. When offered, `Ctrl+S` turns on local draft and queue saving for this chat and exits. Approval prompts start with no selection. Use the arrow keys and Enter, click an action, or press `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
+### Keyboard focus
+
+In chat, `F1` shows shortcuts and `F2` opens settings. In a menu, `F1`
+toggles local hints. A confirmation, approval or open panel handles keys
+before the editor. `Esc` dismisses one interaction at a time, including
+inline suggestions and temporary commands. In the work area it stops
+a running task or switches between writing and browsing when idle.
+
+| Focus | Keys and effects |
+| --- | --- |
+| Chat | `Ctrl+K` commands, `Ctrl+F` Find, `Ctrl+R` saved sessions, `Ctrl+P` permission picker |
+| Idle chat | `Ctrl+T` selects a model, `Ctrl+N` prepares `/new`. Enter confirms, Esc cancels. |
+| Chat history | `F3` / `Shift+F3` next / previous hit, `F4` agents, `F5` tasks, `Ctrl+G` latest tool result. `Ctrl+L` leaves the transcript searchable. |
+| Draft | `Ctrl+A` / `Ctrl+E` start / end, `Ctrl+U` / `Ctrl+X` delete to start / end, `Ctrl+W` delete previous word. `Shift+↑/↓` moves within a multiline draft. |
+| Inline commands, arguments and files | `Tab` / `Shift+Tab` next / previous, `→` at the end inserts, `Enter` chooses. Without suggestions, `Shift+Tab` advances reasoning in the idle editor. |
+| Find | `Ctrl+E` opens the selected hit, `Ctrl+U` clears the query, `Ctrl+R` searches sessions. |
+| Saved sessions | `F2` star, `F3` preview, `F4` branch, `Delete` opens a named confirmation. In the preview, `F3` / `Shift+F3` navigate matches. |
+| Model list | `Enter` selects for this chat. `F6` / `F7` review config changes, `F8` reviews an eligible retry, `F9` sends a test. |
+| Transcript | `PgUp/PgDn` scroll, `Ctrl+Home/End` jump, `Ctrl+O` toggles preview density, `Ctrl+B` toggles the sidebar. |
+
+`Ctrl+C` is a global interrupt. It stops a running task, including during
+approval or file review. At idle it requests exit. `Ctrl+D` deletes forward
+in the editor or requests exit on an empty prompt. If unsaved work would
+be lost, `Esc` returns to it. When offered, `Ctrl+S` enables local draft and
+queue saving for this chat and exits.
+
+Approval prompts start with no selection. Use the arrow keys and Enter, click an action, or press `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
 wheel scrolls lists, long approval requests, and the transcript. Clicking a command suggestion has the same effect as pressing `Enter`.
 Hold `Shift` while dragging to select text natively.
@@ -321,14 +340,14 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 `KAZI_OSC52=1`), so a remote session can copy without extra tooling.
 
 - **Switch models with `/model`.** `Tab` switches between recent models and the full catalog. Typing searches the entire catalog. Press `Enter` to select a model or use `/model <provider>/<model>` directly. `/model back` restores the previous model. `/provider` opens a provider-only picker.
-- **Test before switching.** `F5` in the picker sends `ping` to the highlighted model with no history or tools. `/model test` checks the active model. Tests have a five-second deadline and may incur provider charges. `F2` expands diagnostics for a failed test. `Ready` means a request or test succeeded during this run. Catalog discovery alone leaves models `Unchecked`.
-- **Save a model.** Press `F6` to set the highlighted model as the launch default or `F7` to save a backup. Both leave the current conversation on its active model. `/model default` and `/model backup` save the active model and also accept a full `provider/model` argument. With `--profile`, these settings go into the selected profile. Flags and environment variables still take precedence. The six most recent selections and successful requests or tests are saved locally per config and profile. Health checks start fresh on each launch.
+- **Test before switching.** `F9` in the picker sends `ping` to the highlighted model with no history or tools. `/model test` checks the active model. Tests have a five-second deadline and may incur provider charges. `F2` expands diagnostics for a failed test. `Ready` means a request or test succeeded during this run. Catalog discovery alone leaves models `Unchecked`.
+- **Save a model.** Press `F6` for the launch default or `F7` for the manual backup. Review the model and config scope, then press `y` to save or `Esc` to cancel. Both leave the current conversation on its active model. `/model default` and `/model backup` save the active model and also accept a full `provider/model` argument. With `--profile`, these settings go into the selected profile. Flags and environment variables still take precedence. The six most recent selections and successful requests or tests are saved locally per config and profile. Health checks start fresh on each launch.
 - **Recover automatically.** `/model auto` shows the policy. `/model auto on` allows chat and `kazi run` to resend the conversation, attachments and tool definitions to the backup. After normal retries, a connection error, HTTP 404, 408, 429 or 5xx can trigger one switch on the first round, before any text or tool execution. The backup stays active in chat. `/model back` switches back. `/model auto off` restores manual recovery. Choosing a new backup also resets automatic recovery. `/model backup off` clears both settings.
 - **Compare models.** `/usage models` reports success counts and rates, mean first-round time to first text, output tokens per second of model time, token counts and configured costs by provider/model for this run. It includes delegated tasks and counts each fallback attempt separately. Tests and cancelled tasks are excluded. Missing timings appear as `—`. `/usage reset` clears the totals.
 - **Browse conversations.** `Ctrl+R`, `/sessions` and `/find <text>` open the same browser. Search names, folders and saved user and assistant messages. `/find --regex timeout|retry` searches with a case-insensitive regular expression. `F2` toggles a favorite, `Tab` filters favorites, `F3` opens a scrollable preview and `Enter` resumes the selection. Favorites survive restarts.
 - **Preview a theme.** Open `/theme` and move through the list. `Enter` applies
   the preview and `Esc` restores the current colours. Use `/theme nord` to
-  select a theme directly or `Ctrl+T` to cycle.
+  select a theme directly.
 - The full model catalog combines configured models, live gateway results, and built-in suggestions. A model listed by a gateway may require an upstream subscription. First run walks you through choosing a provider and model before asking for a key when required.
 
 Enter `/settings` to see the provider, model, effort, permissions,
@@ -350,7 +369,8 @@ writes and commands with a "propose, don't edit" instruction (the model reads,
 plans via `todo_write`, and answers; read tools keep working), `read-only`
 refuses anything that writes without the planning guidance, and `yolo` runs
 unattended. In the TUI, `/permission` shows the current mode and explains
-each choice. Press `Enter` to apply, `Esc` to cancel or `Ctrl+P` in chat to cycle.
+each choice. `Ctrl+P` and the permission label open the same picker, even
+while a task runs. Press `Enter` to apply or `Esc` to cancel.
 Use `/permission <mode>` to set a specific mode. The composer border shows the
 current mode. `--permission-mode` picks the startup one. `@file` in a task attaches a file's contents (the TUI
 echoes `attaching @a.rs, @b.rs` when the task starts), and `/context` shows
@@ -376,7 +396,7 @@ files, then each file is checked again before writing. Multi-file writes are not
 **Plan mode** is for deciding together before anything lands: the model gathers
 context and proposes (its writes come back as errors that say *plan mode —
 propose, don't edit, build the plan with todo_write*), and when the plan looks
-right, press `Ctrl+P` once to move to `edit`. `/plan` shows the checklist and
+right, press `Ctrl+P`, select `Edit` and press `Enter`. `/plan` shows the checklist and
 how to enable editing. In the TUI, **`/rewind`** previews the affected paths
 for a selected question. Only changes recorded by checkpointed tools can be
 restored. Later manual edits to those files may be lost. Multiple file
@@ -396,8 +416,7 @@ context estimate is calibrated against the prompt tokens the provider reports.
 `/effort` opens the current model's native choices from the provider's model
 catalog. If the catalog lists no levels, Kazi offers no guessed choices.
 Use `/effort <level>` to select one or `/effort default` to omit the field.
-An advertised `none` sends that exact value. While idle, `Shift+Tab` and
-`Shift+↑` advance through the choices and `Shift+↓` goes back.
+An advertised `none` sends that exact value. In the idle editor, `Shift+Tab` advances through the choices when no suggestions are open.
 
 `/output` opens an editor with the current limit and any advertised maximum.
 Type a positive token count or press `Tab` for the default, then `Enter` to apply.

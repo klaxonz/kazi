@@ -139,6 +139,7 @@ impl Tasks {
                 self.query.push(accepted_char(&code, key.modifiers)?);
                 self.filter(transcript);
             }
+            _ if !key.modifiers.is_empty() => return None,
             KeyCode::Char('/') => self.editing = true,
             KeyCode::Char('d') => {
                 return self

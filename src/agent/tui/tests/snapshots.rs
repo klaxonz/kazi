@@ -343,7 +343,11 @@ fn menus_use_the_last_row_until_help_is_requested() {
             term.draw(|f| s.draw(f)).unwrap();
             let original = frame_rows(&term);
             let quiet = s.overlay_hit.get().unwrap();
-            assert!(quiet.footer.is_empty(), "{name} {w}x{h}");
+            match name {
+                "permissions" => assert!(original.last().unwrap().contains("Enter apply")),
+                "models" => assert!(original.last().unwrap().contains("F8 retry")),
+                _ => assert!(quiet.footer.is_empty(), "{name} {w}x{h}"),
+            }
             assert!(original[0].trim_end().ends_with("F1"));
             assert!(!s.menu_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::CONTROL)));
             let mut held = KeyEvent::from(KeyCode::F(1));

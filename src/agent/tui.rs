@@ -34,6 +34,7 @@ mod runtime;
 mod scrollbar;
 mod session;
 mod settings;
+mod shortcuts;
 mod state;
 mod theme;
 mod transcript;
@@ -1314,6 +1315,7 @@ impl Screen {
             Overlay::Edit(_) => {}
             Overlay::Undo(panel) => panel.step(delta),
             Overlay::Rewind(review) => review.panel.step(delta),
+            Overlay::Picker(p) if p.confirming() => {}
             Overlay::Picker(p) => {
                 let over_feedback = self
                     .overlay_hit

@@ -22,7 +22,7 @@ pub enum ThemeName {
 }
 
 impl ThemeName {
-    /// Every theme, in `Ctrl+T` cycle order.
+    /// Every theme in picker order.
     pub const ALL: [ThemeName; 5] = [
         Self::Dark,
         Self::Light,
@@ -49,12 +49,6 @@ impl ThemeName {
     /// Every name, for `/theme` completion and error hints.
     pub fn names() -> Vec<&'static str> {
         Self::ALL.iter().map(|t| t.as_str()).collect()
-    }
-
-    /// Next theme in the `Ctrl+T` cycle.
-    pub fn cycle(self) -> Self {
-        let idx = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
-        Self::ALL[(idx + 1) % Self::ALL.len()]
     }
 }
 
@@ -483,21 +477,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_parse_and_cycle() {
+    fn names_parse_and_round_trip() {
         assert_eq!(ThemeName::parse("LIGHT"), Some(ThemeName::Light));
         assert_eq!(ThemeName::parse("plain"), Some(ThemeName::Mono));
         assert_eq!(ThemeName::parse("Nord"), Some(ThemeName::Nord));
         assert_eq!(ThemeName::parse("solarised"), Some(ThemeName::Solarized));
         assert_eq!(ThemeName::parse("neon"), None);
-        assert_eq!(ThemeName::Dark.cycle(), ThemeName::Light);
-        // every theme is reachable by cycling and parses back to itself
-        let mut t = ThemeName::Dark;
-        for _ in 0..ThemeName::ALL.len() {
+        for t in ThemeName::ALL {
             assert_eq!(ThemeName::parse(t.as_str()), Some(t));
-            t = t.cycle();
         }
-        assert_eq!(t, ThemeName::Dark);
-        assert_eq!(ThemeName::Mono.cycle(), ThemeName::Dark);
         assert_eq!(ThemeName::names().len(), ThemeName::ALL.len());
     }
 

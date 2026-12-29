@@ -25,7 +25,7 @@
     Command ▏ Name or description                                                                            1 of 48    
                                                                                                                         
     ❯ /help [command]           show commands and shortcuts                                                             
-      /model [name|action]      switch, test or save a model                                                            
+      /model [name|action]      switch, test or save a model (Ctrl+T)                                                   
       /settings                 change settings (F2)                                                                    
       /sessions [prefix]        browse saved sessions (Ctrl+R)                                                          
       /context                  inspect context usage                                                                   

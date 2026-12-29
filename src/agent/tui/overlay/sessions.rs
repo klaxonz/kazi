@@ -529,7 +529,11 @@ impl Sessions {
                     .filter(|row| self.can_branch(&row.name))
                     .map(|row| row.name.clone());
             }
-            KeyCode::F(3) if key.kind == KeyEventKind::Press && !self.preview.is_empty() => {
+            KeyCode::F(3)
+                if key.kind == KeyEventKind::Press
+                    && key.modifiers.is_empty()
+                    && !self.preview.is_empty() =>
+            {
                 let Some(row) = self.selected() else {
                     return true;
                 };

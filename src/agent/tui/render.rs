@@ -609,8 +609,15 @@ impl Screen {
             "Command"
         };
         let count = format!("{} / {}", sel + 1, hints.len());
-        let meta = if file_list || self.argument_menu().is_some() || width < 44 {
+        let multiple = hints.len() > 1;
+        let meta = if width < 32 {
             count
+        } else if file_list || self.argument_menu().is_some() || width < 52 {
+            if multiple {
+                format!("Tab/Shift+Tab · {count}")
+            } else {
+                format!("Tab fill · {count}")
+            }
         } else {
             let verb = hints[sel].0.split_whitespace().next().unwrap_or_default();
             let action = if self.busy && !crate::agent::console::works_while_busy(verb) {
@@ -620,7 +627,12 @@ impl Screen {
             } else {
                 "Enter insert"
             };
-            format!("{action} · Tab complete · {count}")
+            let navigation = if multiple {
+                "Tab/Shift+Tab"
+            } else {
+                "Tab complete"
+            };
+            format!("{action} · {navigation} · {count}")
         };
         ui::section(f, ui::inset(menu.query, 1), theme, label, &meta);
         if !file_list {

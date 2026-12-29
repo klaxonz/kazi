@@ -13,7 +13,7 @@ use super::super::{theme::sanitize_terminal, ui, Screen, Theme};
 use super::{Hit, OutputView, Overlay};
 use crate::tools::jobs::{Job, JobStatus, JobTable};
 
-const PLAN_NOTE: &str = "Press Ctrl+P or run /permission edit to enable edits";
+const PLAN_NOTE: &str = "Choose Edit with Ctrl+P or run /permission edit";
 
 #[derive(Clone, Debug)]
 struct JobRow {

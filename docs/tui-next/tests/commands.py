@@ -97,7 +97,8 @@ def settings(chat):
         "/permission" + ENTER + DOWN + ENTER, "Read-only", missing=["Permissions"]
     )
     chat.step("/permission review" + ENTER, "Review", missing=["Read-only"])
-    chat.step("\x10", "Read-only")
+    chat.step("\x10", "Permissions", "Review edits")
+    chat.step(DOWN + ENTER, "Read-only", missing=["Permissions"])
     chat.step("/permission review" + ENTER, "Review")
     chat.step("/th" + ENTER, "Theme", "❯ Dark", "current")
     dark = chat.screen.buffer[12][15].bg
@@ -108,7 +109,10 @@ def settings(chat):
     assert config.read_bytes() == before
     chat.step("/theme" + ENTER + DOWN + ENTER, "Review", missing=["Theme"])
     assert 'theme = "light"' in config.read_text(encoding="utf8")
-    chat.step("\x14", "Review")
+    chat.step("\x14", "Models", "This session only")
+    chat.step(ESC, "Review", missing=["Models"])
+    assert 'theme = "light"' in config.read_text(encoding="utf8")
+    chat.step("/theme nord" + ENTER, "Review")
     assert 'theme = "nord"' in config.read_text(encoding="utf8")
     chat.step("/theme dark" + ENTER, "Review")
     assert 'theme = "dark"' in config.read_text(encoding="utf8")

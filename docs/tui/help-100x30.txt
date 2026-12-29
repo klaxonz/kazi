@@ -14,9 +14,9 @@
     /compact [force]         summarize earlier messages                                             
     /resume [prefix]         browse or resume a saved session                                       
     /provider [nick|#]       choose a provider                                                      
-    /model [name|action]     switch, test or save a model                                           
+    /model [name|action]     switch, test or save a model (Ctrl+T)                                  
     /yolo [on|off]           toggle command auto-approval                                           
-    /permission [plan|read-only|review|edit|yolo]  choose a permission mode (Ctrl+P cycles)         
+    /permission [plan|read-only|review|edit|yolo]  choose a permission mode (Ctrl+P)                
     /agents                  view live sub-agents and retry failures (F4)                           
     /plan                    see all steps in the current plan                                      
     /allow [clear]           list or clear session approvals                                        

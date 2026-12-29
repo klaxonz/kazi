@@ -32,7 +32,7 @@
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-    Command                                                                                                                 Enter run · Tab complete · 3 / 5    
+    Command                                                                                                                Enter run · Tab/Shift+Tab · 3 / 5    
                                                                                                                                                                 
       /clear            clear chat and start a new session                                                                                                      
       /compact [force]  summarize earlier messages                                                                                                              

@@ -42,7 +42,7 @@
 
 ## 布局与文案
 
-下表描述可操作的原型。正式程序的侧栏、审批、输入和按键以[程序规范](../tui/DESIGN.md)为准，按 `F1` 查看快捷键，按 `Ctrl+P` 切换权限。
+下表描述可操作的原型。正式程序的侧栏、审批、输入和按键以[程序规范](../tui/DESIGN.md)为准，按 `F1` 查看快捷键，按 `Ctrl+P` 打开权限选择器。
 
 | 区域 | 约定 |
 | --- | --- |
@@ -82,10 +82,13 @@ python docs/tui-next/tests/studio.py docs/tui-next/target/kazi-single.html
 
 Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi.exe`。它在临时 Git 项目中启动独立的 Windows ConPTY，设置 `KAZI_CONFIG` 和 `KAZI_STATE_DIR`，使用本机回环地址提供固定的流式回复。实际操作中文多行草稿、搜索、审批、单文件写入、队列编辑和缩放，向终端发送鼠标事件点击模型、权限、上下文与用量。还会切换临时分支、重开会话核对用量，并用 `/retry edit` 恢复失败的输入。无需模型密钥。[命令回放](tests/commands.py)另外验证候选执行、草稿和光标恢复、权限与主题预览、输出上限、改名和历史分支。
 
+[快捷键回放](tests/shortcuts.py)核对编辑、候选和浏览焦点，检查权限预览、审批、变更审阅和退出保护。模型列表在 40×16 下逐字节比较取消前后的配置，核对重试与测试请求的次数、模型和内容。Windows 独立 ConPTY 已验证上述按键和中文字符输入。测试直接发送字符与转义序列，未覆盖中文输入法组字和选词、终端宿主截获按键，也未验证 macOS、Linux 或 tmux。如果组合键被拦截，可使用命令或点击界面入口。
+
 ```sh
 cargo build --locked --bin kazi
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/application.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/commands.py
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/shortcuts.py
 ```
 
 另有[原生原型回放](tests/conpty.py)。它在独立的 ConPTY 中操作原型，检查多轮回看、非预设窗口、审阅、审批、输出、缩放、队列和退出。运行需要 Python 的 pywinpty 和 pyte。

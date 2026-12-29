@@ -74,10 +74,10 @@ impl Row {
     fn shortcut(self) -> &'static str {
         match self {
             Self::Provider => "/provider",
-            Self::Model => "/model",
+            Self::Model => "Ctrl+T",
             Self::Effort => "Shift+Tab",
             Self::Edit(Setting::Approvals) => "Ctrl+P",
-            Self::Edit(Setting::Theme) => "Ctrl+T",
+            Self::Edit(Setting::Theme) => "/theme",
             Self::Edit(Setting::ToolOutput) => "Ctrl+O",
             Self::Edit(Setting::Sidebar) => "Ctrl+B",
             Self::Edit(Setting::Bell) => "",
@@ -364,6 +364,9 @@ impl SettingsPanel {
     }
 
     pub(super) fn key(&mut self, key: KeyEvent) -> SettingsAction {
+        if !key.modifiers.is_empty() {
+            return SettingsAction::None;
+        }
         match key.code {
             KeyCode::Esc => {
                 if self.direct || self.menu.take().is_none() {
@@ -678,9 +681,18 @@ pub(super) fn draw(
             } else {
                 4
             },
-            footer: u16::from(screen.menu_keys),
+            footer: u16::from(
+                screen.menu_keys || (panel.menu.is_some() && row == Row::Edit(Setting::Approvals)),
+            ),
         },
     );
+    if panel.menu.is_some()
+        && row == Row::Edit(Setting::Approvals)
+        && (layout.detail.width < 20 || layout.detail.height < 3 || layout.list.height < 2)
+    {
+        ui::sheet(f, area, theme, "Enlarge to change permissions", "Esc");
+        return None;
+    }
     let list = layout.list;
     let width = list.width;
     // In a split view the selected item's shortcut lives in its detail
@@ -930,6 +942,16 @@ mod tests {
             key(&mut panel, KeyCode::Down);
             assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::Close);
         }
+        let mut panel = SettingsPanel::permissions(PermissionMode::ReadOnly);
+        key(&mut panel, KeyCode::Down);
+        for event in [
+            KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        ] {
+            assert_eq!(panel.key(event), SettingsAction::None);
+        }
+        assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::Close);
         let mut panel = SettingsPanel::permissions(PermissionMode::ALL[0]);
         key(&mut panel, KeyCode::Down);
         assert_eq!(
@@ -961,7 +983,12 @@ mod tests {
             .rev()
             .find(|&x| buffer[(x, provider_y)].symbol() == "/")
             .unwrap();
-        assert_eq!(buffer[(shortcut_x, model_y)].symbol(), "/");
+        assert_eq!(
+            (shortcut_x..shortcut_x + 6)
+                .map(|x| buffer[(x, model_y)].symbol())
+                .collect::<String>(),
+            "Ctrl+T"
+        );
 
         panel.select(hit.start + usize::from(continuation_y - hit.area.y));
         assert_eq!(
@@ -1059,11 +1086,11 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("magpie/auto/deepseek-v4.1-flash"));
-        assert!(text.contains("/provider") && !text.contains("Ctrl+B") && !text.contains("/model"));
+        assert!(text.contains("/provider") && !text.contains("Ctrl+B") && !text.contains("Ctrl+T"));
         panel.move_cursor(1);
         paint(&mut terminal, &screen, &panel);
         let text = super::super::tests::frame_rows(&terminal).join("\n");
-        assert!(text.contains("/model") && !text.contains("/provider"));
+        assert!(text.contains("Ctrl+T") && !text.contains("/provider"));
     }
 
     #[test]
@@ -1084,7 +1111,7 @@ mod tests {
                 .collect()
         };
         let initial = rows(&terminal);
-        let model = initial.iter().find(|line| line.contains("/model")).unwrap();
+        let model = initial.iter().find(|line| line.contains("Ctrl+T")).unwrap();
         assert!(model.contains(screen.provider_model.as_str()));
         assert!(initial[0].contains("Session only"));
         assert!(
