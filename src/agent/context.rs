@@ -123,7 +123,7 @@ impl History {
         if let Some(s) = &self.system {
             out.push(Message::system(s.clone()));
         }
-        out.extend(self.msgs.iter().cloned());
+        out.extend(self.msgs.iter().map(Message::for_model));
         out
     }
 
@@ -409,7 +409,8 @@ fn complete_groups(msgs: &[Message]) -> bool {
 
 fn serialize_turns(msgs: &[Message]) -> String {
     // Preserve every line of tool output, arguments, IDs and error markers.
-    serde_json::to_string(msgs).expect("message values are JSON serializable")
+    let transcript: Vec<_> = msgs.iter().map(Message::for_model).collect();
+    serde_json::to_string(&transcript).expect("message values are JSON serializable")
 }
 
 pub(super) fn estimate_msg_tokens(m: &Message) -> u64 {
@@ -516,6 +517,20 @@ mod tests {
         assert_eq!(h.summary_scope(0, 0).unwrap().range(), 0..2);
         h.pin(1);
         assert!(h.summary_scope(0, 0).is_none());
+    }
+
+    #[test]
+    fn command_records_remain_local_even_when_the_transcript_is_summarized() {
+        let mut result = Message::tool_result("old", "model-visible envelope", false);
+        let legacy = serde_json::to_string(&result).unwrap();
+        assert!(!legacy.contains("command_record"));
+        assert_eq!(serde_json::from_str::<Message>(&legacy).unwrap(), result);
+        result.command_record = Some(Box::new(crate::llm::CommandRecord {
+            stdout: "sensitive uncapped output".into(),
+            source: "local audit".into(),
+            ..Default::default()
+        }));
+        assert_eq!(serialize_turns(&[result]), format!("[{legacy}]"));
     }
 
     #[test]

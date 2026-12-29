@@ -322,6 +322,7 @@ fn fetch_results_preview_inline_after_expansion() {
             id,
             "fetch_url",
             super::ToolReport {
+                command_record: None,
                 is_error: false,
                 preview: format!("Title for {id}"),
                 output: body.to_owned(),
@@ -1970,4 +1971,70 @@ fn a_completed_edit_has_one_set_of_counts_and_the_original_patch_is_reachable() 
     assert_eq!(t.diff_card(1).unwrap().2, patch);
     t.set_details(true);
     assert!(text_of(&t.rendered(Theme::default(), 80).lines).contains("hello"));
+}
+
+#[test]
+fn command_audit_never_consumes_log_lines_or_repeats_across_a_batch() {
+    let mut t = Transcript::new();
+    let theme = Theme::default();
+    let stdout = (1..=14).map(|i| format!("line-{i}\n")).collect::<String>()
+        + "Shell · literal\nAuto-approved · literal\n--- stderr ---\n--- end (3 ms) ---\n";
+    let report = crate::llm::CommandRecord {
+        stdout,
+        stderr: "final diagnostic\n".into(),
+        code: Some(7),
+        elapsed_ms: 1234,
+        automatic: true,
+        source: "allow_commands".into(),
+        command: "verify".into(),
+        impact: "limited scan".into(),
+        ..Default::default()
+    };
+    t.push_user("verify");
+    for n in 0..3 {
+        let id = format!("c{n}");
+        t.start_tool(&id, "run_command", "verify");
+        t.record_command(&report, Some(1));
+        t.finish_tool_with_preview(
+            &id,
+            "run_command",
+            super::ToolReport {
+                preview: String::new(),
+                output: "internal envelope".into(),
+                diff: None,
+                is_error: true,
+                elapsed_ms: 9876,
+                command_record: Some(Box::new(report.clone())),
+            },
+        );
+        let _ = t.rendered(theme, 80);
+    }
+    for width in [80, 120] {
+        let text = text_of(&t.rendered(theme, width).lines);
+        for literal in [
+            "Shell · literal",
+            "Auto-approved · literal",
+            "--- stderr ---",
+            "--- end (3 ms) ---",
+            "final diagnostic",
+            "14 lines omitted",
+            "exit 7",
+            "1.2s",
+        ] {
+            assert_eq!(text.matches(literal).count(), 3, "{text}");
+        }
+        assert_eq!(
+            text.matches("Auto ×3 · Limited undo · /task 1").count(),
+            1,
+            "{text}"
+        );
+        assert!(!text.contains("internal envelope"));
+    }
+    assert_eq!(t.tool_output(2), Some(report.output()));
+    t.push_user("again");
+    t.record_command(&report, Some(2));
+    assert!(text_of(&t.rendered(theme, 80).lines).contains("Auto · Limited undo · /task 2"));
+    let old = super::legacy_command("exit code: 7\n--- stdout ---\nShell · literal\n--- stderr ---\nerror\n--- end (9 ms) ---\nShell · limited\nAuto-approved · prefix").unwrap();
+    assert_eq!(old.output(), "Shell · literal\nerror");
+    assert_eq!(old.elapsed_ms, 9);
 }

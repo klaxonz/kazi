@@ -122,6 +122,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/c
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/meter.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/waiting.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/tools.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/audit.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/compaction.py
 uv run --python 3.12 --with pywin32 --with winrt-Windows.Data.Text --with winrt-Windows.Foundation --with winrt-Windows.Foundation.Collections --with pywinpty --with pyte python -B docs/tui-next/tests/windows_composer.py
 ```

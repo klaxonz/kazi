@@ -103,6 +103,9 @@ impl Screen {
             }
         } else if let Some(card) = self.transcript.tool_at(index) {
             let title = format!("{} {}", transcript::tool_label(&card.name), card.summary);
+            if let Some(record) = &card.command_record {
+                return self.open_reader(Overlay::Output(OutputView::command(title, record)));
+            }
             let query = self.query().trim();
             let output_hit = !query.is_empty()
                 && Query::new(query, false).is_ok_and(|q| q.matches(&card.output));

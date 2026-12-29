@@ -52,6 +52,7 @@ pub struct ToolOutcome {
     pub text: String,
     pub is_error: bool,
     pub attachments: Vec<crate::llm::ImagePart>,
+    pub command_record: Option<Box<crate::llm::CommandRecord>>,
 }
 
 impl ToolOutcome {
@@ -60,6 +61,7 @@ impl ToolOutcome {
             text: text.into(),
             is_error: false,
             attachments: Vec::new(),
+            command_record: None,
         }
     }
     pub fn err(text: impl Into<String>) -> Self {
@@ -67,6 +69,7 @@ impl ToolOutcome {
             text: text.into(),
             is_error: true,
             attachments: Vec::new(),
+            command_record: None,
         }
     }
     pub fn first_line_preview(&self, cap: usize) -> String {

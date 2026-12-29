@@ -739,21 +739,6 @@ async fn handle_switch_key(
 
 impl Screen {
     fn record_permissions(&mut self, rows: Vec<String>) {
-        let notices = rows
-            .iter()
-            .filter(|row| {
-                (row.starts_with("Auto ·") && !row.contains(" mode · "))
-                    || row.starts_with("Shell ·")
-            })
-            .collect::<Vec<_>>();
-        if notices.len() > 1 {
-            self.push_notice(
-                Level::Info,
-                format!("{} permission records · /tasks", notices.len()),
-            );
-        } else if let Some(row) = notices.first() {
-            self.push_notice(Level::Info, super::theme::sanitize_terminal(row));
-        }
         self.audit
             .notes
             .extend(rows.into_iter().map(|row| format!("Permission · {row}")));
@@ -953,7 +938,7 @@ async fn tui_inner(
                 if let Some((id, tail, started)) = &live_command {
                     let elapsed = started.elapsed().as_secs();
                     let bytes = tail.borrow();
-                    screen.transcript.command_progress(id, elapsed, &String::from_utf8_lossy(&bytes));
+                    screen.transcript.command_streams(id, elapsed, &String::from_utf8_lossy(&bytes.stdout), &String::from_utf8_lossy(&bytes.stderr));
                 }
             }
 

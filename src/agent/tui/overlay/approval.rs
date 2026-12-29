@@ -118,22 +118,27 @@ impl ApprovalViewport {
 }
 
 fn command_rows(summary: &str, width: u16) -> impl Iterator<Item = &str> {
-    let width = width.max(1) as usize;
-    summary.split('\n').flat_map(move |line| {
-        let mut remaining = Some(line);
-        std::iter::from_fn(move || {
-            let line = remaining.take()?;
-            let mut used = 0;
-            for (i, ch) in line.char_indices() {
-                used += UnicodeWidthChar::width(ch).unwrap_or(0);
-                if i > 0 && used > width {
-                    remaining = Some(&line[i..]);
-                    return Some(&line[..i]);
-                }
-            }
-            Some(line)
-        })
-    })
+    // Keep all whitespace in the actual command, using word boundaries
+    // where possible and hard-wrapping only when a token is too wide.
+    summary
+        .split('\n')
+        .flat_map(move |line| super::super::split_rows(line, usize::from(width.max(1)), true))
+}
+
+#[test]
+fn approval_wraps_the_undo_warning_without_losing_command_bytes() {
+    let note = "  Direct execution can change files outside review. Effects unknown. Undo coverage limited.";
+    let rows: Vec<_> = command_rows(note, 70).collect();
+    assert_eq!(rows.concat(), note);
+    assert!(rows.contains(&"Undo coverage limited."), "{rows:?}");
+    let command = format!("  python  -u \"{}\"  && echo  a b  ", "程序".repeat(32));
+    let rows: Vec<_> = command_rows(&command, 28).collect();
+    assert!(rows.iter().all(|r| r.width() <= 28));
+    assert_eq!(rows.concat(), command);
+    assert_eq!(
+        command_rows("a\n\n b", 20).collect::<Vec<_>>(),
+        ["a", "", " b"]
+    );
 }
 
 fn action_rows(view: &ApprovalView<'_>, available: u16) -> u16 {

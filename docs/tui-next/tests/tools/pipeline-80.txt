@@ -12,8 +12,8 @@
        cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
        foreground
        Purpose (model): Check the build
-       Direct execution can change files outside review. Effects unknown. U
-     ndo coverage limited.
+       Direct execution can change files outside review. Effects unknown.
+     Undo coverage limited.
      ▲ Runs directly. Some changes may be impossible to undo.
        y Allow once
        n Deny
@@ -66,10 +66,10 @@
    › Check this project
 
      ✓ Command Check the build · call check.cmd  exit 0  x.xs
-     ✓ Command Check the build · call part.cmd lint  exit 0
+     ✓ Command Check the build · call part.cmd lint  exit 0  xxms
 
+     ▲ Auto · Manual · Limited undo · /task 1
      ✳ Thinking…
-
 
 
 
@@ -97,13 +97,13 @@
    › Check this project
 
      ✓ Command Check the build · call check.cmd  exit 0  x.xs
-     ✓ Command Check the build · call part.cmd lint  exit 0
+     ✓ Command Check the build · call part.cmd lint  exit 0  xxms
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
 
 
 
@@ -127,26 +127,26 @@
 
    › Check this project
 
-     ╭─ ✓ Check the build · call check.cmd ──────────────────────── x.xs ─╮
+     ╭─ ✓ Check the build · call check.cmd ─────────────── exit 0 · x.xs ─╮
      │ TEST-STAGE-0                                                       │
      │ TEST-STAGE-1                                                       │
      │ VERIFIED-BUILD                                                     │
-     │ --- end (xxxx ms) ---                                              │
-     │ Shell · 0 file(s) checkpointed for /undo · limited scan · outside… │
      ╰────────────────────────────────────────────────────────────────────╯
 
-     ╭─ ✓ Check the build · call part.cmd lint ──────────────────── xxms ─╮
+     ╭─ ✓ Check the build · call part.cmd lint ─────────── exit 0 · xxms ─╮
      │ output-lint                                                        │
-     │ --- end (xx ms) ---                                                │
-     │ Shell · 0 file(s) checkpointed for /undo · limited scan · outside… │
-     │ Auto-approved · allow_commands prefix "call part.cmd"              │
      ╰────────────────────────────────────────────────────────────────────╯
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
+
+
+
+
+
 
 
 
@@ -159,13 +159,13 @@
    › Check this project
 
      ✓ Command Check the build · call check.cmd  exit 0  x.xs
-     ✓ Command Check the build · call part.cmd lint  exit 0
+     ✓ Command Check the build · call part.cmd lint  exit 0  xxms
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
 
 
 
@@ -189,11 +189,11 @@
 
    › Check this project
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
 
 
 
@@ -221,13 +221,13 @@
    › Check this project
 
      ✓ Command Check the build · call check.cmd  exit 0  x.xs
-     ✓ Command Check the build · call part.cmd lint  exit 0
+     ✓ Command Check the build · call part.cmd lint  exit 0  xxms
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
 
 
 

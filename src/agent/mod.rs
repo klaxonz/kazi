@@ -168,6 +168,10 @@ pub enum AgentEvent {
         id: String,
         name: String,
         is_error: bool,
+        /// The in-process UI receives the original streams and local audit.
+        /// Keep the existing size-limited JSON event contract unchanged.
+        #[serde(skip)]
+        command_record: Option<Box<crate::llm::CommandRecord>>,
         preview: String,
         /// Full tool text, capped at [`MAX_EVENT_OUTPUT`] chars.
         output: String,

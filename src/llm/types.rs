@@ -73,6 +73,72 @@ impl ImagePart {
     }
 }
 
+/// Local evidence from one command or background job query. These fields are
+/// collected at the process and permission boundaries, never parsed from logs.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommandRecord {
+    pub stdout: String,
+    pub stderr: String,
+    pub code: Option<i32>,
+    pub elapsed_ms: u64,
+    pub automatic: bool,
+    pub source: String,
+    pub cwd: String,
+    pub command: String,
+    pub impact: String,
+    pub background: bool,
+    /// Job startup and execution errors are status messages, not pipe data.
+    pub notice: String,
+}
+
+impl CommandRecord {
+    /// Pure process output for copying. Neither pipe is trimmed or filtered.
+    pub fn output(&self) -> String {
+        let mut text = self.stdout.clone();
+        if !text.is_empty()
+            && !text.ends_with('\n')
+            && !self.stderr.is_empty()
+            && !self.stderr.starts_with('\n')
+        {
+            text.push('\n');
+        }
+        text.push_str(&self.stderr);
+        text
+    }
+
+    /// Never include stdout/stderr here: a script can print any audit label.
+    pub fn audit(&self) -> String {
+        let mut rows = Vec::new();
+        // Polling a job does not authorize its command a second time.
+        if !self.source.is_empty() {
+            let kind = if self.automatic {
+                "Auto-approved"
+            } else {
+                "Manual"
+            };
+            rows.push(format!("{kind} · {}", self.source));
+        }
+        let mode = if self.background {
+            "background"
+        } else {
+            "foreground"
+        };
+        rows.push(format!("Command ({mode}) · {}", self.command));
+        rows.push(format!("cwd: {}", self.cwd));
+        if let Some(code) = self.code {
+            rows.push(format!("exit code: {code} · {} ms", self.elapsed_ms));
+        }
+        if !self.impact.is_empty() {
+            rows.push(format!("Shell · {}", self.impact));
+        }
+        if !self.notice.is_empty() {
+            rows.push(self.notice.clone());
+        }
+        rows.join("\n")
+    }
+}
+
 /// A single message in the conversation history.
 ///
 /// Invariants maintained by the agent loop:
@@ -95,9 +161,24 @@ pub struct Message {
     /// 0.20 (the field defaults to empty), so old files still load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImagePart>,
+    /// Session-only metadata. Never include this in a provider request,
+    /// including a transcript sent for summarization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_record: Option<Box<CommandRecord>>,
 }
 
 impl Message {
+    pub(crate) fn for_model(&self) -> Self {
+        Self {
+            role: self.role,
+            content: self.content.clone(),
+            tool_calls: self.tool_calls.clone(),
+            tool_call_id: self.tool_call_id.clone(),
+            is_error: self.is_error,
+            images: self.images.clone(),
+            command_record: None,
+        }
+    }
     pub fn system(content: impl Into<String>) -> Self {
         Self {
             role: Role::System,
@@ -105,6 +186,7 @@ impl Message {
             tool_calls: vec![],
             tool_call_id: None,
             is_error: false,
+            command_record: None,
             images: vec![],
         }
     }
@@ -115,6 +197,7 @@ impl Message {
             tool_calls: vec![],
             tool_call_id: None,
             is_error: false,
+            command_record: None,
             images: vec![],
         }
     }
@@ -132,6 +215,7 @@ impl Message {
             tool_calls: vec![],
             tool_call_id: None,
             is_error: false,
+            command_record: None,
             images,
         }
     }
@@ -142,6 +226,7 @@ impl Message {
             tool_calls: vec![],
             tool_call_id: None,
             is_error: false,
+            command_record: None,
             images: vec![],
         }
     }
@@ -154,6 +239,7 @@ impl Message {
             tool_calls: calls,
             tool_call_id: None,
             is_error: false,
+            command_record: None,
             images: vec![],
         }
     }
@@ -168,6 +254,7 @@ impl Message {
             tool_calls: vec![],
             tool_call_id: Some(tool_call_id.into()),
             is_error,
+            command_record: None,
             images: vec![],
         }
     }

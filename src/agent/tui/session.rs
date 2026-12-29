@@ -265,14 +265,34 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
             }
             // At the start of a partial replay the invocation can be outside
             // the window. The result is still readable under a generic label.
-            crate::llm::Role::Tool => screen.transcript.finish_tool(
-                m.tool_call_id.as_deref().unwrap_or_default(),
-                "tool",
-                m.is_error,
-                m.text(),
-                None,
-                0,
-            ),
+            crate::llm::Role::Tool => {
+                let id = m.tool_call_id.as_deref().unwrap_or_default();
+                let record = m
+                    .command_record
+                    .clone()
+                    .or_else(|| screen.transcript.legacy_command_record(id, m.text()));
+                if let Some(record) = record {
+                    if !record.source.is_empty() {
+                        screen.transcript.record_command(&record, None);
+                    }
+                    screen.transcript.finish_tool_with_preview(
+                        id,
+                        "run_command",
+                        super::transcript::ToolReport {
+                            is_error: m.is_error,
+                            preview: String::new(),
+                            output: String::new(),
+                            diff: None,
+                            elapsed_ms: record.elapsed_ms,
+                            command_record: Some(record),
+                        },
+                    );
+                } else {
+                    screen
+                        .transcript
+                        .finish_tool(id, "tool", m.is_error, m.text(), None, 0);
+                }
+            }
             crate::llm::Role::System => {}
         }
     }

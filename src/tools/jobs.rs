@@ -7,12 +7,13 @@
 //! rounds. Provider and session changes stop live jobs and keep their output
 //! available in the table until its final owner exits.
 
+use crate::llm::CommandRecord;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Keep at most this much output per job (stdout + stderr interleaved).
+/// The two streams share a single output byte budget.
 const OUTPUT_CAP: usize = 256 * 1024;
 /// How often the waiter checks `try_wait` so `kill` can act.
 const POLL: Duration = Duration::from_millis(120);
@@ -47,14 +48,73 @@ impl JobStatus {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Pipe {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Default)]
+struct Capture {
+    // Tag bytes in arrival order. This keeps both the cap and tail length
+    // global even when independent reads split lines (or UTF-8 characters).
+    bytes: VecDeque<(Pipe, u8)>,
+    total: usize,
+}
+
+impl Capture {
+    fn push(&mut self, pipe: Pipe, data: &[u8]) {
+        self.total = self.total.saturating_add(data.len());
+        let data = &data[data.len().saturating_sub(OUTPUT_CAP)..];
+        let excess = (self.bytes.len() + data.len()).saturating_sub(OUTPUT_CAP);
+        self.bytes.drain(..excess);
+        self.bytes.extend(data.iter().map(|&b| (pipe, b)));
+    }
+
+    fn streams(&self, lines: usize) -> (String, String, bool) {
+        let mut remaining = lines.max(1);
+        let mut buffers = [Vec::new(), Vec::new()];
+        let mut done = [false; 2];
+        for &(pipe, b) in self.bytes.iter().rev() {
+            let index = pipe as usize;
+            if done[index] {
+                continue;
+            }
+            let bytes = &mut buffers[index];
+            // The very last byte starts a line even without a trailing LF.
+            if bytes.is_empty() || b == b'\n' {
+                if remaining == 0 {
+                    done[index] = true;
+                    if done == [true, true] {
+                        break;
+                    }
+                    continue;
+                }
+                remaining -= 1;
+            }
+            bytes.push(b);
+        }
+        let [stdout, stderr] = buffers.map(|mut data| {
+            data.reverse();
+            String::from_utf8_lossy(&data).into_owned()
+        });
+        (
+            stdout,
+            stderr,
+            self.total > self.bytes.len() || done.contains(&true),
+        )
+    }
+}
+
 /// One running or finished command.
 pub struct Job {
     pub id: u64,
     pub command: String,
     pub cwd: std::path::PathBuf,
     started: Instant,
+    finished: OnceLock<Duration>,
     status: Mutex<JobStatus>,
-    output: Mutex<Vec<u8>>,
+    output: Mutex<Capture>,
     child: Mutex<Option<tokio::process::Child>>,
     /// The table's live counter, shared so the child's death releases its
     /// admission slot exactly once.
@@ -65,7 +125,10 @@ pub struct Job {
 
 impl Job {
     pub fn elapsed(&self) -> Duration {
-        self.started.elapsed()
+        self.finished
+            .get()
+            .copied()
+            .unwrap_or_else(|| self.started.elapsed())
     }
 
     pub fn status(&self) -> JobStatus {
@@ -77,17 +140,58 @@ impl Job {
 
     /// The last `lines` lines of combined output, plus whether it was truncated.
     pub fn tail(&self, lines: usize) -> (String, bool) {
-        let buf = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        let text = String::from_utf8_lossy(&buf).into_owned();
-        let all: Vec<&str> = text.lines().collect();
-        let keep = lines.max(1);
-        let start = all.len().saturating_sub(keep);
-        (all[start..].join("\n"), start > 0)
+        let (record, truncated) = self.snapshot(lines);
+        (
+            record.output().lines().collect::<Vec<_>>().join("\n"),
+            truncated,
+        )
+    }
+
+    pub(crate) fn snapshot(&self, lines: usize) -> (CommandRecord, bool) {
+        let status = self.status();
+        let (stdout, stderr, truncated) = self
+            .output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .streams(lines);
+        let code = match status {
+            JobStatus::Exited(code) => Some(code),
+            _ => None,
+        };
+        let mut notice = format!("Job #{} · {}", self.id, status.label());
+        if truncated {
+            notice.push_str(" · earlier output omitted");
+        }
+        if self.is_live() {
+            notice.push_str(&format!(" · /jobs kill {} to stop", self.id));
+        }
+        (
+            CommandRecord {
+                stdout,
+                stderr,
+                code,
+                elapsed_ms: self.elapsed().as_millis() as u64,
+                command: self.command.clone(),
+                cwd: self.cwd.display().to_string(),
+                background: true,
+                notice,
+                ..Default::default()
+            },
+            truncated,
+        )
+    }
+
+    pub(crate) fn output_revision(&self) -> usize {
+        self.output.lock().unwrap_or_else(|e| e.into_inner()).total
     }
 
     /// Total bytes still buffered (capped).
     pub fn output_len(&self) -> usize {
-        self.output.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bytes
+            .len()
     }
 
     /// Whether the child process is still alive. A job whose timeout fired is
@@ -100,18 +204,17 @@ impl Job {
     /// Release the admission slot once the child is really gone (exit, error,
     /// or kill). Idempotent: an exit racing a kill releases one slot, not two.
     fn release_slot(&self) {
+        self.finished.get_or_init(|| self.started.elapsed());
         if self.admitted.swap(false, Ordering::SeqCst) {
             self.live.fetch_sub(1, Ordering::SeqCst);
         }
     }
 
-    fn push(&self, bytes: &[u8]) {
-        let mut buf = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        buf.extend_from_slice(bytes);
-        if buf.len() > OUTPUT_CAP {
-            let excess = buf.len() - OUTPUT_CAP;
-            buf.drain(0..excess);
-        }
+    fn push(&self, pipe: Pipe, bytes: &[u8]) {
+        self.output
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(pipe, bytes);
     }
 }
 
@@ -201,8 +304,9 @@ impl JobTable {
             command: command.to_string(),
             cwd: cwd.to_path_buf(),
             started: Instant::now(),
+            finished: OnceLock::new(),
             status: Mutex::new(JobStatus::Running),
-            output: Mutex::new(Vec::new()),
+            output: Mutex::new(Capture::default()),
             child: Mutex::new(None),
             live: self.live.clone(),
             admitted: AtomicBool::new(true),
@@ -212,13 +316,13 @@ impl JobTable {
         if let Some(stdout) = child.stdout.take() {
             let job2 = job.clone();
             tokio::spawn(async move {
-                drain(stdout, job2).await;
+                drain(stdout, job2, Pipe::Stdout).await;
             });
         }
         if let Some(stderr) = child.stderr.take() {
             let job2 = job.clone();
             tokio::spawn(async move {
-                drain(stderr, job2).await;
+                drain(stderr, job2, Pipe::Stderr).await;
             });
         }
 
@@ -351,7 +455,7 @@ impl Drop for JobTable {
     }
 }
 
-async fn drain<R>(mut reader: R, job: Arc<Job>)
+async fn drain<R>(mut reader: R, job: Arc<Job>, pipe: Pipe)
 where
     R: tokio::io::AsyncRead + Unpin,
 {
@@ -360,7 +464,7 @@ where
     loop {
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,
-            Ok(n) => job.push(&buf[..n]),
+            Ok(n) => job.push(pipe, &buf[..n]),
         }
     }
 }
@@ -394,6 +498,16 @@ impl super::Tool for JobOutput {
         args: &serde_json::Value,
         ctx: &super::ToolCtx,
     ) -> Result<String, super::ToolError> {
+        self.run_with_attachments(args, ctx)
+            .await
+            .map(|out| out.text)
+    }
+
+    async fn run_with_attachments(
+        &self,
+        args: &serde_json::Value,
+        ctx: &super::ToolCtx,
+    ) -> Result<super::ToolOutcome, super::ToolError> {
         let Some(table) = &ctx.jobs else {
             return Err(super::ToolError::new(
                 "background jobs are not available in this configuration",
@@ -422,30 +536,34 @@ impl super::Tool for JobOutput {
             .map(|n| n as usize)
             .unwrap_or(80)
             .clamp(1, 400);
-        let (tail, truncated) = job.tail(lines);
-        Ok(format!(
-            "#{} {}\ncommand: {}\ncwd: {}\noutput ({} bytes{}{}):\n{}",
+        let (record, truncated) = job.snapshot(lines);
+        let mut text = format!(
+            "#{} {}\ncommand: {}\ncwd: {}\noutput ({} bytes{}):",
             job.id,
             job.status().label(),
             job.command,
             job.cwd.display(),
             job.output_len(),
             if truncated {
-                format!(", last {lines} lines")
+                format!(", last {lines} lines at most")
             } else {
                 String::new()
-            },
-            if job.is_live() {
-                "\n(still running — poll again, or job_kill to stop it)"
-            } else {
-                ""
-            },
-            if tail.trim().is_empty() {
-                "(no output yet)"
-            } else {
-                &tail
             }
-        ))
+        );
+        if job.is_live() {
+            text.push_str("\n(still running — poll again, or job_kill to stop it)");
+        }
+        if record.stdout.is_empty() && record.stderr.is_empty() {
+            text.push_str("\n(no output yet)");
+        }
+        for (label, pipe) in [("stdout", &record.stdout), ("stderr", &record.stderr)] {
+            if !pipe.is_empty() {
+                text.push_str(&format!("\n{label}:\n{pipe}"));
+            }
+        }
+        let mut outcome = super::ToolOutcome::ok(text);
+        outcome.command_record = Some(Box::new(record));
+        Ok(outcome)
     }
 }
 
@@ -522,6 +640,72 @@ mod tests {
 
     fn table() -> Arc<JobTable> {
         JobTable::new()
+    }
+
+    #[test]
+    fn pipe_tails_share_the_limit_and_preserve_split_lines_and_utf8() {
+        let mut captured = Capture::default();
+        let utf8 = "完成".as_bytes();
+        captured.push(Pipe::Stdout, b"old line\nShell \xc2\xb7 ");
+        captured.push(Pipe::Stdout, &utf8[..1]);
+        captured.push(Pipe::Stderr, b"Auto-approved\n--- end (0 ms) ---");
+        captured.push(Pipe::Stdout, &utf8[1..]);
+        captured.push(Pipe::Stdout, b"\r\n");
+        assert_eq!(
+            captured.streams(1),
+            ("Shell · 完成\r\n".into(), String::new(), true)
+        );
+        assert_eq!(
+            captured.streams(2),
+            ("Shell · 完成\r\n".into(), "--- end (0 ms) ---".into(), true)
+        );
+        assert_eq!(
+            captured.streams(4),
+            (
+                "old line\nShell · 完成\r\n".into(),
+                "Auto-approved\n--- end (0 ms) ---".into(),
+                false
+            )
+        );
+        captured.push(Pipe::Stderr, &vec![b'x'; OUTPUT_CAP]);
+        captured.push(Pipe::Stdout, b"ok");
+        let (out, err, truncated) = captured.streams(usize::MAX);
+        assert_eq!(out, "ok");
+        assert_eq!(err.len(), OUTPUT_CAP - 2);
+        assert!(truncated);
+    }
+
+    #[tokio::test]
+    async fn job_output_attaches_independent_streams_and_freezes_elapsed_time() {
+        use crate::tools::Tool;
+        let mut ctx = super::super::tests::test_ctx();
+        let table = table();
+        ctx.jobs = Some(table.clone());
+        let job = table
+            .spawn(
+                "echo OUT-ONE && echo ERR-TWO 1>&2 && exit 7",
+                std::path::Path::new("."),
+                Duration::from_secs(10),
+            )
+            .unwrap();
+        for _ in 0..200 {
+            if !job.is_live() && job.output_len() >= 14 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let outcome = JobOutput
+            .run_with_attachments(&serde_json::json!({"id":job.id}), &ctx)
+            .await
+            .unwrap();
+        let record = outcome.command_record.unwrap();
+        assert_eq!(record.code, Some(7));
+        assert_eq!(record.stdout.trim(), "OUT-ONE");
+        assert_eq!(record.stderr.trim(), "ERR-TWO");
+        assert!(record.background && record.source.is_empty());
+        assert_eq!(record.elapsed_ms, job.elapsed().as_millis() as u64);
+        assert!(!record.output().contains("cwd:"));
+        assert!(outcome.text.contains("stdout:") && outcome.text.contains("stderr:"));
     }
 
     #[tokio::test]
@@ -616,17 +800,21 @@ mod tests {
             command: "x".into(),
             cwd: std::path::PathBuf::from("."),
             started: Instant::now(),
+            finished: OnceLock::new(),
             status: Mutex::new(JobStatus::Running),
-            output: Mutex::new(Vec::new()),
+            output: Mutex::new(Capture::default()),
             child: Mutex::new(None),
             live: Arc::new(AtomicUsize::new(0)),
             admitted: AtomicBool::new(false),
         };
         // ~1 KiB per line, a few more lines than the cap holds
         for i in 0..(OUTPUT_CAP / 1024 + 8) {
-            job.push(format!("line {i} {}\n", "x".repeat(1000)).as_bytes());
+            job.push(
+                Pipe::Stdout,
+                format!("line {i} {}\n", "x".repeat(1000)).as_bytes(),
+            );
         }
-        job.push(b"THE-END\n");
+        job.push(Pipe::Stdout, b"THE-END\n");
         assert!(job.output_len() <= OUTPUT_CAP, "the buffer is capped");
         let (tail, truncated) = job.tail(10);
         assert!(truncated, "older lines must be reported as dropped");

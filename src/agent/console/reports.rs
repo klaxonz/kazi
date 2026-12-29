@@ -45,19 +45,13 @@ pub fn parse_back(arg: &str) -> Option<usize> {
 pub(in crate::agent) fn last_tool_result(
     agent: &Agent,
     back: usize,
-) -> Result<(String, &crate::llm::Message), String> {
+) -> Result<(String, &crate::llm::Message, Option<&crate::llm::ToolCall>), String> {
     let msgs = &agent.history.msgs;
 
-    // tool call id → tool name, taken from the assistant turns that asked
-    let mut names: std::collections::HashMap<&str, &str> = Default::default();
-    for m in msgs {
-        for tc in &m.tool_calls {
-            names.insert(tc.id.as_str(), tc.name.as_str());
-        }
-    }
-    let tools: Vec<&crate::llm::Message> = msgs
+    let tools: Vec<_> = msgs
         .iter()
-        .filter(|m| m.role == crate::llm::Role::Tool)
+        .enumerate()
+        .filter(|(_, m)| m.role == crate::llm::Role::Tool)
         .collect();
     let total = tools.len();
     if total == 0 {
@@ -67,24 +61,27 @@ pub(in crate::agent) fn last_tool_result(
     if back > total {
         return Err(format!("only {total} tool result(s) in this session"));
     }
-    let m = tools[total - back];
-    let name = m
-        .tool_call_id
-        .as_deref()
-        .and_then(|id| names.get(id).copied())
-        .unwrap_or("tool");
+    let (index, m) = tools[total - back];
+    let call = m.tool_call_id.as_deref().and_then(|id| {
+        msgs[..index]
+            .iter()
+            .rev()
+            .flat_map(|message| &message.tool_calls)
+            .find(|call| call.id == id)
+    });
+    let name = call.map_or("tool", |call| call.name.as_str());
     let title = format!(
         "tool output {back} of {total} — {name}{}",
         if m.is_error { " (ERROR)" } else { "" }
     );
-    Ok((title, m))
+    Ok((title, m, call))
 }
 
 /// A bounded, standalone text report for console callers.
 pub fn last_tool_text(agent: &Agent, back: usize) -> String {
     const CAP_LINES: usize = 200;
     const CAP_CHARS: usize = 12_000;
-    let (title, m) = match last_tool_result(agent, back) {
+    let (title, m, _) = match last_tool_result(agent, back) {
         Ok(result) => result,
         Err(error) => return error,
     };

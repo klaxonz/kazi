@@ -706,6 +706,10 @@ impl Agent {
                         });
                         ctx.permission.record("Shell", &impact);
                         outcome.text.push_str(&format!("\nShell · {impact}"));
+                        if let Some(record) = outcome.command_record.as_mut() {
+                            permit.record_approval(record);
+                            record.impact = impact;
+                        }
                     }
                     if let Some(source) = auto {
                         outcome
@@ -791,6 +795,7 @@ impl Agent {
                 plan_changed |= call.name == "todo_write" && !outcome.is_error;
                 let mut message = Message::tool_result(&call.id, outcome.text, outcome.is_error);
                 message.images = outcome.attachments;
+                message.command_record = outcome.command_record;
                 self.history.push(message);
             }
             if retrying {
@@ -1124,6 +1129,7 @@ impl<'a> RoundLedger<'a> {
             is_error: outcome.is_error,
             preview: outcome.first_line_preview(160),
             output: event_output(&outcome.text),
+            command_record: outcome.command_record.clone(),
             diff,
             elapsed_ms,
         });
@@ -1294,6 +1300,7 @@ impl Agent {
                         text: text.clone(),
                         is_error,
                         attachments: Vec::new(),
+                        command_record: None,
                     },
                     elapsed,
                 ));
@@ -1417,6 +1424,7 @@ impl Agent {
             let mut message =
                 Message::tool_result(&ledger.calls[i].id, outcome.text, outcome.is_error);
             message.images = outcome.attachments;
+            message.command_record = outcome.command_record;
             self.history.push(message);
         }
         AgentError::Cancelled

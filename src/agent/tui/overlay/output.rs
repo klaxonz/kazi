@@ -557,6 +557,46 @@ pub(in crate::agent::tui) enum Action {
     Feedback(String),
 }
 
+/// Positions in the sanitized display, never inferred from process text.
+#[derive(Debug, Clone, Default)]
+struct CommandBands {
+    stdout: Range<usize>,
+    stderr: Range<usize>,
+}
+
+impl CommandBands {
+    fn append(display: &mut String, name: &str, data: &str) -> Range<usize> {
+        let start = display.len();
+        if !data.is_empty() {
+            display.push_str(name);
+            display.push('\n');
+            display.push_str(&sanitize_terminal(data));
+            if !display.ends_with('\n') {
+                display.push('\n');
+            }
+        }
+        start..display.len()
+    }
+
+    fn style(&self, pos: usize, theme: Theme) -> Style {
+        if self.stdout.contains(&pos) {
+            if self.stdout.start == pos {
+                theme.heading_style()
+            } else {
+                theme.body()
+            }
+        } else if self.stderr.contains(&pos) {
+            if self.stderr.start == pos {
+                theme.heading_style().fg(theme.err)
+            } else {
+                theme.body().fg(theme.err)
+            }
+        } else {
+            Style::default().fg(theme.dim)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(in crate::agent::tui) struct OutputView {
     // Keep heading parts separate so ASCII mode never rewrites the payload.
@@ -567,6 +607,7 @@ pub(in crate::agent::tui) struct OutputView {
     language: Lang,
     raw: String,
     display: Option<String>,
+    command: Option<Box<CommandBands>>,
     offset: usize,
     /// Horizontal scroll position in logs, source files or full tables.
     column: Option<usize>,
@@ -608,6 +649,28 @@ impl OutputView {
 
     pub(in crate::agent::tui) fn new(title: String, raw: String) -> Self {
         Self::document(title, raw, Kind::Tool)
+    }
+
+    pub(in crate::agent::tui) fn command(
+        title: String,
+        record: &crate::llm::CommandRecord,
+    ) -> Self {
+        let mut display = sanitize_terminal(&record.audit());
+        display.push_str("\n\n");
+        let stdout = CommandBands::append(&mut display, "stdout", &record.stdout);
+        let stderr = CommandBands::append(&mut display, "stderr", &record.stderr);
+        if stdout.is_empty() && stderr.is_empty() {
+            display.push_str("(no output)");
+        }
+        let mut view = Self::new(title, record.output());
+        view.columns = display
+            .lines()
+            .map(UnicodeWidthStr::width)
+            .max()
+            .unwrap_or_default();
+        view.display = Some(display);
+        view.command = Some(Box::new(CommandBands { stdout, stderr }));
+        view
     }
 
     pub(in crate::agent::tui) fn subtitle(mut self, text: &str) -> Self {
@@ -670,6 +733,7 @@ impl OutputView {
             kind,
             raw,
             display,
+            command: None,
             offset: 0,
             column: None,
             columns,
@@ -929,6 +993,9 @@ impl OutputView {
             _ if !(key.modifiers - KeyModifiers::SHIFT).is_empty() => return Action::Handled,
             K::F(3) => self.step(key.modifiers.contains(KeyModifiers::SHIFT)),
             K::Esc | K::Char('q') => return Action::Close,
+            K::Char('c' | 'C') if self.command.is_some() && self.raw.is_empty() => {
+                return Action::Feedback("No command output to copy".into());
+            }
             K::Char('c' | 'C') => return Action::Copy(self.raw().to_owned()),
             K::PageUp => self.scroll_page(-1),
             K::PageDown => self.scroll_page(1),
@@ -982,6 +1049,9 @@ impl OutputView {
     }
 
     fn style(&self, row: &Row, theme: Theme) -> Style {
+        if let Some(command) = &self.command {
+            return command.style(row.line_start, theme);
+        }
         let source = &self.text()[row.line_start..];
         match self.kind {
             Kind::Diff if self.jump_target == Some(row.line_start) => {
@@ -1369,6 +1439,68 @@ impl OutputView {
             draw_shortcuts(f, footer, theme, keys);
         }
         (list, footer)
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use crate::agent::tui::tests::frame_rows;
+    use crate::llm::CommandRecord;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn command_reader_colors_by_origin_and_copies_only_the_actual_streams() {
+        let mut record = CommandRecord {
+            command: "python verify.py".into(),
+            cwd: "work".into(),
+            stdout: "Shell · marker\r\nAuto-approved fake\nstderr\n--- end (2 ms) ---".into(),
+            stderr: "stdout\nactual diagnostic\n".into(),
+            elapsed_ms: 9,
+            code: Some(7),
+            automatic: true,
+            source: "allow_commands rule".into(),
+            impact: "limited scan".into(),
+            ..Default::default()
+        };
+        let mut view = OutputView::command("Verify".into(), &record);
+        let theme = Theme::default();
+        for w in [40, 80, 120] {
+            let mut term = Terminal::new(TestBackend::new(w, 30)).unwrap();
+            term.draw(|f| {
+                let area = f.area();
+                view.draw(f, area, theme, 0, "", None);
+            })
+            .unwrap();
+            let rows = frame_rows(&term);
+            let frame = rows.join("\n");
+            for needle in [
+                "python verify.py",
+                "cwd: work",
+                "exit code: 7",
+                "limited scan",
+                "allow_commands rule",
+            ] {
+                assert!(frame.contains(needle), "{frame}");
+            }
+            let color = |label: &str| {
+                let y = rows.iter().position(|row| row.contains(label)).unwrap() as u16;
+                term.backend().buffer()[(0, y)].fg
+            };
+            assert_eq!(color("actual diagnostic"), theme.err);
+            assert_ne!(color("--- end (2 ms) ---"), theme.err);
+        }
+        let Action::Copy(text) = view.key(KeyCode::Char('c').into()) else {
+            panic!()
+        };
+        assert_eq!(text,"Shell · marker\r\nAuto-approved fake\nstderr\n--- end (2 ms) ---\nstdout\nactual diagnostic\n");
+        record.stdout.clear();
+        record.stderr.clear();
+        let mut empty = OutputView::command("Silent".into(), &record);
+        assert!(matches!(
+            empty.key(KeyCode::Char('c').into()),
+            Action::Feedback(_)
+        ));
     }
 }
 

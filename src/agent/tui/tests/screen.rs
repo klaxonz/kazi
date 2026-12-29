@@ -206,6 +206,7 @@ fn events_build_markdown_and_tool_cards() {
         summary: "src/main.rs".into(),
     });
     s.consume(AgentEvent::ToolEnd {
+        command_record: None,
         id: "t1".into(),
         name: "read_file".into(),
         is_error: false,
@@ -239,6 +240,7 @@ fn live_fetch_events_render_the_supplied_result_preview() {
             summary: format!("https://example.test/{id}"),
         });
         screen.consume(AgentEvent::ToolEnd {
+            command_record: None,
             id: id.into(),
             name: "fetch_url".into(),
             is_error: false,
@@ -1437,6 +1439,7 @@ fn activity_tracks_parallel_tools_and_the_first_response() {
     assert_eq!(check(&screen), 0);
     for (name, next) in [("read_file", 0), ("run_command", 1)] {
         screen.consume(AgentEvent::ToolEnd {
+            command_record: None,
             id: name.into(),
             name: name.into(),
             is_error: false,
@@ -2403,6 +2406,7 @@ fn a_long_result_reveals_the_full_output_link_without_losing_its_owner() {
     });
     let output: String = (1..=20).map(|i| format!("row {i}\n")).collect();
     s.consume(AgentEvent::ToolEnd {
+        command_record: None,
         id: "a".into(),
         name: "run_command".into(),
         is_error: false,
@@ -3703,6 +3707,7 @@ fn a_live_panel_can_be_opened_before_a_copyable_result_exists() {
     assert!(s.transcript.search("progress 7").is_empty());
     assert_eq!(position_of(&term, "cargo check"), title);
     s.consume(AgentEvent::ToolEnd {
+        command_record: None,
         id: "cmd".into(),
         name: "run_command".into(),
         is_error: false,
@@ -3835,6 +3840,7 @@ fn agent_cards_distinguish_queued_running_and_finished() {
         screen.consume(AgentEvent::ToolRunning { id: id.to_string() });
     }
     screen.consume(AgentEvent::ToolEnd {
+        command_record: None,
         id: "1".into(),
         name: "delegate".into(),
         is_error: false,

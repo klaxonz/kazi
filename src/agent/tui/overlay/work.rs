@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 use super::super::agents::{Phase, Workers};
 use super::super::{theme::sanitize_terminal, ui, Screen, Theme};
 use super::{Hit, OutputView, Overlay};
+use crate::llm::CommandRecord;
 use crate::tools::jobs::{Job, JobStatus, JobTable};
 
 const PLAN_NOTE: &str = "Choose Edit with Ctrl+P or run /permission edit";
@@ -22,7 +23,7 @@ struct JobRow {
     live: bool,
     status: JobStatus,
     seconds: u64,
-    bytes: usize,
+    revision: usize,
 }
 
 impl JobRow {
@@ -33,7 +34,7 @@ impl JobRow {
             live: job.is_live(),
             status: job.status(),
             seconds: job.elapsed().as_secs(),
-            bytes: job.output_len(),
+            revision: job.output_revision(),
         }
     }
 
@@ -49,57 +50,12 @@ impl JobRow {
     }
 }
 
-#[derive(Clone, Debug)]
-struct Log {
-    cwd: String,
-    tail: String,
-    truncated: bool,
-}
-
-impl Log {
-    fn from_job(job: &Job) -> Self {
-        let (tail, truncated) = job.tail(60);
-        Self {
-            cwd: job.cwd.display().to_string(),
-            tail,
-            truncated,
-        }
-    }
-
-    fn output(&self) -> &str {
-        if self.tail.trim().is_empty() {
-            "(no output yet)"
-        } else {
-            &self.tail
-        }
-    }
-
-    fn reader(&self, job: &JobRow) -> OutputView {
-        let info = format!(
-            "#{} {}\ncommand: {}\ncwd: {}\noutput ({} bytes{}):\n{}{}",
-            job.id,
-            job.status.label(),
-            job.command,
-            self.cwd,
-            job.bytes,
-            if self.truncated {
-                ", last 60 lines"
-            } else {
-                ""
-            },
-            self.output(),
-            if job.live {
-                format!("\n  (/jobs kill {} stops it)", job.id)
-            } else {
-                String::new()
-            }
-        );
-        OutputView::new(format!("Job #{}", job.id), info).subtitle("output")
-    }
+fn reader(id: u64, record: &CommandRecord) -> OutputView {
+    OutputView::command(format!("Job #{id}"), record).subtitle("output")
 }
 
 pub(in crate::agent::tui) fn job_reader(job: &Job) -> OutputView {
-    Log::from_job(job).reader(&JobRow::from_job(job))
+    reader(job.id, &job.snapshot(usize::MAX).0)
 }
 
 #[derive(Debug, Clone)]
@@ -115,7 +71,7 @@ enum Source {
     Jobs {
         list: Vec<JobRow>,
         capacity: usize,
-        preview: Option<(u64, Log)>,
+        preview: Option<(u64, Box<CommandRecord>)>,
     },
 }
 
@@ -203,13 +159,15 @@ impl Work {
                 if let Some(job) = rows.get(self.cursor) {
                     if preview.as_ref().map(|(id, _)| *id) != Some(job.id)
                         || selected.is_none_or(|old| {
-                            old.bytes != job.bytes
+                            old.revision != job.revision
                                 || old.status != job.status
                                 || old.live != job.live
                                 || (job.live && old.seconds != job.seconds)
                         })
                     {
-                        *preview = table.get(job.id).map(|j| (job.id, Log::from_job(&j)));
+                        *preview = table
+                            .get(job.id)
+                            .map(|j| (job.id, Box::new(j.snapshot(usize::MAX).0)));
                     }
                 } else {
                     *preview = None;
@@ -267,7 +225,7 @@ impl Work {
             Source::Jobs { list, preview, .. } => {
                 let job = list.get(self.cursor)?;
                 let (id, log) = preview.as_ref()?;
-                (*id == job.id).then(|| log.reader(job))
+                (*id == job.id).then(|| reader(job.id, log))
             }
         }
     }
@@ -527,13 +485,37 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, t: Theme, panel: &Work, keys: bo
                         lines.push(Line::default());
                     }
                     let remaining = usize::from(detail.height).saturating_sub(lines.len());
-                    let output = sanitize_terminal(log.output());
-                    let tail = output.lines().rev().take(remaining).collect::<Vec<_>>();
-                    for line in tail.into_iter().rev() {
+                    let out = sanitize_terminal(&log.stdout);
+                    let err = sanitize_terminal(&log.stderr);
+                    let stdout = out.lines().rev().take(remaining).collect::<Vec<_>>();
+                    let stderr = err.lines().rev().take(remaining).collect::<Vec<_>>();
+                    let keep = stdout
+                        .len()
+                        .min(remaining - stderr.len().min(remaining.div_ceil(2)));
+                    if stdout.is_empty() && stderr.is_empty() && remaining > 0 {
                         lines.push(Line::styled(
-                            ui::fit(line, detail.width.into(), t.glyphs.ellipsis),
-                            t.body(),
+                            if job.live {
+                                "(no output yet)"
+                            } else {
+                                "(no output)"
+                            },
+                            dim,
                         ));
+                    }
+                    for (name, tail, count, style) in [
+                        ("stdout", stdout, keep, t.body()),
+                        ("stderr", stderr, remaining - keep, t.body().fg(t.err)),
+                    ] {
+                        for line in tail.into_iter().take(count).rev() {
+                            lines.push(Line::styled(
+                                ui::fit(
+                                    &format!("{name}  {line}"),
+                                    detail.width.into(),
+                                    t.glyphs.ellipsis,
+                                ),
+                                style,
+                            ));
+                        }
                     }
                 }
             }
@@ -561,7 +543,7 @@ impl Work {
             live: true,
             status: JobStatus::Running,
             seconds: 8,
-            bytes: 4096,
+            revision: 4096,
         };
         let complete = JobRow {
             id: 3,
@@ -569,16 +551,17 @@ impl Work {
             live: false,
             status: JobStatus::Exited(0),
             seconds: 4,
-            bytes: 358,
+            revision: 358,
         };
-        let preview = Log { cwd: "~/Code/kazi".into(), truncated: true,
-            tail: "test context::compact ... ok\ntest context::pinned ... ok\ntest context::fixture ... ok".into(),
+        let preview = CommandRecord { cwd: "~/Code/kazi".into(), command:running.command.clone(),background:true,
+            stdout: "test context::compact ... ok\ntest context::pinned ... ok\ntest context::fixture ... ok".into(),
+            ..Default::default()
         };
         Self {
             source: Source::Jobs {
                 list: vec![running, complete],
                 capacity: 8,
-                preview: Some((4, preview)),
+                preview: Some((4, Box::new(preview))),
             },
             cursor: 0,
         }
@@ -591,6 +574,47 @@ mod tests {
     use crate::agent::tui::tests::{frame_rows, test_screen};
     use ratatui::{backend::TestBackend, Terminal};
     use std::time::Duration;
+
+    #[test]
+    fn jobs_preview_separates_the_two_streams_and_copies_the_buffer_without_headers() {
+        let mut panel = Work::sample_jobs();
+        let Source::Jobs {
+            preview: Some((_, record)),
+            ..
+        } = &mut panel.source
+        else {
+            panic!()
+        };
+        record.stdout = format!("first line\n{}OUT-ONE\n", "other line\n".repeat(75));
+        record.stderr = "ERR-TWO\n".into();
+        let expected = record.output();
+        let theme = Theme::default();
+        for width in [80, 120] {
+            let mut term = Terminal::new(TestBackend::new(width, 30)).unwrap();
+            term.draw(|f| {
+                let area = f.area();
+                draw(f, area, theme, &panel, false);
+            })
+            .unwrap();
+            let rows = frame_rows(&term);
+            let style = |needle: &str| {
+                let y = rows
+                    .iter()
+                    .position(|s| s.contains(needle))
+                    .unwrap_or_else(|| panic!("missing {needle} in {rows:?}"));
+                let x = rows[y].find(needle).unwrap();
+                term.backend().buffer()[(x as u16, y as u16)].fg
+            };
+            assert_ne!(style("stdout  OUT-ONE"), theme.err);
+            assert_eq!(style("stderr  ERR-TWO"), theme.err);
+        }
+        let mut view = panel.reader().unwrap();
+        assert_eq!(view.raw(), expected);
+        let super::super::output::Action::Copy(copy) = view.key(KeyCode::Char('c').into()) else {
+            panic!()
+        };
+        assert_eq!(copy, expected);
+    }
 
     #[tokio::test]
     async fn live_refresh_preserves_job_identity_and_opens_a_searchable_snapshot() {

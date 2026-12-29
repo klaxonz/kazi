@@ -1204,7 +1204,28 @@ pub(super) async fn run_command(
                 .ok_or_else(|| BUSY_TEXT.to_string())
                 .and_then(|agent| console::last_tool_result(agent, back));
             match result {
-                Ok((title, message)) => screen.open_tool_output(title, message.text().to_owned()),
+                Ok((title, message, call)) => {
+                    let legacy = if message.command_record.is_none()
+                        && call.is_some_and(|c| c.name == "run_command")
+                    {
+                        super::transcript::legacy_command(message.text()).map(|mut record| {
+                            record.command = call
+                                .and_then(|c| c.arguments["command"].as_str())
+                                .unwrap_or_default()
+                                .to_owned();
+                            record
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(record) = message.command_record.as_ref().or(legacy.as_ref()) {
+                        screen.open_reader(Overlay::Output(overlay::OutputView::command(
+                            title, record,
+                        )));
+                    } else {
+                        screen.open_tool_output(title, message.text().to_owned());
+                    }
+                }
                 Err(error) => screen.show_text(error),
             }
         }

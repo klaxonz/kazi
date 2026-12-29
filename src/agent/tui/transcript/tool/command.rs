@@ -15,25 +15,44 @@ use crate::agent::tui::{composer::ComposerAction, transcript::receipt::RowAction
 pub(in crate::agent::tui::transcript) fn has_panel(card: &ToolCard) -> bool {
     card.name == "run_command"
         && !card.queued_command()
+        && !card
+            .command_record
+            .as_ref()
+            .is_some_and(|r| r.background || (r.code.is_some() && card.output.trim().is_empty()))
         && matches!(
             ToolOutcome::of(card),
             ToolOutcome::Running | ToolOutcome::Done | ToolOutcome::Failed
         )
 }
 
-pub(super) fn command_parts(output: &str) -> Option<(&str, &str, &str)> {
+pub(super) fn command_parts(card: &ToolCard) -> Option<(String, &str, &str)> {
+    if let Some(r) = &card.command_record {
+        return Some((r.code?.to_string(), &r.stdout, &r.stderr));
+    }
+    legacy_parts(&card.output).map(|(code, stdout, stderr)| (code.to_owned(), stdout, stderr))
+}
+
+/// Pre-record sessions only. Decode the engine envelope at its boundaries;
+/// an arbitrary line in a stream must never be treated as an audit entry.
+pub(in crate::agent::tui) fn legacy_parts(output: &str) -> Option<(&str, &str, &str)> {
     let (code, body) = output
         .strip_prefix("exit code: ")?
         .split_once("\n--- stdout ---\n")?;
     let body = body
         .rsplit_once("\n--- end (")
         .filter(|(_, end)| {
-            end.strip_suffix(" ms) ---")
-                .is_some_and(|ms| ms.bytes().all(|b| b.is_ascii_digit()))
+            let Some((ms, rest)) = end.split_once(" ms) ---") else {
+                return false;
+            };
+            !ms.is_empty()
+                && ms.bytes().all(|b| b.is_ascii_digit())
+                && (rest.is_empty()
+                    || rest.starts_with("\nShell · ")
+                    || rest.starts_with("\nAuto-approved · "))
         })
         .map_or(body, |(body, _)| body);
     let (stdout, stderr) = body.split_once("\n--- stderr ---\n").unwrap_or((body, ""));
-    Some((code, stdout.trim_matches('\n'), stderr.trim_matches('\n')))
+    Some((code, stdout, stderr))
 }
 
 /// Treat a CR progress meter as one row, including a trailing colour reset.
@@ -127,10 +146,10 @@ pub(in crate::agent::tui::transcript) fn render(
     out: &mut Vec<Line<'static>>,
 ) -> Option<RowActions> {
     let failed = card.state == ToolState::Error;
-    let (code, stdout, stderr) = if let Some(tail) = &card.live_tail {
-        ("", tail.as_str(), "")
+    let (code, stdout, stderr) = if let Some((out, err)) = &card.live_tail {
+        (String::new(), out.as_str(), err.as_str())
     } else {
-        command_parts(&card.output).unwrap_or(("", &card.output, ""))
+        command_parts(card).unwrap_or_else(|| (String::new(), &card.output, ""))
     };
     let dim = Style::default().fg(theme.dim);
     let edge = Style::default().fg(theme.border);
@@ -161,9 +180,11 @@ pub(in crate::agent::tui::transcript) fn render(
     let mut facts = Vec::new();
     if !code.is_empty() && code != "0" {
         facts.push(Span::styled(
-            format!(" exit {} ", sanitize_terminal(code)),
+            format!(" exit {} ", sanitize_terminal(&code)),
             Style::default().fg(theme.err),
         ));
+    } else if card.command_record.is_some() && code == "0" {
+        facts.push(Span::styled(" exit 0 ", dim));
     } else if failed {
         facts.push(Span::styled(" failed ", Style::default().fg(theme.err)));
     }
@@ -207,7 +228,7 @@ pub(in crate::agent::tui::transcript) fn render(
     }
     let limit = if card.expanded {
         10
-    } else if details {
+    } else if details && card.command_record.is_none() {
         8
     } else {
         5
@@ -220,8 +241,8 @@ pub(in crate::agent::tui::transcript) fn render(
     let n_rows = rows.len();
     for (i, (text, diagnostic)) in rows.into_iter().enumerate() {
         let text = excerpt(text, inside, theme.glyphs.ellipsis);
-        let ink = if failed && diagnostic {
-            Style::default().fg(theme.err)
+        let ink = if diagnostic {
+            Style::default().fg(if failed { theme.err } else { theme.warn })
         } else if i + 1 == n_rows || failed || card.expanded {
             theme.body()
         } else {

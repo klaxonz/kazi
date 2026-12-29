@@ -746,6 +746,103 @@ async fn parallel_tool_calls_execute_both_in_call_order() {
 }
 
 #[tokio::test]
+async fn command_record_preserves_real_streams_approval_and_checkpoint_scope() {
+    use crate::tools::checkpoint::Checkpointing;
+    let mut ctx = test_ctx();
+    ctx.cwd = scratch_named("command-records");
+    ctx.allow_commands = vec!["echo".into()];
+    ctx.output_limit = 24;
+    ctx.checkpointing = Some(Arc::new(Checkpointing::new(scratch_named(
+        "command-records-cp",
+    ))));
+    let script = if cfg!(windows) {
+        "echo --- stderr ---& echo Auto-approved 1>&2& exit /b 7"
+    } else {
+        "echo '--- stderr ---'; echo Auto-approved >&2; exit 7"
+    };
+    let calls = ["echo Auto-approved original", script]
+        .into_iter()
+        .enumerate()
+        .map(|(i, command)| ToolCall {
+            id: format!("cmd-{i}"),
+            name: "run_command".into(),
+            arguments: json!({"command":command}),
+        })
+        .collect();
+    let mut agent = agent_with_ctx(
+        vec![
+            LlmResponse {
+                tool_calls: calls,
+                ..Default::default()
+            },
+            LlmResponse {
+                content: Some("done".into()),
+                ..Default::default()
+            },
+        ],
+        ctx,
+    );
+    let mut records = Vec::new();
+    agent
+        .run_task("check", |event| {
+            if let AgentEvent::ToolEnd {
+                ref command_record, ..
+            } = event
+            {
+                assert!(serde_json::to_value(&event)
+                    .unwrap()
+                    .get("command_record")
+                    .is_none());
+                records.push(command_record.clone().unwrap());
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 2);
+    let auto = &records[0];
+    assert!(auto.automatic);
+    assert_eq!(auto.source, "allow_commands prefix \"echo\"");
+    assert_eq!(auto.code, Some(0));
+    assert_eq!(auto.output().trim(), "Auto-approved original");
+    assert!(auto.stderr.is_empty() && auto.notice.is_empty());
+    assert!(auto.impact.contains("0 file(s) checkpointed for /undo"));
+    assert!(auto.audit().contains("Auto-approved · allow_commands"));
+    let manual = &records[1];
+    assert!(!manual.automatic);
+    assert_eq!(manual.code, Some(7));
+    assert_eq!(manual.stdout.trim(), "--- stderr ---");
+    assert_eq!(manual.stderr.trim(), "Auto-approved");
+    assert_eq!(manual.command, script);
+    assert!(manual.audit().contains("Manual · once"));
+    assert!(manual.audit().contains(&manual.cwd));
+    assert!(manual.audit().contains(&manual.impact));
+    for (i, record) in records.iter().enumerate() {
+        let result = &agent.history.msgs[2 + i];
+        assert_eq!(result.command_record.as_ref(), Some(record));
+        assert_eq!(result.is_error, i == 1);
+        assert!(result.text().contains("Shell · "));
+        assert!(result
+            .text()
+            .starts_with(&format!("exit code: {}", record.code.unwrap())));
+        let saved = serde_json::to_vec(result).unwrap();
+        let restored: crate::llm::Message = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(restored, *result);
+    }
+    assert!(agent.history.msgs[2].text().contains("[truncated,"));
+    assert!(agent.history.msgs[2]
+        .text()
+        .contains("Auto-approved · allow_commands"));
+    assert!(!agent.history.msgs[3]
+        .text()
+        .contains("Auto-approved · allow_commands"));
+    assert!(agent
+        .history
+        .messages()
+        .iter()
+        .all(|m| m.command_record.is_none()));
+}
+
+#[tokio::test]
 async fn denied_command_isolated_other_tools_still_run() {
     use crate::tools::DenyApprover;
     let dir = scratch_named("denied-round");
@@ -794,6 +891,7 @@ async fn denied_command_isolated_other_tools_still_run() {
     let ran = &msgs[4];
     assert_eq!(denied.tool_call_id.as_deref(), Some("c-a"));
     assert!(denied.is_error, "denial must be an error result");
+    assert!(a.history.msgs[2].command_record.is_none());
     assert_eq!(denied.text(), crate::tools::shell::COMMAND_DENIED);
     assert_eq!(ran.tool_call_id.as_deref(), Some("c-b"));
     assert!(!ran.is_error, "read_file must still have run");

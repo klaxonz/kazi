@@ -419,6 +419,15 @@ pub(crate) struct Permit {
     automatic: bool,
 }
 
+impl Permit {
+    /// Copy only the already validated approval. The tool cannot supply or
+    /// change these fields through its arguments or terminal output.
+    pub(crate) fn record_approval(&self, record: &mut crate::llm::CommandRecord) {
+        record.automatic = self.automatic;
+        record.source = self.source.clone().unwrap_or_default();
+    }
+}
+
 fn changes_state(call: &ToolCall) -> bool {
     super::is_edit_tool(&call.name)
         || matches!(call.name.as_str(), "run_command" | "job_kill")

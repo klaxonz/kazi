@@ -217,7 +217,8 @@ Chat and `run` share the same engine and sessions.
   Edits show changed lines and open their patch when clicked.
 - **Watch a command run.** Queued commands wait for execution before the timer
   starts. Smart mode shows the latest five lines in place and folds ordinary
-  successes to one row. Failures keep their diagnostics. A supplied intent
+  successes to one row. Only process output counts toward the preview or
+  omitted line count. Standard error is highlighted separately. A supplied intent
   accompanies the actual command or target. Click to expand to ten rows or again
   to collapse. Live text stays out of search and copy until the result arrives.
 - **Inspect a result in place.** Click an individual file or fetch to preview
@@ -228,7 +229,11 @@ Chat and `run` share the same engine and sessions.
   Older `details = true` and `false` select Detailed and Compact respectively.
 - **Read the full output.** Click `Full output` below a long preview or
   `Ctrl+click` the tool. `Ctrl+G` opens the latest result and `/last [n]` opens
-  retained output. The full-screen reader wraps long lines. Press `w` to switch
+  retained output. For commands, `c` copies the process streams (stdout,
+  then stderr), without the exit status, approval, or checkpoint notes.
+  A single warning summarizes undo coverage. Use `/task N` for each command,
+  its working directory, approval source and checkpoint details, or
+  `/allow history` for the permission log. The full-screen reader wraps long lines. Press `w` to switch
   to aligned columns and scroll with `←` / `→`. Press `w` again to restore
   wrapping. `/diff [n]` opens a patch. In a patch, `[` and `]` move between
   files and `{` and `}` move between hunks. Press `n` to toggle line numbers

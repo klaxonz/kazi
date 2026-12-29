@@ -150,7 +150,7 @@ fn subject(card: &ToolCard, text: &str, room: usize, theme: Theme) -> String {
 }
 
 fn append_diagnostic(line: &mut Line<'static>, card: &ToolCard, theme: Theme, width: usize) {
-    let message = command::command_parts(&card.output)
+    let message = command::command_parts(card)
         .map(|(_, out, err)| if err.is_empty() { out } else { err })
         .unwrap_or(&card.output)
         .lines()
@@ -369,13 +369,13 @@ fn tool_heading(
         }
     } else if failed {
         let code = (card.name == "run_command")
-            .then(|| command::command_parts(&card.output))
+            .then(|| command::command_parts(card))
             .flatten()
             .map(|(code, _, _)| code)
-            .filter(|code| !code.is_empty() && *code != "0");
+            .filter(|code| !code.is_empty() && code != "0");
         let status = code.map_or_else(
             || outcome.label().to_string(),
-            |code| format!("exit {}", sanitize_terminal(code)),
+            |code| format!("exit {}", sanitize_terminal(&code)),
         );
         facts.push(Span::styled(
             format!("  {status}"),
@@ -394,7 +394,9 @@ fn tool_heading(
     if !card.summary.is_empty() && spans_width(&facts) + if failed { 1 } else { 10 } > room {
         facts.clear();
     }
-    if card.elapsed_ms >= 1000 || (details && card.elapsed_ms > 0) {
+    if card.elapsed_ms >= 1000
+        || ((details || card.command_record.is_some()) && card.elapsed_ms > 0)
+    {
         let time = format!("  {}", elapsed(card.elapsed_ms));
         if room >= spans_width(&facts) + time.width() + 10 {
             facts.push(Span::styled(time, Style::default().fg(theme.faint)));
@@ -601,11 +603,30 @@ fn elapsed(ms: u64) -> String {
 }
 
 fn describe_output(card: &ToolCard) -> (Option<String>, bool) {
+    if card.state == ToolState::Ok {
+        if let Some(r) = &card.command_record {
+            if r.background {
+                return (
+                    Some(
+                        r.notice
+                            .split(':')
+                            .next()
+                            .unwrap_or("background job")
+                            .to_owned(),
+                    ),
+                    false,
+                );
+            }
+            if let Some(code) = r.code {
+                return (Some(format!("exit {code}")), false);
+            }
+        }
+    }
     if card.state != ToolState::Ok || card.output.trim().is_empty() {
         return (None, true);
     }
     if card.name == "run_command" {
-        if let Some((code, _, _)) = command::command_parts(&card.output) {
+        if let Some((code, _, _)) = command::command_parts(card) {
             return (Some(format!("exit {code}")), false);
         }
     }

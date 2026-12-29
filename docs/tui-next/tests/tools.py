@@ -75,14 +75,14 @@ class Tools(unittest.TestCase):
         )
         self.frames = []
 
-    def start(self, size=LARGE, mode=None, allow=()):
+    def start(self, size=LARGE, mode=None, allow=(), *, truecolor=False):
         config = self.cfg.read_text(encoding="utf8").replace(
             "allow_commands = []", f"allow_commands = {json.dumps(allow)}"
         )
         if mode:
             config += f'\n[ui]\ntools = "{mode}"\n'
         self.cfg.write_text(config, encoding="utf8")
-        return self.r.start(size)
+        return self.r.start(size, truecolor=truecolor)
 
     def capture(self, size, label, rows):
         text = self.r.frame(size, "default", label, rows)
@@ -96,8 +96,8 @@ class Tools(unittest.TestCase):
         )
         self.frames.append(text)
 
-    def snapshot(self, name):
-        path = Path(__file__).with_suffix("") / f"{name}.txt"
+    def snapshot(self, name, *, folder=None):
+        path = (folder or Path(__file__).with_suffix("")) / f"{name}.txt"
         text = "".join(self.frames)
         if RECORD:
             path.parent.mkdir(exist_ok=True)
@@ -105,17 +105,13 @@ class Tools(unittest.TestCase):
         if COMPARE:
 
             def stable(screen):
-                # Slow machines can cross the one-second cutoff on otherwise
-                # identical calls. Ignore the time slot and its own padding.
-                screen = re.sub(r"(exit 0)(?:  x+\.xs)?\n", r"\1\n", screen)
-                screen = re.sub(
-                    r"─+ (?:x+ms|x+\.xs) ─╮",
-                    lambda m: " TIME ─╮".rjust(len(m[0]), "─"),
-                    screen,
-                )
+                # Require the time alongside the exit code, allowing its width
+                # to vary across ms/s boundaries. Keep both card edges fixed.
+                timer = r"x+(?:ms|(?:\.x)?s)"
+                screen = re.sub(r"(exit \d+  )" + timer + r"\n", r"\1TIME\n", screen)
                 return re.sub(
-                    r"end \(x+ ms\) --- +│",
-                    lambda m: "end (TIME) ---".ljust(len(m[0]) - 1) + "│",
+                    r"─+ ((?:exit \d+ · )?)" + timer + " ─╮",
+                    lambda m: f" {m[1]}TIME ─╮".rjust(len(m[0]), "─"),
                     screen,
                 )
 
@@ -137,6 +133,10 @@ class Tools(unittest.TestCase):
             self.assertIn("exit 0", row)
         self.assertNotRegex(text, r"Thinking|Queued|[⠁-⣿]")
         self.assertNotIn("output-unit-", text)
+        self.assertEqual(text.count("Auto ×10"), 1, text)
+        self.assertEqual(text.count("Limited undo"), 1, text)
+        self.assertIn("/task 1", text)
+        self.assertNotIn("permission records", text)
         self.assertEqual(text.count("✓"), 10, text)
         results = self.outputs()
         self.assertEqual(len(results), 10)
@@ -236,6 +236,11 @@ class Tools(unittest.TestCase):
         for mode in ("Detailed", "Compact", "Hidden", "Smart"):
             rows = chat.step(CYCLE, "Tools · " + mode, DONE)
             text = "\n".join(rows)
+            self.assertEqual(text.count("Limited undo"), 1, text)
+            self.assertIn("/task 1", text)
+            self.assertNotRegex(
+                text, r"checkpointed for /undo|Auto-approved ·|--- end \("
+            )
             if mode == "Detailed":
                 self.assertIn("VERIFIED-BUILD", text)
             else:

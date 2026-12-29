@@ -17,31 +17,38 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use tokio::process::Command;
 
-use super::{arg_str, optional_str, Tool, ToolCtx, ToolError};
+use super::{arg_str, optional_str, Tool, ToolCtx, ToolError, ToolOutcome};
+use crate::llm::CommandRecord;
 
 pub struct RunCommand;
 
 /// Only interactive tasks subscribe. The foreground process owns the sender;
 /// the TUI samples a bounded tail on its existing refresh tick. Output is
 /// never enqueued per line or sent through the public agent event stream.
-pub(crate) type CommandTail = tokio::sync::watch::Receiver<Vec<u8>>;
+#[derive(Default)]
+pub(crate) struct PipeTails {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+pub(crate) type CommandTail = tokio::sync::watch::Receiver<PipeTails>;
 type TailObserver = std::sync::Arc<dyn Fn(String, CommandTail) + Send + Sync>;
 tokio::task_local! {
     pub(crate) static OBSERVE_COMMANDS: TailObserver;
     pub(crate) static COMMAND_ID: String;
 }
 
-fn begin_tail() -> Option<tokio::sync::watch::Sender<Vec<u8>>> {
+fn begin_tail() -> Option<tokio::sync::watch::Sender<PipeTails>> {
     let observer = OBSERVE_COMMANDS.try_with(Clone::clone).ok()?;
     let id = COMMAND_ID.try_with(Clone::clone).ok()?;
-    let (tx, rx) = tokio::sync::watch::channel(Vec::new());
+    let (tx, rx) = tokio::sync::watch::channel(PipeTails::default());
     observer(id, rx);
     Some(tx)
 }
 
 async fn capture_pipe(
     mut pipe: impl tokio::io::AsyncRead + Unpin,
-    tail: &tokio::sync::watch::Sender<Vec<u8>>,
+    tail: &tokio::sync::watch::Sender<PipeTails>,
+    stderr: bool,
 ) -> std::io::Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     const LIMIT: usize = 4096;
@@ -51,10 +58,14 @@ async fn capture_pipe(
         if pipe.read_buf(&mut output).await? == 0 {
             return Ok(output);
         }
-        // Keep the actual command results separate. Only the short live
-        // preview combines stdout and stderr in pipe-read order.
+        // Bound each stream independently. An active stdout must not evict stderr.
         let chunk = &output[start.max(output.len().saturating_sub(LIMIT))..];
-        tail.send_modify(|bytes| {
+        tail.send_modify(|pipes| {
+            let bytes = if stderr {
+                &mut pipes.stderr
+            } else {
+                &mut pipes.stdout
+            };
             let discard = (bytes.len() + chunk.len()).saturating_sub(LIMIT);
             bytes.drain(..discard);
             bytes.extend_from_slice(chunk);
@@ -162,6 +173,44 @@ impl Tool for RunCommand {
     }
 
     async fn run(&self, args: &Value, ctx: &ToolCtx) -> Result<String, ToolError> {
+        Self::execute(args, ctx, &mut CommandRecord::default()).await
+    }
+
+    async fn run_with_attachments(
+        &self,
+        args: &Value,
+        ctx: &ToolCtx,
+    ) -> Result<ToolOutcome, ToolError> {
+        let mut record = CommandRecord {
+            command: optional_str(args, "command")
+                .unwrap_or_default()
+                .trim()
+                .into(),
+            cwd: optional_str(args, "cwd")
+                .map_or_else(|| ctx.cwd.clone(), |dir| ctx.cwd.join(dir))
+                .display()
+                .to_string(),
+            background: args["background"].as_bool().unwrap_or(false),
+            ..Default::default()
+        };
+        let mut outcome = match Self::execute(args, ctx, &mut record).await {
+            Ok(text) => ToolOutcome::ok(text),
+            Err(error) => ToolOutcome::err(error.0),
+        };
+        if record.code.is_none() && record.notice.is_empty() {
+            record.notice = outcome.text.clone();
+        }
+        outcome.command_record = Some(Box::new(record));
+        Ok(outcome)
+    }
+}
+
+impl RunCommand {
+    async fn execute(
+        args: &Value,
+        ctx: &ToolCtx,
+        record: &mut CommandRecord,
+    ) -> Result<String, ToolError> {
         match ctx.permission.get() {
             crate::tools::PermissionMode::ReadOnly => {
                 return Err(ToolError::new(
@@ -232,6 +281,7 @@ impl Tool for RunCommand {
                     Err(e) => return Err(ToolError::new(format!("command failed: {e}"))),
                 },
                 _ = tokio::time::sleep(ctx.timeout) => {
+                    record.elapsed_ms = started.elapsed().as_millis() as u64;
                     return Err(ToolError::new(format!(
                         "command timed out after {}s (tools.command_timeout_secs); split it into smaller steps",
                         ctx.timeout.as_secs()
@@ -241,6 +291,15 @@ impl Tool for RunCommand {
         };
         let duration_ms = started.elapsed().as_millis();
 
+        record.elapsed_ms = duration_ms as u64;
+        record.code = output.status.code();
+        if record.code.is_none() {
+            record.notice = output.status.to_string();
+        }
+        // Capture before adding any model-only markers or truncation. A
+        // script is free to emit strings identical to those markers.
+        record.stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        record.stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         let half = ctx.output_limit.max(2) / 2;
         let stdout = truncate_lossy(&output.stdout, half);
         let stderr = truncate_lossy(&output.stderr, half);
@@ -268,7 +327,7 @@ pub(crate) async fn wait_for_output(
 
 async fn wait_with_tail(
     mut child: tokio::process::Child,
-    tail: Option<tokio::sync::watch::Sender<Vec<u8>>>,
+    tail: Option<tokio::sync::watch::Sender<PipeTails>>,
 ) -> std::io::Result<std::process::Output> {
     struct Tree(Option<u32>);
     impl Drop for Tree {
@@ -291,8 +350,8 @@ async fn wait_with_tail(
             .expect("foreground command pipes stderr");
         let (status, stdout, stderr) = tokio::try_join!(
             child.wait(),
-            capture_pipe(stdout, &tail),
-            capture_pipe(stderr, &tail),
+            capture_pipe(stdout, &tail, false),
+            capture_pipe(stderr, &tail, true),
         )?;
         Ok(std::process::Output {
             status,
@@ -383,16 +442,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn command_notices_are_never_counted_as_process_output() {
+        let mut ctx = super::super::tests::test_ctx();
+        ctx.jobs = Some(super::super::jobs::JobTable::new());
+        let launch = RunCommand
+            .run_with_attachments(
+                &json!({"command":"echo background","background":true}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let record = launch.command_record.unwrap();
+        assert!(record.background && !launch.is_error);
+        assert_eq!(record.code, None);
+        assert!(record.output().is_empty());
+        assert!(record.notice.contains("started background job #1"));
+        assert_eq!(record.notice, launch.text);
+        let failure = RunCommand
+            .run_with_attachments(
+                &json!({"command":"echo never","cwd":"nonexistent-kazi-folder/__does_not_exist__"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let record = failure.command_record.unwrap();
+        assert!(failure.is_error);
+        assert_eq!(record.notice, failure.text);
+        assert_eq!(record.code, None);
+        assert!(record.output().is_empty());
+    }
+
+    #[test]
+    fn copied_output_does_not_merge_lines_or_interpret_command_markers() {
+        for (stdout, stderr, expected) in [
+            ("", "", ""),
+            ("left", "right", "left\nright"),
+            ("left\r\n", "right", "left\r\nright"),
+            ("left", "\nright", "left\nright"),
+            ("", "only stderr\n", "only stderr\n"),
+            (
+                "Shell · test\n--- end (5 ms) ---",
+                "Auto-approved",
+                "Shell · test\n--- end (5 ms) ---\nAuto-approved",
+            ),
+        ] {
+            let record = CommandRecord {
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+                source: "once".into(),
+                notice: "notice".into(),
+                ..Default::default()
+            };
+            assert_eq!(record.output(), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn command_preview_is_bounded_and_updated_before_pipe_close() {
         use tokio::io::AsyncWriteExt;
         let (mut writer, reader) = tokio::io::duplex(8192);
-        let (tx, mut rx) = tokio::sync::watch::channel(Vec::new());
-        let pump = tokio::spawn(async move { capture_pipe(reader, &tx).await.unwrap() });
+        let (tx, mut rx) = tokio::sync::watch::channel(PipeTails::default());
+        let pump = tokio::spawn(async move { capture_pipe(reader, &tx, false).await.unwrap() });
         let mut data = vec![b'x'; 6000];
         data.extend_from_slice(b"\nlast line\n");
         writer.write_all(&data).await.unwrap();
-        let tail = rx.wait_for(|b| b.ends_with(b"last line\n")).await.unwrap();
-        assert_eq!(tail.len(), 4096);
+        let tail = rx
+            .wait_for(|b| b.stdout.ends_with(b"last line\n"))
+            .await
+            .unwrap();
+        assert_eq!(tail.stdout.len(), 4096);
+        assert!(tail.stderr.is_empty());
         drop(tail);
         assert!(!pump.is_finished());
         drop(writer);
@@ -410,7 +529,7 @@ mod tests {
         let output = OBSERVE_COMMANDS.scope(observer, run).await.unwrap();
         let (id, tail) = rx.recv().await.unwrap();
         assert_eq!(id, "cmd");
-        assert!(String::from_utf8_lossy(&tail.borrow()).contains("kazi-live"));
+        assert!(String::from_utf8_lossy(&tail.borrow().stdout).contains("kazi-live"));
         assert!(output.starts_with("exit code: 0\n--- stdout ---\nkazi-live"));
         assert!(output.contains("--- stderr ---"));
     }

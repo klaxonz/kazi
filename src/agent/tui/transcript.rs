@@ -37,6 +37,20 @@ pub(super) use text::clip_spans;
 pub use text::wrap_plain;
 pub(super) use tool::label as tool_label;
 
+/// Old sessions only retained the command envelope, without structured fields.
+pub(super) fn legacy_command(text: &str) -> Option<Box<crate::llm::CommandRecord>> {
+    let (code, stdout, stderr) = tool::command::legacy_parts(text)?;
+    let (_, suffix) = text.rsplit_once("\n--- end (")?;
+    let (ms, _) = suffix.split_once(" ms) ---")?;
+    Some(Box::new(crate::llm::CommandRecord {
+        code: Some(code.parse().ok()?),
+        elapsed_ms: ms.parse().ok()?,
+        stdout: stdout.into(),
+        stderr: stderr.into(),
+        ..Default::default()
+    }))
+}
+
 /// At most this many entries are retained; old conversations fall off the top
 /// so a marathon session cannot grow memory or redraw cost without bound.
 pub const MAX_ENTRIES: usize = 800;
@@ -76,6 +90,7 @@ pub struct ToolCard {
     pub summary: String,
     pub intent: Option<String>,
     pub arguments: serde_json::Value,
+    pub command_record: Option<Box<crate::llm::CommandRecord>>,
     awaiting_approval: bool,
     /// A producer-supplied one-line result digest for the conversation view.
     /// It is deliberately separate from the full output, which belongs in the
@@ -87,7 +102,7 @@ pub struct ToolCard {
     /// as a result, and dropped when the real ToolEnd arrives.
     // None until the shell observer confirms execution, including all time
     // spent waiting for pre-flight checks and the user's decision.
-    live_tail: Option<String>,
+    live_tail: Option<(String, String)>,
     pub diff: Option<String>,
     pub elapsed_ms: u64,
     /// Explicit choice on the first card. Short groups start open, long
@@ -109,7 +124,10 @@ impl ToolCard {
     }
 
     pub(super) fn has_result(&self) -> bool {
-        !self.state.pending() && (self.diff.is_some() || !self.output.trim().is_empty())
+        !self.state.pending()
+            && (self.command_record.is_some()
+                || self.diff.is_some()
+                || !self.output.trim().is_empty())
     }
 }
 
@@ -212,6 +230,7 @@ pub(super) enum ToolView {
 
 /// A tool's terminal state and the two representations shown in the UI.
 pub(super) struct ToolReport {
+    pub command_record: Option<Box<crate::llm::CommandRecord>>,
     pub is_error: bool,
     pub preview: String,
     pub output: String,
@@ -340,6 +359,7 @@ fn edited_path(card: &ToolCard) -> Option<&str> {
 
 pub struct Transcript {
     entries: Vec<Entry>,
+    command_summary: CommandSummary,
     /// For each tool entry, the index where its consecutive run starts. Every
     /// member carries the same value, so a run is found without scanning the
     /// whole group while the viewport moves through it.
@@ -374,10 +394,21 @@ pub struct Transcript {
     renders: Cell<usize>,
 }
 
+#[derive(Default)]
+struct CommandSummary {
+    // Absolute entry number so eviction never redirects updates to another row.
+    entry: Option<usize>,
+    task: Option<u64>,
+    automatic: usize,
+    manual: usize,
+    untracked: bool,
+}
+
 impl Default for Transcript {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            command_summary: Default::default(),
             run_starts: Vec::new(),
             round_boundary: false,
             archived: Default::default(),
@@ -566,6 +597,7 @@ impl Transcript {
     }
 
     pub fn push_user(&mut self, text: impl Into<String>) {
+        self.command_summary = Default::default();
         self.push_entry(Entry::User { text: text.into() });
     }
 
@@ -730,6 +762,54 @@ impl Transcript {
         }
     }
 
+    /// Keep one visible coverage warning near the calls, including in hidden mode.
+    /// Individual grants and checkpoint boundaries live in the task record.
+    pub(super) fn record_command(&mut self, record: &crate::llm::CommandRecord, task: Option<u64>) {
+        let summary = &mut self.command_summary;
+        if summary.task != task {
+            *summary = CommandSummary {
+                task,
+                ..Default::default()
+            };
+        }
+        if record.automatic {
+            summary.automatic += 1;
+        } else {
+            summary.manual += 1;
+        }
+        summary.untracked |= record.background || record.impact.contains("no automatic undo");
+        let mut parts = Vec::new();
+        for (label, n) in [("Auto", summary.automatic), ("Manual", summary.manual)] {
+            if n == 1 {
+                parts.push(label.to_owned());
+            }
+            if n > 1 {
+                parts.push(format!("{label} ×{n}"));
+            }
+        }
+        parts.push(
+            if summary.untracked {
+                "No automatic undo"
+            } else {
+                "Limited undo"
+            }
+            .into(),
+        );
+        parts.push(task.map_or_else(|| "/allow history".to_owned(), |id| format!("/task {id}")));
+        let body = parts.join(" · ");
+        let first = self.appended - self.entries.len();
+        if let Some(index) = summary.entry.and_then(|n| n.checked_sub(first)) {
+            if let Some(Entry::Notice { text, .. }) = self.entries.get_mut(index) {
+                *text = body;
+                self.stamps[index] = self.alloc_stamp();
+                self.bump();
+                return;
+            }
+        }
+        summary.entry = Some(self.appended);
+        self.push_notice(Level::Warn, body);
+    }
+
     pub fn push_notice(&mut self, level: Level, text: impl Into<String>) {
         let text = text.into();
         // split multi-line notices so wrapping stays predictable
@@ -836,6 +916,7 @@ impl Transcript {
                 card.summary = summary;
                 card.preview.clear();
                 card.output.clear();
+                card.command_record = None;
                 card.live_tail = None;
                 card.diff = None;
                 card.elapsed_ms = 0;
@@ -849,6 +930,7 @@ impl Transcript {
             intent: None,
             arguments: serde_json::Value::Null,
             awaiting_approval: false,
+            command_record: None,
             id,
             name,
             summary,
@@ -881,6 +963,10 @@ impl Transcript {
     }
 
     pub(super) fn command_progress(&mut self, id: &str, seconds: u64, tail: &str) {
+        self.command_streams(id, seconds, tail, "");
+    }
+
+    pub(super) fn command_streams(&mut self, id: &str, seconds: u64, stdout: &str, stderr: &str) {
         let Some(index) = self.tool_index(id) else {
             return;
         };
@@ -891,13 +977,19 @@ impl Transcript {
         if !card.state.pending()
             || card.name != "run_command"
             || ms < card.elapsed_ms
-            || (card.elapsed_ms == ms && card.live_tail.as_deref() == Some(tail))
+            || (card.elapsed_ms == ms
+                && card
+                    .live_tail
+                    .as_ref()
+                    .is_some_and(|(o, e)| o == stdout && e == stderr))
         {
             return;
         }
         card.state = ToolState::Running;
         card.elapsed_ms = ms;
-        tail.clone_into(card.live_tail.get_or_insert_with(String::new));
+        let (out, err) = card.live_tail.get_or_insert_with(Default::default);
+        stdout.clone_into(out);
+        stderr.clone_into(err);
         self.touch_tool_run(index);
         self.bump();
     }
@@ -919,6 +1011,7 @@ impl Transcript {
             id,
             name,
             ToolReport {
+                command_record: None,
                 is_error,
                 preview,
                 output,
@@ -930,12 +1023,25 @@ impl Transcript {
 
     pub(super) fn finish_tool_with_preview(&mut self, id: &str, name: &str, report: ToolReport) {
         let ToolReport {
+            command_record,
             is_error,
             preview,
             output,
             diff,
             elapsed_ms,
         } = report;
+        // Never recover stream boundaries by parsing process-controlled text.
+        let (output, elapsed_ms) = match command_record.as_deref() {
+            Some(record)
+                if record.code.is_some()
+                    || !record.stdout.is_empty()
+                    || !record.stderr.is_empty() =>
+            {
+                (record.output(), record.elapsed_ms)
+            }
+            Some(record) => (record.notice.clone(), elapsed_ms),
+            None => (output, elapsed_ms),
+        };
         let idx = self.tool_index(id).or_else(|| {
             self.entries
                 .iter()
@@ -950,6 +1056,7 @@ impl Transcript {
                 };
                 card.preview = preview;
                 card.output = output;
+                card.command_record = command_record;
                 card.live_tail = None;
                 card.diff = diff;
                 card.elapsed_ms = elapsed_ms;
@@ -964,6 +1071,7 @@ impl Transcript {
             intent: None,
             arguments: serde_json::Value::Null,
             awaiting_approval: false,
+            command_record,
             id: id.to_string(),
             name: name.to_string(),
             summary: String::new(),
@@ -981,6 +1089,25 @@ impl Transcript {
             expanded: false,
         }));
         self.touch_tool_run(self.entries.len() - 1);
+    }
+
+    pub(super) fn legacy_command_record(
+        &self,
+        id: &str,
+        text: &str,
+    ) -> Option<Box<crate::llm::CommandRecord>> {
+        let Entry::Tool(card) = &self.entries[self.tool_index(id)?] else {
+            return None;
+        };
+        if card.name != "run_command" {
+            return None;
+        }
+        let mut record = legacy_command(text)?;
+        record.command = card.arguments["command"]
+            .as_str()
+            .unwrap_or(&card.summary)
+            .to_owned();
+        Some(record)
     }
 
     /// The pending card for this call id. A finished card is never reused: a
@@ -1273,6 +1400,7 @@ impl Transcript {
     pub fn clear(&mut self) {
         self.live.get_mut().take();
         self.entries.clear();
+        self.command_summary = Default::default();
         self.archived.clear();
         self.stamps.clear();
         self.run_starts.clear();
@@ -1420,6 +1548,9 @@ impl Transcript {
             .rev()
             .filter_map(|e| match e {
                 Entry::Tool(card) => {
+                    if let Some(record) = &card.command_record {
+                        return Some(record.output());
+                    }
                     let text = if card.output.trim().is_empty() {
                         card.diff.clone().unwrap_or_default()
                     } else {

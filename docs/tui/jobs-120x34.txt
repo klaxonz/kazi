@@ -10,9 +10,9 @@
                                                               ~/Code/kazi                                               
                                                               /jobs kill 4 stops this job                               
                                                                                                                         
-                                                              test context::compact ... ok                              
-                                                              test context::pinned ... ok                               
-                                                              test context::fixture ... ok                              
+                                                              stdout  test context::compact ... ok                      
+                                                              stdout  test context::pinned ... ok                       
+                                                              stdout  test context::fixture ... ok                      
                                                                                                                         
                                                                                                                         
                                                                                                                         

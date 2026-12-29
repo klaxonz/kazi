@@ -410,6 +410,7 @@ mod tests {
                 arguments: serde_json::Value::Null,
             },
             AgentEvent::ToolEnd {
+                command_record: None,
                 id: "two".into(),
                 name: "read_file".into(),
                 is_error: true,
@@ -428,6 +429,7 @@ mod tests {
                 ttft_ms: None,
             },
             AgentEvent::ToolEnd {
+                command_record: None,
                 id: "one".into(),
                 name: "delegate".into(),
                 is_error: false,
@@ -935,6 +937,7 @@ mod tests {
                 arguments: serde_json::Value::Null,
             },
             AgentEvent::ToolEnd {
+                command_record: None,
                 id: "t1".into(),
                 name: "read_file".into(),
                 is_error: false,

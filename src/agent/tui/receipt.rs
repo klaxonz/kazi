@@ -152,6 +152,11 @@ impl ReceiptPanel {
         for tool in &receipt.audit.tools {
             let _ = write!(text, "\n{}", tool.label());
         }
+        for note in &receipt.audit.notes {
+            if note.starts_with("Command ") {
+                let _ = write!(text, "\n\n{}", super::theme::sanitize_terminal(note));
+            }
+        }
         if receipt.audit.rewound {
             text.push_str("\nRewound · original task record");
         } else if receipt.review_before_retry() {

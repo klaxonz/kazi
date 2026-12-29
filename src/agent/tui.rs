@@ -580,6 +580,7 @@ impl Screen {
                 self.flash(note);
             }
             AgentEvent::ToolEnd {
+                command_record,
                 id,
                 name,
                 is_error,
@@ -589,6 +590,13 @@ impl Screen {
                 elapsed_ms,
             } => {
                 self.audit.tool_ended(&id, &output, is_error);
+                if let Some(record) = command_record.as_deref().filter(|r| !r.source.is_empty()) {
+                    self.audit
+                        .notes
+                        .push(format!("Command {id} · {}", record.audit()));
+                    self.transcript
+                        .record_command(record, Some(self.current_task));
+                }
                 self.active_tools.remove(&id);
                 if name == "delegate" {
                     self.workers
@@ -615,6 +623,7 @@ impl Screen {
                     &id,
                     &name,
                     transcript::ToolReport {
+                        command_record,
                         is_error,
                         preview,
                         output,

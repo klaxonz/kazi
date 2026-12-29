@@ -78,10 +78,10 @@
    › Check this project
 
      ✓ Command Check the build · call check.cmd  exit 0  x.xs
-     ✓ Command Check the build · call part.cmd lint  exit 0
+     ✓ Command Check the build · call part.cmd lint  exit 0  xxms
 
+     ▲ Auto · Manual · Limited undo · /task 1
      ✳ Thinking…
-
 
 
 
@@ -115,13 +115,13 @@
    › Check this project
 
      ✓ Command Check the build · call check.cmd  exit 0  x.xs
-     ✓ Command Check the build · call part.cmd lint  exit 0
+     ✓ Command Check the build · call part.cmd lint  exit 0  xxms
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
 
 
 
@@ -151,26 +151,26 @@
 
    › Check this project
 
-     ╭─ ✓ Check the build · call check.cmd ──────────────────────────────────────────────────────────────── x.xs ─╮
+     ╭─ ✓ Check the build · call check.cmd ─────────────────────────────────────────────────────── exit 0 · x.xs ─╮
      │ TEST-STAGE-0                                                                                               │
      │ TEST-STAGE-1                                                                                               │
      │ VERIFIED-BUILD                                                                                             │
-     │ --- end (xxxx ms) ---                                                                                      │
-     │ Shell · 0 file(s) checkpointed for /undo · limited scan · outside, excluded and concurrent effects not re… │
      ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
-     ╭─ ✓ Check the build · call part.cmd lint ─────────────────────────────────────────────────────────── xxxms ─╮
+     ╭─ ✓ Check the build · call part.cmd lint ─────────────────────────────────────────────────── exit 0 · xxms ─╮
      │ output-lint                                                                                                │
-     │ --- end (xxx ms) ---                                                                                       │
-     │ Shell · 0 file(s) checkpointed for /undo · limited scan · outside, excluded and concurrent effects not re… │
-     │ Auto-approved · allow_commands prefix "call part.cmd"                                                      │
      ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
+
+
+
+
+
 
 
 
@@ -189,13 +189,13 @@
    › Check this project
 
      ✓ Command Check the build · call check.cmd  exit 0  x.xs
-     ✓ Command Check the build · call part.cmd lint  exit 0
+     ✓ Command Check the build · call part.cmd lint  exit 0  xxms
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
 
 
 
@@ -225,11 +225,11 @@
 
    › Check this project
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
 
 
 
@@ -263,13 +263,13 @@
    › Check this project
 
      ✓ Command Check the build · call check.cmd  exit 0  x.xs
-     ✓ Command Check the build · call part.cmd lint  exit 0
+     ✓ Command Check the build · call part.cmd lint  exit 0  xxms
 
+     ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     · 3 permission records · /tasks
-
      x.xs
+
 
 
 

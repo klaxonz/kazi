@@ -21,7 +21,8 @@ use tokio::sync::mpsc;
 
 pub use retry::RetryProvider;
 pub use types::{
-    ImagePart, LlmRequest, LlmResponse, Message, Role, StreamEvent, ToolCall, ToolSpec, Usage,
+    CommandRecord, ImagePart, LlmRequest, LlmResponse, Message, Role, StreamEvent, ToolCall,
+    ToolSpec, Usage,
 };
 
 /// Which wire protocol a configured provider speaks.
