@@ -252,6 +252,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Flag,
     },
     CmdSpec {
+        name: "/dashboard",
+        args: "",
+        help: "manage parallel sessions (F11)",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
         name: "/thinking",
         args: "[auto|expanded|hidden]",
         help: "show public summaries in this session (Alt+S)",
@@ -692,6 +698,8 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/tasks"
             | "/theme"
             | "/details"
+            | "/dashboard"
+            | "/new"
             | "/thinking"
             | "/sidebar"
             | "/permission"

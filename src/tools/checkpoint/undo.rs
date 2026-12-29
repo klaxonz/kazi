@@ -358,6 +358,9 @@ impl Checkpointing {
         if history || matches!(selection, Selection::Current(_)) {
             let selected = epochs.iter().map(|item| item.epoch).collect::<Vec<_>>();
             self.store.protect_later_edits(&selected, None)?;
+            for entry in epochs.iter().flat_map(|e| &e.entries) {
+                super::shared::protect_writer(entry.target(), &selected)?;
+            }
             // One final write per file. Preserve all FileChecks privately so
             // the confirmation still detects changes to invisible snapshots.
             let mut seen = HashSet::new();
@@ -441,6 +444,13 @@ impl Checkpointing {
             .write_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let reservation = super::shared::Reservation::take(
+            preview
+                .epochs
+                .iter()
+                .flat_map(|e| e.entries.iter().map(Entry::target)),
+        )
+        .map_err(io::Error::other)?;
         let history = matches!(preview.selection, Selection::History(_));
         if self.inspect_undo(preview.selection.clone())? != *preview {
             return Err(io::Error::other(if history {
@@ -491,6 +501,7 @@ impl Checkpointing {
                 ))
             })?;
         }
+        reservation.forget();
         Ok(replayed)
     }
 }

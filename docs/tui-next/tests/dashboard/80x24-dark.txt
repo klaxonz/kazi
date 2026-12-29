@@ -1,0 +1,100 @@
+=== 80x24 · dark · Background approval ===
+   K   3 chats · 1 waiting · 2 running  reading          📁 …\kazi  ⑂ main  F1
+
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器
+     应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
+
+     Anchor003 complete
+
+   › Question 004
+                                                                              │
+     Answer 004                                                               │
+                                                                              │
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器 │
+     应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。             │
+
+     Anchor004 complete
+
+   › Question 005
+
+     Answer 005
+
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器
+     ⠋ Running (xs)                         login · Waiting · F11  ↓ Latest
+  ╭─ ◎ deepseek-chat  Edit                         ~5.3% ━─────────┃─── 60k ─╮
+  ╰─ 保留草稿                                                      Queue  ■ ─╯
+=== 80x24 · dark · Three tasks ===
+  Dashboard  1 Waiting  2 Running                                   n New task
+  g Group by directory  / Find
+
+  Waiting
+  ❯ login                      $ call login.cmd                             xs
+  Running
+    reading                    Thinking…                                    xs
+    export                     Thinking…                                    xs
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────
+  #2 login · main · local/deepseek-chat · edit
+  Directory  C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+  Command    $ call login.cmd
+  Scope      task #1 · once
+
+
+  p Pin  e Rename  x Stop  d Close                          ↑ Previous  ↓ Next
+  a Review  Enter Open  r Reply                                       Esc Back
+=== 80x24 · dark · Completion while login selected ===
+  Dashboard  1 Waiting  1 Running  1 Completed                      n New task
+  g Group by directory  / Find
+
+  Waiting
+  ❯ login                      $ call login.cmd                             xs
+  Running
+    reading                    Thinking…                                    xs
+  Completed
+    export                     已检查导出格式。                             xs
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────
+  #2 login · main · local/deepseek-chat · edit
+  Directory  C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+  Command    $ call login.cmd
+  Scope      task #1 · once
+
+
+  p Pin  e Rename  x Stop  d Close                          ↑ Previous  ↓ Next
+  a Review  Enter Open  r Reply                                       Esc Back
+=== 80x24 · dark · Review after reorder ===
+  Review #2 / request #1                                             Once only
+
+  Task       #2 login
+  Directory  C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+  Scope      task #1 · once
+  Tool       run_command
+  Command    $ call login.cmd
+               cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+               foreground
+               Purpose (model): unspecified
+               Direct execution can change files outside review. Effects
+             unknown. Undo coverage limited.
+
+
+
+
+
+
+
+
+
+
+  Applies to this operation only. Denying it lets the task continue.
+  y Allow once  n Deny                                                Esc Back

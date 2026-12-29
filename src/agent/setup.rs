@@ -458,16 +458,28 @@ impl Agent {
             self.ctx.approver.clone(),
             self.ctx.permission.get(),
         );
-        if let Some(root) = &ctx.sandbox_root {
-            if !cwd.canonicalize()?.starts_with(root.canonicalize()?)
-                && !root.canonicalize()?.starts_with(cwd.canonicalize()?)
+        // An explicitly selected project confines file tools and command
+        // working directories. Never widen a narrower configured sandbox.
+        let project = cwd.canonicalize()?;
+        ctx.sandbox_root = Some(match ctx.sandbox_root {
+            Some(root)
+                if cfg
+                    .tools
+                    .sandbox_root
+                    .as_deref()
+                    .is_some_and(|p| std::path::Path::new(p).is_relative())
+                    && root.canonicalize()?.starts_with(&project) =>
             {
+                root
+            }
+            Some(root) if !project.starts_with(root.canonicalize()?) => {
                 anyhow::bail!(
                     "Project outside configured file access root · {}",
                     root.display()
                 );
             }
-        }
+            _ => cwd.to_owned(),
+        });
         ctx.permission = self.ctx.permission.clone();
         ctx.reviewer = self.ctx.reviewer.clone();
         ctx.checkpointing = self.ctx.checkpointing.clone();
@@ -570,6 +582,62 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::{Agent, ContextBudget, DEFAULT_MAX_CONTEXT_TOKENS};
+
+    #[tokio::test]
+    async fn project_selection_reloads_instructions_and_never_broadens_file_access() {
+        use crate::tools::{file::ReadFile, PermissionMode, Tool};
+        let mut cfg: crate::config::Config = toml::from_str(
+            r#"
+[providers.fixture]
+type="openai"
+model="test"
+no_auth=true
+"#,
+        )
+        .unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "kazi-project-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join("narrow")).unwrap();
+        std::fs::write(project.join("AGENTS.md"), "selected project marker").unwrap();
+        std::fs::write(project.join("same.txt"), "selected contents").unwrap();
+        std::fs::write(root.join("same.txt"), "outside").unwrap();
+        let agent = Agent::local_cli_with_approver(
+            &cfg,
+            Some("fixture"),
+            None,
+            super::approver(),
+            PermissionMode::Edit,
+        )
+        .unwrap();
+        let selected = agent.for_project(&cfg, &project).unwrap();
+        let prompt = selected.history.system.as_deref().unwrap();
+        assert!(prompt.contains("selected project marker"));
+        assert!(prompt.contains(&project.display().to_string()));
+        assert_eq!(
+            ReadFile
+                .run(&serde_json::json!({"path":"same.txt"}), &selected.ctx)
+                .await
+                .unwrap(),
+            "1: selected contents\n"
+        );
+        assert!(ReadFile
+            .run(&serde_json::json!({"path":"../same.txt"}), &selected.ctx)
+            .await
+            .is_err());
+        cfg.tools.sandbox_root = Some("narrow".into());
+        let narrow = agent.for_project(&cfg, &project).unwrap();
+        assert_eq!(narrow.ctx.sandbox_root, Some(project.join("narrow")));
+        cfg.tools.sandbox_root = Some(project.display().to_string());
+        assert!(agent.for_project(&cfg, &root).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn discovered_limits_use_only_the_full_route_and_respect_manual_overrides() {

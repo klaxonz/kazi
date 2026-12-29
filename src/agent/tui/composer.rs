@@ -382,9 +382,22 @@ impl Screen {
         } else {
             clean(&self.session_name)
         };
-        let tag = !home && area.width >= 40;
+        let tag = (!home || self.workspace.multiple()) && area.width >= 40;
+        let dashboard = Action::key(KeyCode::F(11));
         if tag {
-            bar.place(Line::from(ui::tag(t, "K", t.accent)), None, false);
+            bar.place(
+                Line::from(ui::tag(t, "K", t.accent)),
+                Some(dashboard.clone()),
+                false,
+            );
+        }
+        if self.workspace.multiple() {
+            let label = self.workspace.counts(area.width);
+            bar.place(
+                Line::styled(label, Style::default().fg(t.dim)),
+                Some(dashboard),
+                false,
+            );
         }
         let title_width = if location_in_editor || self.cwd.is_empty() {
             bar.room(false)
@@ -1086,6 +1099,8 @@ impl Screen {
                             | "/yolo"
                             | "/theme"
                             | "/details"
+                            | "/dashboard"
+                            | "/new"
                             | "/thinking"
                             | "/sidebar"
                             | "/queue"

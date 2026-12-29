@@ -140,7 +140,7 @@ impl TuiReviewer {
         if self
             .tx
             .send(ChangesetAsk {
-                conflict: previous.is_some(),
+                conflict: previous.is_some() || changes.iter().any(|c| c.shared_conflict),
                 paths: changes.iter().map(|c| c.path.clone()).collect(),
                 files,
                 reply: rtx,
@@ -490,54 +490,56 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &KeyEvent) {
         }
     }
     if let Some(decision) = decision {
-        let Some(p) = screen.approvals.pop_front() else {
-            return;
-        };
-        let verdict = match &decision {
-            Decision::Allow => "manually allowed once".to_string(),
-            Decision::AllowTask => "manually allowed for this task".to_string(),
-            Decision::AllowSession => "manually allowed for this session".to_string(),
-            Decision::Deny(None) => "denied".to_string(),
-            Decision::Deny(Some(reason)) => format!("denied · {reason}"),
-            Decision::Revise(reason) => format!("revision requested · {reason}"),
-            Decision::BlockTask => "blocked commands and writes for this task".to_string(),
-        };
-        screen.audit.notes.push(format!(
-            "{} · {} · {verdict} · {}",
-            p.ask.origin.label(),
-            p.ask.tool,
-            p.ask.summary
-        ));
-        let feedback = match &decision {
-            Decision::BlockTask => Some((
-                Level::Warn,
-                "Commands and writes blocked for the rest of this task.".into(),
-            )),
-            Decision::Revise(_) => Some((
-                Level::Info,
-                "Revision requested · further commands require review.".into(),
-            )),
-            Decision::AllowTask => {
-                Some((Level::Info, "This command is allowed for this task.".into()))
-            }
-            Decision::AllowSession => Some((
-                Level::Info,
-                "This command is allowed for this session.".to_string(),
-            )),
-            // Main shell calls already include the reason on their result card.
-            Decision::Deny(Some(reason))
-                if !reason.trim().is_empty()
-                    && (p.ask.origin != AskOrigin::Main || p.ask.tool != "run_command") =>
-            {
-                Some((Level::Warn, format!("Denied · {reason}")))
-            }
-            _ => None,
-        };
-        let _ = p.ask.reply.send(decision);
-        screen.approval_viewport.set(Default::default());
-        screen.approval_draft_focus = !screen.approvals.is_empty();
-        if let Some((level, text)) = feedback {
-            screen.push_notice(level, text);
+        resolve(screen, decision);
+    }
+}
+
+pub(super) fn resolve(screen: &mut Screen, decision: Decision) {
+    let Some(p) = screen.approvals.pop_front() else {
+        return;
+    };
+    let verdict = match &decision {
+        Decision::Allow => "manually allowed once".to_string(),
+        Decision::AllowTask => "manually allowed for this task".to_string(),
+        Decision::AllowSession => "manually allowed for this session".to_string(),
+        Decision::Deny(None) => "denied".to_string(),
+        Decision::Deny(Some(reason)) => format!("denied · {reason}"),
+        Decision::Revise(reason) => format!("revision requested · {reason}"),
+        Decision::BlockTask => "blocked commands and writes for this task".to_string(),
+    };
+    screen.audit.notes.push(format!(
+        "{} · {} · {verdict} · {}",
+        p.ask.origin.label(),
+        p.ask.tool,
+        p.ask.summary
+    ));
+    let feedback = match &decision {
+        Decision::BlockTask => Some((
+            Level::Warn,
+            "Commands and writes blocked for the rest of this task.".into(),
+        )),
+        Decision::Revise(_) => Some((
+            Level::Info,
+            "Revision requested · further commands require review.".into(),
+        )),
+        Decision::AllowTask => Some((Level::Info, "This command is allowed for this task.".into())),
+        Decision::AllowSession => Some((
+            Level::Info,
+            "This command is allowed for this session.".to_string(),
+        )),
+        // Main shell calls already include the reason on their result card.
+        Decision::Deny(Some(reason))
+            if !reason.trim().is_empty()
+                && (p.ask.origin != AskOrigin::Main || p.ask.tool != "run_command") =>
+        {
+            Some((Level::Warn, format!("Denied · {reason}")))
         }
+        _ => None,
+    };
+    let _ = p.ask.reply.send(decision);
+    screen.approval_viewport.set(Default::default());
+    screen.approval_draft_focus = !screen.approvals.is_empty();
+    if let Some((level, text)) = feedback {
+        screen.push_notice(level, text);
     }
 }

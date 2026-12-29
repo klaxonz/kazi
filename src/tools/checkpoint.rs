@@ -80,6 +80,7 @@ pub struct EpochMeta {
     pub launch: u64,
 }
 
+pub(crate) mod shared;
 pub(crate) mod shell;
 mod undo;
 
@@ -638,6 +639,7 @@ pub struct Checkpointing {
     /// meta, so `/rewind` only replays epochs whose history lives in THIS
     /// conversation window. `None` outside the TUI.
     session: Mutex<Option<String>>,
+    read_versions: Mutex<std::collections::HashMap<PathBuf, u64>>,
     /// Per-launch id: unique per `Checkpointing` instance, so an epoch from
     /// an earlier process (restart + `/resume`) is never mistaken for this
     /// window's. The agent's ctx clone keeps one handle across rebuilds.
@@ -651,6 +653,7 @@ impl Checkpointing {
             epoch: Mutex::new(None),
             empty_receipts: Mutex::new(HashSet::new()),
             session: Mutex::new(None),
+            read_versions: Mutex::default(),
             launch: fresh_launch_id(),
         }
     }
@@ -745,6 +748,12 @@ impl Checkpointing {
         if entries.is_empty() {
             return Ok(None);
         }
+        let _reservation = shared::Reservation::take(entries.iter().map(Entry::target))
+            .map_err(io::Error::other)?;
+        for entry in &entries {
+            self.check_ownership(epoch, &entry.path)
+                .map_err(io::Error::other)?;
+        }
         let mut paths: HashSet<_> = entries.iter().map(Entry::target).collect();
         if let Some(newer) = self.newer_applicable_epoch(epoch, &paths)? {
             return Err(io::Error::other(format!(
@@ -830,6 +839,8 @@ impl Checkpointing {
             .write_lock
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let reservation =
+            shared::Reservation::take(changes.files.iter().map(|f| f.path.as_path()))?;
         let epoch = changes.epoch;
         if changes.launch != self.launch || !self.owns_epoch(epoch) {
             return Err(format!(
@@ -857,6 +868,7 @@ impl Checkpointing {
         }
         for file in &changes.files {
             let name = file.path.display();
+            self.check_ownership(epoch, &file.path)?;
             if file.target.is_none() || matches!(file.after, FileState::Other(_)) {
                 return Err(format!("the checkpoint cannot safely restore {name}"));
             }
@@ -891,6 +903,7 @@ impl Checkpointing {
                 format!("task {epoch} was restored but could not be marked undone: {e}")
             })?;
         }
+        reservation.forget();
         Ok(done)
     }
 
@@ -1019,6 +1032,18 @@ impl Staging {
 
     /// Park one change; replaces an earlier pending change for the same path
     /// while keeping the original position.
+    pub(crate) fn stage_for(
+        &self,
+        ctx: &super::ToolCtx,
+        mut change: StagedChange,
+    ) -> Result<(), super::ToolError> {
+        change.shared_conflict = ctx
+            .checkpointing
+            .as_deref()
+            .is_some_and(|cp| change.has_shared_conflict(cp));
+        self.stage(change)
+    }
+
     pub fn stage(&self, change: StagedChange) -> Result<(), super::ToolError> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         for existing in pending.iter_mut() {
@@ -1026,6 +1051,7 @@ impl Staging {
                 if change.tool == "write_file" {
                     existing.tool = change.tool;
                 }
+                existing.shared_conflict |= change.shared_conflict;
                 existing.after = change.after;
                 return Ok(());
             }

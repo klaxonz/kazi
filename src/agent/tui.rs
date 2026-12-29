@@ -16,6 +16,7 @@ mod approval;
 mod clipboard;
 mod commands;
 mod composer;
+mod dashboard;
 mod discovery;
 mod exit;
 mod failure;
@@ -39,6 +40,7 @@ mod session;
 mod settings;
 mod shortcuts;
 mod state;
+mod worktree;
 pub(super) use state::validate_saved_state;
 mod theme;
 mod transcript;
@@ -306,6 +308,7 @@ struct Screen {
     mode: PermissionMode,
     theme: Theme,
     quit: bool,
+    workspace: runtime::workspace::View,
     exit_prompt: Option<exit::ExitPrompt>,
 }
 
@@ -453,6 +456,7 @@ impl Screen {
             mode: PermissionMode::Edit,
             theme,
             quit: false,
+            workspace: Default::default(),
             exit_prompt: None,
         }
     }

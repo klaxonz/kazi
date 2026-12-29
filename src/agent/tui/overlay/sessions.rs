@@ -60,6 +60,7 @@ pub struct Sessions {
     current: String,
     memory_only: BTreeSet<String>,
     parked: BTreeSet<String>,
+    pub(in crate::agent::tui) open_sessions: BTreeSet<String>,
     pending: BTreeMap<String, &'static str>,
     results: Option<Vec<usize>>,
     pattern_error: Option<String>,
@@ -889,6 +890,14 @@ impl Sessions {
         }
         match key.code {
             KeyCode::Delete if self.confirm_delete.is_none() => {
+                if self.selected().is_some_and(|row| {
+                    row.name != self.current && self.open_sessions.contains(&row.name)
+                }) {
+                    self.show_error(
+                        "Close this session in the dashboard before deleting it.".into(),
+                    );
+                    return true;
+                }
                 self.confirm_delete = self.deletion_target();
                 // A second event can arrive before the confirmation is drawn.
                 self.confirmation_clipped.set(true);
@@ -916,7 +925,7 @@ impl Sessions {
     fn delete(&mut self, name: &str) {
         // A session may disappear after the list was opened. Use the exact
         // file name so a unique prefix match cannot delete another session.
-        if name == self.current {
+        if name == self.current || self.open_sessions.contains(name) {
             return;
         }
         let memory_only = self.is_memory_only(name);

@@ -445,11 +445,19 @@ pub fn apply_reviewed(
     outcome: &ReviewOutcome,
     checkpointing: Option<&checkpoint::Checkpointing>,
 ) -> Vec<Result<(), String>> {
-    // Validate the entire selection before creating directories or checkpoints.
-    let conflict = changes
-        .iter()
-        .filter(|c| outcome.is_accepted(&c.path))
-        .find_map(|change| change.verify_base().err());
+    // Reserve all destinations and move sources before checking any base.
+    let reservation = checkpoint::shared::Reservation::take(
+        changes
+            .iter()
+            .filter(|c| outcome.is_accepted(&c.path))
+            .flat_map(|c| c.paths()),
+    );
+    let conflict = reservation.as_ref().err().cloned().or_else(|| {
+        changes
+            .iter()
+            .filter(|c| outcome.is_accepted(&c.path))
+            .find_map(|change| change.verify_base().err())
+    });
     changes
         .iter()
         .map(|change| {
@@ -464,7 +472,13 @@ pub fn apply_reviewed(
                 .iter()
                 .find(|f| f.path == change.path)
                 .expect("selected file");
-            change.apply(checkpointing, &selection.hunks)
+            change.apply(checkpointing, &selection.hunks)?;
+            if let Some(cp) = checkpointing {
+                for path in change.paths() {
+                    cp.remember_write(path);
+                }
+            }
+            Ok(())
         })
         .collect()
 }
@@ -897,6 +911,28 @@ impl ToolRegistry {
     pub fn approval_summary(&self, call: &ToolCall, ctx: &ToolCtx) -> Option<String> {
         let tool = self.tools.iter().find(|t| t.name() == call.name)?;
         tool.approval_summary(&call.arguments, ctx)
+    }
+
+    /// Bind a direct edit to the exact paths and file versions preflighted
+    /// for this call. A cancelled future releases its reservation on drop.
+    pub(crate) async fn execute_permitted(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolCtx,
+        permit: &policy::Permit,
+    ) -> ToolOutcome {
+        let (Some(edit), Some(cp)) = (&permit.edit, ctx.checkpointing.as_deref()) else {
+            return self.execute(call, ctx).await;
+        };
+        let _reservation = match edit.acquire(cp) {
+            Ok(guard) => guard,
+            Err(reason) => return ToolOutcome::err(reason),
+        };
+        let result = self.execute(call, ctx).await;
+        if !result.is_error {
+            edit.committed(cp);
+        }
+        result
     }
 
     /// Execute a model-requested tool call. Infallible at this level — errors

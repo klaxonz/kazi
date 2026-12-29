@@ -24,6 +24,7 @@ pub struct StagedChange {
     pub before: Option<String>,
     pub after: String,
     pub base: ReviewBase,
+    pub shared_conflict: bool,
 }
 
 fn inspect(path: &Path, allow_directory: bool) -> Result<(FileState, Option<String>), String> {

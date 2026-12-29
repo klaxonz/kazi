@@ -217,14 +217,17 @@ impl Screen {
             Err("Use a name with letters or numbers".into())
         } else if name == self.session_name {
             Err("Already using this name · choose another".into())
-        } else if self.parked.contains_key(&name) || super::session::name_taken(&name) {
+        } else if self.workspace.contains(&name)
+            || self.parked.contains_key(&name)
+            || super::session::name_taken(&name)
+        {
             Err("Name in use · choose a different name".into())
         } else {
             Ok(name)
         }
     }
 
-    fn rename_session(
+    pub(super) fn rename_session(
         &mut self,
         agent: &Agent,
         sess: &mut SessionState,
@@ -349,6 +352,7 @@ impl Screen {
             return Ok(());
         };
         let mut reserved: Vec<_> = self.parked.keys().cloned().collect();
+        reserved.extend(self.workspace.names.clone());
         reserved.push(self.session_name.clone());
         let selection = panel.before();
         let draft = selection.map(|(_, text)| text.to_owned());
@@ -696,6 +700,8 @@ pub(super) async fn run_command(
             screen.enter_project(a, sess);
             screen.flash("Independent copy saved · original kept");
         }
+        "dashboard" => screen.workspace.dashboard(),
+        "new" if screen.busy => screen.workspace.create(arg),
         "new" => {
             let mut guard = slot.lock().await;
             let Some(a) = guard.as_mut() else {
@@ -722,6 +728,7 @@ pub(super) async fn run_command(
             let mut name = base.clone();
             let mut suffix = 2;
             while name == screen.session_name
+                || screen.workspace.contains(&name)
                 || screen.parked.contains_key(&name)
                 || super::session::name_taken(&name)
             {

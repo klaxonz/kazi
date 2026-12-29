@@ -20,11 +20,17 @@ pub(crate) struct Scan {
     root: PathBuf,
     files: BTreeMap<PathBuf, Option<Image>>,
     complete: bool,
+    watch: Option<super::shared::ShellWatch>,
 }
 
 impl Scan {
     pub(crate) fn capture(root: &Path) -> Option<Self> {
         let root = root.canonicalize().ok()?;
+        let watch = super::shared::ShellWatch::start(&root);
+        Some(Self::read(root, Some(watch)))
+    }
+
+    fn read(root: PathBuf, watch: Option<super::shared::ShellWatch>) -> Self {
         let mut left = BUDGET;
         let mut count = 0;
         let mut complete = true;
@@ -92,22 +98,30 @@ impl Scan {
                 files.insert(path, image);
             }
         }
-        Some(Self {
+        Self {
             root,
             files,
             complete,
-        })
+            watch,
+        }
     }
 
     pub(crate) fn finish(self, cp: &Checkpointing) -> String {
-        let Some(after) = Self::capture(&self.root) else {
+        if !self.root.is_dir() {
             return "Scan unavailable · shell effects untracked".into();
-        };
+        }
+        let after = Self::read(self.root.clone(), None);
         let mut saved = 0;
         let mut skipped = 0;
         let mut failed = 0;
+        let mut ambiguous = 0;
         let mut record = |path: &Path, before: Option<&Image>| {
+            let Some(_claim) = self.watch.as_ref().and_then(|watch| watch.reserve(path)) else {
+                ambiguous += 1;
+                return;
+            };
             if cp.save_shell_image(path, before).is_ok() {
+                cp.remember_write(path);
                 saved += 1;
             } else {
                 failed += 1;
@@ -135,6 +149,9 @@ impl Scan {
                     skipped += 1;
                 }
             }
+        }
+        if ambiguous > 0 {
+            return format!("{saved} file(s) checkpointed for /undo · partial scan · {ambiguous} concurrent change(s) excluded because ownership was unclear");
         }
         let coverage = if self.complete && after.complete && skipped + failed == 0 {
             "limited"

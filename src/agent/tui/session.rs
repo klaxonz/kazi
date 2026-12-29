@@ -199,6 +199,7 @@ impl Screen {
 }
 
 /// Mutable session view the in-TUI slash commands act on.
+#[derive(Clone)]
 pub struct SessionState {
     pub cfg: crate::config::Config,
     pub provider: Option<String>,
@@ -439,8 +440,16 @@ pub(super) async fn resume_session(
     sess: &mut SessionState,
     prefix: &str,
 ) -> Result<(), String> {
+    if screen.workspace.contains(prefix) && prefix != screen.session_name {
+        screen.workspace.resume(prefix);
+        return Ok(());
+    }
     let name = resume_target(screen, prefix)?;
     if name == screen.session_name {
+        return Ok(());
+    }
+    if screen.workspace.contains(&name) || (screen.busy && screen.workspace.enabled()) {
+        screen.workspace.resume(&name);
         return Ok(());
     }
     if screen.busy {

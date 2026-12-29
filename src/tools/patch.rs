@@ -122,13 +122,16 @@ impl Tool for ApplyPatch {
             // Keep exactly the bytes we patched. Staging preserves the first
             // baseline across subsequent edits to this path.
             let before = Some(text);
-            staging.stage(crate::tools::checkpoint::StagedChange {
-                tool: self.name().to_string(),
-                path: path.clone(),
-                before,
-                after: patched,
-                ..Default::default()
-            })?;
+            staging.stage_for(
+                ctx,
+                crate::tools::checkpoint::StagedChange {
+                    tool: self.name().to_string(),
+                    path: path.clone(),
+                    before,
+                    after: patched,
+                    ..Default::default()
+                },
+            )?;
             let delta: i64 = replace.chars().count() as i64 - find.chars().count() as i64;
             return Ok(format!(
                 "staged a patch to {rel} at line {start_line} ({delta:+} chars) for review — nothing written yet"

@@ -83,6 +83,9 @@ impl Screen {
             1 => losses.push("Unsent work in one other session will be lost.".into()),
             n => losses.push(format!("Unsent work in {n} other sessions will be lost.")),
         }
+        if let Some(note) = self.workspace.exit_note() {
+            losses.push(note);
+        }
         if self.save_failed {
             losses.push("The last session save failed.".into());
         }

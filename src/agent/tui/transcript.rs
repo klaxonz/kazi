@@ -126,6 +126,20 @@ impl ToolState {
 }
 
 impl ToolCard {
+    pub(super) fn activity_tail(&self) -> Option<&str> {
+        let tail = match &self.live_tail {
+            Some((out, err)) if !out.is_empty() || !err.is_empty() => {
+                if err.is_empty() {
+                    out
+                } else {
+                    err
+                }
+            }
+            _ => &self.preview,
+        };
+        (!tail.is_empty()).then_some(tail)
+    }
+
     fn queued_command(&self) -> bool {
         self.state.pending() && self.name == "run_command" && self.live_tail.is_none()
     }

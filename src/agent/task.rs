@@ -664,8 +664,10 @@ impl Agent {
                     let began = std::time::Instant::now();
                     let before = crate::tools::edited_path(call)
                         .and_then(|rel| read_text_for_diff(&ctx.cwd, rel));
-                    let run = super::setup::SUB_EVENTS
-                        .scope((call.id.clone(), sub_events), registry.execute(call, ctx));
+                    let run = super::setup::SUB_EVENTS.scope(
+                        (call.id.clone(), sub_events),
+                        registry.execute_permitted(call, ctx, permit),
+                    );
                     let run = async {
                         if call.name == "run_command" {
                             crate::tools::shell::COMMAND_ID

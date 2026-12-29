@@ -41,6 +41,7 @@ use crate::tools::checkpoint::TaskChanges;
 use crate::tools::{Approver, PermissionMode};
 
 mod background;
+pub(super) mod workspace;
 
 /// Read only the symbolic reference. This works for worktrees and unborn
 /// branches without touching the index, scanning files or invoking a shell.
@@ -181,6 +182,26 @@ enum Pump {
         changes: std::io::Result<Option<TaskChanges>>,
         epoch: Option<u64>,
     },
+}
+
+/// Queue starts and dashboard replies have no implied scroll gesture.
+async fn launch_in_place(
+    screen: &mut Screen,
+    cfg: &crate::config::Config,
+    slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
+    tx: &tokio::sync::mpsc::UnboundedSender<Pump>,
+    text: String,
+) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
+    let reading = screen.reading.get();
+    let unread = screen.new_lines.get();
+    let hit = screen.highlight.get();
+    let result = launch_task(screen, cfg, slot, tx, text, None).await;
+    if reading.is_some() {
+        screen.reading.set(reading);
+        screen.new_lines.set(unread);
+        screen.highlight.set(hit);
+    }
+    result
 }
 
 /// Take the agent out of the slot and run one task, streaming events to `tx`.
@@ -515,19 +536,10 @@ async fn run_tui(
     on_session_save: impl Fn(&str, &Agent) -> Result<(), String>,
     local_storage: bool,
     initial: Option<super::session::Switch>,
-    mut approvals: tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
+    approvals: tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
     sess: &mut SessionState,
-    mut review_rx: tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
+    review_rx: tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
 ) -> anyhow::Result<(u8, Option<Result<(), String>>)> {
-    let provider_desc = agent.provider().describe();
-    let max_rounds = agent.max_rounds();
-    let max_context = agent.max_context_tokens();
-    let permission = agent.ctx.permission.clone();
-    let cwd = agent.ctx.cwd.display().to_string();
-    let theme = theme::theme_from_config(sess.cfg.ui.theme.as_deref());
-    let details = sess.cfg.ui.tools == crate::config::ToolDisplay::Detailed;
-    let (bg_tx, mut background) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
-
     enable_raw_mode()?;
     let mut stdout: Stdout = std::io::stdout();
     execute!(
@@ -537,7 +549,57 @@ async fn run_tui(
         EnableBracketedPaste
     )?;
     let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let terminal = Terminal::new(backend)?;
+
+    let first = workspace::Start {
+        agent,
+        sess: sess.clone(),
+        local_storage,
+        initial,
+        approvals,
+        review_rx,
+        prompt: String::new(),
+    };
+    debug_assert_eq!(session_name, first.sess.session_name);
+    let result = workspace::run(terminal, first, &on_session_save).await;
+    disable_raw_mode()?;
+    execute!(
+        std::io::stdout(),
+        LeaveAlternateScreen,
+        DisableMouseCapture,
+        DisableBracketedPaste
+    )?;
+    std::io::stdout().flush().ok();
+
+    let (code, saved, last) = result?;
+    *sess = last;
+    Ok((code, saved))
+}
+
+async fn run_session(
+    start: workspace::Start,
+    mut port: workspace::Port,
+    on_session_save: &impl Fn(&str, &Agent) -> Result<(), String>,
+) -> anyhow::Result<workspace::Finished> {
+    let workspace::Start {
+        agent,
+        mut sess,
+        local_storage,
+        initial,
+        mut approvals,
+        mut review_rx,
+        prompt,
+    } = start;
+    let id = port.id;
+    let session_name = sess.session_name.clone();
+    let provider_desc = agent.provider().describe();
+    let max_rounds = agent.max_rounds();
+    let max_context = agent.max_context_tokens();
+    let permission = agent.ctx.permission.clone();
+    let cwd = agent.ctx.cwd.display().to_string();
+    let theme = theme::theme_from_config(sess.cfg.ui.theme.as_deref());
+    let details = sess.cfg.ui.tools == crate::config::ToolDisplay::Detailed;
+    let (bg_tx, mut background) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
     let mut screen = Screen::new(
         &provider_desc,
@@ -551,7 +613,7 @@ async fn run_tui(
     screen.transcript.set_tool_display(sess.cfg.ui.tools);
     screen.transcript.set_summary_display(sess.cfg.ui.summaries);
     screen.mode = permission.get();
-    screen.load_recent(sess);
+    screen.load_recent(&sess);
     screen.max_output_tokens = sess
         .cfg
         .tuning_for(agent.nick(), &agent.provider_model())
@@ -623,14 +685,17 @@ async fn run_tui(
         })
     });
 
+    if !prompt.trim().is_empty() {
+        port.submit(prompt);
+    }
     let res = tui_inner(
-        &mut terminal,
+        &mut port,
         &mut screen,
         agent,
         &on_session_save,
         &mut approvals,
         &permission,
-        sess,
+        &mut sess,
         &mut background,
         &bg_tx,
         &mut review_rx,
@@ -642,22 +707,18 @@ async fn run_tui(
         mcp.abort();
     }
 
-    disable_raw_mode()?;
-    execute!(
-        std::io::stdout(),
-        LeaveAlternateScreen,
-        DisableMouseCapture,
-        DisableBracketedPaste
-    )?;
-    std::io::stdout().flush().ok();
-
     let agent = res?;
     let saved = agent.as_ref().and_then(|agent| {
         let result = screen.autosave(agent, &on_session_save);
         (agent.history.msgs_len() > 0 || screen.state.persist_queue || result.is_err())
             .then_some(result)
     });
-    Ok((if screen.quit { 0 } else { 1 }, saved))
+    Ok(workspace::Finished {
+        id,
+        code: if screen.quit { 0 } else { 1 },
+        saved,
+        sess,
+    })
 }
 
 /// Opt-in key-event tracing to diagnose terminal quirks: set
@@ -766,7 +827,7 @@ impl Screen {
 /// and Esc stays responsive even while a task runs.
 #[allow(clippy::too_many_arguments)]
 async fn tui_inner(
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    port: &mut workspace::Port,
     screen: &mut Screen,
     agent: Agent,
     on_session_save: &impl Fn(&str, &Agent) -> Result<(), String>,
@@ -790,12 +851,7 @@ async fn tui_inner(
     let mut current_cancel: Option<Arc<AtomicBool>> = None;
     let mut pending_mcp = false;
 
-    // Owned by this alternate-screen session, including early returns.
-    let mut pane = background::PaneBackground::detect();
-    #[cfg(windows)]
-    let mut events = windows_input::events()?.peekable();
-    #[cfg(not(windows))]
-    let mut events = crossterm::event::EventStream::new().peekable();
+    let mut events = port.take_events().peekable();
     // Animate only while active. The guarded select below leaves an idle
     // transcript entirely asleep.
     let mut ticker = tokio::time::interval(std::time::Duration::from_millis(75));
@@ -863,7 +919,7 @@ async fn tui_inner(
             }
             if let Some(next) = screen.next_queued_task() {
                 if let Some((handle, cancel)) =
-                    launch_task(screen, &sess.cfg, &shared_agent, &tx, next, None).await
+                    launch_in_place(screen, &sess.cfg, &shared_agent, &tx, next).await
                 {
                     runner = Some(handle);
                     current_cancel = Some(cancel);
@@ -892,10 +948,59 @@ async fn tui_inner(
         screen.mentions.refresh(&screen.cwd, &screen.input, bg_tx);
         screen.refresh_recent_sessions(bg_tx);
         maintenance.sync(screen);
-        pane.sync(screen.theme.canvas());
-        let _ = terminal.draw(|f| screen.draw(f));
+        port.paint(screen, sess)?;
 
         tokio::select! {
+            Some(control) = port.controls.recv() => {
+                use workspace::Control;
+                match control {
+                    Control::Refresh => {}
+                    Control::Notice(note) => screen.flash(note),
+                    Control::Close => {screen.quit=true;}
+                    Control::Stop if screen.busy => {
+                        handle_work_area_escape(screen, current_cancel.as_deref());
+                        screen.deny_pending_approvals("task stopped");
+                    }
+                    Control::Stop => {}
+                    Control::Approve(id,decision) => {
+                        if !screen.cancelling && screen.front_approval().is_some_and(|p| p.ask.id == id && !p.ask.reply.is_closed()) {
+                            super::approval::resolve(screen, decision);
+                        } else {port.feedback("Approval expired");}
+                    }
+                    Control::Rename(title) => {
+                        let result = if let Some(agent) = shared_agent.lock().await.as_ref() {
+                            screen.rename_session(agent,sess,title)
+                        } else {
+                            screen.state.title=Some(title);
+                            screen.state.dirty=true;
+                            Ok(())
+                        };
+                        if let Err(e)=result { port.feedback(e); }
+                    }
+                    Control::Reply(text) => {
+                        if screen.busy || !screen.queued.is_empty() {
+                            screen.enqueue(text);
+                        } else if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
+                            runner=Some(handle); current_cancel=Some(cancel);
+                        } else { port.feedback("Could not start task. Open the chat for details."); }
+                    }
+                    Control::Retry => {
+                        if !screen.busy {
+                            let id=screen.transcript.last_task_receipt().map(|t|t.id);
+                            if let Some(text)=id.and_then(|id|screen.retry_task(id,false)) {
+                                if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
+                                    runner=Some(handle);current_cancel=Some(cancel);
+                                }
+                            } else {port.feedback("Open the chat to review this task before retrying");}
+                        }
+                    }
+                    Control::Match(turn,term) => {
+                        if let Some(agent)=shared_agent.lock().await.as_ref() {
+                            screen.show_session_match(agent,turn,term);
+                        } else {screen.search.query=term; screen.repeat_search(true);}
+                    }
+                }
+            }
             ready = maintenance.wakeup() => {
                 // A queued input event takes priority over an idle commit.
                 use futures::FutureExt;
@@ -952,7 +1057,8 @@ async fn tui_inner(
                     }
                     BackgroundEvent::RecentReady(id, rows) => screen.recent_sessions.finish(id, rows),
                     BackgroundEvent::SessionsReady(id, ready) => {
-                        let local = screen.memory_sessions();
+                        let mut local = screen.memory_sessions();
+                        local.extend(screen.workspace.names.iter().filter(|n| **n!=screen.session_name).cloned());
                         let mut parked: Vec<_> = screen.parked.keys().cloned().collect();
                         if !screen.queued.is_empty() || screen.input.has_unsent() {
                             parked.push(screen.session_name.clone());
@@ -967,6 +1073,7 @@ async fn tui_inner(
                         if let Some(browser) = browser {
                             if browser.finish(id, *ready) {
                                 browser.in_project(&screen.cwd,screen.busy);
+                                browser.open_sessions=screen.workspace.names.iter().cloned().collect();
                                 browser.include_local(&screen.session_name, local, parked, screen.previous_session.as_deref());
                             }
                         }
@@ -1218,6 +1325,11 @@ async fn tui_inner(
                     }
                     if screen.handle_exit_key(&key, current_cancel.as_deref()) { continue; }
 
+                    if screen.busy && screen.overlay.is_none() && key.kind == KeyEventKind::Press
+                        && matches!(shortcuts::chat(key), Some(Action::NewChat)) {
+                        screen.workspace.create("");
+                        continue;
+                    }
                     // 1) the approval prompt is modal
                     if screen.has_approval() {
                         if key.kind == KeyEventKind::Repeat
@@ -1752,7 +1864,9 @@ async fn tui_inner(
                                     // A successful switch also dismisses any search or
                                     // model picker belonging to the previous conversation.
                                     screen.close_all_overlays();
-                                    if let Some((turn, term)) = found {
+                                    if screen.workspace.opening() {
+                                        screen.workspace.search = found;
+                                    } else if let Some((turn, term)) = found {
                                         if let Some(agent) = shared_agent.lock().await.as_ref() {
                                             screen.show_session_match(agent, turn, term);
                                         }
@@ -1785,7 +1899,9 @@ async fn tui_inner(
                             Action::Sessions => screen.open_sessions(bg_tx, ""),
                             Action::Search => screen.open_search(),
                             Action::Palette => screen.push_overlay(Overlay::Palette(Palette::new(&screen.customs))),
-                            Action::NewChat | Action::Models if screen.busy => screen.flash(BUSY_TEXT),
+                            Action::Dashboard => screen.workspace.dashboard(),
+                            Action::NewChat if screen.busy => screen.workspace.create(""),
+                            Action::Models if screen.busy => screen.flash(BUSY_TEXT),
                             Action::NewChat => {
                                 screen.input.stage_command("/new");
                                 screen.focus_input();

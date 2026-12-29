@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                                                                    📁 D:/tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                 
-  Commands                                                                                                                                               39/53  
+  Commands                                                                                                                                               39/54  
                                                                                                                                                                 
     /help [command]          show commands and shortcuts                                                                                                        
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                                                
@@ -38,7 +38,7 @@
     /auth                    check the active API key source                                                                                                    
     /settings                change settings (F2)                                                                                                               
     /theme [name]            preview a colour theme                                                                                                             
+    /dashboard               manage parallel sessions (F11)                                                                                                     
     /thinking [auto|expanded|hidden]  show public summaries in this session (Alt+S)                                                                             
     /details [smart|detailed|compact|hidden]  save tool display mode (Ctrl+O for temporary switch)                                                              
     /sidebar [show|hide|on|off]  show or hide the sidebar (Ctrl+B)                                                                                              
-    /sessions [prefix]       browse saved sessions (Ctrl+R)                                                                                                     

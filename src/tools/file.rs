@@ -18,18 +18,25 @@ use super::{Tool, ToolCtx, ToolError};
 pub(crate) fn ensure_sandbox(root: Option<&Path>, target: &Path) -> Result<(), ToolError> {
     let Some(root) = root else { return Ok(()) };
 
-    let probe = if target.exists() {
-        target.to_path_buf()
-    } else {
-        let mut cur = target.to_path_buf();
-        while !cur.as_path().exists() {
-            match cur.parent() {
-                Some(p) if !p.as_os_str().is_empty() => cur = p.to_path_buf(),
-                _ => return Ok(()), // nothing exists yet; nothing to leak
+    let mut probe = target;
+    loop {
+        match std::fs::symlink_metadata(probe) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A missing parent followed by ".." would be resolved only
+                // after create_dir_all, potentially outside the checked root.
+                if probe.file_name().is_none() {
+                    return Err(ToolError::new(format!(
+                        "unsafe unresolved path: {target:?}"
+                    )));
+                }
+                probe = probe
+                    .parent()
+                    .ok_or_else(|| ToolError::new(format!("cannot resolve {target:?}")))?;
             }
+            Err(e) => return Err(ToolError::new(format!("cannot inspect {probe:?}: {e}"))),
         }
-        cur
-    };
+    }
 
     let root_cx = root
         .canonicalize()
@@ -143,6 +150,9 @@ impl Tool for ReadFile {
                 "{path:?} looks binary (NUL byte in first 8 KiB); use run_command for binary inspection"
             )));
         }
+        if let Some(cp) = &ctx.checkpointing {
+            cp.remember_read(&path, &bytes);
+        }
         let total_bytes = bytes.len();
         let text = String::from_utf8_lossy(&bytes[..total_bytes.min(READ_CAP)]);
         let lines: Vec<&str> = text.lines().collect();
@@ -233,7 +243,8 @@ impl Tool for WriteFile {
         }
         // review mode: park the planned content instead of touching the disk
         if let Some(staging) = ctx.staged.as_ref().filter(|_| ctx.reviewing()) {
-            staging.stage(
+            staging.stage_for(
+                ctx,
                 super::checkpoint::StagedChange::plan(
                     self.name(),
                     path,
@@ -339,7 +350,8 @@ impl Tool for DeleteFile {
             ));
         }
         if let Some(staging) = ctx.staged.as_ref().filter(|_| ctx.reviewing()) {
-            staging.stage(
+            staging.stage_for(
+                ctx,
                 super::checkpoint::StagedChange::plan(
                     self.name(),
                     path,
@@ -413,7 +425,8 @@ impl Tool for MoveFile {
             )));
         }
         if let Some(staging) = ctx.staged.as_ref().filter(|_| ctx.reviewing()) {
-            staging.stage(
+            staging.stage_for(
+                ctx,
                 super::checkpoint::StagedChange::plan(
                     self.name(),
                     to,

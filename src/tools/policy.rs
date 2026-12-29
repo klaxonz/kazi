@@ -413,6 +413,7 @@ fn project(root: &Path, change: Option<Change<'_>>) -> Result<Vec<String>, Strin
 
 #[derive(Default)]
 pub(crate) struct Permit {
+    pub(super) edit: Option<super::checkpoint::shared::EditPlan>,
     revision: u64,
     command: Option<Command>,
     source: Option<String>,
@@ -490,6 +491,7 @@ impl ToolCtx {
             (s.revision, mode, auto)
         };
         let mut permit = Permit {
+            edit: super::checkpoint::shared::EditPlan::prepare(self, call)?,
             revision,
             command,
             ..Permit::default()
@@ -535,7 +537,9 @@ impl ToolCtx {
             )),
             _ => registry.approval_summary(call, self),
         };
-        let Some(details) = details else {
+        let warning = permit.edit.as_ref().and_then(|edit| edit.warning.clone());
+        let auto = auto.filter(|_| warning.is_none());
+        let Some(details) = warning.or(details) else {
             if super::is_edit_tool(&call.name) {
                 permit.source = Some(format!("{} mode", mode.as_str()));
                 permit.automatic = true;

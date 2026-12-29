@@ -15,7 +15,7 @@ from pathlib import Path
 import pyte
 from winpty import PtyProcess
 
-EXE = Path(__file__).resolve().parents[1] / "target/debug/kazi.exe"
+EXE = Path(os.environ.get("KAZI_TEST_EXE", Path(__file__).resolve().parents[1] / "target/debug/kazi.exe")).resolve()
 
 
 class Model(BaseHTTPRequestHandler):
@@ -258,18 +258,20 @@ sandbox_root="."
         one.send("/find topic")
         one.see("Task running")
         one.key("\r")
-        one.see("Wait for completion")
-        one.key("w")
-        one.see("/stay")
-        self.server.release.set()
-        one.wait(lambda: len(self.data("working")["messages"]) == 2)
         one.see("original topic")
         one.send("back again")
         one.wait(lambda: len(self.data()["messages"]) == 4)
-        one.send("/resume working")
-        one.see("Queue paused")
-        self.assertEqual(json.loads(queue.read_bytes())["data"]["items"][0]["text"], "do not run")
+        self.assertFalse(self.server.release.is_set())
         self.assertEqual(len(self.server.requests), 3)
+        self.assertEqual(json.loads(queue.read_bytes())["data"]["items"][0]["text"], "do not run")
+        self.server.release.set()
+        one.wait(lambda: len(self.data("working")["messages"]) == 4)
+        one.send("/resume working")
+        one.see("do not run")
+        self.assertEqual(len(self.server.requests), 4)
+        self.assertEqual(self.server.requests[-1][-1]["content"], "do not run")
+        one.key("\x03")
+        one.see("Quit all")
         one.exit()
 
     def test_manage(self):

@@ -257,7 +257,12 @@ Chat and `run` share the same engine and sessions.
   `Tab` to put the command in the editor. Add arguments before running it.
   An unfinished message returns with its caret when you run the command or
   press `Esc`. If suggestions are visible, `Esc` hides them first.
-- **Switch conversations.** Press `Ctrl+R` or click the session switcher. The previous conversation is selected when available. Search by name, folder or message, then use `F3` to preview or `Enter` to open the matching passage. The list marks unsent work and distinguishes saved drafts, paused queues and interrupted requests. It never searches draft or queue text. Switching back restores the draft and caret, pauses any queued work and returns to the reading position when the message still matches. By default drafts live only in this window. Use `/queue persist on` for local storage across restarts.
+- **Run sessions side by side.** Press `F11` or use `/dashboard`. The `K`
+  in a chat header and the session counts open the same full-screen view.
+  Use `Alt+Left` and `Alt+Right` to switch between open sessions. While a
+  task runs, `Ctrl+N` starts a separate chat in the same folder. Each chat
+  has its own agent, draft, queue, permissions, jobs and cancellation.
+- **Switch conversations.** Press `Ctrl+R` or click the session switcher. The previous conversation is selected when available. Search by name, folder or message, then use `F3` to preview or `Enter` to open the matching passage. The list marks unsent work and distinguishes saved drafts, paused queues and interrupted requests. It never searches draft or queue text. Switching between open sessions keeps the draft, caret, reading position and running queue. Reopening saved work restores its draft and pauses a saved queue for review. By default drafts live only in this window. Use `/queue persist on` for local storage across restarts.
 - **Read an answer.** `/answer` opens the latest answer. At idle, press
   `Esc` to browse the conversation, `[` or `]` for the previous or next turn,
   `a` for the answer and `e` for the reader. `Ctrl+click` on the answer opens
@@ -392,7 +397,7 @@ Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`, `/branch [name]`, `/branch --from`,
-`/resume [prefix]`, `/sessions [prefix]`, `/save`, `/saveas <name>`, `/reload`, `/stay`, `/rename [name]`,
+`/dashboard`, `/resume [prefix]`, `/sessions [prefix]`, `/save`, `/saveas <name>`, `/reload`, `/stay`, `/rename [name]`,
 `/provider [nick|#]`, `/model`, `/permission [mode]`, `/yolo`, `/allow`, `/status`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
@@ -421,7 +426,7 @@ Kazi backs up affected files before writing. If backup fails it stops.
 To recover the chat, open the named `-before-rewind` copy in Ctrl+R.
 
 `/init` scans the repo and writes `KAZI.md` conventions. While a task runs, the commands that only read the
-UI/transcript (`/help`, `/theme`, `/details`, `/thinking`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
+UI/transcript (`/dashboard`, `/new`, `/help`, `/theme`, `/details`, `/thinking`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
 `/plan`, `/agents`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/task`, `/tasks`, `/diff`,
 `/queue`, `/cost`, `/find`) act immediately instead of refusing the keystroke. `/copy` and
 right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
@@ -951,7 +956,33 @@ left untouched on save. Review exports before sharing them.
 - `--resume` and `/resume` accept an exact ID, explicit title or unique prefix. An ambiguous prefix lists candidates. A missing name requires explicit creation. `--continue` and recent conversations sort by chat activity. Viewing a chat, saving unchanged history or changing its title does not move it to the top.
 - When another window changes the chat, tasks or persisted queue, Kazi stops the conflicting save. Review the local draft, use `/saveas <name>` to preserve your local version with its receipts and paused pending work, or confirm `/reload` to discard local changes. Esc cancels the reload.
 - Opening a different project shows both folders. Choose `o` for the saved project, `h` to copy the conversation here, `p` for a read-only preview or Esc to cancel. Noninteractive `run --resume` rejects a different or unknown root. Model, effort and output overrides apply to the window. Session approvals reset on switch, and Auto-approve returns to the previous base permission.
-- While busy, Ctrl+R allows preview. On opening another chat, `w` waits for completion, `s` stops the task before switching, and Esc cancels. `/stay` cancels a pending switch.
+- During a task, `Ctrl+R` can open another chat in the same project immediately.
+  Previously opened sessions stay live. Use the dashboard to choose another project.
+
+### Task dashboard
+
+Press `F11` or enter `/dashboard`. Move with the arrow keys to preview recent
+output. Press `Enter` to enter a chat or `Esc` to return to the active chat.
+Sessions awaiting a decision come first. Use `/` to filter, `g` to group by
+directory, `p` to pin a row and `e` to rename it.
+
+- `n` creates a session. Choose its folder, provider/model, permission mode
+  and first message. Choose whether to stay in the dashboard after starting.
+  To isolate edits, select a new Git worktree and provide an unused path.
+  It starts at the active repository's HEAD in detached mode. Commit or copy
+  any work you want to keep. Closing a session leaves the worktree on disk.
+- `r` sends a reply to the selected chat. Busy chats queue the reply. `a`
+  reviews a pending approval for that chat. Check the directory and action
+  before allowing it once or denying it. Enter the chat for detailed patch
+  review, sub-agents, background jobs and task receipts.
+- `x` requests cancellation in the selected session. `t` retries an eligible
+  task. `d` closes a session after confirmation and keeps saved history.
+  To delete a saved chat, close it first and use the session browser.
+- In a shared folder, conflicting file edits require review. If a file
+  changes while approval is pending, re-read it before retrying. Separate
+  worktrees are recommended for concurrent commands. Shell commands can
+  modify files outside the file tools and ownership can be ambiguous.
+  Kazi leaves ambiguous changes in place instead of undoing them blindly.
 - The session list puts the current project first. F5 cycles through project, branches, archive and all projects. Tab filters stars. F6 renames, F7 archives or restores, and F8 exports a new Markdown file in the active project. Insert marks several rows for F7 or F8. F9 returns to the parent at the branch point and F10 shows child branches. F12 lists controls.
 - File recovery copies in `checkpoints/recovery` contain local file data. Keep them private. Multiple file writes are separate operations. On a partial failure, review the completed and outstanding paths and use `/undo restore` for recovery.
 
