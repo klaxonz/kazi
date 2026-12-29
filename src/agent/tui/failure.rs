@@ -52,6 +52,12 @@ impl Failure {
                 "Choose a compatible model or start a session without attachments.",
                 MODEL,
             ),
+            AgentError::IncompleteOutput(reason) => Self::new(
+                "Incomplete response",
+                *reason,
+                "Review the partial result before continuing or increasing the output budget.",
+                None,
+            ),
             AgentError::RoundsExceeded(limit) => Self::new(
                 "Round limit reached",
                 format!("The task used all {limit} rounds."),

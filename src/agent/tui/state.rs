@@ -45,7 +45,10 @@ impl State {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
 pub(super) struct Target {
     pub model: String,
-    pub preset: String,
+    #[serde(alias = "preset")]
+    pub effort: String,
+    #[serde(default)]
+    pub output: String,
     pub permission: String,
     pub cwd: String,
 }
@@ -448,7 +451,8 @@ impl Screen {
             model: self
                 .active_model_id()
                 .unwrap_or_else(|| self.provider_model.clone()),
-            preset: self.preset.clone(),
+            effort: self.effort_label().into(),
+            output: self.output_label(),
             permission: self.mode.as_str().into(),
             cwd: self.cwd.clone(),
         }
@@ -525,7 +529,7 @@ impl Screen {
             .is_some_and(|t| t != &self.target())
         {
             self.queue_paused = true;
-            self.push_notice(Level::Warn, "Queue paused · model, preset, permission or folder changed. Open /queue to check the target. Press t to use current settings for the selected task.");
+            self.push_notice(Level::Warn, "Queue paused · model, reasoning, output limit, permission or folder changed. Open /queue to check the target. Press t to use current settings for the selected task.");
             return None;
         }
         let mut item = self.queued.pop_front()?;

@@ -364,12 +364,14 @@ pub(super) async fn run_command(
                 screen.show_text(BUSY_TEXT);
                 return None;
             }
-            let choice = if arg.is_empty() {
-                EffortChoice::Step(1)
+            if arg.is_empty() {
+                screen.open_effort(sess);
             } else {
-                EffortChoice::Named(arg)
-            };
-            set_effort(screen, slot, sess, choice).await;
+                set_effort(screen, slot, sess, EffortChoice::Named(arg)).await;
+            }
+        }
+        "output" => {
+            super::model_switch::set_output(screen, slot, sess, arg).await;
         }
         "theme" => {
             let next = if arg.is_empty() {
@@ -919,7 +921,14 @@ pub(super) async fn run_command(
                     screen.usage_report()
                 ),
             };
-            screen.report("Status", text);
+            screen.report(
+                "Status",
+                format!(
+                    "Reasoning · {}   Output · {}\n{text}",
+                    screen.effort_label(),
+                    screen.output_label()
+                ),
+            );
         }
         "usage" => {
             if arg.eq_ignore_ascii_case("reset") {

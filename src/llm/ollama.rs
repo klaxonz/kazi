@@ -73,6 +73,10 @@ impl Provider for OllamaProvider {
 
     /// Inherited from the OpenAI-compatible transport — Ollama serves
     /// `GET /v1/models` too (its `/api/tags` is an equivalent source).
+    async fn model_info(&self) -> Result<Vec<super::ModelInfo>, LlmError> {
+        self.inner.model_info().await
+    }
+
     async fn list_models(&self) -> Result<Vec<String>, LlmError> {
         <OpenAiProvider as Provider>::list_models(&self.inner).await
     }

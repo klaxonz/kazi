@@ -73,6 +73,9 @@ pub struct Config {
     /// table: the bare model id (a gateway id falls back to its last
     /// segment). Holds knobs that only make sense per model.
     pub models: BTreeMap<String, ModelCfg>,
+    /// Live provider metadata, indexed by exact provider/model route.
+    #[serde(skip)]
+    pub capabilities: BTreeMap<String, crate::llm::ModelInfo>,
     /// nickname → entry; BTreeMap keeps stable ordering for errors and `first`.
     pub providers: BTreeMap<String, ProviderEntry>,
     /// `[[hooks]]`: project commands around tool calls and tasks.
@@ -87,6 +90,9 @@ pub struct ModelCfg {
     /// `agent.max_context_tokens` (default 60k) applies — a 200k-window
     /// model should not have half its memory trimmed by a default.
     pub context_tokens: Option<u64>,
+    /// Explicit selections only. Never inherited from a model with the same suffix.
+    pub reasoning_effort: Option<String>,
+    pub max_output_tokens: Option<u32>,
 }
 
 /// One `[[hooks]]` entry.
@@ -143,12 +149,13 @@ pub struct AgentCfg {
     pub max_context_tokens: Option<u64>,
     /// Concurrent tool executions within one round (default 4).
     pub max_parallel_tools: Option<usize>,
+    /// Independent read-only agent runs (default 4). Writes always serialize.
+    pub max_parallel_agents: Option<usize>,
     /// Provider retries for rate limits / 5xx / network errors (default 3).
     pub max_retries: Option<u32>,
     pub fallback: Option<String>,
     pub auto_fallback: bool,
     pub delegate_model: Option<String>,
-    pub delegate_preset: Option<String>,
     pub delegate_models: Vec<String>,
     /// Startup permission mode: "read-only" | "review" | "edit" (default) | "yolo".
     pub permission_mode: Option<String>,
@@ -158,28 +165,10 @@ pub struct AgentCfg {
     /// Load `KAZI.md` / `AGENTS.md` project instructions into the system
     /// prompt (default true). `false` opts out entirely.
     pub instructions: Option<bool>,
-    /// Active request preset (`fast` | `balanced` (default) | `deep`), or the
-    /// name of an entry in `presets`. `/effort` writes this line back.
-    pub preset: Option<String>,
-    /// Named request presets (`[agent.presets.deep]`).
-    pub presets: BTreeMap<String, PresetCfg>,
     /// Stop the task between rounds once its accumulated cost exceeds this
     /// (USD). Requires `[usage.prices]` for the active model; without a price
     /// there is nothing to compare against, so the guard stays inert.
     pub max_usd_per_task: Option<f64>,
-}
-
-/// One model-effort preset: request-level knobs applied on top of the
-/// provider entry (they never modify `[providers.*]`).
-#[derive(Debug, Deserialize, Default, Clone, PartialEq)]
-#[serde(default)]
-pub struct PresetCfg {
-    pub temperature: Option<f64>,
-    /// Output budget; Anthropic requires one (kazi used a hard-coded 4096).
-    pub max_tokens: Option<u32>,
-    /// Reasoning effort passed through where the endpoint understands it
-    /// (`"low"` | `"medium"` | `"high"`); ignored elsewhere.
-    pub reasoning_effort: Option<String>,
 }
 
 /// `[usage]`: what a token costs, so `/cost` can print money instead of
@@ -223,28 +212,6 @@ impl PriceCfg {
     }
 }
 
-/// The request knobs actually sent to a provider.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct RequestTuning {
-    pub temperature: Option<f64>,
-    pub max_tokens: Option<u32>,
-    pub reasoning_effort: Option<String>,
-}
-
-/// Built-in presets, used when config names a preset but does not define it.
-pub fn builtin_presets() -> BTreeMap<&'static str, RequestTuning> {
-    let tuning = |t: Option<f64>, m: Option<u32>, r: Option<&str>| RequestTuning {
-        temperature: t,
-        max_tokens: m,
-        reasoning_effort: r.map(str::to_string),
-    };
-    BTreeMap::from([
-        ("fast", tuning(Some(0.3), Some(2048), Some("low"))),
-        ("balanced", tuning(Some(0.7), Some(4096), None)),
-        ("deep", tuning(Some(0.2), Some(8192), Some("high"))),
-    ])
-}
-
 /// Per-session cost ledger (`/cost`): what the provider charged, priced with
 /// the user's own table. Unknown prices stay `None` and are shown as tokens.
 #[derive(Debug, Clone, Default)]
@@ -282,56 +249,32 @@ impl Config {
         })
     }
 
-    /// The active request preset: `[agent.presets.*]` first, then the
-    /// built-ins. Unknown names fall back to balanced.
-    pub fn active_preset(&self) -> (String, RequestTuning) {
-        let name = self
-            .agent
-            .preset
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("balanced")
-            .to_string();
-        if let Some(p) = self.agent.presets.get(&name) {
-            return (name, tuning_from(p));
+    pub fn tuning_for(&self, nick: &str, model: &str) -> Tuning {
+        let row = self.models.get(&format!("{nick}/{model}"));
+        Tuning {
+            reasoning_effort: row
+                .and_then(|r| r.reasoning_effort.clone())
+                .filter(|s| !s.is_empty() && s != "default"),
+            max_tokens: row.and_then(|r| r.max_output_tokens).filter(|n| *n > 0),
+            temperature: None,
         }
-        let builtin = builtin_presets();
-        if let Some(t) = builtin.get(name.as_str()) {
-            return (name, t.clone());
-        }
-        // a mis-typed preset must not silently disable tuning
-        (
-            "balanced".to_string(),
-            builtin.get("balanced").cloned().unwrap_or_default(),
-        )
     }
 
-    /// Preset names offered by `/effort` and Tab completion.
-    pub fn preset_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = builtin_presets().keys().map(|s| s.to_string()).collect();
-        names.extend(self.agent.presets.keys().cloned());
-        names.sort();
-        names.dedup();
+    pub(crate) fn record_model_info(&mut self, nick: &str, rows: Vec<crate::llm::ModelInfo>) {
+        let prefix = format!("{nick}/");
+        self.capabilities.retain(|key, _| !key.starts_with(&prefix));
+        for row in rows {
+            self.capabilities.insert(format!("{prefix}{}", row.id), row);
+        }
+    }
+
+    /// "default" clears the override. "none" is an actual provider value.
+    pub fn effort_names(&self, route: &str) -> Vec<String> {
+        let mut names = vec!["default".to_owned()];
+        if let Some(info) = self.capabilities.get(route) {
+            names.extend(info.levels.iter().filter(|s| *s != "default").cloned());
+        }
         names
-    }
-}
-
-impl From<&RequestTuning> for crate::llm::Tuning {
-    fn from(t: &RequestTuning) -> Self {
-        Self {
-            temperature: t.temperature,
-            max_tokens: t.max_tokens,
-            reasoning_effort: t.reasoning_effort.clone(),
-        }
-    }
-}
-
-fn tuning_from(p: &PresetCfg) -> RequestTuning {
-    RequestTuning {
-        temperature: p.temperature,
-        max_tokens: p.max_tokens,
-        reasoning_effort: p.reasoning_effort.clone(),
     }
 }
 
@@ -577,6 +520,7 @@ impl Config {
         let kind = Self::kind_of(&nick, entry)?;
         // NOTE: the API key is resolved separately (`api_key_for`), so config
         // selection stays testable and library users can supply their own key.
+        let tuning = self.tuning_for(&nick, &model);
         Ok(ResolvedProvider {
             nick,
             settings: ProviderSettings {
@@ -584,7 +528,7 @@ impl Config {
                 model,
                 base_url: entry.base_url.clone(),
                 api_key: None,
-                tuning: Tuning::from(&self.active_preset().1),
+                tuning,
             },
         })
     }
@@ -628,7 +572,7 @@ impl Config {
             model: entry.model.clone().unwrap_or_default(),
             base_url: entry.base_url.clone(),
             api_key,
-            tuning: Tuning::from(&self.active_preset().1),
+            tuning: self.tuning_for(nick, entry.model.as_deref().unwrap_or_default()),
         })
     }
 
@@ -677,9 +621,7 @@ pub fn set_ui_setting(path: &Path, key: &str, value: &str) -> std::io::Result<()
     set_table_setting(path, "[ui]", key, value)
 }
 
-/// Same in-place rewrite for any table (`/effort` writes `[agent] preset`).
-/// The table header must match exactly, so `[agent]` is never fooled by
-/// `[agent.presets.deep]`.
+/// Update a scalar while preserving adjacent settings and comments.
 pub fn set_table_setting(path: &Path, table: &str, key: &str, value: &str) -> std::io::Result<()> {
     let text = std::fs::read_to_string(path)?;
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -957,56 +899,16 @@ model = "m2"
     }
 
     #[test]
-    fn preset_reaches_the_wire_and_is_written_back_without_losing_comments() {
-        let dir = std::env::temp_dir().join(format!("kazi-preset-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.toml");
-        std::fs::write(
-            &path,
-            "# keep this comment\n[agent]\n# and this one\nmax_rounds = 12\n\n[providers.p]\ntype = \"openai\"\nmodel = \"m\"\n",
-        )
-        .unwrap();
-
-        // 1) a built-in preset is available without any config table
-        let cfg: Config = toml::from_str(
-            "[agent]\npreset = \"deep\"\n[providers.p]\ntype = \"openai\"\nmodel = \"m\"",
-        )
-        .unwrap();
-        let (name, tuning) = cfg.active_preset();
-        assert_eq!(name, "deep");
-        assert_eq!(tuning.max_tokens, Some(8192));
-        assert_eq!(tuning.reasoning_effort.as_deref(), Some("high"));
-        let wire = cfg.resolve(Some("p"), None).unwrap().settings.tuning;
-        assert_eq!(wire.max_tokens, Some(8192), "the preset reaches settings");
-
-        // 2) a config-defined preset wins over the built-in of the same name
-        let cfg: Config = toml::from_str(
-            "[agent]\npreset = \"deep\"\n[agent.presets.deep]\nmax_tokens = 1234\n[providers.p]\ntype = \"openai\"\nmodel = \"m\"",
-        )
-        .unwrap();
-        assert_eq!(cfg.active_preset().1.max_tokens, Some(1234));
-
-        // 3) an unknown name falls back to balanced instead of silently
-        //    disabling tuning
-        let cfg: Config = toml::from_str(
-            "[agent]\npreset = \"tuurbo\"\n[providers.p]\ntype = \"openai\"\nmodel = \"m\"",
-        )
-        .unwrap();
-        assert_eq!(cfg.active_preset().0, "balanced");
-
-        // 4) /effort writes the key back in place
-        set_table_setting(&path, "[agent]", "preset", "\"deep\"").unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("# keep this comment"), "{text}");
-        assert!(text.contains("# and this one"));
-        assert_eq!(text.matches("preset =").count(), 1, "{text}");
-        let parsed: Config = toml::from_str(&text).unwrap();
-        assert_eq!(parsed.agent.preset.as_deref(), Some("deep"));
-        assert_eq!(parsed.agent.max_rounds, Some(12), "other keys survive");
-        // the table header must match exactly: [agent.presets.x] is not [agent]
-        assert!(!text.contains("[agent.preset]"), "{text}");
-
-        let _ = std::fs::remove_dir_all(&dir);
+    fn legacy_presets_do_not_select_native_effort_or_temperature() {
+        for old in ["fast", "balanced", "deep", "custom"] {
+            let cfg: Config = toml::from_str(&format!(
+                "[agent]\npreset='{old}'\nauto_effort=true\n[agent.presets.custom]\ntemperature=0.9\nreasoning_effort='high'\nmax_tokens=1234\n[providers.p]\ntype='openai'\nmodel='m'"
+            )).unwrap();
+            assert_eq!(
+                cfg.resolve(Some("p"), Some("m")).unwrap().settings.tuning,
+                Tuning::default()
+            );
+        }
     }
 
     #[test]

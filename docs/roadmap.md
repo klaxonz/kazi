@@ -237,30 +237,9 @@ impl ToolCtx {
 - 测试:`review_stages_instead_of_writing`、`partial_acceptance_leaves_other_files_untouched`、
   `rejected_file_reports_back_to_the_model`。
 
-### 5.3 模型档位:一次按键换「快/准」
+### 5.3 模型原生推理档位和独立输出上限
 
-**目标**:调参不需要背配置,而且选择在重启后还在(照抄 [ui] theme 的回写路径)。
-
-设计:
-
-```toml
-[agent]
-preset = "balanced"            # fast | balanced | deep
-
-[agent.presets.deep]
-temperature = 0.2
-max_tokens = 8192
-reasoning_effort = "high"      # 支持的端点透传,不支持的忽略
-```
-
-- `AgentCfg` 增加 `preset` 与 `presets: BTreeMap<String, Preset>`;解析后并入
-  `ProviderSettings`(请求级字段,不污染 provider 条目)。
-- UI:`/effort [fast|balanced|deep]`,写回 `[agent] preset`(复用 `config::set_ui_setting`
-  的行内回写,注释保留);头部在模型名旁挂一个 `· deep` 徽标;Tab 补全档位名。
-- `max_tokens` 取代 anthropic.rs:172 的常量;OpenAI 侧同样显式发送。超长回答的截断
-  要变成可识别事件(`FinishReason::Length` → `answer truncated by max_tokens`,并提示
-  `/effort deep`)。
-- 测试:`preset_reaches_the_wire`、`preset_is_written_back_without_losing_comments`。
+`/effort` 显示模型目录返回的档位，`/output` 独立控制单次响应的输出上限。按提供商和完整模型标识保存选择，重启后保留。详见 [架构说明](architecture.md)。
 
 ### 5.4 成本与缓存:把「花了多少」变成可核对的数字
 

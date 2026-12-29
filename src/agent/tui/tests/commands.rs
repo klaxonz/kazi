@@ -50,9 +50,20 @@ fn command_argument_tab_completion() {
     s.complete_argument(&cfg, None, None);
     assert_eq!(s.input.text, "/permission read-only ");
 
-    s.input.set_text("/effort de".into());
+    let mut cfg = cfg;
+    cfg.record_model_info(
+        "deepseek",
+        vec![crate::llm::ModelInfo {
+            id: "deepseek-chat".into(),
+            levels: vec!["none".into(), "max".into()],
+            max_output_tokens: None,
+        }],
+    );
+    s.model_provider = Some("deepseek".into());
+    s.provider_model = "deepseek-chat".into();
+    s.input.set_text("/effort ma".into());
     s.complete_argument(&cfg, None, None);
-    assert_eq!(s.input.text, "/effort deep ");
+    assert_eq!(s.input.text, "/effort max ");
 
     s.input.set_text("/theme so".into());
     s.complete_argument(&cfg, None, None);
@@ -64,7 +75,7 @@ fn command_argument_tab_completion() {
     s.input
         .set_text("/model delegate deepseek/deepseek-chat fa".into());
     s.complete_argument(&cfg, None, None);
-    assert_eq!(s.input.text, "/model delegate deepseek/deepseek-chat fast ");
+    assert_eq!(s.input.text, "/model delegate deepseek/deepseek-chat fa");
 
     // no shared extension beyond `o`: the next Tab lists the candidates
     s.input.set_text("/yolo ".into());

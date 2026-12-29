@@ -10,24 +10,21 @@ provider = "deepseek"
 # [agent]
 # max_rounds = 30                  # hard cap on model<->tool rounds per task
 # max_context_tokens = 60000       # rough budget; oldest non-system turns are dropped
-# max_parallel_tools = 4           # concurrent reads per round
+# max_parallel_tools = 4           # concurrent reads per agent per round
+# max_parallel_agents = 4          # concurrent read-only delegates (1 serializes them)
 # Writes run one at a time. Up to 2 background commands can start together,
 # with a limit of 8 live jobs per session.
 # permission_mode = "edit"         # plan | read-only | review | edit | yolo
-# preset = "balanced"              # fast | balanced | deep (the TUI's /effort writes this line)
 # fallback = "ollama/qwen3:14b"    # suggested backup for the model picker
 # auto_fallback = false            # on eligible failures, send the conversation to this backup once
 # delegate_model = "ollama/qwen3:14b"
-# delegate_preset = "fast"
 # delegate_models = ["deepseek/deepseek-chat"]
 # max_usd_per_task = 1.00          # stop between rounds once this task costs more (needs [usage.prices])
 #
-# Request presets: temperature / output budget / reasoning effort sent with
-# every round. The three built-ins exist without config; anything here wins.
-# [agent.presets.deep]
-# temperature = 0.2
-# max_tokens = 8192
-# reasoning_effort = "high"       # low | medium | high, where the endpoint understands it
+# Exact provider/model route. /effort and /output manage these independently.
+# [models."my-gateway/organization/model-id"]
+# reasoning_effort = "high"        # only a value reported for this model
+# max_output_tokens = 12000        # omit to leave the output limit unset
 #
 # Token prices for /cost and `kazi run`'s cost line. USD per 1M tokens.
 # kazi ships NO prices: an unpriced model shows tokens and never a guessed
@@ -41,7 +38,6 @@ provider = "deepseek"
 # instructions = true              # load KAZI.md / AGENTS.md from the repo (and <config>/kazi/) into the system prompt
 # feedback_command = "cargo clippy --all-targets"   # run after a round that changed files; output goes back to the model
 # max_usd_per_task = 0.50          # stop between rounds once a task costs this much (needs [usage.prices])
-# preset = "balanced"              # fast | balanced | deep (or an entry in [agent.presets.<name>])
 
 # [ui]
 # theme = "dark"                   # dark | light | nord | solarized | mono (the TUI's /theme changes this line)

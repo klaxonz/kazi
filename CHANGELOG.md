@@ -2,7 +2,26 @@
 
 ## [Unreleased]
 
+## [0.31.0] - Unreleased candidate
+
 ### Changed
+
+- **BREAKING** `/effort` now uses only provider-reported reasoning levels. Legacy `[agent]` presets, `delegate_preset` and `auto_effort` are ignored. Use `/effort default` to omit reasoning or choose an advertised level.
+- `/output` separately manages the response budget. Both settings persist under `[models."provider/full-model-id"]`. The CLI leaves temperature unset. Delegation, retries and continuation keep the selected settings.
+- **BREAKING** Rust callers use provider settings instead of `LlmRequest.tuning`. The delegate tool accepts an approved model and no request overrides.
+
+## [0.30.0] - Unreleased candidate
+
+### Fixed
+
+- Continue length-limited answers, preserve partial text on exhaustion and delay final checklist completion until the answer succeeds.
+- Reject incomplete tool batches before dispatch and ask for smaller valid batches. Preserve Unicode across network chunks and detect interrupted streams.
+- Return full delegate reports to the parent, including text after 4000 characters.
+
+### Changed
+
+- **BREAKING** Rust callers constructing `LlmRequest` must supply `tuning: None` to inherit provider settings. Exhaustive event and error matches need the new progress events and `IncompleteOutput`.
+- Built-in balanced can use deep for a single task. Set `agent.auto_effort = false` to opt out.
 
 - The chat scrollbar hides at the latest message. Scroll up for a slim position marker, or move the pointer to the right margin to drag it or page through history. A short return action shows the new line count while you read.
 - Chat uses one full-width column with two-cell margins and preserves saved sidebar preferences. Questions, answers and drafts align. The editor uses the theme accent for its frame and model. Click the dial before the model to change reasoning presets. The folder and Git branch move to the header when the editor runs short of space.
@@ -14,6 +33,7 @@
 
 ### Added
 
+- Up to four independent read-only agents run together by default. Configure `agent.max_parallel_agents` to change the limit. The terminal marks queued work separately from running agents, and JSON events include `tool_running`.
 - An absolute `KAZI_STATE_DIR` can isolate session data, checkpoints, recent models and input history. Configuration and credentials retain their own locations.
 
 ## [0.29.0] - Unreleased candidate

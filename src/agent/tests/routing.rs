@@ -46,13 +46,16 @@ async fn fixture_parts(
         auto_fallback = true
         fallback = "gateway/auto/backup"
         delegate_model = "gateway/worker"
-        delegate_preset = "fast"
         delegate_models = ["gateway/auto/extra"]
         [providers.gateway]
         type = "openai"
         base_url = "http://{address}/v1"
         model = "primary"
         no_auth = true
+        [models."gateway/worker"]
+        reasoning_effort = "low"
+        [models."gateway/auto/extra"]
+        reasoning_effort = "max"
         [usage.prices.worker]
         input = 1.0
         output = 2.0
@@ -343,7 +346,7 @@ async fn delegate_uses_approved_routes_and_counts_usage_once() {
     assert_eq!(agent.usage().input_tokens, Some(30));
     assert_eq!(agent.usage().output_tokens, Some(15));
     assert!((agent.cost_usd().unwrap() - 0.00002).abs() < 1e-9);
-    assert!(events.iter().any(|event| matches!(event, AgentEvent::SubAgentStarted { model, preset } if model == "gateway/worker" && preset == "fast")));
+    assert!(events.iter().any(|event| matches!(event, AgentEvent::SubAgentStarted { model, effort } if model == "gateway/worker" && effort.as_deref() == Some("low"))));
     assert_eq!(
         events
             .iter()
@@ -353,16 +356,12 @@ async fn delegate_uses_approved_routes_and_counts_usage_once() {
     );
     let runner = agent.ctx.subagent.as_ref().unwrap();
     assert!(runner
-        .run_selected("x", true, Some("gateway/unapproved"), None)
-        .await
-        .is_err());
-    assert!(runner
-        .run_selected("x", true, None, Some("unknown"))
+        .run_selected("x", true, Some("gateway/unapproved"))
         .await
         .is_err());
     assert_eq!(
         runner
-            .run_selected("x", true, Some("gateway/auto/extra"), Some("deep"))
+            .run_selected("x", true, Some("gateway/auto/extra"))
             .await
             .unwrap(),
         "selected"
@@ -380,5 +379,60 @@ async fn delegate_uses_approved_routes_and_counts_usage_once() {
         .any(|spec| spec["function"]["name"] == "delegate"));
     assert_eq!(requests[2]["model"], "primary");
     assert_eq!(requests[3]["model"], "auto/extra");
-    assert_eq!(requests[3]["reasoning_effort"], "high");
+    assert_eq!(requests[3]["reasoning_effort"], "max");
+}
+
+#[tokio::test]
+async fn deep_requests_and_continuations_do_not_set_any_tuning() {
+    let cut = stream(json!({"content":"first "}));
+    let (mut agent, server) = fixture(vec![
+        (cut.0, cut.1.replace("\"stop\"", "\"length\"")),
+        stream(json!({"content":"second"})),
+        stream(json!({"content":"normal"})),
+    ])
+    .await;
+    assert_eq!(
+        agent.run_task("深度分析所有的", |_| {}).await.unwrap(),
+        "first second"
+    );
+    agent.run_task("hello", |_| {}).await.unwrap();
+    let requests = server.await.unwrap();
+    for req in &requests {
+        for key in ["max_tokens", "temperature", "reasoning_effort"] {
+            assert!(req.get(key).is_none(), "{key} unexpectedly sent");
+        }
+    }
+    assert!(requests[1].get("tools").is_none());
+    let messages = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(messages[messages.len() - 2]["content"], "first ");
+    assert!(requests[2].get("reasoning_effort").is_none());
+    assert_eq!(requests[2]["messages"][2]["content"], "first second");
+    assert_eq!(requests[2]["messages"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn output_and_reasoning_are_independent() {
+    let (mut cfg, server) = fixture_parts(vec![
+        stream(json!({"content":"a"})),
+        stream(json!({"content":"b"})),
+    ])
+    .await;
+    cfg.models
+        .entry("gateway/primary".into())
+        .or_default()
+        .max_output_tokens = Some(12288);
+    agent_for(&cfg)
+        .run_task("deep research", |_| {})
+        .await
+        .unwrap();
+    let row = cfg.models.get_mut("gateway/primary").unwrap();
+    row.reasoning_effort = Some("none".into());
+    row.max_output_tokens = None;
+    agent_for(&cfg).run_task("深度分析", |_| {}).await.unwrap();
+    let reqs = server.await.unwrap();
+    assert_eq!(reqs[0]["max_tokens"], 12288);
+    assert!(reqs[0].get("reasoning_effort").is_none());
+    assert!(reqs[1].get("max_tokens").is_none());
+    assert_eq!(reqs[1]["reasoning_effort"], "none");
+    assert!(reqs.iter().all(|q| q.get("temperature").is_none()));
 }

@@ -10,6 +10,7 @@ use crate::tools::{AutoApprover, ToolCtx, ToolRegistry};
 
 use super::{Agent, AgentError, AgentEvent, SubAgentRunnerImpl};
 
+mod output;
 mod routing;
 
 impl Agent {

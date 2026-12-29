@@ -330,6 +330,11 @@ impl Agent {
             tools: vec![],
         };
         let resp = self.provider.complete(req).await?;
+        if resp.length_limited() {
+            return Err(AgentError::IncompleteOutput(
+                "context summary hit the output limit",
+            ));
+        }
         Ok(resp.content.unwrap_or_default())
     }
 }

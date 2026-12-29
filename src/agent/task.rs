@@ -302,6 +302,8 @@ impl Agent {
         // plan snapshot across rounds: emit `TodosUpdated` only on change
         let mut last_todos: Option<Vec<(String, String)>> = None;
 
+        let mut output = super::output::Output::default();
+        let mut pending_plan = None;
         for round in 0..self.max_rounds {
             if self.cancelled() {
                 if round == 0 {
@@ -325,6 +327,7 @@ impl Agent {
             } else {
                 req.tools.retain(|tool| tool.name != "delegate");
             }
+            output.prepare(&mut req);
             // `produced` = the task has put ANYTHING in front of the user or
             // committed a tool round: streamed text (including a partial tool
             // block a future protocol client may expose) is final, and earlier
@@ -387,9 +390,19 @@ impl Agent {
                 }
             }
 
+            if self.cancelled() {
+                self.stop_jobs();
+                return Err(AgentError::Cancelled);
+            }
+            if let Some(event) =
+                output.recover(&resp, &mut self.history, self.max_rounds - round - 1)?
+            {
+                on_event(event);
+                continue;
+            }
             if !resp.has_tool_calls() {
-                let text = resp.text_or_empty().to_string();
-                self.history.push(Message::assistant(text.clone()));
+                output.append(&mut self.history, resp.text_or_empty())?;
+                let text = self.history.msgs.last().unwrap().text().to_owned();
                 // post_task hooks are advisory: they run, get reported, and
                 // never change the answer that already exists
                 if !self.hooks.is_empty() {
@@ -414,6 +427,12 @@ impl Agent {
                         });
                     }
                 }
+                if let (Some(plan), Some(items)) = (&self.ctx.todos, pending_plan) {
+                    plan.replace(items);
+                    on_event(AgentEvent::TodosUpdated {
+                        items: plan.statuses(),
+                    });
+                }
                 return Ok(text);
             }
 
@@ -431,6 +450,7 @@ impl Agent {
             // 4) History is appended in CALL order — ids must not shuffle.
             // 5) Every call ends with exactly one ToolEnd and one tool result,
             //    even when the task is cancelled mid-round.
+            output = super::output::Output::default();
             let calls = resp.tool_calls;
             self.history
                 .push(Message::assistant_with_calls(resp.content, calls.clone()));
@@ -444,7 +464,7 @@ impl Agent {
                 });
             }
 
-            let mut pending = [Vec::new(), Vec::new(), Vec::new()];
+            let mut pending = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
             let mut cancelled = false;
             for (i, call) in calls.iter().enumerate() {
                 if self.cancelled() {
@@ -514,6 +534,9 @@ impl Agent {
                         return (i, cancelled_outcome(false), 0, None);
                     }
                     started[i].store(true, Ordering::Relaxed);
+                    let _ = sub_events.send(AgentEvent::ToolRunning {
+                        id: call.id.clone(),
+                    });
                     let began = std::time::Instant::now();
                     let before = crate::tools::edited_path(call)
                         .and_then(|rel| read_text_for_diff(&ctx.cwd, rel));
@@ -541,6 +564,7 @@ impl Agent {
                 self.max_parallel_tools,
                 WRITE_CONCURRENCY,
                 BACKGROUND_CONCURRENCY,
+                self.max_parallel_agents,
             ];
             let streams = pending
                 .into_iter()
@@ -576,6 +600,9 @@ impl Agent {
                 }
             }
             drop(running);
+            while let Ok(event) = sub_rx.try_recv() {
+                self.collect_sub_event(event, &mut on_event);
+            }
             if self.cancelled() {
                 return Err(self.finish_cancelled_round(&mut ledger, &mut on_event));
             }
@@ -601,21 +628,22 @@ impl Agent {
                         .unwrap_or(false)
             });
 
+            let mut plan_changed = false;
             for (i, call) in calls.iter().enumerate() {
                 let (outcome, _) = ledger.verdicts[i]
                     .take()
                     .expect("every call gets an outcome");
+                plan_changed |= call.name == "todo_write" && !outcome.is_error;
                 let mut message = Message::tool_result(&call.id, outcome.text, outcome.is_error);
                 message.images = outcome.attachments;
                 self.history.push(message);
             }
             // surface plan changes to the UI
             if let Some(list) = &self.ctx.todos {
-                let snap: Vec<(String, String)> = list
-                    .snapshot()
-                    .into_iter()
-                    .map(|t| (t.content, t.status))
-                    .collect();
+                if plan_changed {
+                    pending_plan = list.defer_completion();
+                }
+                let snap = list.statuses();
                 if last_todos.as_ref() != Some(&snap) {
                     last_todos = Some(snap.clone());
                     on_event(AgentEvent::TodosUpdated { items: snap });
@@ -744,6 +772,7 @@ enum ToolClass {
     Read = 0,
     Write = 1,
     Background = 2,
+    Delegate = 3,
 }
 
 /// Writes run one at a time.
@@ -756,7 +785,7 @@ const BACKGROUND_CONCURRENCY: usize = 2;
 const CANCEL_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Conservative classification: only the tools we KNOW are pure reads may
-/// overlap. Anything else — writes, commands, `delegate`, MCP servers — is
+/// overlap. Anything else — writes, commands, writable delegates, MCP servers — is
 /// serialized, because its side effects are not ours to assume.
 fn tool_class(call: &ToolCall) -> ToolClass {
     let background = call
@@ -768,6 +797,9 @@ fn tool_class(call: &ToolCall) -> ToolClass {
         return ToolClass::Background;
     }
     match call.name.as_str() {
+        "delegate" if crate::tools::subagent::read_only(&call.arguments) == Ok(true) => {
+            ToolClass::Delegate
+        }
         "read_file" | "list_dir" | "glob" | "search_files" | "fetch_url" | "job_output"
         | "use_skill" | "mcp_resources" | "mcp_prompts" => ToolClass::Read,
         _ => ToolClass::Write,
@@ -1200,7 +1232,6 @@ mod backpressure_tests {
             "apply_patch",
             "delete_file",
             "move_file",
-            "delegate",
             "run_command",
             "mcp_server_do_thing",
             "unknown_tool",
@@ -1210,6 +1241,12 @@ mod backpressure_tests {
                 ToolClass::Write,
                 "{name}"
             );
+        }
+        for args in [json!({}), json!({"read_only":true})] {
+            assert_eq!(tool_class(&call("delegate", args)), ToolClass::Delegate);
+        }
+        for args in [json!({"read_only":false}), json!({"read_only":"false"})] {
+            assert_eq!(tool_class(&call("delegate", args)), ToolClass::Write);
         }
         // a background start is its own class, a foreground command is a write
         assert_eq!(

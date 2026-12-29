@@ -7,7 +7,9 @@ pub(crate) enum Choice<'a> {
     Default(&'a str, Option<&'a str>),
     Backup(&'a str),
     Automatic(bool),
-    Delegate(&'a str, &'a str),
+    Delegate(&'a str),
+    Effort(&'a str, &'a str),
+    Output(&'a str, u32),
 }
 
 pub(super) fn profile_path(path: &Path, profile: &str) -> PathBuf {
@@ -50,9 +52,17 @@ pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
         Choice::Automatic(enabled) => {
             replace(&mut doc["agent"]["auto_fallback"], enabled.into());
         }
-        Choice::Delegate(id, preset) => {
+        Choice::Delegate(id) => {
             replace(&mut doc["agent"]["delegate_model"], id.into());
-            replace(&mut doc["agent"]["delegate_preset"], preset.into());
+        }
+        Choice::Effort(route, value) => {
+            replace(&mut doc["models"][route]["reasoning_effort"], value.into());
+        }
+        Choice::Output(route, value) => {
+            replace(
+                &mut doc["models"][route]["max_output_tokens"],
+                i64::from(value).into(),
+            );
         }
     }
     let mut text = doc.to_string();
@@ -95,10 +105,16 @@ mod tests {
         save(&profile, Choice::Default("my.gateway", Some(model))).unwrap();
         save(&profile, Choice::Backup("my.gateway/other")).unwrap();
         save(&profile, Choice::Automatic(true)).unwrap();
+        let route = format!("my.gateway/{model}");
+        save(&profile, Choice::Effort(&route, "none")).unwrap();
+        save(&profile, Choice::Output(&route, 12000)).unwrap();
         let cfg = crate::config::load_profiled(Some(&path), Some("work"))
             .unwrap()
             .0;
         assert!(cfg.agent.auto_fallback);
+        let tuning = cfg.tuning_for("my.gateway", model);
+        assert_eq!(tuning.reasoning_effort.as_deref(), Some("none"));
+        assert_eq!(tuning.max_tokens, Some(12000));
         assert_eq!(cfg.provider.as_deref(), Some("my.gateway"));
         assert_eq!(cfg.providers["my.gateway"].model.as_deref(), Some(model));
         assert_eq!(cfg.agent.fallback.as_deref(), Some("my.gateway/other"));

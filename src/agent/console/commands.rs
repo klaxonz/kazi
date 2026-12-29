@@ -27,8 +27,8 @@ enum ArgKind {
     Toggle,
     /// permission mode name; TAB lists every mode
     Permission,
-    /// effort preset name; TAB lists fast/balanced/deep (+ config presets)
-    Preset,
+    /// Native reasoning levels for the current model.
+    Effort,
 }
 
 /// One row of the command table.
@@ -295,9 +295,15 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/effort",
-        args: "[fast|balanced|deep]",
+        args: "[level|default]",
         help: "choose reasoning effort (Shift+Tab)",
-        arg: ArgKind::Preset,
+        arg: ArgKind::Effort,
+    },
+    CmdSpec {
+        name: "/output",
+        args: "[tokens|default]",
+        help: "show or set the model output limit",
+        arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/cost",
@@ -488,7 +494,7 @@ pub fn help_for_with(arg: &str, customs: &[custom::CustomCommand]) -> Option<Str
                 "/model default [provider/model] · F6 saves the launch default",
                 "/model backup [provider/model|off] · F7 saves a manual backup",
                 "/model auto [on|off] · allow resending history to the backup before any output",
-                "/model delegate [provider/model [preset]|off] · select the sub-task model",
+                "/model delegate [provider/model|off] · select the sub-task model",
                 "/usage models · compare speed, success and cost",
             ]
             .join("\n"),
@@ -545,20 +551,11 @@ pub fn arg_completions(
         "/provider" => cfg.nicks(),
         "/model" => {
             let mut models = model_choices_static(cfg, current_provider, current_model);
-            if let Some((action @ ("default" | "backup" | "delegate"), value)) = arg.split_once(' ')
-            {
-                if let ("delegate", Some((target, _))) = (action, value.split_once(' ')) {
-                    models = cfg
-                        .preset_names()
-                        .into_iter()
-                        .map(|name| format!("delegate {target} {name}"))
-                        .collect();
-                } else {
-                    models = models
-                        .into_iter()
-                        .map(|id| format!("{action} {id}"))
-                        .collect();
-                }
+            if let Some((action @ ("default" | "backup" | "delegate"), _)) = arg.split_once(' ') {
+                models = models
+                    .into_iter()
+                    .map(|id| format!("{action} {id}"))
+                    .collect();
             }
             models.extend(
                 [
@@ -582,7 +579,12 @@ pub fn arg_completions(
             .iter()
             .map(|m| m.as_str().to_string())
             .collect(),
-        "/effort" => cfg.preset_names(),
+        "/effort" => cfg.effort_names(&format!(
+            "{}/{}",
+            current_provider.unwrap_or_default(),
+            current_model.unwrap_or_default()
+        )),
+        "/output" => vec!["default".into()],
         "/yolo" | "/details" => ["on", "off"].map(str::to_string).into(),
         "/sidebar" => ["on", "off", "show", "hide"].map(str::to_string).into(),
         "/find" => vec!["--regex".into()],
@@ -603,7 +605,9 @@ pub fn arg_completions(
         _ => return None,
     };
     candidates.retain(|c| c.to_ascii_lowercase().starts_with(&prefix));
-    candidates.sort_by_key(|c| c.to_ascii_lowercase());
+    if verb != "/effort" {
+        candidates.sort_by_key(|c| c.to_ascii_lowercase());
+    }
     candidates.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     if candidates.is_empty() {
         return None;
@@ -861,9 +865,8 @@ mod tests {
         let (_, rows) = arg_completions(&cfg, "/permission rea", None, None).expect("modes");
         assert_eq!(rows, vec!["read-only"]);
 
-        // effort presets complete from the built-ins
-        let (_, rows) = arg_completions(&cfg, "/effort ", None, None).expect("presets");
-        assert!(rows.contains(&"deep".to_string()) && rows.contains(&"fast".to_string()));
+        let (_, rows) = arg_completions(&cfg, "/effort ", None, None).unwrap();
+        assert_eq!(rows, ["default"]);
 
         let (_, rows) = arg_completions(&cfg, "/provider ", None, None).expect("nicks");
         assert!(rows.contains(&"deepseek".to_string()) && rows.contains(&"ollama".to_string()));

@@ -23,7 +23,7 @@ pub(in crate::agent::tui) fn label(name: &str) -> &str {
         "job_kill" => "Stop job",
         "fetch_url" => "Fetch",
         "todo_write" => "Update plan",
-        "delegate" => "Delegate",
+        "delegate" => "Agent",
         _ => name,
     }
 }
@@ -50,7 +50,7 @@ pub(super) fn render(
         details,
         summary,
     ));
-    if card.state == ToolState::Running || card.expanded {
+    if card.state.pending() || card.expanded {
         return;
     }
     let failed = outcome.is_failure();
@@ -215,7 +215,7 @@ fn tool_heading(
 ) -> Line<'static> {
     let outcome = ToolOutcome::of(card);
     let failed = outcome.is_failure();
-    let pending = card.queued_command();
+    let pending = card.state == ToolState::Queued || card.queued_command();
     let active = outcome == ToolOutcome::Running && !pending;
     let dim = Style::default().fg(theme.dim);
     let color = match outcome {
@@ -253,6 +253,9 @@ fn tool_heading(
             format!("{} ", theme.glyphs.hbar),
             Style::default().fg(theme.border),
         ));
+    }
+    if card.state == ToolState::Queued && card.name != "run_command" {
+        head.push(Span::styled("Queued ", dim));
     }
     if branch.is_none() {
         let verb = match card.name.as_str() {
@@ -421,7 +424,7 @@ pub(super) fn render_group_head(
 ) {
     let count = summary.total;
     let dim = Style::default().fg(theme.dim);
-    let title = if folded && summary.current.is_none() && summary.done > 0 {
+    let title = if folded && summary.current.is_none() && summary.queued == 0 && summary.done > 0 {
         match summary.name {
             "read_file" => match summary.files_read {
                 Some(1) => "Read 1 file".into(),
@@ -451,6 +454,9 @@ pub(super) fn render_group_head(
         },
     ));
     if folded {
+        if summary.queued > 0 {
+            head.push(Span::styled(format!("  {} queued", summary.queued), dim));
+        }
         if summary.failed > 0 {
             head.push(Span::styled(
                 format!("  {} failed", summary.failed),

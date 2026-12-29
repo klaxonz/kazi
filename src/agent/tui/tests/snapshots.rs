@@ -525,7 +525,7 @@ fn single_column_conversation() {
             let top = h as usize - if state == "two" { 3 } else { 2 };
             let meta = &rows[top];
             assert!(
-                ["◐ deepseek-chat", "Review", "24%", "128k"]
+                ["◎ deepseek-chat", "Review", "24%", "128k"]
                     .iter()
                     .all(|v| meta.contains(v)),
                 "{meta}"
@@ -842,6 +842,9 @@ fn snap_parallel(s: &mut Screen) {
             name: name.to_string(),
             summary: summary.to_string(),
         });
+        if matches!(i, 0 | 1 | 2 | 6) {
+            s.consume(super::super::AgentEvent::ToolRunning { id: i.to_string() });
+        }
     }
     s.busy = true;
 }
@@ -945,7 +948,7 @@ fn snap_settings(s: &mut Screen) {
     s.model_provider = Some("magpie".into());
     s.overlay = Some(Overlay::Settings(SettingsPanel::new(
         true,
-        vec!["balanced".into()],
+        vec!["default".into()],
     )));
 }
 
@@ -1389,7 +1392,6 @@ fn snap_working(s: &mut Screen) {
     s.tokens_in = 18_400;
     s.tokens_out = 1_200;
     s.est_tokens = 44_000;
-    s.preset = "deep".into();
     s.reasoning_effort = Some("high".into());
     s.task_cost = Some(0.013);
     s.jobs_running = 1;

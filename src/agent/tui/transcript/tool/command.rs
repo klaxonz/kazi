@@ -147,6 +147,7 @@ pub(in crate::agent::tui::transcript) fn render(
         title.as_str()
     };
     let mark = match card.state {
+        ToolState::Queued => Span::styled(theme.glyphs.open_circle, Style::default().fg(theme.dim)),
         ToolState::Running => progress(theme),
         ToolState::Error => Span::styled(theme.glyphs.err, Style::default().fg(theme.err)),
         ToolState::Ok => Span::styled(theme.glyphs.ok, Style::default().fg(theme.ok)),

@@ -667,7 +667,17 @@ pub fn call_summary(call: &ToolCall) -> String {
                 .unwrap_or(0);
             format!("{n} item(s)")
         }
-        "delegate" => clip_line(&one_line(text("prompt")), 80),
+        "delegate" => {
+            let title = text("title").trim();
+            clip_line(
+                &one_line(if title.is_empty() {
+                    text("prompt")
+                } else {
+                    title
+                }),
+                80,
+            )
+        }
         name if name.starts_with("mcp_") => {
             // mcp_<server>_<tool>: the arguments are the server's business
             let args = serde_json::to_string(a).unwrap_or_default();

@@ -50,6 +50,7 @@ pub enum Level {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolState {
+    Queued,
     Running,
     Ok,
     Error,
@@ -91,13 +92,19 @@ pub struct ToolCard {
     expanded: bool,
 }
 
+impl ToolState {
+    fn pending(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+}
+
 impl ToolCard {
     fn queued_command(&self) -> bool {
-        self.state == ToolState::Running && self.name == "run_command" && self.live_tail.is_none()
+        self.state.pending() && self.name == "run_command" && self.live_tail.is_none()
     }
 
     pub(super) fn has_result(&self) -> bool {
-        self.state != ToolState::Running && (self.diff.is_some() || !self.output.trim().is_empty())
+        !self.state.pending() && (self.diff.is_some() || !self.output.trim().is_empty())
     }
 }
 
@@ -107,6 +114,7 @@ impl ToolCard {
 /// keep those apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ToolOutcome {
+    Queued,
     Running,
     Done,
     Failed,
@@ -117,6 +125,9 @@ pub(super) enum ToolOutcome {
 
 impl ToolOutcome {
     fn of(card: &ToolCard) -> Self {
+        if card.state == ToolState::Queued {
+            return Self::Queued;
+        }
         if card.state == ToolState::Running {
             return Self::Running;
         }
@@ -163,6 +174,7 @@ impl ToolOutcome {
 
     fn label(self) -> &'static str {
         match self {
+            Self::Queued => "queued",
             Self::Running => "running",
             Self::Done => "ok",
             Self::Failed => "failed",
@@ -204,6 +216,7 @@ pub(super) struct ToolReport {
 pub(super) struct GroupSummary<'a> {
     pub name: &'a str,
     pub total: usize,
+    pub queued: usize,
     pub done: usize,
     pub failed: usize,
     pub stopped: usize,
@@ -693,6 +706,29 @@ impl Transcript {
         });
     }
 
+    pub(super) fn queue_tool(&mut self, id: String, name: String, summary: String) {
+        self.open_tool(id, name, summary, ToolState::Queued);
+    }
+
+    pub(super) fn mark_running(&mut self, id: &str) {
+        if let Some(index) = self.tool_index(id) {
+            if let Entry::Tool(card) = &mut self.entries[index] {
+                card.state = ToolState::Running;
+                self.touch_tool_run(index);
+                self.bump();
+            }
+        }
+    }
+
+    pub(super) fn queued_count(&self) -> usize {
+        self.entries
+            .iter()
+            .rev()
+            .take_while(|entry| !matches!(entry, Entry::User { .. }))
+            .filter(|entry| matches!(entry, Entry::Tool(card) if card.state == ToolState::Queued))
+            .count()
+    }
+
     /// A tool call started. If an identical pending card exists (same id) it is
     /// updated instead of duplicated.
     pub fn start_tool(
@@ -701,11 +737,14 @@ impl Transcript {
         name: impl Into<String>,
         summary: impl Into<String>,
     ) {
-        let id = id.into();
+        self.open_tool(id.into(), name.into(), summary.into(), ToolState::Running);
+    }
+
+    fn open_tool(&mut self, id: String, name: String, summary: String, state: ToolState) {
         if let Some(idx) = self.tool_index(&id) {
             if let Entry::Tool(card) = &mut self.entries[idx] {
-                card.state = ToolState::Running;
-                card.summary = summary.into();
+                card.state = state;
+                card.summary = summary;
                 card.preview.clear();
                 card.output.clear();
                 card.live_tail = None;
@@ -718,10 +757,10 @@ impl Transcript {
         }
         self.push_entry(Entry::Tool(ToolCard {
             id,
-            name: name.into(),
-            summary: summary.into(),
+            name,
+            summary,
             preview: String::new(),
-            state: ToolState::Running,
+            state,
             output: String::new(),
             live_tail: None,
             diff: None,
@@ -756,13 +795,14 @@ impl Transcript {
             return;
         };
         let ms = seconds.saturating_mul(1000);
-        if card.state != ToolState::Running
+        if !card.state.pending()
             || card.name != "run_command"
             || ms < card.elapsed_ms
             || (card.elapsed_ms == ms && card.live_tail.as_deref() == Some(tail))
         {
             return;
         }
+        card.state = ToolState::Running;
         card.elapsed_ms = ms;
         tail.clone_into(card.live_tail.get_or_insert_with(String::new));
         self.touch_tool_run(index);
@@ -804,9 +844,9 @@ impl Transcript {
             elapsed_ms,
         } = report;
         let idx = self.tool_index(id).or_else(|| {
-            self.entries.iter().rposition(
-                |e| matches!(e, Entry::Tool(c) if c.name == name && c.state == ToolState::Running),
-            )
+            self.entries
+                .iter()
+                .rposition(|e| matches!(e, Entry::Tool(c) if c.name == name && c.state.pending()))
         });
         if let Some(idx) = idx {
             if let Entry::Tool(card) = &mut self.entries[idx] {
@@ -853,9 +893,9 @@ impl Transcript {
     /// provider may repeat ids across tasks, and merging those would rewrite
     /// history from an earlier turn.
     fn tool_index(&self, id: &str) -> Option<usize> {
-        self.entries.iter().rposition(
-            |e| matches!(e, Entry::Tool(c) if c.id == id && c.state == ToolState::Running),
-        )
+        self.entries
+            .iter()
+            .rposition(|e| matches!(e, Entry::Tool(c) if c.id == id && c.state.pending()))
     }
 
     pub(super) fn tool_at(&self, index: usize) -> Option<&ToolCard> {
@@ -1026,6 +1066,7 @@ impl Transcript {
         for entry in &self.entries[start..start + len] {
             let Entry::Tool(card) = entry else { continue };
             match ToolOutcome::of(card) {
+                ToolOutcome::Queued => summary.queued += 1,
                 ToolOutcome::Running => {
                     summary.current.get_or_insert(card);
                 }
@@ -1067,7 +1108,7 @@ impl Transcript {
         let mut touched = false;
         for index in 0..self.entries.len() {
             let changed = match &mut self.entries[index] {
-                Entry::Tool(card) if card.state == ToolState::Running => {
+                Entry::Tool(card) if card.state.pending() => {
                     card.state = ToolState::Error;
                     card.output = reason.to_string();
                     card.expanded = false;

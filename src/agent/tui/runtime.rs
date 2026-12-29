@@ -78,6 +78,7 @@ pub(super) enum BackgroundEvent {
     SessionsReady(u64, Box<Sessions>),
     RecentReady(u64, Vec<super::welcome::Recent>),
     BranchReady(Option<String>),
+    ModelCapabilities(u64, String, Option<Vec<crate::llm::ModelInfo>>),
     ModelTested {
         test: u64,
         picker_id: Option<u64>,
@@ -480,7 +481,10 @@ async fn run_tui(
     );
     screen.mode = permission.get();
     screen.load_recent(sess);
-    screen.preset = agent.preset().to_string();
+    screen.max_output_tokens = sess
+        .cfg
+        .tuning_for(agent.nick(), &agent.provider_model())
+        .max_tokens;
     screen.reasoning_effort = agent.provider().reasoning_effort().map(str::to_owned);
     screen.provider_model = agent.provider().model_hint();
     screen.model_provider = if agent.nick().is_empty() {
@@ -648,7 +652,31 @@ async fn tui_inner(
     jobs_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut next_branch_check = Some(tokio::time::Instant::now());
+    let mut queried_route = None;
+    let mut query_id = 0;
+    let mut was_choosing = false;
     while !screen.quit {
+        let route = screen.active_model_id();
+        let choosing = matches!(&screen.overlay, Some(Overlay::Settings(p)) if p.choosing_effort());
+        let retry = choosing
+            && !was_choosing
+            && !screen.loading_levels
+            && screen.effort_levels(&sess.cfg).len() == 1;
+        was_choosing = choosing;
+        if route != queried_route || retry {
+            queried_route = route;
+            query_id += 1;
+            let id = query_id;
+            screen.loading_levels = screen.model_provider.is_some();
+            if let Some(nick) = screen.model_provider.clone() {
+                let tx = bg_tx.clone();
+                let cfg = sess.cfg.clone();
+                tokio::spawn(async move {
+                    let rows = super::model_switch::fetch_model_info(&cfg, &nick).await;
+                    let _ = tx.send(BackgroundEvent::ModelCapabilities(id, nick, rows));
+                });
+            }
+        }
         // A slow repository must never stall typing or force a redraw on
         // every timer tick. At most one query per open workspace is in flight.
         if next_branch_check.is_some_and(|at| tokio::time::Instant::now() >= at) {
@@ -790,6 +818,21 @@ async fn tui_inner(
                         }
                     }
                     BackgroundEvent::McpReport(text) => screen.flash(text),
+                    BackgroundEvent::ModelCapabilities(id, nick, rows) => {
+                        if id == query_id && screen.model_provider.as_deref() == Some(nick.as_str()) {
+                            screen.loading_levels = false;
+                            if let Some(rows) = rows {
+                                sess.cfg.record_model_info(&nick, rows);
+                            }
+                            let names = screen.effort_levels(&sess.cfg);
+                            let selected = screen.effort_label().to_owned();
+                            for overlay in screen.overlay.iter_mut().chain(&mut screen.overlay_parents) {
+                                if let Overlay::Settings(panel) = overlay {
+                                    panel.update_levels(names.clone(), &selected);
+                                }
+                            }
+                        }
+                    }
                     BackgroundEvent::Choices { picker_id, rows } => {
                         if let Some(Overlay::Picker(picker)) = screen.overlay.as_mut() {
                             picker.merge_models(picker_id, rows);
@@ -861,6 +904,7 @@ async fn tui_inner(
                         if let Some((provider, model)) = to.split_once('/') {
                             sess.provider = Some(provider.to_owned());
                             sess.model = Some(model.to_owned());
+                            screen.max_output_tokens = sess.cfg.tuning_for(provider,model).max_tokens;
                         }
                     }
                     screen.consume(ev);
@@ -1773,9 +1817,7 @@ async fn tui_inner(
                                         }
                                     }
                                     ComposerAction::Effort => {
-                                        screen.overlay = Some(Overlay::Settings(super::settings::SettingsPanel::effort(
-                                            sess.cfg.preset_names(), &screen.preset, sess.config_file.is_some(),
-                                        )));
+                                        screen.open_effort(sess);
                                     }
                                     ComposerAction::Permissions => {
                                         screen.overlay = Some(Overlay::Settings(super::settings::SettingsPanel::permissions(screen.mode)));

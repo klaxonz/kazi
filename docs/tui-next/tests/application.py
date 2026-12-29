@@ -18,6 +18,8 @@ MODELS = ["deepseek-chat", "test-spare"]
 TITLE = "sample-run"
 WAITING, RELEASE = Event(), Event()
 STOP_TEST_DONE = Event()
+ALLOW_CATALOG = Event()
+NATIVE_REQUESTS = []
 F1 = "\x1bOP"
 TUTORIAL = [
     "Enter Send",
@@ -51,12 +53,24 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        self.data(200, {"data": [{"id": model} for model in MODELS]})
+        ALLOW_CATALOG.wait(4)
+        self.data(200, {
+            "data": [
+                {
+                    "id": MODELS[0],
+                    "reasoning_levels": ["none", "low", "high", "max"],
+                    "max_output_tokens": 20000,
+                },
+                {"id": MODELS[1]},
+            ]
+        })
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         messages = body["messages"]
         prompt = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        if "native-check" in prompt:
+            NATIVE_REQUESTS.append(body)
         tool = messages[-1]["role"] == "tool"
         if "cancel-test-" in prompt:
             self.send_response(200)
@@ -144,6 +158,28 @@ def empty_editor(frame):
     return frame.splitlines()[-1].split() == ["╰─", "─╯"]
 
 
+def native_settings(chat):
+    chat.wait("◎ " + MODELS[0])
+    try:
+        chat.step("/effort" + ENTER, "Loading reasoning levels", missing=["◕ high"])
+    finally:
+        ALLOW_CATALOG.set()
+    chat.wait("◕ high", "○ none", "◎ Provider default", missing=["Loading reasoning levels"])
+    chat.step(ESC, "◎ " + MODELS[0], missing=["Reasoning effort"])
+    chat.step("/output 12000" + ENTER, "Output · 12000")
+    chat.step("/effort none" + ENTER, "○ " + MODELS[0])
+    chat.step("/effort deep" + ENTER, "Available reasoning settings", "○ " + MODELS[0])
+    chat.step("/output 20001" + ENTER, "Model output limit is 20000")
+    chat.step("native-check 深度分析" + ENTER, "ONE-READY")
+    assert len(NATIVE_REQUESTS) == 1
+    body = NATIVE_REQUESTS[0]
+    assert body["max_tokens"] == 12000 and body["reasoning_effort"] == "none"
+    assert "temperature" not in body
+    chat.step("/output default" + ENTER, "Output · default", "○ " + MODELS[0])
+    chat.step("/effort default" + ENTER, "◎ " + MODELS[0])
+    print("Delayed catalog, explicit none, independent output limit and resets passed.", flush=True)
+
+
 def conversation(chat):
     marker = chat.project / "marker.txt"
     marker.write_text("original\n", encoding="utf8")
@@ -156,23 +192,29 @@ def conversation(chat):
         predicate=empty_editor,
     )
     assert not rows[-3].strip()
-    assert "◐ " + MODELS[0] in rows[-2] and "📁 " in rows[-2] and "⑂ main" in rows[-2]
+    assert "◎ " + MODELS[0] in rows[-2] and "📁 " in rows[-2] and "⑂ main" in rows[-2]
     assert "⑂ main" not in rows[0]
-    # The provider reports explicit low/high effort after changing preset.
-    # Every dial must still open the selector, including the way back.
+    # The reset action and native "none" are distinct.
     for dial, name, target in [
-        ("◐", "deep", "◕"),
-        ("◕", "fast", "◔"),
-        ("◔", "balanced", "◐"),
+        ("◎", "high", "◕"),
+        ("◕", "low", "◔"),
+        ("◔", "max", "●"),
+        ("●", "none", "○"),
+        ("○", "default", "◎"),
     ]:
-        chat.click(dial, "Reasoning preset", "◔ fast", "◐ balanced", "◕ deep", "Saves to config")
-        chat.click(target + " " + name, "❯ " + target + " " + name)
-        chat.step(ENTER, target + " " + MODELS[0], missing=["Reasoning preset"])
-        assert f'preset = "{name}"' in (chat.home / "config.toml").read_text(encoding="utf8")
+        chat.click(
+            dial, "Reasoning effort", "◔ low", "◕ high", "● max",
+            "○ none", "◎ Provider default", "Saves to config",
+        )
+        label = target + " " + ("Provider default" if name == "default" else name)
+        chat.click(label, "❯ " + label)
+        chat.step(ENTER, target + " " + MODELS[0], missing=["Reasoning effort"])
+        saved = (chat.home / "config.toml").read_text(encoding="utf8")
+        assert 'local/deepseek-chat' in saved and f'reasoning_effort = "{name}"' in saved
     # The path appears temporarily above the draft. Wait for that feedback
     # to clear before comparing the two Settings frames across an F1 toggle.
     chat.click("📁", predicate=lambda frame: str(chat.project) in frame.splitlines()[-3])
-    chat.wait("◐ " + MODELS[0], predicate=lambda frame: not frame.splitlines()[-3].strip())
+    chat.wait("◎ " + MODELS[0], predicate=lambda frame: not frame.splitlines()[-3].strip())
     settings = chat.step(
         "\x1bOQ", "Settings", "Theme", missing=["Enter open", "Esc close", "in chat"]
     )
@@ -461,6 +503,7 @@ def run(exe):
         write_config(tmp, "local", provider)
         try:
             for test, args in [
+                (native_settings, "native-settings"),
                 (conversation, TITLE),
                 (work, "--resume " + TITLE + " --permission-mode review"),
                 (stop, "stop-control"),

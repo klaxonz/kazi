@@ -24,7 +24,7 @@ pub struct SseEvent {
 #[derive(Debug, Default)]
 pub struct SseDecoder {
     /// Carry-over text that may contain an incomplete line.
-    buf: String,
+    buf: Vec<u8>,
     cur_event: Option<String>,
     cur_data: Vec<String>,
     /// Seen at least one `data:`/`event:` line for the event being accumulated.
@@ -39,15 +39,22 @@ impl SseDecoder {
     /// Feed a chunk (may split lines at arbitrary byte positions); returns
     /// every event that became complete with this chunk, in order.
     pub fn push(&mut self, chunk: &str) -> Vec<SseEvent> {
-        self.buf.push_str(chunk);
+        self.push_bytes(chunk.as_bytes())
+    }
+
+    /// Decode UTF-8 only after joining the whole line. A transport frame
+    /// can end inside a Chinese character in a prompt or an answer.
+    pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
         let mut out = Vec::new();
-        while let Some(pos) = self.buf.find('\n') {
-            let mut line: String = self.buf.drain(..=pos).collect();
-            line.pop(); // drop '\n'
-            if line.ends_with('\r') {
-                line.pop();
+        for piece in chunk.split_inclusive(|&b| b == b'\n') {
+            if let Some(line) = piece.strip_suffix(b"\n") {
+                self.buf.extend_from_slice(line);
+                let bytes = std::mem::take(&mut self.buf);
+                let text = String::from_utf8_lossy(&bytes);
+                self.handle_line(text.trim_end_matches('\r'), &mut out);
+            } else {
+                self.buf.extend_from_slice(piece);
             }
-            self.handle_line(&line, &mut out);
         }
         out
     }
@@ -57,6 +64,7 @@ impl SseDecoder {
     pub fn finish(&mut self) -> Vec<SseEvent> {
         let remaining = std::mem::take(&mut self.buf);
         let mut out = Vec::new();
+        let remaining = String::from_utf8_lossy(&remaining);
         let line = remaining.trim_end_matches('\r');
         if !line.is_empty() {
             self.handle_line(line, &mut out);
@@ -115,6 +123,18 @@ mod tests {
 
     fn datas(evs: &[SseEvent]) -> Vec<&str> {
         evs.iter().map(|e| e.data.as_str()).collect()
+    }
+
+    #[test]
+    fn unicode_survives_every_transport_boundary() {
+        let mut decoder = SseDecoder::new();
+        let data = "data: 深度分析🔎\n\n";
+        let events = data
+            .as_bytes()
+            .chunks(1)
+            .flat_map(|b| decoder.push_bytes(b))
+            .collect::<Vec<_>>();
+        assert_eq!(datas(&events), ["深度分析🔎"]);
     }
 
     #[test]

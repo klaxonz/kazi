@@ -43,12 +43,20 @@ pub trait SubAgentRunner: Send + Sync {
         prompt: &str,
         read_only: bool,
         model: Option<&str>,
-        preset: Option<&str>,
     ) -> Result<String, String> {
-        if model.is_some() || preset.is_some() {
-            return Err("This runner does not support model or preset selection".into());
+        if model.is_some() {
+            return Err("This runner does not support model selection".into());
         }
         self.run_sub(prompt, read_only).await
+    }
+}
+
+/// Execution and scheduling must agree on which delegates can mutate state.
+pub(crate) fn read_only(args: &Value) -> Result<bool, &'static str> {
+    match args.get("read_only") {
+        None => Ok(true),
+        Some(Value::Bool(value)) => Ok(*value),
+        _ => Err("read_only must be a boolean"),
     }
 }
 
@@ -61,13 +69,17 @@ impl Tool for Delegate {
     }
 
     fn description(&self) -> &str {
-        "Run a separate agent on a self-contained sub-task and get only its final summary back. Use it to explore a large area, or to do an isolated piece of work, without filling up your own context. Give a complete, standalone prompt (the sub-agent cannot see this conversation) and ask for a concise report of findings, file paths, and what was changed."
+        "Run a separate agent on a self-contained sub-task and get only its final summary back. Issue independent read-only delegates together for parallel execution. Writable delegates run serially. Give a complete, standalone prompt (the sub-agent cannot see this conversation) and ask for a concise report of findings, file paths, and what was changed."
     }
 
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
+                "title": {
+                    "type": "string",
+                    "description": "Short distinct topic for the user's progress display, in their language"
+                },
                 "prompt": {
                     "type": "string",
                     "description": "Complete, standalone instructions for the sub-agent"
@@ -75,10 +87,6 @@ impl Tool for Delegate {
                 "model": {
                     "type": "string",
                     "description": "Optional configured provider/model for this sub-task. Omit for the user's default delegate."
-                },
-                "preset": {
-                    "type": "string",
-                    "description": "Optional reasoning preset, e.g. fast, balanced, deep."
                 },
                 "read_only": {
                     "type": "boolean",
@@ -90,14 +98,26 @@ impl Tool for Delegate {
     }
 
     async fn run(&self, args: &Value, ctx: &ToolCtx) -> Result<String, ToolError> {
+        if [
+            "effort",
+            "reasoning_effort",
+            "preset",
+            "temperature",
+            "max_tokens",
+            "max_output_tokens",
+        ]
+        .iter()
+        .any(|key| args.get(key).is_some())
+        {
+            return Err(ToolError::new(
+                "Delegate settings are user-controlled. Omit request tuning.",
+            ));
+        }
         let prompt = super::arg_str(args, "prompt")?;
         if prompt.trim().is_empty() {
             return Err(ToolError::new("argument `prompt` must not be empty"));
         }
-        let read_only = args
-            .get("read_only")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        let read_only = read_only(args).map_err(ToolError::new)?;
         let selection = |key: &str| -> Result<Option<&str>, ToolError> {
             args.get(key)
                 .map(|value| {
@@ -115,7 +135,7 @@ impl Tool for Delegate {
             ));
         };
         runner
-            .run_selected(prompt, read_only, selection("model")?, selection("preset")?)
+            .run_selected(prompt, read_only, selection("model")?)
             .await
             .map_err(ToolError::new)
     }

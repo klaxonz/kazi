@@ -42,6 +42,24 @@ impl TodoList {
         self.items.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    pub(crate) fn statuses(&self) -> Vec<(String, String)> {
+        self.snapshot()
+            .into_iter()
+            .map(|t| (t.content, t.status))
+            .collect()
+    }
+
+    /// Final delivery is provisional until the engine receives a complete answer.
+    pub(crate) fn defer_completion(&self) -> Option<Vec<TodoItem>> {
+        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        if items.is_empty() || items.iter().any(|t| t.status != "completed") {
+            return None;
+        }
+        let completed = items.clone();
+        items.last_mut().unwrap().status = "in_progress".into();
+        Some(completed)
+    }
+
     pub fn replace(&self, items: Vec<TodoItem>) {
         *self.items.lock().unwrap_or_else(|e| e.into_inner()) = items;
     }

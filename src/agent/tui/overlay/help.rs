@@ -26,7 +26,7 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
             ("@path", "attach a file"),
             ("Tab", "complete a command, argument or path"),
             ("Ctrl+P", "next permission mode"),
-            ("Shift+Tab", "next reasoning preset while idle"),
+            ("Shift+Tab", "next reasoning level while idle"),
             ("/model", "choose a model and provider"),
             (
                 "Esc",
@@ -60,7 +60,7 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
         &[
             ("Ctrl+Z / Ctrl+Y", "undo / redo"),
             ("Ctrl+← / Ctrl+→", "move by word"),
-            ("Shift+↑/↓", "next / previous preset while idle"),
+            ("Shift+↑/↓", "next / previous reasoning level while idle"),
             ("Enter on /...", "complete a suggestion before running it"),
             ("Tab on welcome", "cycle through examples"),
             ("F2 / F3 / Tab", "sessions · star / preview / favourites"),

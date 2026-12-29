@@ -126,21 +126,19 @@ impl OpenAiProvider {
     }
 
     fn wire_request(&self, req: &LlmRequest, stream: bool) -> Value {
+        let tuning = &self.tuning;
         let mut body = json!({
             "model": self.model,
             "stream": stream,
             "messages": Self::wire_messages(&req.messages),
         });
-        if let Some(t) = self.tuning.temperature {
+        if let Some(t) = tuning.temperature {
             body["temperature"] = json!(t);
         }
-        if let Some(n) = self.tuning.max_tokens {
+        if let Some(n) = tuning.max_tokens {
             body["max_tokens"] = json!(n);
         }
-        // Only the endpoints that understand it should see it; a gateway that
-        // does not recognises the field as unknown metadata and ignores it,
-        // while a wrong value would 400 — `low|medium|high` is the documented set.
-        if let Some(effort) = &self.tuning.reasoning_effort {
+        if let Some(effort) = &tuning.reasoning_effort {
             body["reasoning_effort"] = json!(effort);
         }
         if !req.tools.is_empty() {
@@ -161,20 +159,6 @@ impl OpenAiProvider {
             name: tc["function"]["name"].as_str().unwrap_or("").to_string(),
             arguments,
         }
-    }
-
-    /// Parse the model-listing response (`{"data": [{"id": "..."}, ...]}`).
-    /// Shared shape for OpenAI-compatible and Anthropic `/models` endpoints.
-    pub(crate) fn parse_models(v: &Value) -> Vec<String> {
-        v["data"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|m| m["id"].as_str())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     /// Usage can be absent or partial, including in the last SSE frame.
@@ -290,8 +274,7 @@ impl Provider for OpenAiProvider {
             tokio::select! {
                 chunk = stream.next() => match chunk {
                     Some(Ok(c)) => {
-                        let chunk = String::from_utf8_lossy(&c);
-                        for ev in decoder.push(&chunk) {
+                        for ev in decoder.push_bytes(&c) {
                             if ev.data.trim() == "[DONE]" { done = true; continue; }
                             let Ok(v) = serde_json::from_str::<Value>(&ev.data) else { continue };
                             let delta = &v["choices"][0]["delta"];
@@ -330,6 +313,11 @@ impl Provider for OpenAiProvider {
             }
         }
 
+        if !done && finish_reason.is_none() {
+            return Err(LlmError::Stream(
+                "stream ended before a completion signal".into(),
+            ));
+        }
         // Assemble the final response, ordered by fragment index.
         let tool_calls: Vec<ToolCall> = calls
             .into_iter()
@@ -359,7 +347,7 @@ impl Provider for OpenAiProvider {
         })
     }
 
-    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
+    async fn model_info(&self) -> Result<Vec<super::ModelInfo>, LlmError> {
         let mut rb = self.http.get(format!("{}/models", self.base));
         if let Some(k) = &self.api_key {
             rb = rb.bearer_auth(k);
@@ -372,7 +360,7 @@ impl Provider for OpenAiProvider {
             return Err(LlmError::http_with(status, &body, retry_after));
         }
         let v: Value = resp.json().await?;
-        Ok(Self::parse_models(&v))
+        Ok(super::ModelInfo::parse_list(&v))
     }
 }
 
@@ -608,11 +596,14 @@ mod tests {
             {"object": "model"}          // no id: skipped
         ]});
         assert_eq!(
-            OpenAiProvider::parse_models(&v),
+            super::super::ModelInfo::parse_list(&v)
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>(),
             vec!["gpt-4o".to_string(), "gpt-4o-mini".to_string()]
         );
         // missing data array → empty, never a panic
-        assert!(OpenAiProvider::parse_models(&json!({"error": "nope"})).is_empty());
+        assert!(super::super::ModelInfo::parse_list(&json!({"error": "nope"})).is_empty());
     }
 
     #[test]

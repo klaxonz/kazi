@@ -78,11 +78,9 @@ theme = "dark"                   # dark | light | nord | solarized | mono (Ctrl+
 # bell = true                    # ring the terminal when a task finishes
 
 [agent]
-# preset = "deep"                # fast | balanced | deep (the TUI's /effort writes this line)
 # fallback = "ollama/qwen3:14b"  # suggest this backup in /model after a failure
 # auto_fallback = false          # allow sending the conversation to the backup
 # delegate_model = "ollama/qwen3:14b"
-# delegate_preset = "fast"
 # delegate_models = ["deepseek/deepseek-chat"]
 # max_usd_per_task = 1.00        # stop between rounds once the task costs more
 
@@ -90,6 +88,11 @@ theme = "dark"                   # dark | light | nord | solarized | mono (Ctrl+
 # default, so a 128k model keeps its memory.
 [models."deepseek-chat"]
 context_tokens = 128_000
+
+# Request settings use the full provider/model route.
+# [models."gateway/remote/auto/model"]
+# reasoning_effort = "high"     # only if this model advertises high
+# max_output_tokens = 12000     # independent per-response limit
 
 # kazi ships no prices: an unpriced model shows tokens, never a guessed number.
 [usage.prices."deepseek-chat"]
@@ -161,8 +164,8 @@ Chat and `run` share the same engine and sessions.
   questions, replies and drafts shares a left edge. A blank line separates
   replies and two lines separate turns. The header shows the session name.
 - **Check the next request above the cursor.** The dial before the model
-  shows the reasoning preset. Click it to choose `◔ fast`, `◐ balanced` or
-  `◕ deep`. The balanced preset leaves the reasoning level to the provider.
+  shows the selected reasoning level. Click to see native options. `◎` means
+  provider default and `○` can represent an explicit `none`.
   The directory and Git branch sit next to the model when space allows,
   moving into the header in narrow windows. Click the directory for its
   full path. Permissions and estimated context use stay above the draft.
@@ -258,7 +261,7 @@ Chat and `run` share the same engine and sessions.
 - **Review follow-ups before they run.** Press `Alt+Up` to manage follow-ups without clearing your draft, click a preview or use `/queue`. The panel holds the queue while open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders, `Delete` removes and `p` pauses or resumes. `Esc` cancels an edit or closes the panel. When idle, `/queue next` runs just the first item. A failure, failed check or cancellation leaves the item at the front and pauses the queue. After stopping a task, `/retry edit` restores its prompt for editing without sending it. For an interrupted follow-up it opens the matching queue item. An edited or deleted follow-up cannot be resent from its old receipt.
 - **Continue in the current directory.** Use `kazi -c` or `kazi chat --continue` for the most recently saved chat in this folder. Use `kazi chat --resume <name>` for a specific session.
 - **Recover work after a restart.** Drafts and waiting messages stay in memory by default. `/queue persist on` saves the draft, cursor, waiting messages and running request on this device for this chat. The files are plaintext. `/queue persist off` removes the saved draft and queue. On normal exit Kazi flushes the latest edit. An abrupt shutdown can lose edits made before the last save.
-- **Review interrupted work.** Nothing runs automatically on reopen. In `/queue`, check the first item for partial work. Press `p` to retry just that interrupted or failed item, then review the remaining paused messages. When all remaining messages are pending, `p` resumes the queue. A changed model, preset, permission or working directory pauses the queue. Press `t` to use current settings for the selected item. A follow-up enters input history when it starts.
+- **Review interrupted work.** Nothing runs automatically on reopen. In `/queue`, check the first item for partial work. Press `p` to retry just that interrupted or failed item, then review the remaining paused messages. When all remaining messages are pending, `p` resumes the queue. A changed model, reasoning level, output limit, permission or working directory pauses the queue. Press `t` to use current settings for the selected item. A follow-up enters input history when it starts.
 - **Scrolling up pauses automatic scrolling.** The status line shows how many new lines arrived. Click that count or press `Ctrl+End` to return to the latest output.
 
 Keys: `Enter` send · `Ctrl+J` newline · `/` command dropdown · `Tab` completes
@@ -269,7 +272,7 @@ shortcuts · `F2` settings · `Ctrl+F` transcript search (`F3`/`Shift+F3` repeat
 and wide terminals show a preview) · `Ctrl+O` switch tool preview density · `Ctrl+B` toggle
 workspace sidebar · `Ctrl+E` open the latest tool result · `Ctrl+T` cycle theme · `Ctrl+Z/Y` undo/redo input · `Ctrl+←/→`
 word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
-`Ctrl+P` switches to the next permission mode · `Shift+Tab` switches to the next reasoning preset while idle · `Esc` closes an overlay or interrupts a
+`Ctrl+P` switches to the next permission mode · `Shift+Tab` switches to the next reasoning setting while idle · `Esc` closes an overlay or interrupts a
 running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` stops the running task. At idle, `Ctrl+C` or `Ctrl+D` on an empty prompt requests exit. With text in the editor, `Ctrl+D` deletes the next character. If unsaved work would be lost, `Esc` returns to it. When offered, `Ctrl+S` turns on local draft and queue saving for this chat and exits. Approval prompts start with no selection. Use the arrow keys and Enter, click an action, or press `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
 wheel scrolls lists, long approval requests, and the transcript. Clicking a slash suggestion fills the composer. Press `Enter` to run it.
@@ -284,7 +287,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/init [force]`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit]`,
-`/effort [fast|balanced|deep]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] <pattern>`,
+`/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] <pattern>`,
 `/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
 `/exit`.
 Chat saves after each task. If writing fails, click `Unsaved` or use `/save` to retry. `/export notes.md` saves a readable copy before you leave.
@@ -384,12 +387,28 @@ rounds instead of blowing a budget. Prompt caching is on for the Anthropic wire
 `/usage` shows session cache share and last-task speed. The character-based
 context estimate is calibrated against the prompt tokens the provider reports.
 
-While idle, `Shift+Tab` and `Shift+↑` advance to the next request preset and
-`Shift+↓` goes back one preset. The keys wrap around at either end. `/effort`
-advances to the next preset. Use `/effort <preset>` for `fast`, `balanced`, `deep` or a
-`[agent.presets.*]` entry.
-The preset controls temperature, output budget, and reasoning effort. Kazi saves
-the choice to `config.toml` and shows the active effort or preset next to the model.
+`/effort` opens the current model's native choices from the provider's model
+catalog. If the catalog lists no levels, Kazi offers no guessed choices.
+Use `/effort <level>` to select one or `/effort default` to omit the field.
+An advertised `none` sends that exact value. While idle, `Shift+Tab` and
+`Shift+↑` advance through the choices and `Shift+↓` goes back.
+
+`/output` shows the per-response token limit and any advertised maximum.
+`/output 12000` sets a limit and `/output default` clears it. OpenAI-compatible
+requests omit the limit by default. Anthropic Messages requires a token
+limit and defaults to 4096 in Kazi. The CLI leaves temperature unset.
+
+Kazi saves each choice independently under `[models."provider/full-model-id"]`
+in the active configuration. Prompt wording, delegation and retries never
+adjust reasoning. Old `preset`, `presets`, `delegate_preset` and `auto_effort`
+entries are ignored. Select a native level explicitly to override the default.
+
+When a provider reports an output limit, Kazi continues the answer without
+tools and joins the text in one history entry. Incomplete tool batches are
+discarded before execution and requested again in smaller batches. Each
+recovery allows up to three follow-ups within the round and cost budgets.
+Exhaustion leaves partial text in history and reports failure. The plan
+waits for the final answer before showing all items complete.
 
 **Background jobs** are for the things that never finish: say "start the dev server"
 and the model calls `run_command` with `background: true`, getting a job id back
@@ -405,13 +424,19 @@ Set `agent.feedback_command` (say `cargo clippy --all-targets -- -D warnings`)
 and kazi runs it after every round that changed files, feeding the output back
 to the model so it fixes its own mistakes before answering. The `delegate`
 tool pushes a self-contained sub-task into a fresh agent context and returns
-only a summary — useful for wide explorations.
+its full final report. For a progress label, supply a short distinct `title`.
+Independent read-only delegates in one batch run concurrently, up to
+`max_parallel_agents = 4` under `[agent]`. Set it to 1 to serialize them.
+Each agent has its own read limit. Writable delegates share the serial
+write queue. Chat distinguishes queued, running and finished calls.
+JSON events use `tool_start` to open a card, `tool_running` on dispatch,
+and `tool_end` on completion, rejection or cancellation.
 
-Use `/model delegate ollama/qwen3:14b fast` to send delegated tasks to a specific
-model and preset. `/model delegate` shows the setting. `/model delegate off`
+Use `/model delegate ollama/qwen3:14b` to send delegated tasks to a specific
+model with its own saved settings. `/model delegate` shows the setting. `/model delegate off`
 restores inheritance. A delegate receives its own prompt, project instructions
 and tool access within the parent permission mode. It starts read-only unless
-the caller explicitly requests writes. The parent can pass `model` and `preset`
+the caller explicitly requests writes. The parent can pass `model`
 to `delegate`. Model choices are limited to the active model, `delegate_model`
 and entries you list under `[agent] delegate_models`. Nested delegation is
 disabled. `[sub]` marks the start and outcome. Reported usage and configured

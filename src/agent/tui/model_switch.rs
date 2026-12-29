@@ -11,6 +11,18 @@ use crate::config::Config;
 
 const RECENT_LIMIT: usize = 6;
 
+pub(super) async fn fetch_model_info(
+    cfg: &Config,
+    nick: &str,
+) -> Option<Vec<crate::llm::ModelInfo>> {
+    let settings = cfg.settings_for_nick(nick).ok()?;
+    let provider = crate::llm::build_provider(&settings).ok()?;
+    tokio::time::timeout(std::time::Duration::from_secs(3), provider.model_info())
+        .await
+        .ok()?
+        .ok()
+}
+
 pub(super) fn valid_id<'a>(cfg: &Config, id: &'a str) -> Option<(&'a str, &'a str)> {
     id.split_once('/').filter(|(nick, model)| {
         cfg.providers.contains_key(*nick)
@@ -187,18 +199,13 @@ impl Screen {
                     .as_deref()
                     .filter(|name| !name.is_empty())
                     .unwrap_or("active model");
-                let preset = cfg
-                    .agent
-                    .delegate_preset
-                    .as_deref()
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or("inherited");
-                return Ok(format!("Delegate · {target} · {preset} · /model delegate provider/model [preset] or off"));
+                return Ok(format!(
+                    "Delegate · {target} · /model delegate provider/model or off"
+                ));
             };
-            let preset = parts.next().unwrap_or_default();
             anyhow::ensure!(
                 parts.next().is_none(),
-                "Usage: /model delegate provider/model [preset]"
+                "Usage: /model delegate provider/model"
             );
             let target = if id == "off" { "" } else { id };
             if !target.is_empty() {
@@ -208,16 +215,10 @@ impl Screen {
                 );
                 candidate_provider(cfg, target)?;
             }
-            anyhow::ensure!(
-                preset.is_empty()
-                    || (!target.is_empty() && cfg.preset_names().iter().any(|name| name == preset)),
-                "Choose a valid delegate preset"
-            );
-            model_settings::save(&path, Choice::Delegate(target, preset))?;
+            model_settings::save(&path, Choice::Delegate(target))?;
             cfg.agent.delegate_model = (!target.is_empty()).then(|| target.to_owned());
-            cfg.agent.delegate_preset = (!preset.is_empty()).then(|| preset.to_owned());
             return Ok(if target.is_empty() {
-                "Delegates inherit the active model and preset".into()
+                "Delegates inherit the active model settings".into()
             } else {
                 format!("Delegates use {arg} · sub-task prompts and project instructions go to this model")
             });
@@ -506,6 +507,7 @@ fn candidate_provider(
         .ok_or_else(|| anyhow::anyhow!("Missing provider"))?;
     let mut settings = cfg.settings_for_nick(nick)?;
     settings.model = model.to_owned();
+    settings.tuning = cfg.tuning_for(nick, model);
     Ok(crate::llm::build_provider(&settings)?)
 }
 
@@ -570,12 +572,6 @@ pub(super) async fn switch_agent(
     anyhow::ensure!(!screen.busy, "{BUSY_TEXT}");
     let mut slot = slot.lock().await;
     let active = slot.as_mut().expect("an idle session owns its agent");
-    if provider.as_deref() == Some(active.nick())
-        && model.as_deref() == Some(&screen.provider_model)
-        && active.preset() == sess.cfg.active_preset().0
-    {
-        return Ok(());
-    }
     let mut agent = active.rebuilt_with(&sess.cfg, provider.as_deref(), model.as_deref())?;
     let desc = agent.provider().describe();
     let model_name = agent.provider().model_hint();
@@ -594,7 +590,10 @@ pub(super) async fn switch_agent(
     screen.provider_model = model_name;
     screen.provider_endpoint = split_provider_desc(&desc).1;
     screen.provider_desc = desc;
-    screen.preset = agent.preset().to_string();
+    screen.max_output_tokens = sess
+        .cfg
+        .tuning_for(agent.nick(), &screen.provider_model)
+        .max_tokens;
     screen.reasoning_effort = agent.provider().reasoning_effort().map(str::to_owned);
     std::mem::swap(&mut agent.history, &mut active.history);
     agent.context_stats = std::mem::take(&mut active.context_stats);
@@ -620,49 +619,156 @@ pub(super) enum EffortChoice<'a> {
     Named(&'a str),
 }
 
+impl Screen {
+    pub(super) fn effort_levels(&self, cfg: &Config) -> Vec<String> {
+        cfg.effort_names(&self.active_model_id().unwrap_or_default())
+    }
+
+    pub(super) fn effort_label(&self) -> &str {
+        self.reasoning_effort.as_deref().unwrap_or("default")
+    }
+
+    pub(super) fn open_effort(&mut self, sess: &SessionState) {
+        let names = self.effort_levels(&sess.cfg);
+        self.overlay = Some(Overlay::Settings(super::settings::SettingsPanel::effort(
+            names,
+            self.effort_label(),
+            sess.config_file.is_some(),
+        )));
+    }
+}
+
 pub(super) async fn set_effort(
     screen: &mut Screen,
     slot: &Mutex<Option<Agent>>,
     sess: &mut SessionState,
     choice: EffortChoice<'_>,
 ) {
-    let names = sess.cfg.preset_names();
-    let name: &str = match choice {
+    let names = screen.effort_levels(&sess.cfg);
+    let name = match choice {
         EffortChoice::Step(step) => {
-            let current = names
-                .iter()
-                .position(|name| name == &screen.preset)
-                .expect("the active preset is available");
-            let next = (current as isize + step).rem_euclid(names.len() as isize);
-            &names[next as usize]
+            if names.len() == 1 {
+                screen.open_effort(sess);
+                return;
+            }
+            let Some(current) = names.iter().position(|v| v == screen.effort_label()) else {
+                screen.open_effort(sess);
+                return;
+            };
+            &names[(current as isize + step).rem_euclid(names.len() as isize) as usize]
         }
-        EffortChoice::Named(name) if names.iter().any(|preset| preset == name) => name,
-        EffortChoice::Named(invalid) => {
-            screen.correct_argument(&sess.cfg, "effort", invalid);
+        EffortChoice::Named(name) if names.iter().any(|level| level == name) => name,
+        EffortChoice::Named(_) if screen.loading_levels => {
+            screen.open_effort(sess);
+            return;
+        }
+        EffortChoice::Named(_) => {
+            screen.push_notice(
+                Level::Warn,
+                format!("Available reasoning settings · {}", names.join(", ")),
+            );
             return;
         }
     };
-    let old = sess.cfg.agent.preset.replace(name.to_owned());
-    let provider = sess.provider.clone();
-    let model = sess.model.clone();
+    set_request_option(screen, slot, sess, RequestOption::Effort(name)).await;
+}
+
+pub(super) async fn set_output(
+    screen: &mut Screen,
+    slot: &Mutex<Option<Agent>>,
+    sess: &mut SessionState,
+    arg: &str,
+) {
+    let route = screen.active_model_id().unwrap_or_default();
+    let limit = sess
+        .cfg
+        .capabilities
+        .get(&route)
+        .and_then(|m| m.max_output_tokens);
+    if arg.is_empty() {
+        let current = screen.output_label();
+        let info = limit
+            .map(|n| format!(" · model maximum {n}"))
+            .unwrap_or_default();
+        screen.push_notice(
+            Level::Info,
+            format!("Output limit · {current}{info} · /output <tokens|default>"),
+        );
+        return;
+    }
+    let n = match arg.parse::<u32>() {
+        _ if arg == "default" => 0,
+        Ok(n) if n > 0 => n,
+        _ => {
+            screen.flash("Use /output <positive tokens|default>");
+            return;
+        }
+    };
+    if let Some(max) = limit.filter(|max| n > *max) {
+        screen.flash(format!("Model output limit is {max} tokens"));
+        return;
+    }
+    set_request_option(screen, slot, sess, RequestOption::Output(n)).await;
+}
+
+enum RequestOption<'a> {
+    Effort(&'a str),
+    Output(u32),
+}
+
+async fn set_request_option(
+    screen: &mut Screen,
+    slot: &Mutex<Option<Agent>>,
+    sess: &mut SessionState,
+    change: RequestOption<'_>,
+) {
+    if screen.busy {
+        screen.flash(BUSY_TEXT);
+        return;
+    }
+    let Some(route) = screen.active_model_id() else {
+        return;
+    };
+    let old = sess.cfg.models.get(&route).cloned();
+    let row = sess.cfg.models.entry(route.clone()).or_default();
+    let choice = match change {
+        RequestOption::Effort(name) => {
+            row.reasoning_effort = Some(name.to_owned());
+            Choice::Effort(&route, name)
+        }
+        RequestOption::Output(n) => {
+            row.max_output_tokens = Some(n);
+            Choice::Output(&route, n)
+        }
+    };
+    let provider = screen.model_provider.clone();
+    let model = Some(screen.provider_model.clone());
     if let Err(error) = switch_agent(screen, slot, sess, provider, model).await {
-        sess.cfg.agent.preset = old;
-        screen.push_notice(Level::Error, format!("Could not set effort: {error}"));
+        if let Some(old) = old {
+            sess.cfg.models.insert(route, old);
+        } else {
+            sess.cfg.models.remove(&route);
+        }
+        screen.push_notice(
+            Level::Error,
+            format!("Could not change request settings · {error}"),
+        );
         return;
     }
     if let Some(path) = &sess.config_file {
-        if let Err(error) = crate::config::set_table_setting(
-            path,
-            "[agent]",
-            "preset",
-            &toml::Value::String(name.to_owned()).to_string(),
-        ) {
+        if let Err(error) = model_settings::save(&model_settings::active_path(path), choice) {
             screen.push_notice(
                 Level::Warn,
-                format!("Could not save effort. Applied for this session only. {error}"),
+                format!("Applied for this session only · {error}"),
             );
+            return;
         }
     }
+    screen.flash(format!(
+        "Reasoning · {}   Output · {}",
+        screen.effort_label(),
+        screen.output_label()
+    ));
 }
 
 /// `/model <nick/model>` picks provider AND model in one step; a bare name (or
@@ -689,6 +795,93 @@ mod tests {
     use crate::agent::tui::tests::{stub_agent, test_screen};
     use crate::agent::tui::SessionState;
     use tokio::sync::Mutex;
+
+    #[tokio::test]
+    async fn native_settings_are_independent_persisted_and_scoped_to_the_route() {
+        use super::{set_effort, set_output, EffortChoice::Named};
+        use crate::agent::tui::tests::frame_rows;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let file = crate::agent::tests::scratch().join("native-options.toml");
+        let source = r#"provider = "gateway"
+[providers.gateway]
+type = "openai"
+model = "remote/auto/m" # keep this
+no_auth = true
+[providers.other]
+type = "openai"
+model = "remote/auto/m"
+no_auth = true
+"#;
+        std::fs::write(&file, source).unwrap();
+        let mut sess = SessionState {
+            cfg: toml::from_str(source).unwrap(),
+            provider: None,
+            model: None,
+            session_name: "test".into(),
+            config_file: Some(file.clone()),
+            jobs: None,
+        };
+        let slot = Mutex::new(Some(stub_agent()));
+        let mut screen = test_screen();
+        switch_agent(&mut screen, &slot, &mut sess, None, None)
+            .await
+            .unwrap();
+        set_effort(&mut screen, &slot, &mut sess, Named("high")).await;
+        assert_eq!(screen.reasoning_effort, None);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), source);
+        sess.cfg.record_model_info("gateway",crate::llm::ModelInfo::parse_list(&serde_json::json!({
+            "data":[{"id":"remote/auto/m","reasoning_levels":["none","low","high","max"],"max_output_tokens":16000}]
+        })));
+        screen.open_effort(&sess);
+        let mut term = Terminal::new(TestBackend::new(100, 28)).unwrap();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let text = frame_rows(&term).join("\n");
+        for level in ["Provider default", "none", "low", "high", "max"] {
+            assert!(text.contains(level), "{text}");
+        }
+        screen.close_overlay();
+        set_output(&mut screen, &slot, &mut sess, "12000").await;
+        assert_eq!(screen.reasoning_effort, None);
+        set_effort(&mut screen, &slot, &mut sess, Named("max")).await;
+        set_output(&mut screen, &slot, &mut sess, "16001").await;
+        set_effort(&mut screen, &slot, &mut sess, Named("deep")).await;
+        assert_eq!(screen.max_output_tokens, Some(12000));
+        assert_eq!(
+            slot.lock()
+                .await
+                .as_ref()
+                .unwrap()
+                .provider()
+                .reasoning_effort(),
+            Some("max")
+        );
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("# keep this"));
+        sess.cfg = toml::from_str(&saved).unwrap();
+        switch_agent(&mut screen, &slot, &mut sess, Some("other".into()), None)
+            .await
+            .unwrap();
+        assert_eq!(screen.reasoning_effort, None);
+        assert_eq!(screen.max_output_tokens, None);
+        switch_agent(&mut screen, &slot, &mut sess, None, None)
+            .await
+            .unwrap();
+        assert_eq!(screen.effort_label(), "max");
+        assert_eq!(screen.max_output_tokens, Some(12000));
+        set_output(&mut screen, &slot, &mut sess, "default").await;
+        assert_eq!(screen.effort_label(), "max");
+        assert_eq!(screen.max_output_tokens, None);
+        set_effort(&mut screen, &slot, &mut sess, Named("default")).await;
+        assert_eq!(screen.reasoning_effort, None);
+        let cfg: crate::config::Config =
+            toml::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            cfg.tuning_for("gateway", "remote/auto/m"),
+            crate::llm::Tuning::default()
+        );
+        std::fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn saving_a_default_and_a_backup_does_not_switch_the_live_model() {
@@ -728,13 +921,12 @@ mod tests {
         assert_eq!(screen.provider_model, "old");
         assert_eq!(sess.model.as_deref(), Some("old"));
         screen
-            .save_model_setting(&mut sess, "delegate", "gateway/auto/worker fast")
+            .save_model_setting(&mut sess, "delegate", "gateway/auto/worker")
             .unwrap();
         assert_eq!(
             sess.cfg.agent.delegate_model.as_deref(),
             Some("gateway/auto/worker")
         );
-        assert_eq!(sess.cfg.agent.delegate_preset.as_deref(), Some("fast"));
         assert!(screen
             .save_model_setting(&mut sess, "delegate", "gateway/other unknown")
             .is_err());

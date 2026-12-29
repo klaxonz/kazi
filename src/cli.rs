@@ -876,6 +876,7 @@ mod tests {
             vec![
                 "round_done",
                 "tool_start",
+                "tool_running",
                 "sub_agent_started",
                 "sub_agent_done",
                 "tool_end",

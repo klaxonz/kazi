@@ -88,7 +88,7 @@ impl Row {
         match self {
             Self::Provider => screen.model_provider.as_deref().unwrap_or("Unknown"),
             Self::Model => &screen.provider_model,
-            Self::Effort => &screen.preset,
+            Self::Effort => screen.effort_label(),
             Self::Edit(Setting::Approvals) => screen.mode.as_str(),
             Self::Edit(Setting::Theme) => screen.theme.name.as_str(),
             Self::Edit(Setting::ToolOutput) => toggle(screen.transcript.details()),
@@ -99,6 +99,7 @@ impl Row {
 
     fn display_value(self, value: &str) -> &str {
         match (self, value) {
+            (Self::Effort, "default") => "Provider default",
             (Self::Edit(Setting::Approvals), "plan") => "Plan",
             (Self::Edit(Setting::Approvals), "edit") => "Edit",
             (Self::Edit(Setting::Approvals), "review") => "Review",
@@ -128,7 +129,7 @@ impl Row {
         match self {
             Self::Provider => "Uses the new provider's default model",
             Self::Model => "Choose a model for this chat",
-            Self::Effort => "Choose a reasoning preset",
+            Self::Effort => "Choose a provider level or use its default",
             Self::Edit(Setting::Approvals) => match choice.and_then(PermissionMode::parse) {
                 Some(PermissionMode::Plan) => "Plan only. No edits or commands.",
                 Some(PermissionMode::ReadOnly) => "Read files. No edits or commands.",
@@ -157,10 +158,10 @@ impl Row {
         }
     }
 
-    fn choices(self, presets: &[String]) -> impl Iterator<Item = &str> {
+    fn choices(self, levels: &[String]) -> impl Iterator<Item = &str> {
         (0..).map_while(move |i| match self {
             Self::Provider | Self::Model => None,
-            Self::Effort => presets.get(i).map(String::as_str),
+            Self::Effort => levels.get(i).map(String::as_str),
             Self::Edit(Setting::Approvals) => {
                 PermissionMode::ALL.get(i).map(PermissionMode::as_str)
             }
@@ -180,7 +181,7 @@ struct ChoiceMenu {
 pub(super) struct SettingsPanel {
     config_backed: bool,
     direct: bool,
-    presets: Vec<String>,
+    levels: Vec<String>,
     cursor: usize,
     menu: Option<ChoiceMenu>,
     feedback: Option<String>,
@@ -192,23 +193,47 @@ pub(super) struct SettingsPanel {
 
 impl Default for SettingsPanel {
     fn default() -> Self {
-        Self::new(false, crate::config::Config::default().preset_names())
+        Self::new(false, vec!["default".into()])
     }
 }
 
 impl SettingsPanel {
-    pub(super) fn new(config_backed: bool, mut presets: Vec<String>) -> Self {
-        // The dial fills from fast to deep. Keep user-defined names in order.
-        presets.sort_by_key(|name| match name.as_str() {
-            "fast" => 0,
-            "balanced" => 1,
-            "deep" => 2,
-            _ => 3,
-        });
+    pub(super) fn choosing_effort(&self) -> bool {
+        self.menu.is_some() && ROWS[self.cursor] == Row::Effort
+    }
+
+    pub(super) fn update_levels(&mut self, names: Vec<String>, selected: &str) {
+        if self.levels == names {
+            return;
+        }
+        if ROWS[self.cursor] == Row::Effort {
+            let index = |i| {
+                self.levels
+                    .get(i)
+                    .and_then(|old| names.iter().position(|v| v == old))
+            };
+            let mut current = self.current.get();
+            current[self.cursor] = names.iter().position(|v| v == selected);
+            self.current.set(current);
+            if let Some(menu) = &mut self.menu {
+                menu.cursor = if self.levels.len() == 1 {
+                    current[self.cursor].unwrap_or_default()
+                } else {
+                    index(menu.cursor)
+                        .or(current[self.cursor])
+                        .unwrap_or_default()
+                };
+                menu.len = names.len();
+            }
+        }
+        self.levels = names;
+    }
+
+    pub(super) fn new(config_backed: bool, levels: Vec<String>) -> Self {
         Self {
             config_backed,
             direct: false,
-            presets,
+            levels,
             cursor: 0,
             menu: None,
             feedback: None,
@@ -218,15 +243,15 @@ impl SettingsPanel {
         }
     }
 
-    pub(super) fn effort(presets: Vec<String>, current: &str, config_backed: bool) -> Self {
-        let mut panel = Self::new(config_backed, presets);
+    pub(super) fn effort(levels: Vec<String>, current: &str, config_backed: bool) -> Self {
+        let mut panel = Self::new(config_backed, levels);
         panel.direct = true;
         panel.cursor = ROWS
             .iter()
             .position(|r| *r == Row::Effort)
             .expect("effort row");
         let mut values = panel.current.get();
-        values[panel.cursor] = panel.presets.iter().position(|v| v == current);
+        values[panel.cursor] = panel.levels.iter().position(|v| v == current);
         panel.current.set(values);
         panel.activate();
         panel
@@ -352,7 +377,7 @@ impl SettingsPanel {
                 };
             }
             let value = row
-                .choices(&self.presets)
+                .choices(&self.levels)
                 .nth(menu.cursor)
                 .expect("valid choice");
             return match row {
@@ -370,7 +395,7 @@ impl SettingsPanel {
             Row::Model => SettingsAction::Command("/model".into()),
             Row::Edit(setting) if row.is_toggle() => {
                 self.feedback = None;
-                let value = match current.and_then(|i| row.choices(&self.presets).nth(i)) {
+                let value = match current.and_then(|i| row.choices(&self.levels).nth(i)) {
                     Some("on") => "off",
                     Some("off") => "on",
                     _ => return SettingsAction::None,
@@ -378,7 +403,7 @@ impl SettingsPanel {
                 SettingsAction::Set(setting, value.into())
             }
             Row::Effort | Row::Edit(_) => {
-                let len = row.choices(&self.presets).count();
+                let len = row.choices(&self.levels).count();
                 if len > 0 {
                     self.feedback = None;
                     self.menu = Some(ChoiceMenu {
@@ -442,7 +467,7 @@ fn root_lines<'a>(
         }
         let value = row.value(screen);
         current[index] = row
-            .choices(&panel.presets)
+            .choices(&panel.levels)
             .position(|choice| choice == value);
         let text = row.display_value(value);
         let width = usize::from(width);
@@ -602,7 +627,7 @@ pub(super) fn draw(
     let theme = screen.theme;
     let row = ROWS[panel.cursor];
     let title = if panel.direct && row == Row::Effort {
-        "Reasoning preset".to_owned()
+        "Reasoning effort".to_owned()
     } else if panel.direct {
         "Permissions".into()
     } else if panel.menu.is_some() {
@@ -656,14 +681,14 @@ pub(super) fn draw(
     let total = panel.menu.as_ref().map_or(rows.len(), |menu| menu.len);
     let range = if let Some(menu) = &panel.menu {
         let current = row
-            .choices(&panel.presets)
+            .choices(&panel.levels)
             .position(|choice| choice == row.value(screen));
         let mut cached = panel.current.get();
         cached[panel.cursor] = current;
         panel.current.set(cached);
         let range = window(total, capacity, menu.cursor..menu.cursor + 1);
         for (line, (index, choice)) in row
-            .choices(&panel.presets)
+            .choices(&panel.levels)
             .enumerate()
             .skip(range.start)
             .take(range.len())
@@ -732,7 +757,7 @@ pub(super) fn draw(
     let choice = panel
         .menu
         .as_ref()
-        .and_then(|menu| row.choices(&panel.presets).nth(menu.cursor));
+        .and_then(|menu| row.choices(&panel.levels).nth(menu.cursor));
     let preview = layout.detail;
     let available = usize::from(preview.width);
     if !preview.is_empty() {
@@ -767,7 +792,15 @@ pub(super) fn draw(
             }
             lines.push(Line::default());
         }
-        let hint = row.hint(Some(value));
+        let hint = if row == Row::Effort && panel.levels.len() == 1 {
+            if screen.loading_levels {
+                "Loading reasoning levels…"
+            } else {
+                "No reasoning levels reported. Reopen to retry."
+            }
+        } else {
+            row.hint(Some(value))
+        };
         let ink = if row == Row::Edit(Setting::Approvals) && value == "yolo" {
             theme.warn
         } else {
@@ -839,10 +872,10 @@ mod tests {
     }
 
     #[test]
-    fn effort_label_previews_the_current_preset_before_applying() {
+    fn effort_menu_preserves_provider_order_before_applying() {
         let mut panel = SettingsPanel::effort(
-            vec!["balanced".into(), "deep".into(), "fast".into()],
-            "balanced",
+            vec!["default".into(), "low".into(), "max".into()],
+            "low",
             false,
         );
         assert_eq!(panel.menu.as_ref().unwrap().cursor, 1);
@@ -850,7 +883,7 @@ mod tests {
         assert_eq!(key(&mut panel, KeyCode::Down), SettingsAction::None);
         assert_eq!(
             key(&mut panel, KeyCode::Enter),
-            SettingsAction::ApplyEffort("deep".into())
+            SettingsAction::ApplyEffort("max".into())
         );
     }
 
@@ -911,7 +944,7 @@ mod tests {
     fn short_scrolled_view_maps_clicks_and_toggles_without_a_submenu() {
         let mut screen = screen();
         screen.sidebar = true;
-        let mut panel = SettingsPanel::new(true, vec!["balanced".into(), "custom".into()]);
+        let mut panel = SettingsPanel::new(true, vec!["default".into(), "custom".into()]);
         let mut terminal = Terminal::new(TestBackend::new(60, 6)).unwrap();
         key(&mut panel, KeyCode::End);
         let hit = paint(&mut terminal, &screen, &panel);
@@ -1008,7 +1041,7 @@ mod tests {
         let mut screen = screen();
         screen.menu_keys = true;
         screen.provider_model = "auto/deepseek-v4.1-flash".into();
-        let mut panel = SettingsPanel::new(true, vec!["balanced".into()]);
+        let mut panel = SettingsPanel::new(true, vec!["default".into()]);
         let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
         let hit = paint(&mut terminal, &screen, &panel);
         let rows = |term: &Terminal<TestBackend>| -> Vec<String> {

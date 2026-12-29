@@ -116,13 +116,17 @@ TUI 先通过 `console::model_choices_static()` 打开列表，再由 `console::
 可触发一次切换。备用模型沿用历史、取消标志和任务检查点，重新计算预算与校准。
 `ModelFallback` 同步更新终端和统计归属。后续轮次或已输出的请求不会重放。
 
-`delegate` 可选 `model` 和 `preset`。父模型只能选当前模型、`agent.delegate_model`
+`delegate` 只允许指定目标 `model`，不接受推理档位、温度或输出长度覆盖。父模型只能选当前模型、`agent.delegate_model`
 或 `agent.delegate_models` 中明确列出的模型。子任务使用独立历史与权限单元，
 工具执行期间通过 Tokio 任务局部通道上报开始、完成、用量和费用。
 `RoundDone` 保留主模型用量，`Agent::usage()` 与 `Agent::cost_usd()` 合并子任务。
 `/usage models` 按完整模型标识汇总成功率、首字延迟、速度、Token 和已知费用。
 
 ## 3. 流式输出
+
+`src/agent/output.rs` 根据停止原因决定续写、重建工具批次或结束任务。文本达到输出上限时，后续请求关闭工具，附加临时续写指令，答案合并到同一条历史。损坏的工具批次在钩子、审批和调度前整批丢弃。每次连续恢复最多追加三轮，仍受任务总轮数与费用限制。超限保留已有文本并返回失败。所有步骤均被标为完成时，最后一项等答案完整返回才在计划面板中完成。
+
+`/effort` 读取当前提供商模型目录中的原生档位。没有列出档位时不作推断。`default` 表示省略参数，原生 `none` 会原样传递。`/output` 独立设置每次响应的输出上限。两者以提供商和完整模型 ID 为键，写入当前配置文件。任务内容、并发委派、重试和续写均不改变这些设置。同模型子任务复用父请求配置，其他模型按各自完整标识查找。
 
 两个协议都用 SSE,但格式不同 (`src/llm/sse.rs` 是共用的 ~80 行解码器,含义注释齐全):
 
@@ -239,12 +243,14 @@ CLI 把每个会话最近 800 条任务记录写入 `<name>.state/tasks.json`，
 
 每轮先按调用顺序发送 `ToolStart`，串行进行项目钩子和审批。`RoundLedger` 跟踪每项调用，
 拒绝、取消和正常完成都只发一次 `ToolEnd`。已暂存的写操作等审阅完成后才报告最终结果。
-三组流独立限制并发，最终按请求顺序回填模型历史。
+四组流独立限制并发。调用实际获得名额时发送 `ToolRunning`，最终按请求顺序回填模型历史。
+只读子任务独享历史和权限，不能操作父任务的后台作业，也不能再委派。子任务完整报告进入父任务历史，界面预览仍有大小限制。
 
 | 类别 | 上限 | 范围 |
 |---|---:|---|
 | 已知只读调用 | `agent.max_parallel_tools`，默认 4 | 每轮 |
-| 写入、前台命令、委派、普通 MCP 工具等 | 1 | 每轮，按调用顺序启动 |
+| 只读委派 | `agent.max_parallel_agents`，默认 4 | 每轮，每个子任务各自限制只读工具并发 |
+| 写入、前台命令、可写委派、普通 MCP 工具等 | 1 | 每轮，按调用顺序启动 |
 | 后台命令启动 | 2 | 每轮 |
 | 存活的后台作业 | 8 | 每会话，超时但未退出的进程仍占名额 |
 
@@ -404,8 +410,7 @@ staging.take() → Reviewer::review_current(cwd, changes)
 
 ### 12.4 成本与缓存:数字必须可核对
 
-- `ProviderSettings.tuning` 携带 `/effort` 档位(temperature / max_tokens /
-  reasoning_effort),两个 wire 只发送 `Some` 的字段。
+- `ProviderSettings.tuning` 分别保存推理档位和输出上限。CLI 不设置温度。OpenAI 兼容协议发送显式选择的 `reasoning_effort` 和 `max_tokens`。Anthropic 通过 `output_config.effort` 传递档位，必填的 `max_tokens` 在未指定时沿用 4096。
 - `Usage` 带 `cache_read_tokens` / `cache_write_tokens` / `prompt_total_tokens`
   (Anthropic = input+cache_read+cache_write;OpenAI = `prompt_tokens`),命中率
   由此在两条 wire 上都精确;`RoundDone` 事件带 `latency_ms` 与首 token 延迟,

@@ -229,9 +229,9 @@ struct Screen {
     prompt_total: u64,
     /// LLM wall time of the current task's rounds so far (speed display).
     llm_ms: u64,
-    /// Active effort preset (reported by `/status`).
-    preset: String,
+    max_output_tokens: Option<u32>,
     reasoning_effort: Option<String>,
+    loading_levels: bool,
     /// The project's own slash commands (`.kazi/commands`), loaded at startup.
     customs: Vec<super::custom::CustomCommand>,
     /// How many turns are pinned (`/pin`); `/status` warns when a long task
@@ -390,8 +390,9 @@ impl Screen {
             cache_read: 0,
             prompt_total: 0,
             llm_ms: 0,
-            preset: "balanced".to_string(),
+            max_output_tokens: None,
             reasoning_effort: None,
+            loading_levels: false,
             customs: Vec::new(),
             pin_count: 0,
             jobs_running: 0,
@@ -523,7 +524,18 @@ impl Screen {
                 }
                 self.active_tools.insert(id.clone(), name.clone());
                 self.flush_streaming();
-                self.transcript.start_tool(id, name, summary);
+                self.transcript.queue_tool(id, name, summary);
+            }
+            AgentEvent::ToolRunning { id } => self.transcript.mark_running(&id),
+            AgentEvent::RecoveringOutput { tools, attempt } => {
+                let action = if tools {
+                    "Rebuilding incomplete tool batch"
+                } else {
+                    "Continuing answer"
+                };
+                let note = format!("{action} ({attempt})");
+                self.audit.notes.push(note.clone());
+                self.flash(note);
             }
             AgentEvent::ToolEnd {
                 id,
@@ -677,7 +689,7 @@ impl Screen {
         let target = self.target();
         self.audit.notes.push(format!(
             "{} · {} · {} · {}",
-            target.model, target.preset, target.permission, target.cwd
+            target.model, target.effort, target.permission, target.cwd
         ));
         self.task_progress = false;
         self.auto_compacting = false;
@@ -753,10 +765,20 @@ impl Screen {
         }
     }
 
+    fn output_label(&self) -> String {
+        match self.max_output_tokens {
+            Some(n) => n.to_string(),
+            None if self.provider_desc.starts_with("anthropic ") => {
+                format!("{} (default)", crate::llm::anthropic::MAX_TOKENS)
+            }
+            None => "default".into(),
+        }
+    }
+
     fn open_settings(&mut self, sess: &SessionState) {
         self.overlay = Some(Overlay::Settings(settings::SettingsPanel::new(
             sess.config_file.is_some(),
-            sess.cfg.preset_names(),
+            self.effort_levels(&sess.cfg),
         )));
     }
 
@@ -1160,8 +1182,16 @@ impl Screen {
         self.arguments = None;
         self.cmd_sel.set(0);
         let line = self.input.text.clone();
-        let comp = super::console::arg_completions(cfg, &line, provider, model)
-            .or_else(|| theme_arg_completion(&line));
+        let comp = super::console::arg_completions(
+            cfg,
+            &line,
+            self.model_provider.as_deref().or(provider),
+            self.model_provider
+                .as_ref()
+                .map(|_| self.provider_model.as_str())
+                .or(model),
+        )
+        .or_else(|| theme_arg_completion(&line));
         let Some((start, candidates)) = comp else {
             return;
         };

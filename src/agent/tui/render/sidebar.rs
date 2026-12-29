@@ -410,6 +410,10 @@ fn file_line(file: &TouchedFile, width: usize, theme: Theme) -> Line<'static> {
             theme.glyphs.err,
             Style::default().fg(theme.err),
         )),
+        ToolState::Queued => facts.push(Span::styled(
+            theme.glyphs.open_circle,
+            Style::default().fg(theme.dim),
+        )),
         ToolState::Running => facts.push(Span::styled(
             theme.glyphs.play,
             Style::default().fg(theme.accent),

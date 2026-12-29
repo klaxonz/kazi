@@ -21,7 +21,7 @@ use super::{LlmError, Provider, ProviderSettings};
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 pub const API_VERSION: &str = "2023-06-01";
 /// Anthropic requires an explicit output budget; a plain default for chat tasks.
-const MAX_TOKENS: u32 = 4096;
+pub(crate) const MAX_TOKENS: u32 = 4096;
 
 /// Per-`content_block` accumulator for streaming.
 #[derive(Default)]
@@ -31,6 +31,7 @@ struct BlockAcc {
     name: String,
     text: String,
     json: String,
+    input: Option<Value>,
 }
 
 pub struct AnthropicProvider {
@@ -194,16 +195,19 @@ impl AnthropicProvider {
     }
 
     fn wire_request(&self, req: &LlmRequest, stream: bool) -> Value {
+        let tuning = &self.tuning;
         let (system, messages) = Self::wire(&req.messages);
         let mut body = json!({
             "model": self.model,
-            // `/effort` sets this; without a preset the old constant applies so
-            // every endpoint keeps getting a valid, conservative budget.
-            "max_tokens": self.tuning.max_tokens.unwrap_or(MAX_TOKENS),
+            // Messages requires a positive budget even without a user limit.
+            "max_tokens": tuning.max_tokens.unwrap_or(MAX_TOKENS),
             "stream": stream,
             "messages": messages,
         });
-        if let Some(t) = self.tuning.temperature {
+        if let Some(effort) = &tuning.reasoning_effort {
+            body["output_config"] = json!({"effort": effort});
+        }
+        if let Some(t) = tuning.temperature {
             body["temperature"] = json!(t);
         }
         if !system.is_empty() {
@@ -284,6 +288,10 @@ impl Provider for AnthropicProvider {
         self.model.clone()
     }
 
+    fn reasoning_effort(&self) -> Option<&str> {
+        self.tuning.reasoning_effort.as_deref()
+    }
+
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError> {
         let resp = self
             .http
@@ -335,8 +343,7 @@ impl Provider for AnthropicProvider {
             tokio::select! {
                 chunk = stream.next() => match chunk {
                     Some(Ok(c)) => {
-                        let chunk = String::from_utf8_lossy(&c);
-                        for ev in decoder.push(&chunk) {
+                        for ev in decoder.push_bytes(&c) {
                             let Ok(v) = serde_json::from_str::<Value>(&ev.data) else { continue };
                             match v["type"].as_str().unwrap_or("") {
                                 "error" => {
@@ -347,6 +354,7 @@ impl Provider for AnthropicProvider {
                                     let idx = v["index"].as_u64().unwrap_or_default();
                                     let slot = blocks.entry(idx).or_default();
                                     let cb = &v["content_block"];
+                                    slot.input = cb.get("input").cloned();
                                     slot.kind = cb["type"].as_str().unwrap_or("").to_string();
                                     if let Some(id) = cb["id"].as_str() { slot.id = id.to_string(); }
                                     if let Some(n) = cb["name"].as_str() { slot.name = n.to_string(); }
@@ -401,6 +409,8 @@ impl Provider for AnthropicProvider {
                         }
                     }
                     Some(Err(e)) => return Err(LlmError::Network(e)),
+                    None if stop_reason.is_none() =>
+                        return Err(LlmError::Stream("stream ended before a completion signal".into())),
                     None => break 'outer,
                 },
             }
@@ -422,8 +432,11 @@ impl Provider for AnthropicProvider {
                         b.id.clone()
                     },
                     name: b.name,
-                    arguments: serde_json::from_str(&b.json)
-                        .unwrap_or_else(|_| Value::String(b.json.clone())),
+                    arguments: if b.json.is_empty() {
+                        b.input.unwrap_or_else(|| json!({}))
+                    } else {
+                        serde_json::from_str(&b.json).unwrap_or(Value::String(b.json))
+                    },
                 }),
                 _ => {}
             }
@@ -442,7 +455,7 @@ impl Provider for AnthropicProvider {
 
     /// `GET /v1/models` — Anthropic lists models on the same `data[].id`
     /// envelope as OpenAI, so the parser is shared with [`super::openai`].
-    async fn list_models(&self) -> Result<Vec<String>, LlmError> {
+    async fn model_info(&self) -> Result<Vec<super::ModelInfo>, LlmError> {
         let resp = self
             .http
             .get(format!("{}/v1/models", self.base))
@@ -457,7 +470,7 @@ impl Provider for AnthropicProvider {
             return Err(LlmError::http_with(status, &body, retry_after));
         }
         let v: Value = resp.json().await?;
-        Ok(super::openai::OpenAiProvider::parse_models(&v))
+        Ok(super::ModelInfo::parse_list(&v))
     }
 }
 
@@ -520,7 +533,27 @@ mod tests {
     }
 
     #[test]
-    fn preset_reaches_the_wire() {
+    fn native_effort_is_independent_of_the_required_output_budget() {
+        let req = LlmRequest {
+            messages: vec![Message::user("hi")],
+            tools: vec![],
+        };
+        for stream in [true, false] {
+            let body = provider(Default::default()).wire_request(&req, stream);
+            assert!(body.get("output_config").is_none() && body.get("temperature").is_none());
+            let tuning = super::super::Tuning {
+                reasoning_effort: Some("max".into()),
+                ..Default::default()
+            };
+            let explicit = provider(tuning).wire_request(&req, stream);
+            assert_eq!(explicit["output_config"]["effort"], "max");
+            assert_eq!(explicit["max_tokens"], body["max_tokens"]);
+            assert!(explicit.get("temperature").is_none());
+        }
+    }
+
+    #[test]
+    fn explicit_tuning_reaches_the_wire() {
         let tuning = super::super::Tuning {
             temperature: Some(0.2),
             max_tokens: Some(8192),
@@ -534,7 +567,7 @@ mod tests {
         assert_eq!(body["temperature"], 0.2);
         assert_eq!(
             body["max_tokens"], 8192,
-            "a preset overrides the 4096 default"
+            "explicit output limit overrides the required fallback"
         );
     }
 

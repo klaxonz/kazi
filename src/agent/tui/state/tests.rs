@@ -250,10 +250,10 @@ async fn saved_queue_restores_paused_with_draft_and_retries_failed_head() {
     assert!(notice.contains("Interrupted") && notice.contains("/queue"));
     assert!(!notice.contains("draft 草稿") && !notice.contains("later"));
     recovered.queue_paused = false;
-    recovered.preset = "different".into();
+    recovered.reasoning_effort = Some("different".into());
     assert!(recovered.next_queued_task().is_none());
     assert!(recovered.queue_paused);
-    recovered.preset = screen.preset.clone();
+    recovered.reasoning_effort = screen.reasoning_effort.clone();
     recovered.queue_paused = false;
     assert_eq!(recovered.next_queued_task().as_deref(), Some("first"));
     recovered.current_task = 1;

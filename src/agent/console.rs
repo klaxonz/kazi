@@ -112,8 +112,9 @@ impl Approver for StdinApprover {
 /// (headless progress; the TUI renders its own events).
 pub fn render_event(ev: &AgentEvent) {
     match ev {
-        AgentEvent::SubAgentStarted { model, preset } => {
-            eprintln!("{DIM}[sub] {model} · {preset} · started{RESET}");
+        AgentEvent::SubAgentStarted { model, effort } => {
+            let effort = effort.as_deref().unwrap_or("default");
+            eprintln!("{DIM}[sub] {model} · {effort} · started{RESET}");
         }
         AgentEvent::SubAgentDone { model, success, .. } => {
             let result = if *success { "finished" } else { "failed" };
@@ -127,6 +128,15 @@ pub fn render_event(ev: &AgentEvent) {
         AgentEvent::TextDelta { text } => {
             print!("{text}");
             let _ = std::io::stdout().flush();
+        }
+        AgentEvent::ToolRunning { .. } => {}
+        AgentEvent::RecoveringOutput { tools, attempt } => {
+            let action = if *tools {
+                "rebuilding incomplete tool batch"
+            } else {
+                "continuing answer"
+            };
+            eprintln!("{DIM}[task] {action} ({attempt}){RESET}");
         }
         AgentEvent::ToolStart { name, summary, .. } => {
             println!();

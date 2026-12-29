@@ -318,7 +318,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
         }
         if target == &current {
             let settings =
-                sanitize_terminal(&format!("{}{sep}{}", target.preset, target.permission));
+                sanitize_terminal(&format!("{}{sep}{}", target.effort, target.permission));
             let room = usize::from(width).saturating_sub(settings.width() + sep.width());
             let model = super::list::clip_middle(
                 &sanitize_terminal(&target.model),
@@ -331,7 +331,8 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
             details.push(("Queued settings -> current settings".into(), theme.warn));
             for (field, old, new) in [
                 ("Model", &target.model, &current.model),
-                ("Preset", &target.preset, &current.preset),
+                ("Reasoning", &target.effort, &current.effort),
+                ("Output", &target.output, &current.output),
                 ("Permission", &target.permission, &current.permission),
                 ("Folder", &target.cwd, &current.cwd),
             ] {

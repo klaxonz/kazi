@@ -70,15 +70,16 @@ impl ComposerAction {
 
 pub(super) type ComposerHits = ui::Targets<ComposerAction>;
 
-/// A dial shows the active preset (or the provider's explicit effort).
+/// A dial marks the selected native reasoning level.
 /// Unknown custom values keep their name instead of guessing a level.
 pub(super) fn effort_dial(value: &str) -> Option<&'static str> {
     match value {
+        "default" => Some("◎"),
         "off" | "none" => Some("○"),
         "minimal" => Some("◌"),
-        "fast" | "low" => Some("◔"),
-        "balanced" | "medium" => Some("◐"),
-        "deep" | "high" => Some("◕"),
+        "low" => Some("◔"),
+        "medium" => Some("◐"),
+        "high" => Some("◕"),
         "xhigh" | "max" => Some("●"),
         _ => None,
     }
@@ -498,7 +499,7 @@ impl Screen {
         let width = usize::from(area.width);
         let clean = |s: &str| super::theme::sanitize_terminal(s).replace('\n', " ");
         let model = clean(&self.model_label());
-        let value = self.reasoning_effort.as_deref().unwrap_or(&self.preset);
+        let value = self.effort_label();
         let dial = effort_dial(value).filter(|_| !t.ascii());
         let effort = clean(dial.unwrap_or(value));
         let gap = match width {
@@ -950,6 +951,7 @@ impl Screen {
                 || waiting
                 || self.compaction.is_some()
                 || self.auto_compacting
+                || self.active_tools.values().any(|name| name == "delegate")
                 || (!self.active_tools.is_empty() && self.reading.get().is_some())
             {
                 let label = format!(
@@ -1052,8 +1054,26 @@ impl Screen {
             .map_or(0, |started| started.elapsed().as_secs());
         let activity = if self.compaction.is_some() || self.auto_compacting {
             "Compacting"
-        } else if self.active_tools.len() > 1 {
-            return format!("{} tools pending", self.active_tools.len());
+        } else if self.active_tools.len() > 1
+            || self.active_tools.values().any(|name| name == "delegate")
+        {
+            let queued = self.transcript.queued_count();
+            let running = self.active_tools.len().saturating_sub(queued);
+            let kind = if self.active_tools.values().all(|name| name == "delegate") {
+                "Agents"
+            } else {
+                "Tools"
+            };
+            let full = format!(
+                "{kind}  {running} running{}{} queued",
+                self.theme.separator(),
+                queued
+            );
+            return if full.width() <= width {
+                full
+            } else {
+                format!("{running} running / {queued} queued")
+            };
         } else if let Some(name) = self.active_tools.values().next() {
             match name.as_str() {
                 "read_file" | "list_dir" => "Reading",
@@ -1061,7 +1081,6 @@ impl Screen {
                 "run_command" => return "Command queued".into(),
                 "write_file" | "apply_patch" | "delete_file" | "move_file" => "Editing",
                 "fetch_url" => "Fetching",
-                "delegate" => "Delegating",
                 _ => "Running tool",
             }
         } else {

@@ -264,7 +264,7 @@ fn home_and_chat_open_on_the_same_empty_writing_line() {
         term.draw(|f| s.draw(f)).unwrap();
         let rows = frame_rows(&term);
         assert!(!rows[0].contains("D:/tmp"));
-        assert!(rows[18].contains("◐ stub-provider") && rows[18].contains("📁 D:/tmp"));
+        assert!(rows[18].contains("◎ stub-provider") && rows[18].contains("📁 D:/tmp"));
         assert!(s.input.text.is_empty() && rows[17].trim().is_empty());
         assert_eq!(
             rows[19].split_whitespace().collect::<Vec<_>>(),
@@ -362,11 +362,11 @@ fn composer_uses_the_active_palette_without_masking_warnings() {
             let info = &frame_rows(&term)[18];
             let color = |label| term.backend().buffer()[position_of(&term, label)].fg;
             if t.ascii() {
-                assert!(info.contains("balanced deepseek-v4.1-flash") && info.contains("git main"));
+                assert!(info.contains("default deepseek-v4.1-flash") && info.contains("git main"));
                 assert!(info.is_ascii());
             } else {
                 assert!(info.contains("📁 ~/Code/kazi  ⑂ main"), "{info}");
-                for label in ["╭─", "◐", "deepseek-v4.1-flash", "⑂", "60k", "─╯"] {
+                for label in ["╭─", "◎", "deepseek-v4.1-flash", "⑂", "60k", "─╯"] {
                     assert_eq!(color(label), t.accent, "{name:?} {label}");
                 }
                 assert_eq!(color("━"), fill);
@@ -381,15 +381,14 @@ fn composer_uses_the_active_palette_without_masking_warnings() {
 fn effort_is_a_stable_and_reversible_control() {
     let mut s = test_screen();
     let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
-    for (preset, effort, mark) in [
-        ("fast", Some("low"), "◔"),
-        ("balanced", None, "◐"),
-        ("deep", Some("high"), "◕"),
-        ("custom", Some("xhigh"), "●"),
-        ("custom", Some("none"), "○"),
-        ("custom", None, "custom"),
+    for (effort, mark) in [
+        (Some("low"), "◔"),
+        (None, "◎"),
+        (Some("high"), "◕"),
+        (Some("xhigh"), "●"),
+        (Some("none"), "○"),
+        (Some("custom"), "custom"),
     ] {
-        s.preset = preset.into();
         s.reasoning_effort = effort.map(str::to_owned);
         for busy in [false, true] {
             s.busy = busy;
@@ -428,7 +427,7 @@ fn resizing_moves_the_project_and_its_click_target_together() {
             "{}",
             rows[y]
         );
-        assert!(rows[18].contains("◐ deepseek-v4.1-flash") && rows[18].contains("Auto-approve"));
+        assert!(rows[18].contains("◎ deepseek-v4.1-flash") && rows[18].contains("Auto-approve"));
         assert!(rows[18].contains("77.1%") && rows[18].contains("60k"));
         assert!(rows[19].contains("继续"));
         for label in ["📁", "D:/Code", "kazi"] {
@@ -456,12 +455,12 @@ fn a_sixty_column_draft_uses_padding_before_clipping_the_model() {
         let fields = row.split_whitespace().collect::<Vec<_>>();
         assert_eq!(
             &fields[1..6],
-            &["◐", "deepseek-v4.1-flash", "Read-only", pct, limit],
+            &["◎", "deepseek-v4.1-flash", "Read-only", pct, limit],
             "{row}"
         );
         for (label, action) in [
             ("deepseek-v4.1-flash", ComposerAction::Command("model")),
-            ("◐", ComposerAction::Effort),
+            ("◎", ComposerAction::Effort),
             ("Read-only", ComposerAction::Permissions),
             (limit, ComposerAction::Command("context")),
         ] {
@@ -612,7 +611,7 @@ fn composer_status_links_match_their_drawn_fields() {
     };
     assert_eq!(action_at(&s, "D:/tmp"), Some(ComposerAction::Directory));
     assert_eq!(action_at(&s, "Edit"), Some(ComposerAction::Permissions));
-    assert_eq!(action_at(&s, "◐"), Some(ComposerAction::Effort));
+    assert_eq!(action_at(&s, "◎"), Some(ComposerAction::Effort));
     assert_eq!(
         action_at(&s, "stub-provider"),
         Some(ComposerAction::Command("model"))
@@ -631,7 +630,7 @@ fn composer_status_links_match_their_drawn_fields() {
     let mut busy = Terminal::new(TestBackend::new(140, 12)).unwrap();
     busy.draw(|f| s.draw(f)).unwrap();
     let footer = &frame_rows(&busy)[9];
-    assert!(!footer.contains("stub-provider") && !footer.contains('◐'));
+    assert!(!footer.contains("stub-provider") && !footer.contains('◎'));
     assert!(footer.trim().is_empty());
     assert!(frame_rows(&busy)[11].contains("Queue  ■"));
     assert_eq!(
@@ -3529,5 +3528,41 @@ fn page_feedback_keeps_the_list_preview_and_footer_in_place() {
         assert_eq!(changed.len(), 1);
         assert!(changed[0].0.contains("Copied"));
         assert!(after.iter().position(|s| s.contains("Copied")).unwrap() < usize::from(hit.area.y));
+    }
+}
+
+#[test]
+fn agent_cards_distinguish_queued_running_and_finished() {
+    let mut screen = test_screen();
+    screen.begin_task("Analyze all six topics");
+    for id in 0..6 {
+        screen.consume(AgentEvent::ToolStart {
+            id: id.to_string(),
+            name: "delegate".into(),
+            summary: format!("Investigate topic {id}"),
+        });
+    }
+    for id in 0..4 {
+        screen.consume(AgentEvent::ToolRunning { id: id.to_string() });
+    }
+    screen.consume(AgentEvent::ToolEnd {
+        id: "1".into(),
+        name: "delegate".into(),
+        is_error: false,
+        preview: "Done".into(),
+        output: "Research complete".into(),
+        diff: None,
+        elapsed_ms: 1200,
+    });
+    for width in [80, 120] {
+        let mut term = Terminal::new(TestBackend::new(width, 26)).unwrap();
+        term.draw(|f| screen.draw(f)).unwrap();
+        let frame = frame_rows(&term).join("\n");
+        assert!(
+            frame.contains("3 running") && frame.contains("2 queued"),
+            "{frame}"
+        );
+        assert_eq!(frame.matches("Queued Agent").count(), 2, "{frame}");
+        assert!(frame.contains("Research complete"), "{frame}");
     }
 }

@@ -80,7 +80,7 @@ fn report_sub(event: super::AgentEvent) {
 #[async_trait::async_trait]
 impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
     async fn run_sub(&self, prompt: &str, read_only: bool) -> Result<String, String> {
-        self.run_selected(prompt, read_only, None, None).await
+        self.run_selected(prompt, read_only, None).await
     }
 
     fn models(&self) -> Vec<String> {
@@ -106,13 +106,10 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
         prompt: &str,
         read_only: bool,
         model: Option<&str>,
-        preset: Option<&str>,
     ) -> Result<String, String> {
-        const REPORT_CAP: usize = 4_000;
         let mut provider = self.provider.clone();
         let mut window = self.max_context_tokens;
         let mut id = provider.model_hint();
-        let mut effort = "inherited".to_owned();
         let mut price = None;
         let mut budget = None;
         if let Some((cfg, nick)) = &self.config {
@@ -131,32 +128,19 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
                 .split_once('/')
                 .filter(|(_, name)| !name.trim().is_empty())
                 .ok_or_else(|| "Expected a delegate provider/model".to_string())?;
-            let mut settings = cfg.as_ref().clone();
-            if let Some(preset) = preset.or(cfg
-                .agent
-                .delegate_preset
-                .as_deref()
-                .filter(|name| !name.is_empty()))
-            {
-                if !cfg.preset_names().iter().any(|name| name == preset) {
-                    return Err(format!("Unknown delegate preset `{preset}`"));
-                }
-                settings.agent.preset = Some(preset.to_owned());
-            }
-            effort = settings.active_preset().0;
-            if target != current || effort != cfg.active_preset().0 {
-                let mut selected = settings
+            if target != current {
+                let mut selected = cfg
                     .settings_for_nick(target_nick)
                     .map_err(|error| error.to_string())?;
                 selected.model = target_model.to_owned();
-                provider =
-                    Agent::provider_arc(&settings, selected).map_err(|error| error.to_string())?;
+                selected.tuning = cfg.tuning_for(target_nick, target_model);
+                provider = Agent::provider_arc(cfg, selected).map_err(|error| error.to_string())?;
             }
             window = context_budget(cfg, target_model);
             id = target.to_owned();
             price = cfg.price_for(target_model).cloned();
             budget = cfg.agent.max_usd_per_task;
-        } else if model.is_some() || preset.is_some() {
+        } else if model.is_some() {
             return Err("No model configuration for this delegate".into());
         }
         // `derive` gives the sub-agent its OWN permission cell: a read-only
@@ -170,6 +154,9 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
         ctx.subagent = None; // delegation cannot nest
         ctx.checkpointing = None; // sub-agent edits are not a /undo epoch
         ctx.todos = None; // its plan is its own
+        if read_only {
+            ctx.jobs = None; // never let a reader stop the parent's background jobs
+        }
         ctx.reviewer = None;
         ctx.approver = crate::tools::subagent::scope_approver(&ctx.approver);
         let mut sub = Agent::with_parallel(
@@ -179,13 +166,16 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
             Some(self.system.clone()),
             self.max_rounds.clamp(1, 12),
             window,
-            4,
+            self.config
+                .as_ref()
+                .and_then(|(cfg, _)| cfg.agent.max_parallel_tools)
+                .unwrap_or(DEFAULT_MAX_PARALLEL),
         );
         sub.set_price(price);
         sub.max_usd_per_task = budget;
         report_sub(super::AgentEvent::SubAgentStarted {
             model: id.clone(),
-            preset: effort,
+            effort: sub.provider().reasoning_effort().map(str::to_owned),
         });
         let mut latency = 0;
         let mut first = None;
@@ -213,18 +203,7 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
             latency_ms: latency,
             ttft_ms: first,
         });
-        match result {
-            Ok(text) => {
-                let total = text.chars().count();
-                Ok(if total > REPORT_CAP {
-                    text.chars().take(REPORT_CAP).collect::<String>()
-                        + "\n[…sub-agent report truncated]"
-                } else {
-                    text
-                })
-            }
-            Err(e) => Err(format!("sub-agent failed: {e}")),
-        }
+        result.map_err(|e| format!("sub-agent failed: {e}"))
     }
 }
 
@@ -239,8 +218,9 @@ fn system_prompt_with(cwd: &std::path::Path, instructions: Option<&str>) -> Stri
          Working directory: {}.\n\n\
          Ground rules:\n\
          - Be concrete: real paths, counts, exit codes. Never invent facts.\n\
-         - Independent tool calls belong in the SAME round (they run in parallel);\n\
-         only sequence a call when it really needs an earlier result.\n\
+         - Batch independent reads and read-only delegates in the SAME round.\n\
+         For broad research, divide independent topics among readers, each with a short distinct title.\n\
+         Use concise standalone prompts and split large batches. Verify coverage before finishing.\n\
          - Read files before modifying them. Prefer the file tools over running\n\
            commands for pure inspection.\n\
          - If a tool fails, adjust its inputs or take another approach — never\n\
@@ -366,7 +346,11 @@ impl Agent {
             cfg.agent.max_parallel_tools.unwrap_or(DEFAULT_MAX_PARALLEL),
         )
         .with_feedback(cfg.agent.feedback_command.clone());
-        agent.preset = cfg.active_preset().0;
+        agent.max_parallel_agents = cfg
+            .agent
+            .max_parallel_agents
+            .unwrap_or(DEFAULT_MAX_PARALLEL)
+            .max(1);
         agent.max_usd_per_task = cfg.agent.max_usd_per_task;
         agent.price = cfg.price_for(&agent.provider_model()).cloned();
         agent.vision = cfg.providers.get(&nick).and_then(|e| e.vision);

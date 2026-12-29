@@ -266,6 +266,12 @@ pub struct LlmResponse {
 }
 
 impl LlmResponse {
+    pub fn length_limited(&self) -> bool {
+        matches!(
+            self.stop_reason.as_deref(),
+            Some("length" | "max_tokens" | "max_output_tokens")
+        )
+    }
     pub fn has_tool_calls(&self) -> bool {
         !self.tool_calls.is_empty()
     }

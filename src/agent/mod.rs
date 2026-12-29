@@ -24,6 +24,7 @@ pub mod tui;
 
 mod attachments;
 mod compaction;
+mod output;
 mod setup;
 mod task;
 
@@ -55,6 +56,8 @@ pub enum AgentError {
         "reached the {0}-round budget without a final answer — narrow the task, or raise agent.max_rounds in config"
     )]
     RoundsExceeded(u32),
+    #[error("incomplete response: {0}")]
+    IncompleteOutput(&'static str),
     /// Stopped on request (Esc in the TUI / cancel token). History is kept.
     #[error("task cancelled")]
     Cancelled,
@@ -77,7 +80,7 @@ pub enum AgentError {
 pub enum AgentEvent {
     SubAgentStarted {
         model: String,
-        preset: String,
+        effort: Option<String>,
     },
     SubAgentDone {
         model: String,
@@ -96,10 +99,12 @@ pub enum AgentEvent {
         context_tokens: u64,
     },
     /// Assistant text fragment, in order.
-    TextDelta {
-        text: String,
-    },
-    /// A tool call is starting. `id` matches the wire call id, so parallel
+    TextDelta { text: String },
+    /// The scheduler admitted this call after approvals and queuing.
+    ToolRunning { id: String },
+    /// The next request repairs a truncated response without replaying tools.
+    RecoveringOutput { tools: bool, attempt: u32 },
+    /// Open a queued tool card. `id` matches the wire call id, so parallel
     /// calls never get their cards crossed; `summary` is a one-line digest of
     /// the arguments (path, command, query...).
     ToolStart {
@@ -109,9 +114,7 @@ pub enum AgentEvent {
     },
     /// The model's plan checklist changed: `(content, status)` pairs, in
     /// order. Emitted after a tool round when `todo_write` ran.
-    TodosUpdated {
-        items: Vec<(String, String)>,
-    },
+    TodosUpdated { items: Vec<(String, String)> },
     /// Tool call finished: error flag, one-line preview, the full (capped)
     /// output for an expanded UI card, an optional unified diff when the tool
     /// rewrote a file, and how long it took.
@@ -145,10 +148,7 @@ pub enum AgentEvent {
     },
     /// Auto-compact finished: `note` describes what happened, `est_tokens`
     /// is the post-compaction context estimate.
-    AutoCompactDone {
-        note: String,
-        est_tokens: u64,
-    },
+    AutoCompactDone { note: String, est_tokens: u64 },
     /// A provider round completed: `round` is 1-based, `usage` is the
     /// running per-task totals. Lets UIs show progress during long runs.
     RoundDone {
@@ -170,9 +170,7 @@ pub enum AgentEvent {
     /// Review mode: a round staged its writes and the changeset is waiting for
     /// a verdict. `files` are display paths with their `+added/-removed`
     /// counts, so a UI can render the summary without holding the agent.
-    ChangesetPending {
-        files: Vec<(String, usize, usize)>,
-    },
+    ChangesetPending { files: Vec<(String, usize, usize)> },
 }
 
 /// One plain safety trim, kept so `/context` can answer "what was cut".
@@ -240,6 +238,7 @@ pub struct Agent {
     /// Max read tools dispatched concurrently within one round. Results are
     /// re-ordered back to call order so wire ids stay consistent.
     max_parallel_tools: usize,
+    max_parallel_agents: usize,
     /// Token usage of the CURRENT task (reset at run_task start).
     usage: Usage,
     delegated_usage: Usage,
@@ -262,9 +261,6 @@ pub struct Agent {
     /// Set when the provider has no usable credential: an actionable line the
     /// UI shows at startup and appends to auth-ish provider errors.
     auth_hint: Option<String>,
-    /// Active effort preset name (`fast` | `balanced` | `deep` | custom),
-    /// shown in the header and carried across provider rebuilds.
-    preset: String,
     /// USD budget for one task (`agent.max_usd_per_task`); `None` = no guard.
     max_usd_per_task: Option<f64>,
     /// Price entry for the active model (`[usage.prices]`), if configured.
@@ -335,6 +331,7 @@ impl Agent {
             max_rounds: max_rounds.max(1),
             max_context_tokens,
             max_parallel_tools: max_parallel_tools.max(1),
+            max_parallel_agents: DEFAULT_MAX_PARALLEL,
             usage: Usage::default(),
             delegated_usage: Usage::default(),
             delegated_cost: None,
@@ -344,7 +341,6 @@ impl Agent {
             feedback: None,
             nick: String::new(),
             auth_hint: None,
-            preset: "balanced".to_string(),
             max_usd_per_task: None,
             price: None,
             cost_usd: 0.0,
@@ -425,17 +421,6 @@ impl Agent {
     /// even if the most recent summarizer failed before dropping any messages.
     pub(crate) fn reset_context_ledger(&mut self) {
         self.context_stats = ContextStats::default();
-    }
-
-    /// Active effort preset (`/effort`, header badge).
-    pub fn preset(&self) -> &str {
-        &self.preset
-    }
-
-    /// Repoint the preset label (the provider already carries the tuning it
-    /// was built with; this keeps the header and `/status` honest).
-    pub fn set_preset(&mut self, name: String) {
-        self.preset = name;
     }
 
     /// Per-task USD budget, when configured.
