@@ -253,8 +253,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/details",
-        args: "[on|off]",
-        help: "toggle tool preview detail (Ctrl+O)",
+        args: "[smart|detailed|compact|hidden]",
+        help: "save tool display mode (Ctrl+O for temporary switch)",
         arg: ArgKind::Toggle,
     },
     CmdSpec {
@@ -615,7 +615,10 @@ pub fn arg_completions(
             current_model.unwrap_or_default()
         )),
         "/output" => vec!["default".into()],
-        "/yolo" | "/details" => ["on", "off"].map(str::to_string).into(),
+        "/details" => ["smart", "detailed", "compact", "hidden"]
+            .map(str::to_string)
+            .into(),
+        "/yolo" => ["on", "off"].map(str::to_string).into(),
         "/sidebar" => ["on", "off", "show", "hide"].map(str::to_string).into(),
         "/branch" => vec!["--from".into()],
         "/find" => vec!["--regex".into()],

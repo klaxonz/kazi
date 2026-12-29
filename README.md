@@ -74,7 +74,7 @@ provider = "deepseek"            # default when --provider is omitted
 
 [ui]
 theme = "dark"                   # dark | light | nord | solarized | mono (preview with /theme)
-# details = true                 # start with detailed tool previews (Ctrl+O)
+# tools = "smart"                # smart | detailed | compact | hidden
 # bell = true                    # ring the terminal when a task finishes
 
 [agent]
@@ -213,15 +213,19 @@ Chat and `run` share the same engine and sessions.
 - **Follow tool calls in order.** Consecutive reads, directory listings and file
   lookups share a short tree. Groups of six or more and repeated URL fetches
   start folded. Click the heading to toggle a group. Failed and stopped calls
-  stay visible. Searches show the scope, match count and the first few hits.
+  stay visible. Searches show the scope and match count. Expand for hits.
   Edits show changed lines and open their patch when clicked.
 - **Watch a command run.** Queued commands wait for execution before the timer
-  starts. Each running command shows its latest five lines. The panel keeps
-  the result and exit status when the command finishes. Failures retain the
-  ends of both output streams. Click to expand to ten rows or click again
+  starts. Smart mode shows the latest five lines in place and folds ordinary
+  successes to one row. Failures keep their diagnostics. A supplied intent
+  accompanies the actual command or target. Click to expand to ten rows or again
   to collapse. Live text stays out of search and copy until the result arrives.
 - **Inspect a result in place.** Click an individual file or fetch to preview
-  up to eight wrapped rows. `Ctrl+O` switches the default preview density.
+  up to eight wrapped rows. `Ctrl+O` cycles through Smart, Detailed (arguments,
+  previews and timings), Compact (one row per call or group) and Hidden
+  (approvals, failures and changes remain visible) for this session only.
+  Save a default in `F2` → Tool previews or with `/details smart|detailed|compact|hidden`.
+  Older `details = true` and `false` select Detailed and Compact respectively.
 - **Read the full output.** Click `Full output` below a long preview or
   `Ctrl+click` the tool. `Ctrl+G` opens the latest result and `/last [n]` opens
   retained output. The full-screen reader wraps long lines. Press `w` to switch
@@ -265,7 +269,7 @@ Chat and `run` share the same engine and sessions.
 - **Follow a sub-agent.** Press `F4`, click Agents, or run `/agents`. Use `↑↓` to switch between live workers. The preview shows the model, elapsed time, recent tools and retry activity. `Enter` opens a searchable snapshot. `Esc` returns to the live list or chat.
 - **Retry one failed agent.** Once the parent task finishes, select a failed read-only agent and press `r`. Kazi checks that its original request is still in history and its model remains approved. The new attempt returns its own report without rerunning the parent or siblings. Writable agents require a fresh request. The list covers the latest delegation task in the current open chat and resets on session change.
 - **Check a plan or job.** In `/plan` or `/jobs`, use the arrow keys to select an item. Press `Enter` for the full plan or the selected job's latest 60 lines. Press `Ctrl+F` to search, `c` to copy and `Esc` to return. The job list keeps your selection when a process finishes. `/jobs <id>` opens that job directly.
-- **Keep reading while changing settings.** In `F2` settings, use `Enter` or `Space` to toggle tool previews, the sidebar or the completion bell. Review permission changes before applying them with `Enter`. Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
+- **Keep reading while changing settings.** In `F2` settings, press `t` to choose a tool display mode or use `Enter` to toggle the sidebar or completion bell. Review permission changes before applying them with `Enter`. Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
 - **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models` and `/cost` open a reader. An empty plan or queue gives a brief message in the composer. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
 - **Continue interrupted work.** Stopping or losing a stream keeps the question, visible answer and completed tool results in the chat. Type a follow-up or use `/retry continue` to build on them. Check uncertain command outcomes before acting again. Stopping leaves file edits in place. Use **View diff** or `/undo` to review changes. File recovery cannot reverse external actions.
 - **Regenerate or edit.** `/retry` starts again from the original question. Text and known reads can be retried directly. Earlier writes, commands and uncertain actions require confirmation. `/retry edit` borrows the composer and Esc restores the existing draft and caret. `/retry check` opens the recorded check output. In `/model`, Enter switches without sending. F8 reviews an eligible retry on a new model and `y` confirms. Open **More** or `/task` for details. In F5, press F2 to expand earlier attempts, including their errors and patches.
@@ -320,7 +324,7 @@ a running task or switches between writing and browsing when idle.
 | Find | `Ctrl+E` opens the selected hit, `Ctrl+U` clears the query, `Ctrl+R` searches sessions. |
 | Saved sessions | `F2` star, `F3` preview, `F4` branch, `Delete` opens a named confirmation. In the preview, `F3` / `Shift+F3` navigate matches. |
 | Model list | `Enter` selects for this chat. `F6` / `F7` review config changes, `F8` reviews an eligible retry, `F9` sends a test. |
-| Transcript | `PgUp/PgDn` scroll, `Ctrl+Home/End` jump, `Ctrl+O` toggles preview density, `Ctrl+B` toggles the sidebar. |
+| Transcript | `PgUp/PgDn` scroll, `Ctrl+Home/End` jump, `Ctrl+O` cycles tool display modes, `Ctrl+B` toggles the sidebar. |
 
 `Ctrl+C` is a global interrupt. It stops a running task, including during
 approval or file review. At idle it requests exit. `Ctrl+D` deletes forward

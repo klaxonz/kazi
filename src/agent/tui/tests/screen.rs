@@ -199,6 +199,8 @@ fn events_build_markdown_and_tool_cards() {
         text: "looking **now**".into(),
     });
     s.consume(AgentEvent::ToolStart {
+        intent: None,
+        arguments: serde_json::Value::Null,
         id: "t1".into(),
         name: "read_file".into(),
         summary: "src/main.rs".into(),
@@ -230,6 +232,8 @@ fn live_fetch_events_render_the_supplied_result_preview() {
     let mut screen = test_screen();
     for (id, title) in [("a", "First page"), ("b", "Second page")] {
         screen.consume(AgentEvent::ToolStart {
+            intent: None,
+            arguments: serde_json::Value::Null,
             id: id.into(),
             name: "fetch_url".into(),
             summary: format!("https://example.test/{id}"),
@@ -1297,6 +1301,8 @@ fn failed_tool_round_requires_review_even_without_a_checkpoint() {
     screen.current_task = 7;
     screen.begin_task("test");
     screen.consume(AgentEvent::ToolStart {
+        intent: None,
+        arguments: serde_json::Value::Null,
         id: "run".into(),
         name: "run_command".into(),
         summary: "cargo test".into(),
@@ -1421,6 +1427,8 @@ fn activity_tracks_parallel_tools_and_the_first_response() {
     assert!(screen.usage_report().contains("first token: 125 ms"));
     for name in ["read_file", "run_command"] {
         screen.consume(AgentEvent::ToolStart {
+            intent: None,
+            arguments: serde_json::Value::Null,
             id: name.into(),
             name: name.into(),
             summary: "testing".into(),
@@ -2387,6 +2395,8 @@ fn seven_fetches_expand_one_result_at_a_time_and_return_to_the_draft() {
 fn a_long_result_reveals_the_full_output_link_without_losing_its_owner() {
     let mut s = test_screen();
     s.consume(AgentEvent::ToolStart {
+        intent: None,
+        arguments: serde_json::Value::Null,
         id: "a".into(),
         name: "run_command".into(),
         summary: "cargo test".into(),
@@ -2581,6 +2591,8 @@ fn draw_never_panics_at_small_or_odd_sizes() {
         s.est_tokens = 59_000;
         s.push_notice(Level::Warn, "a warning");
         s.consume(AgentEvent::ToolStart {
+            intent: None,
+            arguments: serde_json::Value::Null,
             id: "z".into(),
             name: "run_command".into(),
             summary: "cargo test".into(),
@@ -2995,6 +3007,18 @@ fn finishing_a_tool_card_remeasures_and_shows_its_output() {
         None,
         5,
     );
+    term.draw(|f| s.draw(f)).unwrap();
+    let smart = frame_rows(&term).join("\n");
+    assert!(
+        smart.contains("✓ Command cargo test") && !smart.contains("all green"),
+        "{smart}"
+    );
+    assert_eq!(
+        s.transcript
+            .entry_rows(s.theme, s.body_width.get(), tool_entry),
+        running_rows
+    );
+    assert!(s.transcript.toggle_output(tool_entry));
     term.draw(|f| s.draw(f)).unwrap();
     assert!(
         frame_rows(&term).join("\n").contains("all green"),
@@ -3471,6 +3495,8 @@ fn approval_is_near_the_command_and_waiting_time_is_not_execution_time() {
         std::time::Instant::now() - std::time::Duration::from_secs(55),
     ));
     s.consume(AgentEvent::ToolStart {
+        intent: None,
+        arguments: serde_json::Value::Null,
         id: "a".into(),
         name: "run_command".into(),
         summary: "python check.py".into(),
@@ -3648,6 +3674,8 @@ fn a_live_panel_can_be_opened_before_a_copyable_result_exists() {
     let mut s = test_screen();
     s.begin_task("check");
     s.consume(AgentEvent::ToolStart {
+        intent: None,
+        arguments: serde_json::Value::Null,
         id: "cmd".into(),
         name: "run_command".into(),
         summary: "cargo check".into(),
@@ -3702,6 +3730,8 @@ fn active_command_progress_remains_accessible_while_reading_history() {
     s.begin_task("check both packages");
     for id in ["one", "two"] {
         s.consume(AgentEvent::ToolStart {
+            intent: None,
+            arguments: serde_json::Value::Null,
             id: id.into(),
             name: "run_command".into(),
             summary: format!("python audit.py {id}"),
@@ -3794,6 +3824,8 @@ fn agent_cards_distinguish_queued_running_and_finished() {
     screen.begin_task("Analyze all six topics");
     for id in 0..6 {
         screen.consume(AgentEvent::ToolStart {
+            intent: None,
+            arguments: serde_json::Value::Null,
             id: id.to_string(),
             name: "delegate".into(),
             summary: format!("Investigate topic {id}"),
@@ -3820,6 +3852,17 @@ fn agent_cards_distinguish_queued_running_and_finished() {
             "{frame}"
         );
         assert_eq!(frame.matches("Queued Agent").count(), 2, "{frame}");
-        assert!(frame.contains("Research complete"), "{frame}");
+        assert_eq!(
+            frame.matches("✓ Agent Investigate topic 1").count(),
+            1,
+            "{frame}"
+        );
+        assert!(!frame.contains("Research complete"), "{frame}");
+        screen.transcript.set_details(true);
+        term.draw(|f| screen.draw(f)).unwrap();
+        let detail = frame_rows(&term).join("\n");
+        assert_eq!(detail.matches("Research complete").count(), 1, "{detail}");
+        assert_eq!(detail.matches("Queued Agent").count(), 2, "{detail}");
+        screen.transcript.set_details(false);
     }
 }

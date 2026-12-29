@@ -17,7 +17,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit         ~3.6% ━──────┃── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit         ~4.2% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Four columns ===
    K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
@@ -38,7 +38,7 @@
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit         ~3.7% ━──────┃── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit         ~4.4% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Six columns ===
    K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
@@ -59,7 +59,7 @@
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit         ~3.9% ━──────┃── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit         ~4.5% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Table reader ===
  K   reading     📁 …\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -101,7 +101,7 @@ Table · 1/1 · c copy · Left/Right
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit         ~4.1% ━──────┃── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit         ~4.7% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Code ===
    K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
@@ -122,7 +122,7 @@ Table · 1/1 · c copy · Left/Right
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit         ~4.3% ━──────┃── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit         ~4.9% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Code reader ===
  K   reading     📁 …\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -164,7 +164,7 @@ Code · rust · 1/1 · c copy · w unwrap
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit         ~5.5% ━──────┃── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit         ~6.1% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Changed file ===
    K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
@@ -185,7 +185,7 @@ Code · rust · 1/1 · c copy · w unwrap
          No check configured
          › View diff   › Details   › Undo
 
-  ╭─ ◎ deepseek-chat  Edit         ~5.9% ━──────┃── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit         ~6.5% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Patch ===
    K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
@@ -227,5 +227,5 @@ Code · rust · 1/1 · c copy · w unwrap
          Before first answer
          /retry  /retry edit  Details  More
 
-  ╭─ ◎ deepseek-chat  Edit         ~5.9% ━──────┃── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit         ~6.6% ━──────┃── 60k ─╮
   ╰─                                                    ─╯

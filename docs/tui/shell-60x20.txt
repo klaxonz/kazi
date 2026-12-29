@@ -1,20 +1,20 @@
    K   Session                       📁 D:/tmp  ⑂ main  F1  
                                                             
+     ─── kazi · sess · clinepass/deepseek-v4.1-flash ────   
+                                                            
+   › 今天是什么日志                                         
+                                                            
+     ✓ Command date /t & time /t  exit 0                    
+     ✓ Command powershell -NoProfile -Command "G…  exit 0   
+     ╭─ ✗ wmic os get localdatetime ───────── exit 1 ─╮     
+     │ 'wmic' is not recognized as an internal or     │     
      │ external command                               │     
      ╰────────────────────────────────────────────────╯     
-                                                            
-     ╭─ ✓ chcp 65001 >nul & powershell -NoProfile -… ─╮     
-     │ Active code page: 65001                        │     
-     │ 2026-10-22                                     │     
-     ╰────────────────────────────────────────────────╯     
-                                                            
-     ╭─ ✓ git status --short ─────────────────────────╮     
-     │  M src/agent/tui.rs                            │     
-     │  M src/agent/tui/transcript.rs                 │     
-     │ ?? docs/tui/DESIGN.md                          │     
-     ╰────────────────────────────────────────────────╯     
+     ✓ Command chcp 65001 >nul & powershell -NoP…  exit 0   
+     ✓ Command git status --short  exit 0                   
                                                             
      今天是 2026年10月22日，星期四（当前时间约 16:12）。    
+                                                            
                                                             
   ╭─ ◎ deepseek-v4.1-flash  Auto-approve     ~20.6% 60k ─╮  
   ╰─                                                  ■ ─╯  

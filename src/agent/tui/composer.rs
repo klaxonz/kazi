@@ -1066,6 +1066,7 @@ impl Screen {
         if self.busy {
             let available = usize::from(bar.area.width.saturating_sub(7));
             let command = (!self.cancelling
+                && self.transcript.tool_display() != crate::config::ToolDisplay::Hidden
                 && self.active_tools.values().any(|name| name == "run_command"))
             .then(|| self.transcript.live_command())
             .flatten();

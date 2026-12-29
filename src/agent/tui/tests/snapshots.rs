@@ -796,6 +796,8 @@ fn snap_progress(s: &mut Screen) {
         42,
     );
     s.consume(super::super::AgentEvent::ToolStart {
+        intent: None,
+        arguments: serde_json::Value::Null,
         id: "d".into(),
         name: "run_command".into(),
         summary: "cargo test --lib".into(),
@@ -843,6 +845,8 @@ fn snap_parallel(s: &mut Screen) {
     .enumerate()
     {
         s.consume(super::super::AgentEvent::ToolStart {
+            intent: None,
+            arguments: serde_json::Value::Null,
             id: i.to_string(),
             name: name.to_string(),
             summary: summary.to_string(),

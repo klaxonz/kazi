@@ -102,12 +102,21 @@ def settings(chat):
     chat.step("/permission review" + ENTER, "Review")
     chat.step("/th" + ENTER, "Theme", "❯ Dark", "current")
     dark = chat.screen.buffer[12][15].bg
-    chat.step(DOWN, "❯ Light", "current")
+    chat.step(
+        DOWN, "❯ Light", "current", predicate=lambda _: chat.screen.buffer[12][15].bg != dark
+    )
     assert chat.screen.buffer[12][15].bg != dark
-    chat.step(ESC, "Review", missing=["Theme"])
+    chat.step(
+        ESC, "Review", missing=["Theme"], predicate=lambda _: chat.screen.buffer[12][15].bg == dark
+    )
     assert chat.screen.buffer[12][15].bg == dark
     assert config.read_bytes() == before
-    chat.step("/theme" + ENTER + DOWN + ENTER, "Review", missing=["Theme"])
+    chat.step(
+        "/theme" + ENTER + DOWN + ENTER,
+        "Review",
+        missing=["Theme"],
+        predicate=lambda _: 'theme = "light"' in config.read_text(encoding="utf8"),
+    )
     assert 'theme = "light"' in config.read_text(encoding="utf8")
     chat.step("\x14", "Models", "This session only")
     chat.step(ESC, "Review", missing=["Models"])

@@ -33,7 +33,7 @@
 | [新会话](index.html#idle) | Tab 填入示例，Enter 开始。按 Enter 审阅改动，或点文件名直接预览。 |
 | [审阅](index.html#review_changes) | ↑↓ 切换预览，空格改变写入范围。文件行、预览标题、增删统计和应用数量同时反映当前选择。n 清空后不能提交。a 全选，再按 Enter。 |
 | [审批](index.html#approval) | 初始回车无效。y 只允许一次，a 只允许本会话相同目录下的相同命令。n 或 Esc 拒绝，r 查看附理由拒绝。另看[高风险审批](index.html#risk)。 |
-| [执行](index.html#progress) | Tab 查看步骤，Ctrl+O 展开输出，Ctrl+B 切换侧栏。Alt+↑ 打开队列，Enter 添加示例追问，Esc 返回。切换单栏时仍有三条追问。按 → 看完成画面。 |
+| [执行](index.html#progress) | Tab 查看步骤，Ctrl+O 临时轮换四种工具展示模式，Ctrl+B 切换侧栏。Alt+↑ 打开队列，Enter 添加示例追问，Esc 返回。切换单栏时仍有三条追问。按 → 看完成画面。 |
 | [回执](index.html#completed) | d 复查补丁，按 [ 和 ] 切换文件，n 切换行号。Esc 回到回执。u 先预览撤销范围。 |
 | [异常与恢复](index.html#interrupted) | 有部分结果时先检查已完成的工作。中断会暂停后续消息，[重试队首](index.html#queue)只恢复第一条。 |
 | [查找](index.html#search) | ↑↓ 切换命中，Ctrl+E 打开内容，Esc 回到原命中。再按 Esc 恢复草稿。命令、参数和文件引用也支持方向键。 |
@@ -104,6 +104,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 Windows 11 26300 上另用 WezTerm 20240203 的独立 mux 服务执行 `cli send-text`，三种换行均只插入草稿，主动提交后收到一条含中文、制表符和末尾换行的消息。终端须支持并发送括号粘贴标记，未标记的回车与用户主动按键无法可靠区分。
 
+[工具调用回放](tests/tools.py)用本地模型模拟服务驱动真实命令，记录 [80 列](tests/tools/pipeline-80.txt) 和 [120 列](tests/tools/pipeline-120.txt) 整屏。覆盖审批、排队、分段输出、十条连续命令、四种模式的异常状态、主动展开、回看和恢复。按 `Ctrl+O` 临时切换，按 `F2` 再按 `t` 保存默认展示方式。
+
 [Windows 宿主回放](tests/windows_composer.py)在独立窗口站和桌面运行 WezTerm GUI，拒绝使用当前桌面的剪贴板。Windows 11 26300、WezTerm 20240203 实测通过。测试让终端从系统剪贴板读取 CR、LF、CRLF 三组正文，再从 Windows 简体中文转换服务的 `zhongwen` 候选中选取“中文”，通过 `WM_IME_CHAR` 上屏。核对提交前的草稿、空队列、零请求和提交后唯一请求的完整原文。候选由程序选择，未操作可见候选窗或测试第三方输入法的快捷键。安装 WezTerm 后将 `KAZI_TEST_WEZTERM` 指向实际的 `wezterm-gui.exe`，避开包管理器的启动代理。
 
 ```sh
@@ -119,6 +121,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/d
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/context.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/meter.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/waiting.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/tools.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/compaction.py
 uv run --python 3.12 --with pywin32 --with winrt-Windows.Data.Text --with winrt-Windows.Foundation --with winrt-Windows.Foundation.Collections --with pywinpty --with pyte python -B docs/tui-next/tests/windows_composer.py
 ```

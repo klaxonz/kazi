@@ -34,27 +34,53 @@ pub(super) fn render(
     card: &ToolCard,
     theme: Theme,
     width: usize,
-    details: bool,
+    mode: crate::config::ToolDisplay,
     branch: Option<bool>,
     indent: usize,
     out: &mut Vec<Line<'static>>,
 ) {
     let outcome = ToolOutcome::of(card);
     let (summary, preview) = describe_output(card);
-    let compact = (branch.is_some() || card.summarized) && !details;
+    let details = mode == crate::config::ToolDisplay::Detailed;
+    let compact = mode == crate::config::ToolDisplay::Compact && !card.expanded;
+    // Reserve diagnostic space before clipping long commands and paths.
+    let diagnostic = compact && outcome == ToolOutcome::Failed;
+    let heading_width = if diagnostic {
+        width.saturating_sub((width / 3).min(40))
+    } else {
+        width
+    };
     out.push(tool_heading(
         card,
         theme,
-        (width, indent),
+        (heading_width, indent),
         branch,
         details,
         summary,
     ));
+    if compact {
+        if diagnostic {
+            append_diagnostic(out.last_mut().unwrap(), card, theme, width);
+        }
+        return;
+    }
+    if details && !card.arguments.is_null() && card.name != "run_command" {
+        let args = card.arguments.to_string();
+        let summary = excerpt(
+            &args,
+            width.saturating_sub(indent + 2),
+            theme.glyphs.ellipsis,
+        );
+        out.push(Line::styled(
+            format!("{}{}", " ".repeat(indent + 2), sanitize_terminal(&summary)),
+            Style::default().fg(theme.dim),
+        ));
+    }
     if card.state.pending() || card.expanded {
         return;
     }
     let failed = outcome.is_failure();
-    if compact && !failed {
+    if !details && !failed && (card.summarized || card.diff.is_none()) {
         return;
     }
     if let Some(diff) = &card.diff {
@@ -100,6 +126,47 @@ pub(super) fn render(
             3
         };
         render_rows(excerpt.lines(), false, theme, (width, indent), limit, out);
+    }
+}
+
+/// A purpose may explain the action, but never replaces the actual target.
+fn subject(card: &ToolCard, text: &str, room: usize, theme: Theme) -> String {
+    let Some(intent) = card
+        .intent
+        .as_deref()
+        .filter(|s| !s.is_empty() && *s != text && room >= 18)
+    else {
+        return excerpt(text, room, theme.glyphs.ellipsis);
+    };
+    let intent = sanitize_terminal(intent).replace('\n', " ");
+    let purpose = excerpt(&intent, room / 3, theme.glyphs.ellipsis);
+    let sep = theme.separator();
+    let actual = excerpt(
+        text,
+        room.saturating_sub(purpose.width() + sep.width()),
+        theme.glyphs.ellipsis,
+    );
+    format!("{purpose}{sep}{actual}")
+}
+
+fn append_diagnostic(line: &mut Line<'static>, card: &ToolCard, theme: Theme, width: usize) {
+    let message = command::command_parts(&card.output)
+        .map(|(_, out, err)| if err.is_empty() { out } else { err })
+        .unwrap_or(&card.output)
+        .lines()
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or_default();
+    let room = width.saturating_sub(line.width() + 2);
+    if room >= 4 && !message.is_empty() {
+        let text = excerpt(
+            &sanitize_terminal(message.trim()),
+            room,
+            theme.glyphs.ellipsis,
+        );
+        line.push_span(Span::styled(
+            format!("  {text}"),
+            Style::default().fg(theme.err),
+        ));
     }
 }
 
@@ -258,10 +325,18 @@ fn tool_heading(
         ));
     }
     if card.state == ToolState::Queued && card.name != "run_command" {
-        head.push(Span::styled("Queued ", dim));
+        head.push(Span::styled(
+            if card.awaiting_approval {
+                "Awaiting approval "
+            } else {
+                "Queued "
+            },
+            dim,
+        ));
     }
     if branch.is_none() {
         let verb = match card.name.as_str() {
+            "run_command" if pending && card.awaiting_approval => "Awaiting approval",
             "run_command" if pending => "Queued",
             "run_command" => "Command",
             _ => label(&card.name),
@@ -293,8 +368,17 @@ fn tool_heading(
             ));
         }
     } else if failed {
+        let code = (card.name == "run_command")
+            .then(|| command::command_parts(&card.output))
+            .flatten()
+            .map(|(code, _, _)| code)
+            .filter(|code| !code.is_empty() && *code != "0");
+        let status = code.map_or_else(
+            || outcome.label().to_string(),
+            |code| format!("exit {}", sanitize_terminal(code)),
+        );
         facts.push(Span::styled(
-            format!("  {}", outcome.label()),
+            format!("  {status}"),
             Style::default().fg(color),
         ));
     } else if let Some(fact) = summary {
@@ -334,7 +418,7 @@ fn tool_heading(
     } else {
         0
     };
-    let subject = excerpt(&text, content - reserved, theme.glyphs.ellipsis);
+    let subject = subject(card, &text, content - reserved, theme);
     let left = content.saturating_sub(subject.width());
     if !subject.is_empty() {
         head.push(Span::styled(subject, theme.body()));
@@ -519,6 +603,11 @@ fn elapsed(ms: u64) -> String {
 fn describe_output(card: &ToolCard) -> (Option<String>, bool) {
     if card.state != ToolState::Ok || card.output.trim().is_empty() {
         return (None, true);
+    }
+    if card.name == "run_command" {
+        if let Some((code, _, _)) = command::command_parts(&card.output) {
+            return (Some(format!("exit {code}")), false);
+        }
     }
     let first = card.output.lines().next().unwrap_or_default();
     let (singular, plural) = match card.name.as_str() {

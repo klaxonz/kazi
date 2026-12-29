@@ -114,7 +114,7 @@ pub fn render_event(ev: &AgentEvent) {
             print!("{text}");
             let _ = std::io::stdout().flush();
         }
-        AgentEvent::ToolRunning { .. } => {}
+        AgentEvent::ToolRunning { .. } | AgentEvent::ToolApproval { .. } => {}
         AgentEvent::RecoveringOutput { tools, attempt } => {
             let action = if *tools {
                 "rebuilding incomplete tool batch"

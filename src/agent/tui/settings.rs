@@ -15,16 +15,53 @@ use unicode_width::UnicodeWidthStr;
 use super::overlay::{wrap_identifier, Hit};
 use super::theme::{Theme, ThemeName};
 use super::ui;
-use super::Screen;
+use super::{Overlay, Screen, SessionState};
+use crate::config::{model_settings, ToolDisplay};
 use crate::tools::PermissionMode;
 
 mod context;
+
+impl Screen {
+    pub(super) fn save_tool_display(&mut self, sess: &mut SessionState, mode: ToolDisplay) {
+        if let Some(path) = &sess.config_file {
+            let active = model_settings::active_path(path);
+            if let Err(error) =
+                model_settings::save(&active, model_settings::Choice::ToolDisplay(mode))
+            {
+                if let Some(Overlay::Settings(panel)) = &mut self.overlay {
+                    panel.set_feedback("Not saved. Tool previews unchanged.".into());
+                }
+                self.push_notice(
+                    super::Level::Warn,
+                    format!("Could not save tool previews. Mode unchanged. {error}"),
+                );
+                return;
+            }
+        }
+        sess.cfg.ui.tools = mode;
+        self.transcript.set_tool_display(mode);
+        let status = if sess.config_file.is_some() {
+            "saved"
+        } else {
+            "for this session"
+        };
+        if let Some(Overlay::Settings(panel)) = &mut self.overlay {
+            panel.saved_tools = mode;
+            panel.set_feedback(format!("Tool previews {status} · {}", mode.label()));
+        } else {
+            self.flash(format!(
+                "Tools {status}{}{}",
+                self.theme.separator(),
+                mode.label()
+            ));
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Setting {
     Approvals,
     Theme,
-    ToolOutput,
     Sidebar,
     Bell,
 }
@@ -38,6 +75,7 @@ pub(super) enum SettingsAction {
     Close,
     Command(String),
     Set(Setting, String),
+    SetToolDisplay(ToolDisplay),
     ApplyPermission(PermissionMode),
     ApplyTheme(ThemeName),
 }
@@ -45,6 +83,7 @@ pub(super) enum SettingsAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     Context,
+    ToolOutput,
     Provider,
     Model,
     Effort,
@@ -58,7 +97,7 @@ const ROWS: [Row; 9] = [
     Row::Edit(Setting::Approvals),
     Row::Context,
     Row::Edit(Setting::Theme),
-    Row::Edit(Setting::ToolOutput),
+    Row::ToolOutput,
     Row::Edit(Setting::Sidebar),
     Row::Edit(Setting::Bell),
 ];
@@ -72,7 +111,7 @@ impl Row {
             Self::Context => "Context",
             Self::Edit(Setting::Approvals) => "Permissions",
             Self::Edit(Setting::Theme) => "Theme",
-            Self::Edit(Setting::ToolOutput) => "Tool previews",
+            Self::ToolOutput => "Tool previews",
             Self::Edit(Setting::Sidebar) => "Sidebar",
             Self::Edit(Setting::Bell) => "Task bell",
         }
@@ -86,7 +125,7 @@ impl Row {
             Self::Context => "/context",
             Self::Edit(Setting::Approvals) => "Ctrl+P",
             Self::Edit(Setting::Theme) => "/theme",
-            Self::Edit(Setting::ToolOutput) => "Ctrl+O",
+            Self::ToolOutput => "Ctrl+O",
             Self::Edit(Setting::Sidebar) => "Ctrl+B",
             Self::Edit(Setting::Bell) => "",
         }
@@ -107,7 +146,7 @@ impl Row {
             }
             Self::Edit(Setting::Approvals) => screen.mode.as_str(),
             Self::Edit(Setting::Theme) => screen.theme.name.as_str(),
-            Self::Edit(Setting::ToolOutput) => toggle(screen.transcript.details()),
+            Self::ToolOutput => screen.transcript.tool_display().label(),
             Self::Edit(Setting::Sidebar) => toggle(screen.sidebar),
             Self::Edit(Setting::Bell) => toggle(screen.bell),
         }
@@ -126,8 +165,6 @@ impl Row {
             (Self::Edit(Setting::Theme), "nord") => "Nord",
             (Self::Edit(Setting::Theme), "solarized") => "Solarized",
             (Self::Edit(Setting::Theme), "mono") => "Mono",
-            (Self::Edit(Setting::ToolOutput), "on") => "Detailed",
-            (Self::Edit(Setting::ToolOutput), "off") => "Compact",
             (Self::Edit(Setting::Sidebar | Setting::Bell), "on") => "On",
             (Self::Edit(Setting::Sidebar | Setting::Bell), "off") => "Off",
             _ => value,
@@ -135,10 +172,7 @@ impl Row {
     }
 
     fn is_toggle(self) -> bool {
-        matches!(
-            self,
-            Self::Edit(Setting::ToolOutput | Setting::Sidebar | Setting::Bell)
-        )
+        matches!(self, Self::Edit(Setting::Sidebar | Setting::Bell))
     }
 
     fn hint(self, choice: Option<&str>) -> &'static str {
@@ -160,7 +194,13 @@ impl Row {
                 None => "Choose what needs approval",
             },
             Self::Edit(Setting::Theme) => "Preview with ↑/↓. Enter applies. Esc cancels.",
-            Self::Edit(Setting::ToolOutput) => "Show more or less tool output",
+            Self::ToolOutput => match choice {
+                Some("Smart") => "Show live output, collapse successes and keep errors.",
+                Some("Detailed") => "Show arguments, output, changes and elapsed time.",
+                Some("Compact") => "One line per call with a short result or error.",
+                Some("Hidden") => "Keep approvals, risks and failures. Hide routine calls.",
+                _ => "Enter or t to choose. Ctrl+O in chat is temporary.",
+            },
             Self::Edit(Setting::Sidebar) => "Needs 116 columns and 15 rows",
             Self::Edit(Setting::Bell) => "Ring when a task finishes",
         }
@@ -183,6 +223,7 @@ impl Row {
         (0..).map_while(move |i| match self {
             Self::Provider | Self::Model | Self::Context => None,
             Self::Effort => levels.get(i).map(String::as_str),
+            Self::ToolOutput => ToolDisplay::ALL.get(i).map(|mode| mode.label()),
             Self::Edit(Setting::Approvals) => {
                 PermissionMode::ALL.get(i).map(PermissionMode::as_str)
             }
@@ -201,6 +242,7 @@ struct ChoiceMenu {
 #[derive(Debug, Clone)]
 pub(super) struct SettingsPanel {
     config_backed: bool,
+    saved_tools: ToolDisplay,
     direct: bool,
     levels: Vec<String>,
     cursor: usize,
@@ -220,6 +262,11 @@ impl Default for SettingsPanel {
 }
 
 impl SettingsPanel {
+    pub(super) fn with_tool_display(mut self, mode: ToolDisplay) -> Self {
+        self.saved_tools = mode;
+        self
+    }
+
     pub(super) fn choosing_effort(&self) -> bool {
         self.menu.is_some() && ROWS[self.cursor] == Row::Effort
     }
@@ -254,6 +301,7 @@ impl SettingsPanel {
     pub(super) fn new(config_backed: bool, levels: Vec<String>) -> Self {
         Self {
             config_backed,
+            saved_tools: ToolDisplay::default(),
             direct: false,
             levels,
             cursor: 0,
@@ -409,6 +457,12 @@ impl SettingsPanel {
             return action;
         }
         match key.code {
+            KeyCode::Char('t')
+                if !self.direct && self.menu.is_none() && key.kind == KeyEventKind::Press =>
+            {
+                self.focus(ROWS.iter().position(|r| *r == Row::ToolOutput).unwrap());
+                return self.activate();
+            }
             KeyCode::Char('c')
                 if !self.direct && self.menu.is_none() && key.kind == KeyEventKind::Press =>
             {
@@ -443,6 +497,10 @@ impl SettingsPanel {
         let row = ROWS[self.cursor];
         let current = self.current.get()[self.cursor];
         if let Some(menu) = self.menu.take() {
+            // Selecting a temporary Ctrl+O value explicitly makes it persistent.
+            if row == Row::ToolOutput {
+                return SettingsAction::SetToolDisplay(ToolDisplay::ALL[menu.cursor]);
+            }
             if Some(menu.cursor) == current {
                 return if self.direct {
                     SettingsAction::Close
@@ -464,8 +522,8 @@ impl SettingsPanel {
                     SettingsAction::ApplyTheme(ThemeName::ALL[menu.cursor])
                 }
                 Row::Edit(setting) => SettingsAction::Set(setting, value.to_string()),
-                Row::Provider | Row::Model | Row::Context => {
-                    unreachable!("picker rows have no choice menu")
+                Row::Provider | Row::Model | Row::Context | Row::ToolOutput => {
+                    unreachable!("no string-valued menu for this row")
                 }
             };
         }
@@ -482,7 +540,7 @@ impl SettingsPanel {
                 };
                 SettingsAction::Set(setting, value.into())
             }
-            Row::Effort | Row::Edit(_) => {
+            Row::Effort | Row::ToolOutput | Row::Edit(_) => {
                 let len = row.choices(&self.levels).count();
                 if len > 0 {
                     self.feedback = None;
@@ -714,12 +772,19 @@ pub(super) fn draw(
     let row = ROWS[panel.cursor];
     let title = if panel.direct && row == Row::Effort {
         "Reasoning effort".to_owned()
-    } else if panel.direct {
+    } else if panel.direct || (row == Row::ToolOutput && panel.menu.is_some() && area.width < 48) {
         row.label().into()
     } else if panel.menu.is_some() {
         format!("Settings  /  {}", row.label())
     } else {
         "Settings".into()
+    };
+    let saved;
+    let meta = if row == Row::ToolOutput && panel.config_backed {
+        saved = format!("Saved {}", panel.saved_tools.label());
+        &saved
+    } else {
+        row.scope(panel.config_backed)
     };
     let layout = ui::Collection::draw(
         f,
@@ -727,7 +792,7 @@ pub(super) fn draw(
         theme,
         ui::ListSpec {
             title: &title,
-            meta: row.scope(panel.config_backed),
+            meta,
             filter: false,
             preview: if area.height < 20 && panel.menu.is_none() {
                 2
@@ -735,7 +800,9 @@ pub(super) fn draw(
                 4
             },
             footer: u16::from(
-                screen.menu_keys || (panel.menu.is_some() && row == Row::Edit(Setting::Approvals)),
+                screen.menu_keys
+                    || (panel.menu.is_some()
+                        && matches!(row, Row::Edit(Setting::Approvals) | Row::ToolOutput)),
             ),
         },
     );
@@ -893,6 +960,8 @@ pub(super) fn draw(
             } else {
                 "No reasoning levels reported. Reopen to retry."
             }
+        } else if row == Row::ToolOutput {
+            row.hint(choice)
         } else {
             row.hint(Some(value))
         };
@@ -964,6 +1033,89 @@ mod tests {
 
     fn key(panel: &mut SettingsPanel, code: KeyCode) -> SettingsAction {
         panel.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn tool_preview_menu_distinguishes_temporary_and_persisted_modes() {
+        let screen = screen();
+        screen.transcript.set_tool_display(ToolDisplay::Detailed);
+        for (w, h) in [(40, 16), (80, 30), (120, 36)] {
+            let mut panel = SettingsPanel::new(true, vec![]).with_tool_display(ToolDisplay::Hidden);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            paint(&mut terminal, &screen, &panel);
+            key(&mut panel, KeyCode::Char('t'));
+            paint(&mut terminal, &screen, &panel);
+            let rows = super::super::tests::frame_rows(&terminal);
+            let frame = rows.join("\n");
+            for label in [
+                "Tool previews",
+                "Smart",
+                "Detailed",
+                "Compact",
+                "Hidden",
+                "Saved Hidden",
+                "Enter apply",
+            ] {
+                assert!(frame.contains(label), "{label} missing in {frame}");
+            }
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains("Detailed") && row.contains("current")),
+                "{frame}"
+            );
+            key(&mut panel, KeyCode::Down);
+            assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::None);
+            assert_eq!(screen.transcript.tool_display(), ToolDisplay::Detailed);
+            assert_eq!(panel.saved_tools, ToolDisplay::Hidden);
+            key(&mut panel, KeyCode::Enter);
+            assert_eq!(
+                key(&mut panel, KeyCode::Enter),
+                SettingsAction::SetToolDisplay(ToolDisplay::Detailed)
+            );
+            for (index, mode) in ToolDisplay::ALL.into_iter().enumerate() {
+                key(&mut panel, KeyCode::Enter);
+                panel.select(index);
+                assert_eq!(
+                    key(&mut panel, KeyCode::Enter),
+                    SettingsAction::SetToolDisplay(mode)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tool_preview_save_failure_keeps_both_the_active_and_saved_modes() {
+        let mut screen = screen();
+        let mut sess = SessionState {
+            cfg: Default::default(),
+            provider: None,
+            model: None,
+            session_name: "session".into(),
+            config_file: Some(std::env::temp_dir()),
+            jobs: None,
+        };
+        screen.transcript.set_tool_display(ToolDisplay::Detailed);
+        screen.open_settings(&sess);
+        screen.save_tool_display(&mut sess, ToolDisplay::Hidden);
+        assert_eq!(screen.transcript.tool_display(), ToolDisplay::Detailed);
+        assert_eq!(sess.cfg.ui.tools, ToolDisplay::Smart);
+        let Some(Overlay::Settings(panel)) = &screen.overlay else {
+            panic!("expected settings")
+        };
+        assert!(panel.feedback.as_deref().unwrap().contains("Not saved"));
+        sess.config_file = None;
+        screen.open_settings(&sess);
+        screen.save_tool_display(&mut sess, ToolDisplay::Compact);
+        assert_eq!(screen.transcript.tool_display(), ToolDisplay::Compact);
+        assert_eq!(sess.cfg.ui.tools, ToolDisplay::Compact);
+        let Some(Overlay::Settings(panel)) = &screen.overlay else {
+            panic!("expected settings")
+        };
+        assert!(panel
+            .feedback
+            .as_deref()
+            .unwrap()
+            .contains("for this session"));
     }
 
     #[test]

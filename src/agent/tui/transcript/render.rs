@@ -165,7 +165,7 @@ impl Transcript {
             width,
             theme: theme.name,
             ascii: theme.glyphs.prompt == ">",
-            details: self.details.get(),
+            details: self.details(),
         };
         let stale = self
             .cache
@@ -236,7 +236,7 @@ impl Transcript {
             entry,
             theme,
             usize::from(width),
-            self.details.get(),
+            self.details(),
             self.latest_index() == Some(entry),
         );
         lines
@@ -436,7 +436,7 @@ impl Transcript {
         if rows == 0 || self.entries.is_empty() {
             return out;
         }
-        let details = self.details.get();
+        let details = self.details();
         let mut guard = self.with_layout(theme, width);
         let Some(layout) = guard.as_mut() else {
             return out;
@@ -541,7 +541,7 @@ impl Transcript {
         let key = MeasureKey {
             width,
             ascii: theme.glyphs.prompt == ">",
-            details: self.details.get(),
+            details: self.details(),
         };
         if self.layout.borrow().is_none() {
             *self.layout.borrow_mut() = Some(Layout::new(key, theme.name));
@@ -590,7 +590,7 @@ impl Transcript {
                 index,
                 theme,
                 usize::from(width),
-                self.details.get(),
+                self.details(),
                 latest_flag,
             );
             self.note_render();
@@ -726,6 +726,12 @@ impl Transcript {
         let prev = &self.entries[previous];
         match &self.entries[index] {
             Entry::User { .. } => 1,
+            Entry::Tool(card)
+                if matches!(prev, Entry::Tool(previous) if previous.name == card.name)
+                    && !self.details() =>
+            {
+                0
+            }
             Entry::Tool(_) => usize::from(
                 matches!(prev, Entry::Assistant { .. } | Entry::User { .. })
                     || (matches!(prev, Entry::Tool(_))
@@ -749,7 +755,7 @@ impl Transcript {
         let mut out: Vec<Line<'static>> = Vec::new();
         let mut owner: Vec<usize> = Vec::new();
         let mut starts: Vec<usize> = Vec::with_capacity(self.entries.len());
-        let details = self.details.get();
+        let details = self.details();
         let latest = self.latest_index();
         for idx in 0..self.entries.len() {
             if !self.entry_visible(idx) {
@@ -877,14 +883,20 @@ impl Transcript {
                 return (lines, actions, 0);
             }
             Entry::Tool(card) => {
-                if tool::command::has_panel(card) {
+                use crate::config::ToolDisplay;
+                let mode = self.tool_display();
+                let view = self.tool_view(index);
+                if view == ToolView::Hidden {
+                    return (lines, actions, group_rows);
+                }
+                let compact = mode == ToolDisplay::Compact && !card.expanded;
+                let smart_success = mode == ToolDisplay::Smart
+                    && card.state == super::ToolState::Ok
+                    && !card.expanded;
+                if !compact && !smart_success && tool::command::has_panel(card) {
                     actions.extend(tool::command::render(
                         card, index, theme, width, indent, details, out,
                     ));
-                    return (lines, actions, group_rows);
-                }
-                let view = self.tool_view(index);
-                if view == ToolView::Hidden {
                     return (lines, actions, group_rows);
                 }
                 if let ToolView::GroupHead { folded } = view {
@@ -906,7 +918,7 @@ impl Transcript {
                 ) {
                     tool::render_group_failure(card, theme, width, indent, out);
                 } else {
-                    tool::render(card, theme, width, details, branch, card_indent, out);
+                    tool::render(card, theme, width, mode, branch, card_indent, out);
                 }
                 if card.expanded {
                     actions.extend(tool::render_expanded(

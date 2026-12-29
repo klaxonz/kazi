@@ -11,12 +11,12 @@
      ○ Queued Edit src/lib.rs                                                             ✓  Find the failing target    
                                                                                           ›  Check build and tests      
      ○ Queued cargo test                                                                  ○  Review the patch           
-                                                                                                                        
      ○ Queued cargo fmt                                                                                                 
-                                                                                          Changes  ▾          1 file    
-     ⠋ Read build.log                                                                                                   
-                                                                                          src/lib.rs               ○    
-     ○ Queued cargo doc                                                                                                 
+                                                                                                                        
+     ⠋ Read build.log                                                                     Changes  ▾          1 file    
+                                                                                                                        
+     ○ Queued cargo doc                                                                   src/lib.rs               ○    
+                                                                                                                        
                                                                                                                         
                                                                                                                         
                                                                                                                         

@@ -10,6 +10,7 @@ pub(crate) enum Choice<'a> {
     Delegate(&'a str),
     Effort(&'a str, &'a str),
     Output(&'a str, u32),
+    ToolDisplay(super::ToolDisplay),
     Compaction(Option<&'a str>, Option<&'a super::compaction::Policy>),
 }
 
@@ -40,6 +41,15 @@ pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
     let source = fs::read_to_string(&path)?;
     let mut doc = source.parse::<DocumentMut>().map_err(io::Error::other)?;
     match choice {
+        Choice::ToolDisplay(mode) => {
+            if doc.get("ui").is_some_and(|ui| !ui.is_table_like()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Expected a [ui] table",
+                ));
+            }
+            replace(&mut doc["ui"]["tools"], mode.as_str().into());
+        }
         Choice::Compaction(route, policy) => {
             if let Some(p) = policy {
                 let encoded = toml::to_string(p).map_err(io::Error::other)?;
@@ -115,6 +125,38 @@ pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_display_preserves_profile_comments_and_legacy_precedence() {
+        use crate::config::{load_profiled, ToolDisplay};
+        let dir = std::env::temp_dir().join(format!("kazi-tools-profile-{}", std::process::id()));
+        let base = dir.join("config.toml");
+        let profile = profile_path(&base, "work");
+        fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        let original = "[ui]\ntools='hidden'\ntheme='nord'\n";
+        fs::write(&base, original).unwrap();
+        fs::write(
+            &profile,
+            "[ui] # use work settings\r\ndetails = true # legacy\r\n",
+        )
+        .unwrap();
+        let read = || load_profiled(Some(&base), Some("work")).unwrap().0.ui;
+        assert_eq!(read().tools, ToolDisplay::Detailed);
+        save(&profile, Choice::ToolDisplay(ToolDisplay::Smart)).unwrap();
+        assert_eq!(read().tools, ToolDisplay::Smart);
+        let text = fs::read_to_string(&profile).unwrap();
+        assert!(text.contains("details = true # legacy\r\n"));
+        assert!(text.contains("[ui] # use work settings\r\n"));
+        assert!(text.contains("tools = \"smart\"\r\n"));
+        fs::write(&profile, text.replace("\"smart\"", "\"smart\" # keep")).unwrap();
+        save(&profile, Choice::ToolDisplay(ToolDisplay::Compact)).unwrap();
+        assert_eq!(read().tools, ToolDisplay::Compact);
+        assert_eq!(read().theme.as_deref(), Some("nord"));
+        let text = fs::read_to_string(&profile).unwrap();
+        assert!(text.contains("tools = \"compact\" # keep\r\n"), "{text}");
+        assert_eq!(fs::read_to_string(&base).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn profile_edits_preserve_comments_and_do_not_change_the_base() {

@@ -1,12 +1,12 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
+   › Which tests cover the context budget?                                      
+                                                                                
      The context tests run with cargo test --lib.                               
                                                                                 
    › Run the pinned message tests                                               
                                                                                 
-     ╭─ ✓ cargo test --lib pinned ────────────────────────────────────────╮     
-     │ test agent::context::tests::pinned ... ok                          │     
-     ╰────────────────────────────────────────────────────────────────────╯     
+     ✓ Command cargo test --lib pinned                                          
                                                                                 
      The pinned message test passed.                                            
                                                                                 

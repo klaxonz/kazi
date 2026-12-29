@@ -5,7 +5,6 @@ use crate::tools::{Permission, PermissionMode};
 
 pub(super) enum Preference {
     Theme(ThemeName),
-    ToolOutput(bool),
     Sidebar(bool),
     Bell(bool),
 }
@@ -17,11 +16,6 @@ impl Screen {
                 self.theme = theme_named(name);
                 sess.cfg.ui.theme = Some(name.as_str().to_string());
                 ("theme", format!("\"{}\"", name.as_str()))
-            }
-            Preference::ToolOutput(on) => {
-                self.transcript.set_details(on);
-                sess.cfg.ui.details = Some(on);
-                ("details", on.to_string())
             }
             Preference::Sidebar(on) => {
                 self.sidebar = on;

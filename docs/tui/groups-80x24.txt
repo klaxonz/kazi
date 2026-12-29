@@ -1,5 +1,8 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
+                                                                                
+     ▾ Read (2)                                                                 
+       ├─ src/lib.rs                                                            
        └─ src/main.rs                                                           
                                                                                 
      ╭─ ✗ cargo check ─────────────────────────────────────────── failed ─╮     
@@ -10,10 +13,7 @@
           1  - old                                                              
           1  + new                                                              
                                                                                 
-     ╭─ ✓ cargo test ─────────────────────────────────────────────────────╮     
-     │ ok                                                                 │     
-     ╰────────────────────────────────────────────────────────────────────╯     
-                                                                                
+     ✓ Command cargo test                                                       
      ✗ Command cargo fmt  denied                                                
                                                                                 
      ✗ Read build.log  cancelled                                                

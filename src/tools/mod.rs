@@ -590,6 +590,74 @@ pub fn edited_path(call: &ToolCall) -> Option<&str> {
     }
 }
 
+/// Only Kazi's own tool contracts reserve this display field. In particular,
+/// an MCP tool can already have a business argument named "intent".
+fn accepts_call_intent(name: &str) -> bool {
+    is_edit_tool(name)
+        || matches!(
+            name,
+            "read_file"
+                | "list_dir"
+                | "glob"
+                | "search_files"
+                | "run_command"
+                | "job_output"
+                | "job_kill"
+                | "fetch_url"
+                | "todo_write"
+                | "delegate"
+                | "use_skill"
+        )
+}
+
+/// A short display label, never an executable argument or a status. Reject
+/// formatting controls that could reorder or overwrite the actual command.
+pub(crate) fn call_intent(call: &ToolCall) -> Option<String> {
+    if !accepts_call_intent(&call.name) {
+        return None;
+    }
+    let label = |key| {
+        let line = optional_str(&call.arguments, key)?
+            .trim()
+            .lines()
+            .next()?
+            .trim();
+        if line.is_empty()
+            || line.chars().any(|c| {
+                c.is_control()
+                    || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
+        {
+            return None;
+        }
+        Some(clip_line(line, 80))
+    };
+    // Older command calls already name their purpose for approval. Keep that
+    // argument untouched, including when both fields are supplied.
+    label("intent").or_else(|| {
+        if call.name == "run_command" {
+            label("purpose")
+        } else {
+            None
+        }
+    })
+}
+
+pub(crate) fn strip_call_intent(call: &mut ToolCall) {
+    if accepts_call_intent(&call.name) {
+        if let Some(args) = call.arguments.as_object_mut() {
+            args.remove("intent");
+        }
+    }
+}
+
+/// Reconstruct the same inputs as the live tool event from a saved call.
+pub(crate) fn call_arguments(call: &ToolCall) -> Value {
+    let mut copy = call.clone();
+    strip_call_intent(&mut copy);
+    copy.arguments
+}
+
 /// Compact one-line human summary of a tool call's arguments, shown in the
 /// TUI tool card and in `kazi run` streaming output.
 pub fn call_summary(call: &ToolCall) -> String {
@@ -679,6 +747,7 @@ pub fn call_summary(call: &ToolCall) -> String {
         "job_output" => format!("#{}", a.get("id").and_then(Value::as_u64).unwrap_or(0)),
         "job_kill" => format!("#{}", a.get("id").and_then(Value::as_u64).unwrap_or(0)),
         "fetch_url" => clip_line(text("url"), 100),
+        "use_skill" => clip_line(text("name"), 80),
         "todo_write" => {
             let n = a
                 .get("todos")
@@ -792,10 +861,21 @@ impl ToolRegistry {
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.tools
             .iter()
-            .map(|t| ToolSpec {
-                name: t.name().to_string(),
-                description: t.description().to_string(),
-                parameters: t.parameters(),
+            .map(|t| {
+                let mut parameters = t.parameters();
+                if accepts_call_intent(t.name()) {
+                    if let Some(props) = parameters.get_mut("properties").and_then(Value::as_object_mut) {
+                        props.insert("intent".into(), serde_json::json!({
+                            "type": "string",
+                            "description": "Optional, brief one-line goal for display. No status or results."
+                        }));
+                    }
+                }
+                ToolSpec {
+                    name: t.name().to_string(),
+                    description: t.description().to_string(),
+                    parameters,
+                }
             })
             .collect()
     }
@@ -917,6 +997,49 @@ mod tests {
                 spec.name
             );
             assert!(spec.parameters["properties"].is_object());
+            assert_eq!(spec.parameters["properties"]["intent"]["type"], "string");
+            assert!(!spec.parameters["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|key| key == "intent")));
+        }
+    }
+
+    #[test]
+    fn intent_is_optional_and_does_not_consume_external_arguments() {
+        let mut call = ToolCall {
+            id: "c".into(),
+            name: "read_file".into(),
+            arguments: json!({"path":"file", "intent":"  Inspect configuration\nsecond line"}),
+        };
+        assert_eq!(call_intent(&call).as_deref(), Some("Inspect configuration"));
+        assert_eq!(call_summary(&call), "file");
+        assert_eq!(call_arguments(&call), json!({"path":"file"}));
+        for invalid in [
+            json!(null),
+            json!(42),
+            json!(" "),
+            json!("\u{1b}[2K"),
+            json!("a\u{202e}b"),
+        ] {
+            call.arguments["intent"] = invalid;
+            assert!(call_intent(&call).is_none());
+            assert_eq!(call_arguments(&call), json!({"path":"file"}));
+        }
+        call.arguments["intent"] = json!("读".repeat(121));
+        assert_eq!(call_intent(&call).unwrap().chars().count(), 80);
+        call.arguments = json!({"purpose":"legacy purpose"});
+        assert!(call_intent(&call).is_none());
+        call.name = "run_command".into();
+        assert_eq!(call_intent(&call).as_deref(), Some("legacy purpose"));
+        assert_eq!(call_arguments(&call), call.arguments);
+        call.arguments["intent"] = json!("business field");
+        for name in ["mcp_store_buy", "custom_tool"] {
+            call.name = name.into();
+            assert!(call_intent(&call).is_none());
+            let original = call.clone();
+            strip_call_intent(&mut call);
+            assert_eq!(call, original);
+            assert_eq!(call_arguments(&call), original.arguments);
         }
     }
 

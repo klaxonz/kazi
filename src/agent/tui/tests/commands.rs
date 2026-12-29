@@ -757,10 +757,10 @@ fn ui_choices_are_persisted_to_the_config_file() {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# keep"), "comments survive:\n{text}");
         assert!(text.contains("theme = \"nord\""), "{text}");
-        assert!(text.contains("details = true"), "{text}");
+        assert!(text.contains("tools = \"detailed\""), "{text}");
         let parsed: crate::config::Config = toml::from_str(&text).unwrap();
         assert_eq!(parsed.ui.theme.as_deref(), Some("nord"));
-        assert_eq!(parsed.ui.details, Some(true));
+        assert_eq!(parsed.ui.tools, crate::config::ToolDisplay::Detailed);
         assert!(screen.transcript.is_empty());
 
         // a session with no config file never claims to have saved

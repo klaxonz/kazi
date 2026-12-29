@@ -1,5 +1,11 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
+     ╰ let n = compact(&mut msgs);                                              
+                                                                                
+     ✓ Command cargo test --lib test_6                                          
+                                                                                
+   › question 7: why does the test fail?                                        
+                                                                                
      Answer 7.                                                                  
                                                                                 
      The compact() helper drops the pinned tail when the budget is tight, so    
@@ -7,18 +13,12 @@
                                                                                 
      ╭─ rust                                                     Open  Copy     
      ╰ let n = compact(&mut msgs);                                              
-                                                                                
-     ╭─ ✓ cargo test --lib test_7 ────────────────────────────────────────╮     
-     │ test result: ok. 12 passed; 0 failed                               │     
-     ╰────────────────────────────────────────────────────────────────────╯     
-                                                                                
+                                                                              │ 
+     ✓ Command cargo test --lib test_7                                        │ 
+                                                                              │ 
    › question 8: why does the test fail?                                        
-                                                                              │ 
-     Answer 8.                                                                │ 
-                                                                              │ 
-     The compact() helper drops the pinned tail when the budget is tight, so    
-     the model loses the instructions it got at the start.                      
                                                                                 
+     Answer 8.                                                                  
      i edit  Enter preview  y copy  Turn 8  a answer  [ prev       ↓ 42 new     
   ╭─ ◎ deepseek-chat  Edit                        ~96.6% ━━━━━━━━━━┃━━━ 60k ─╮  
   ╰─                                                                        ─╯  

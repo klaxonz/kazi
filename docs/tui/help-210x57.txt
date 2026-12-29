@@ -38,7 +38,7 @@
     /auth                    check the active API key source                                                                                                                                                      
     /settings                change settings (F2)                                                                                                                                                                 
     /theme [name]            preview a colour theme                                                                                                                                                               
-    /details [on|off]        toggle tool preview detail (Ctrl+O)                                                                                                                                                  
+    /details [smart|detailed|compact|hidden]  save tool display mode (Ctrl+O for temporary switch)                                                                                                                
     /sidebar [show|hide|on|off]  show or hide the sidebar (Ctrl+B)                                                                                                                                                
     /sessions [prefix]       browse saved sessions (Ctrl+R)                                                                                                                                                       
     /saveas <name>           keep an independent copy of this chat                                                                                                                                                

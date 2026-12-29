@@ -446,10 +446,18 @@ impl ToolCtx {
         }
         None
     }
-    pub(crate) async fn authorize(
+    #[cfg(test)]
+    async fn authorize(&self, registry: &ToolRegistry, call: &ToolCall) -> Result<Permit, String> {
+        self.authorize_with_intent(registry, call, None, |_| {})
+            .await
+    }
+
+    pub(crate) async fn authorize_with_intent(
         &self,
         registry: &ToolRegistry,
         call: &ToolCall,
+        intent: Option<&str>,
+        mut approval: impl FnMut(bool),
     ) -> Result<Permit, String> {
         let p = &self.permission;
         let action = || format!("{} · {}", call.name, super::call_summary(call));
@@ -494,7 +502,7 @@ impl ToolCtx {
                 } else {
                     "foreground"
                 };
-                let purpose = args["purpose"].as_str().unwrap_or("unspecified");
+                let purpose = args["purpose"].as_str().or(intent).unwrap_or("unspecified");
                 Some(format!("$ {cmd}\n  cwd: {}\n  {execution}\n  Purpose (model): {purpose}\n  Direct execution can change files outside review. Effects unknown. Undo coverage limited.",dir.display()))
             }
             "delete_file" => Some(format!(
@@ -530,7 +538,10 @@ impl ToolCtx {
             permit.automatic = true;
             return Ok(permit);
         }
-        let reason = match self.approver.decide(&call.name, &details).await {
+        approval(true);
+        let decision = self.approver.decide(&call.name, &details).await;
+        approval(false);
+        let reason = match decision {
             decision @ (Decision::Allow | Decision::AllowSession | Decision::AllowTask) => {
                 let mut scope = "once";
                 if decision != Decision::Allow && p.child.is_none() {

@@ -214,7 +214,7 @@ class Reading(unittest.TestCase):
 
     def ask(self, question, answer, *labels, **options):
         self.server.script.append((answer, "finish"))
-        return self.chat.step(question + ENTER, *labels, missing=["■"], **options)
+        return self.chat.step(question + ENTER, *labels, missing=["■", "[x]"], **options)
 
     def resize(self, size, *labels, **options):
         if size != (self.chat.screen.columns, self.chat.screen.lines):
@@ -284,7 +284,7 @@ class Reading(unittest.TestCase):
         frames = []
         for size in WIDE:
             width, _ = size
-            rows = self.resize(size, "检查完毕。", "审阅意见")
+            rows = self.resize(size, "检查完毕。", "审阅意见", MODELS[0], "60k", "╰─")
             question = self.wrapped(rows, width, QUESTION, "   › ")
             paragraph = self.wrapped(rows, width, PASSAGE)
             self.wrapped(rows, width, ITEM, "       • ")
@@ -640,6 +640,12 @@ class Reading(unittest.TestCase):
         frames = []
 
         def capture(name, rows):
+            # The Git refresh after each turn can briefly clear the branch.
+            if width >= 120 and MODELS[0] in rows[-2] and "main" not in rows[-2]:
+                rows = chat.wait(
+                    MODELS[0],
+                    predicate=lambda frame: "main" in frame.split("\n")[-2],
+                )
             frames.append(self.frame(size, style, name, rows))
 
         rows = self.ask("测试概览", STATS + "\n\n" + TABLE, "1.8s")
@@ -693,7 +699,10 @@ class Reading(unittest.TestCase):
                 "数组已更新。",
                 predicate=lambda frame: not re.search(r"Workspace(?!::)", frame),
             )
-        capture("Patch", chat.step("/diff" + ENTER, "original", "updated"))
+        capture(
+            "Patch",
+            chat.step("/diff" + ENTER, "original", "updated", missing=[MODELS[0], "Enter run"]),
+        )
         chat.step(ESC, "数组已更新。")
         self.server.script.append((None, "reject"))
         capture("Request failure", chat.step("继续" + ENTER, "HTTP 400", "/retry"))

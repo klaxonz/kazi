@@ -11,7 +11,7 @@
                                                                                 
    Interface                                                                    
      Theme          Dark                                                        
-     Tool previews  Compact                                                     
+     Tool previews  Smart                                                       
      Sidebar        Off                                                         
      Task bell      Off                                                         
                                                                                 

@@ -12,12 +12,12 @@
      ○ Queued Edit src/lib.rs                                                   
                                                                                 
      ○ Queued cargo test                                                        
-                                                                                
      ○ Queued cargo fmt                                                         
                                                                                 
      ⠋ Read build.log                                                           
                                                                                 
      ○ Queued cargo doc                                                         
+                                                                                
                                                                                 
                                                                                 
   ╭─ ◎ deepseek-chat  Edit                           ~0% ──────────┃─── 60k ─╮  

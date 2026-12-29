@@ -1,15 +1,15 @@
    K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
+                                                            
+     ╭─ ✗ cargo check ─────────────────────── failed ─╮     
+     │ error: missing target                          │     
      ╰────────────────────────────────────────────────╯     
                                                             
      ✓ Edit src/lib.rs  +1  -1                              
           1  - old                                          
           1  + new                                          
                                                             
-     ╭─ ✓ cargo test ─────────────────────────────────╮     
-     │ ok                                             │     
-     ╰────────────────────────────────────────────────╯     
-                                                            
+     ✓ Command cargo test                                   
      ✗ Command cargo fmt  denied                            
                                                             
      ✗ Read build.log  cancelled                            

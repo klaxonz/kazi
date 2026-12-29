@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::llm::{ProviderKind, ProviderSettings, Tuning};
@@ -65,7 +65,7 @@ pub struct Config {
     pub agent: AgentCfg,
     pub compaction: compaction::Settings,
     pub tools: ToolsCfg,
-    /// Terminal appearance (`[ui] theme = "dark"`, `details = false`).
+    /// Terminal appearance and default tool display.
     pub ui: UiCfg,
     /// MCP stdio servers to bridge as tools (`[mcp.servers.<nick>]`).
     pub mcp: McpCfg,
@@ -111,18 +111,82 @@ pub struct HookCfg {
     pub on_failure: Option<String>,
 }
 
-/// `[ui]`: look and default verbosity of the full-screen TUI.
+/// How tool calls are displayed. The cycle also defines the settings menu order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolDisplay {
+    #[default]
+    Smart,
+    Detailed,
+    Compact,
+    Hidden,
+}
+
+impl ToolDisplay {
+    pub const ALL: [Self; 4] = [Self::Smart, Self::Detailed, Self::Compact, Self::Hidden];
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Smart => "smart",
+            Self::Detailed => "detailed",
+            Self::Compact => "compact",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Smart => "Smart",
+            Self::Detailed => "Detailed",
+            Self::Compact => "Compact",
+            Self::Hidden => "Hidden",
+        }
+    }
+}
+
+/// Appearance and default verbosity of the full-screen TUI.
 #[derive(Debug, Deserialize, Default, Clone)]
-#[serde(default)]
+#[serde(from = "UiSettings")]
 pub struct UiCfg {
     /// Colour theme: `dark` (default), `light`, `mono`.
     pub theme: Option<String>,
-    /// Start with detailed tool previews (`Ctrl+O` toggles at runtime).
+    /// Initial display mode. Ctrl+O only changes the running session.
+    pub tools: ToolDisplay,
+    /// Legacy value, read only when tools is omitted.
     pub details: Option<bool>,
     /// Ring the terminal bell when a task finishes (default false).
     pub bell: Option<bool>,
     /// Show the workspace sidebar on wide terminals (`Ctrl+B` / `/sidebar` toggles, default false).
     pub sidebar: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct UiSettings {
+    theme: Option<String>,
+    tools: Option<ToolDisplay>,
+    details: Option<bool>,
+    bell: Option<bool>,
+    sidebar: Option<bool>,
+}
+
+impl From<UiSettings> for UiCfg {
+    fn from(raw: UiSettings) -> Self {
+        Self {
+            tools: raw.tools.unwrap_or(match raw.details {
+                Some(true) => ToolDisplay::Detailed,
+                Some(false) => ToolDisplay::Compact,
+                None => ToolDisplay::Smart,
+            }),
+            theme: raw.theme,
+            details: raw.details,
+            bell: raw.bell,
+            sidebar: raw.sidebar,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]
@@ -349,7 +413,7 @@ pub fn load_profiled(
         path: file.clone(),
         msg: e.to_string(),
     })?;
-    let base: toml::Value = toml::from_str(&text).map_err(|e| ConfigError::Parse {
+    let mut base: toml::Value = toml::from_str(&text).map_err(|e| ConfigError::Parse {
         path: path.clone(),
         msg: e.to_string(),
     })?;
@@ -357,6 +421,15 @@ pub fn load_profiled(
         path: file.clone(),
         msg: e.to_string(),
     })?;
+    // Legacy profile overrides still win over the default in a newer base.
+    if over
+        .get("ui")
+        .is_some_and(|ui| ui.get("details").is_some() && ui.get("tools").is_none())
+    {
+        if let Some(ui) = base.get_mut("ui").and_then(toml::Value::as_table_mut) {
+            ui.remove("tools");
+        }
+    }
     let merged = merge_toml(base, over);
     let cfg: Config = merged
         .try_into()
@@ -786,6 +859,27 @@ model = "m2"
         assert!(default.ui.details.is_none());
         assert!(default.ui.bell.is_none(), "no surprise bells by default");
         assert!(EXAMPLE_TOML.contains("[ui]"));
+    }
+
+    #[test]
+    fn tool_display_defaults_to_smart_and_respects_legacy_config() {
+        assert_eq!(cfg("").ui.tools, ToolDisplay::Smart);
+        assert_eq!(cfg("[ui]\ndetails = true").ui.tools, ToolDisplay::Detailed);
+        assert_eq!(cfg("[ui]\ndetails = false").ui.tools, ToolDisplay::Compact);
+        assert!(toml::from_str::<Config>("[ui]\ntools='other'").is_err());
+        let mut current = ToolDisplay::default();
+        for mode in ToolDisplay::ALL {
+            assert_eq!(current, mode);
+            assert_eq!(mode.label().to_lowercase(), mode.as_str());
+            let text = format!("[ui]\ndetails = true\ntools = '{}'", mode.as_str());
+            assert_eq!(cfg(&text).ui.tools, mode);
+            assert_eq!(
+                toml::Value::try_from(mode).unwrap().as_str(),
+                Some(mode.as_str())
+            );
+            current = current.next();
+        }
+        assert_eq!(current, ToolDisplay::Smart);
     }
 
     #[test]

@@ -525,7 +525,7 @@ async fn run_tui(
     let permission = agent.ctx.permission.clone();
     let cwd = agent.ctx.cwd.display().to_string();
     let theme = theme::theme_from_config(sess.cfg.ui.theme.as_deref());
-    let details = sess.cfg.ui.details.unwrap_or(false);
+    let details = sess.cfg.ui.tools == crate::config::ToolDisplay::Detailed;
     let (bg_tx, mut background) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
     enable_raw_mode()?;
@@ -548,6 +548,7 @@ async fn run_tui(
         details,
         &cwd,
     );
+    screen.transcript.set_tool_display(sess.cfg.ui.tools);
     screen.mode = permission.get();
     screen.load_recent(sess);
     screen.max_output_tokens = sess
@@ -737,6 +738,27 @@ async fn handle_switch_key(
 }
 
 impl Screen {
+    fn record_permissions(&mut self, rows: Vec<String>) {
+        let notices = rows
+            .iter()
+            .filter(|row| {
+                (row.starts_with("Auto ·") && !row.contains(" mode · "))
+                    || row.starts_with("Shell ·")
+            })
+            .collect::<Vec<_>>();
+        if notices.len() > 1 {
+            self.push_notice(
+                Level::Info,
+                format!("{} permission records · /tasks", notices.len()),
+            );
+        } else if let Some(row) = notices.first() {
+            self.push_notice(Level::Info, super::theme::sanitize_terminal(row));
+        }
+        self.audit
+            .notes
+            .extend(rows.into_iter().map(|row| format!("Permission · {row}")));
+    }
+
     pub(super) fn sync_context(&mut self, agent: &Agent) {
         self.max_context = agent.max_context_tokens();
         self.est_tokens = agent.calibrated_est_tokens();
@@ -1133,12 +1155,7 @@ async fn tui_inner(
                             None
                         }
                     };
-                    for row in permission.finish(){
-                        if (row.starts_with("Auto ·") && !row.contains(" mode · ")) || row.starts_with("Shell ·"){
-                            screen.push_notice(Level::Info,super::theme::sanitize_terminal(&row));
-                        }
-                        screen.audit.notes.push(format!("Permission · {row}"));
-                    }
+                    screen.record_permissions(permission.finish());
                     screen.mode=permission.get();
                     screen.audit.epoch = epoch;
                     if screen.changeset_reply.take().is_some() && matches!(screen.overlay, Some(Overlay::Changeset(_))) {
@@ -1579,6 +1596,7 @@ async fn tui_inner(
                         if let Some((title, output)) = companion {screen.open_tool_output(title, output);}
                         match setting {
                             SettingsAction::None => {}
+                            SettingsAction::SetToolDisplay(mode) => screen.save_tool_display(sess,mode),
                             SettingsAction::EditContext => screen.edit_context(sess),
                             SettingsAction::SaveContext => {
                                 if screen.save_context(sess) {
@@ -1612,7 +1630,7 @@ async fn tui_inner(
                                             screen.set_preference(sess, Preference::Theme(name));
                                         }
                                     }
-                                    Setting::ToolOutput => screen.set_preference(sess, Preference::ToolOutput(on)),
+
                                     Setting::Sidebar => screen.set_preference(sess, Preference::Sidebar(on)),
                                     Setting::Bell => screen.set_preference(sess, Preference::Bell(on)),
                                 }
@@ -1786,7 +1804,11 @@ async fn tui_inner(
                                 run_command("model", screen, &shared_agent, sess, permission, bg_tx).await;
                             }
                             Action::Sidebar => screen.set_preference(sess, Preference::Sidebar(!screen.sidebar)),
-                            Action::Details => screen.set_preference(sess, Preference::ToolOutput(!screen.transcript.details())),
+                            Action::Details => {
+                                let next = screen.transcript.tool_display().next();
+                                screen.transcript.set_tool_display(next);
+                                screen.flash(format!("Tools{}{}", screen.theme.separator(), next.label()));
+                            }
                             Action::Result => {
                                 if let Some(idx) = screen.transcript.last_tool() {
                                     screen.open_transcript_entry(idx);
@@ -2113,14 +2135,7 @@ async fn tui_inner(
                     changes,
                     epoch,
                 } => {
-                    for row in permission.finish() {
-                        if (row.starts_with("Auto ·") && !row.contains(" mode · "))
-                            || row.starts_with("Shell ·")
-                        {
-                            screen.push_notice(Level::Info, super::theme::sanitize_terminal(&row));
-                        }
-                        screen.audit.notes.push(format!("Permission · {row}"));
-                    }
+                    screen.record_permissions(permission.finish());
                     screen.mode = permission.get();
                     screen.audit.epoch = epoch;
                     let status = match result {

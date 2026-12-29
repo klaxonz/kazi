@@ -471,7 +471,7 @@ impl Screen {
                 && paused
                 && p.width == width
                 && p.height == height
-                && p.details == self.transcript.details()
+                && p.details == self.transcript.tool_display()
         });
         let frozen = window.lines.len();
         let start = if top.0 == entries { top.1 } else { 0 };
@@ -591,7 +591,7 @@ impl Screen {
                 rows: self.block_rows(width, top.0, stream.len()),
                 width,
                 ascii: theme.glyphs.prompt == ">",
-                details: self.transcript.details(),
+                details: self.transcript.tool_display(),
                 streaming: top.0 == entries,
                 stream_rows: live.rows.len(),
                 stream_bytes: self.transcript.streaming().len(),
@@ -624,7 +624,7 @@ impl Screen {
         let flushed = t.flushed_since(pos.appended);
         let changed = pos.width != width
             || pos.ascii != (self.theme.glyphs.prompt == ">")
-            || pos.details != t.details();
+            || pos.details != t.tool_display();
         let first_new = pos.appended.saturating_sub(base).min(entries);
         let mut added: usize = (first_new..entries)
             .map(|i| t.entry_rows(self.theme, width, i))

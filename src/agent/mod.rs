@@ -127,6 +127,11 @@ pub enum AgentEvent {
     TextDelta {
         text: String,
     },
+    /// An actual approval prompt, separate from waiting in the dispatch queue.
+    ToolApproval {
+        id: String,
+        waiting: bool,
+    },
     /// The scheduler admitted this call after approvals and queuing.
     ToolRunning {
         id: String,
@@ -143,6 +148,13 @@ pub enum AgentEvent {
         id: String,
         name: String,
         summary: String,
+        /// Untrusted model-supplied purpose for display only.
+        #[serde(skip)]
+        intent: Option<String>,
+        /// For the in-process reader. Do not add raw tool inputs (including
+        /// file contents and external service arguments) to JSON event logs.
+        #[serde(skip)]
+        arguments: serde_json::Value,
     },
     /// The model's plan checklist changed: `(content, status)` pairs, in
     /// order. Emitted after a tool round when `todo_write` ran.

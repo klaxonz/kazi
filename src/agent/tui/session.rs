@@ -256,6 +256,11 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
                         &call.name,
                         crate::tools::call_summary(call),
                     );
+                    screen.transcript.describe_call(
+                        &call.id,
+                        crate::tools::call_intent(call),
+                        crate::tools::call_arguments(call),
+                    );
                 }
             }
             // At the start of a partial replay the invocation can be outside

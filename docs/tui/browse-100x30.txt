@@ -1,12 +1,6 @@
    K   fix-flaky-test                                                                           F1  
                                                                                                     
-     ╭─ ✓ cargo test --lib test_6 ────────────────────────────────────────────────────────────╮     
-     │ test result: ok. 12 passed; 0 failed                                                   │     
-     ╰────────────────────────────────────────────────────────────────────────────────────────╯     
-                                                                                                    
-   › question 7: why does the test fail?                                                            
-                                                                                                    
-     Answer 7.                                                                                      
+     Answer 6.                                                                                      
                                                                                                     
      The compact() helper drops the pinned tail when the budget is tight, so the model loses the    
      instructions it got at the start.                                                              
@@ -14,17 +8,23 @@
      ╭─ rust                                                                         Open  Copy     
      ╰ let n = compact(&mut msgs);                                                                  
                                                                                                     
-     ╭─ ✓ cargo test --lib test_7 ────────────────────────────────────────────────────────────╮     
-     │ test result: ok. 12 passed; 0 failed                                                   │     
-     ╰────────────────────────────────────────────────────────────────────────────────────────╯   │ 
-                                                                                                  │ 
-   › question 8: why does the test fail?                                                          │ 
-                                                                                                  │ 
-     Answer 8.                                                                                    │ 
+     ✓ Command cargo test --lib test_6                                                              
+                                                                                                    
+   › question 7: why does the test fail?                                                            
+                                                                                                    
+     Answer 7.                                                                                      
                                                                                                     
      The compact() helper drops the pinned tail when the budget is tight, so the model loses the    
      instructions it got at the start.                                                              
+                                                                                                  │ 
+     ╭─ rust                                                                         Open  Copy   │ 
+     ╰ let n = compact(&mut msgs);                                                                │ 
+                                                                                                  │ 
+     ✓ Command cargo test --lib test_7                                                            │ 
                                                                                                     
+   › question 8: why does the test fail?                                                            
+                                                                                                    
+     Answer 8.                                                                                      
      i edit    Enter preview    y copy    Turn 8    a answer    [ prev    ] next       ↓ 42 new     
   ╭─ ◎ deepseek-chat  📁 D:/tmp  ⑂ main  Edit                     ~96.6% ━━━━━━━━━━━━━━┃━━─ 60k ─╮  
   ╰─                                                                                            ─╯  

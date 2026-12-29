@@ -368,7 +368,7 @@ impl Agent {
                 self.stop_jobs();
                 return Err(AgentError::Cancelled);
             }
-            let (content, calls) = if let Some(call) = retry.take() {
+            let (content, mut calls) = if let Some(call) = retry.take() {
                 (None, vec![call])
             } else {
                 let mut req = self.prepare_request(&output, &mut on_event, true).await?;
@@ -539,14 +539,20 @@ impl Agent {
             self.history
                 .push(Message::assistant_with_calls(content, calls.clone()));
 
-            let mut ledger = RoundLedger::new(&calls);
-            for call in &calls {
+            // History keeps the model's original wire input for replay. Only
+            // the execution copy reaches hooks, authorization and the ledger.
+            let intents: Vec<_> = calls.iter().map(crate::tools::call_intent).collect();
+            for (call, intent) in calls.iter_mut().zip(&intents) {
+                crate::tools::strip_call_intent(call);
                 on_event(AgentEvent::ToolStart {
                     id: call.id.clone(),
                     name: call.name.clone(),
                     summary: crate::tools::call_summary(call),
+                    intent: intent.clone(),
+                    arguments: call.arguments.clone(),
                 });
             }
+            let mut ledger = RoundLedger::new(&calls);
 
             let mut permits = Vec::with_capacity(calls.len());
             let mut pending = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
@@ -576,7 +582,22 @@ impl Agent {
                         continue;
                     }
                 }
-                match cancel_aware(&self.cancel, self.ctx.authorize(&self.registry, call)).await {
+                match cancel_aware(
+                    &self.cancel,
+                    self.ctx.authorize_with_intent(
+                        &self.registry,
+                        call,
+                        intents[i].as_deref(),
+                        |waiting| {
+                            on_event(AgentEvent::ToolApproval {
+                                id: call.id.clone(),
+                                waiting,
+                            });
+                        },
+                    ),
+                )
+                .await
+                {
                     None => {
                         cancelled = true;
                         break;

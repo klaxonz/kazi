@@ -569,16 +569,19 @@ pub(super) async fn run_command(
             }
         }
         "details" | "verbose" => {
-            let next = match arg.to_ascii_lowercase().as_str() {
-                "" => !screen.transcript.details(),
-                "on" | "true" | "1" => true,
-                "off" | "false" | "0" => false,
+            use crate::config::ToolDisplay;
+            let mode = match arg.to_ascii_lowercase().as_str() {
+                "" => screen.transcript.tool_display().next(),
+                "on" | "true" | "1" | "detailed" => ToolDisplay::Detailed,
+                "off" | "false" | "0" | "compact" => ToolDisplay::Compact,
+                "smart" => ToolDisplay::Smart,
+                "hidden" => ToolDisplay::Hidden,
                 _ => {
                     screen.correct_argument(&sess.cfg, "details", arg);
                     return None;
                 }
             };
-            screen.set_preference(sess, Preference::ToolOutput(next));
+            screen.save_tool_display(sess, mode);
         }
         "sidebar" => {
             let next = match arg.to_ascii_lowercase().as_str() {

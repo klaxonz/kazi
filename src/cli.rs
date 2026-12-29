@@ -399,11 +399,15 @@ mod tests {
                 id: "one".into(),
                 name: "delegate".into(),
                 summary: "work".into(),
+                intent: None,
+                arguments: serde_json::Value::Null,
             },
             AgentEvent::ToolStart {
                 id: "two".into(),
                 name: "read_file".into(),
                 summary: "file".into(),
+                intent: None,
+                arguments: serde_json::Value::Null,
             },
             AgentEvent::ToolEnd {
                 id: "two".into(),
@@ -927,6 +931,8 @@ mod tests {
                 id: "t1".into(),
                 name: "read_file".into(),
                 summary: "a.txt".into(),
+                intent: None,
+                arguments: serde_json::Value::Null,
             },
             AgentEvent::ToolEnd {
                 id: "t1".into(),

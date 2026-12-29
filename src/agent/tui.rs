@@ -128,7 +128,7 @@ struct ReadingPosition {
     rows: usize,
     width: u16,
     ascii: bool,
-    details: bool,
+    details: crate::config::ToolDisplay,
     streaming: bool,
     stream_rows: usize,
     stream_bytes: usize,
@@ -544,7 +544,13 @@ impl Screen {
             AgentEvent::ChangesetPending { .. } => {
                 self.flush_streaming();
             }
-            AgentEvent::ToolStart { id, name, summary } => {
+            AgentEvent::ToolStart {
+                id,
+                name,
+                summary,
+                intent,
+                arguments,
+            } => {
                 self.task_progress = true;
                 if self.active_tools.is_empty() {
                     self.activity_since = Some(std::time::Instant::now());
@@ -555,8 +561,10 @@ impl Screen {
                 self.audit.tool_started(&id, &name, &summary);
                 self.active_tools.insert(id.clone(), name.clone());
                 self.flush_streaming();
-                self.transcript.queue_tool(id, name, summary);
+                self.transcript.queue_tool(id.clone(), name, summary);
+                self.transcript.describe_call(&id, intent, arguments);
             }
+            AgentEvent::ToolApproval { id, waiting } => self.transcript.mark_approval(&id, waiting),
             AgentEvent::ToolRunning { id } => {
                 self.workers.running(&id);
                 self.transcript.mark_running(&id)
@@ -830,10 +838,10 @@ impl Screen {
     }
 
     fn open_settings(&mut self, sess: &SessionState) {
-        self.overlay = Some(Overlay::Settings(settings::SettingsPanel::new(
-            sess.config_file.is_some(),
-            self.effort_levels(&sess.cfg),
-        )));
+        self.overlay = Some(Overlay::Settings(
+            settings::SettingsPanel::new(sess.config_file.is_some(), self.effort_levels(&sess.cfg))
+                .with_tool_display(sess.cfg.ui.tools),
+        ));
     }
 
     fn push_overlay(&mut self, overlay: Overlay) {
@@ -1030,7 +1038,7 @@ impl Screen {
         let prior = self
             .reading
             .get()
-            .filter(|p| p.width == width && p.details == self.transcript.details());
+            .filter(|p| p.width == width && p.details == self.transcript.tool_display());
         self.pending_scroll.set(0);
         self.reading.set(Some(ReadingPosition {
             entry,
@@ -1042,7 +1050,7 @@ impl Screen {
             },
             width,
             ascii: self.theme.glyphs.prompt == ">",
-            details: self.transcript.details(),
+            details: self.transcript.tool_display(),
             streaming: entry == entries,
             stream_rows: self.transcript.live_rows(self.theme, width).rows.len(),
             stream_bytes: self.transcript.streaming().len(),

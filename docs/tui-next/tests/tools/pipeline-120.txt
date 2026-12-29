@@ -1,0 +1,296 @@
+=== 120x36 · default · Approval and queue ===
+   K   reading                                                   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main
+
+   › Check this project
+
+     ○ Awaiting approval Check the build · call check.cmd
+     ○ Queued Check the build · call part.cmd lint
+
+
+     ?  Run this command?                                                                task #1
+
+     $ call check.cmd
+       cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+       foreground
+       Purpose (model): Check the build
+       Direct execution can change files outside review. Effects unknown. Undo coverage limited
+     .
+     ▲ Runs directly. Some changes may be impossible to undo.
+
+       y Allow once
+       n Deny
+       t Allow this exact command for this task
+       r Give a reason
+       a Allow this exact command for this session
+       v Request revision
+       b Block task writes and commands
+                                                                     ↑/↓ select · Enter confirm
+    Esc deny this · task may continue                                    Ctrl+C stop entire task
+
+
+
+
+
+
+
+
+
+=== 120x36 · default · Live output ===
+   K   reading                                                                                                      F1
+
+   › Check this project
+
+     ╭─ ⠋ Check the build · call check.cmd ────────────────────────────────────────────────────────────────── xs ─╮
+     │ TEST-STAGE-0                                                                                               │
+     │ TEST-STAGE-1                                                                                               │
+     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+     ○ Queued Check the build · call part.cmd lint
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.1% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                              ■ ─╯
+=== 120x36 · default · Next response ===
+   K   reading                                                                                                      F1
+
+   › Check this project
+
+     ✓ Command Check the build · call check.cmd  exit 0  x.xs
+     ✓ Command Check the build · call part.cmd lint  exit 0
+
+     ✳ Thinking…
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.1% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                              ■ ─╯
+=== 120x36 · default · Completed ===
+   K   reading                                                                                                      F1
+
+   › Check this project
+
+     ✓ Command Check the build · call check.cmd  exit 0  x.xs
+     ✓ Command Check the build · call part.cmd lint  exit 0
+
+     All checks finished.
+
+     · 3 permission records · /tasks
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.7% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x36 · default · Detailed ===
+   K   reading                                                                                                      F1
+
+   › Check this project
+
+     ╭─ ✓ Check the build · call check.cmd ──────────────────────────────────────────────────────────────── x.xs ─╮
+     │ TEST-STAGE-0                                                                                               │
+     │ TEST-STAGE-1                                                                                               │
+     │ VERIFIED-BUILD                                                                                             │
+     │ --- end (xxxx ms) ---                                                                                      │
+     │ Shell · 0 file(s) checkpointed for /undo · limited scan · outside, excluded and concurrent effects not re… │
+     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+     ╭─ ✓ Check the build · call part.cmd lint ─────────────────────────────────────────────────────────── xxxms ─╮
+     │ output-lint                                                                                                │
+     │ --- end (xxx ms) ---                                                                                       │
+     │ Shell · 0 file(s) checkpointed for /undo · limited scan · outside, excluded and concurrent effects not re… │
+     │ Auto-approved · allow_commands prefix "call part.cmd"                                                      │
+     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+     All checks finished.
+
+     · 3 permission records · /tasks
+
+     x.xs
+
+
+
+
+
+
+
+
+
+                                                                                                   Tools · Detailed
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.7% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x36 · default · Compact ===
+   K   reading                                                                                                      F1
+
+   › Check this project
+
+     ✓ Command Check the build · call check.cmd  exit 0  x.xs
+     ✓ Command Check the build · call part.cmd lint  exit 0
+
+     All checks finished.
+
+     · 3 permission records · /tasks
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                    Tools · Compact
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.7% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x36 · default · Hidden ===
+   K   reading                                                                                                      F1
+
+   › Check this project
+
+     All checks finished.
+
+     · 3 permission records · /tasks
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                     Tools · Hidden
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.7% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x36 · default · Smart ===
+   K   reading                                                                                                      F1
+
+   › Check this project
+
+     ✓ Command Check the build · call check.cmd  exit 0  x.xs
+     ✓ Command Check the build · call part.cmd lint  exit 0
+
+     All checks finished.
+
+     · 3 permission records · /tasks
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                                                      Tools · Smart
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.7% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯

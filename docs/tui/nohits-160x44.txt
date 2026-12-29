@@ -6,15 +6,15 @@
                                                                                                                                                                 
    › Run the pinned message tests                                                                                                                               
                                                                                                                                                                 
-     ╭─ ✓ cargo test --lib pinned ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮     
-     │ test agent::context::tests::pinned ... ok                                                                                                          │     
-     ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯     
+     ✓ Command cargo test --lib pinned                                                                                                                          
                                                                                                                                                                 
      The pinned message test passed.                                                                                                                            
                                                                                                                                                                 
    › What happens when the window shrinks?                                                                                                                      
                                                                                                                                                                 
      Pinned messages stay in the context.                                                                                                                       
+                                                                                                                                                                
+                                                                                                                                                                
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 

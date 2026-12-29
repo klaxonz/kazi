@@ -1,8 +1,8 @@
    K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
-     ╭─ ✓ cargo test --lib pinned ────────────────────╮     
-     │ test agent::context::tests::pinned ... ok      │     
-     ╰────────────────────────────────────────────────╯     
+   › Run the pinned message tests                           
+                                                            
+     ✓ Command cargo test --lib pinned                      
                                                             
      The pinned message test passed.                        
                                                             

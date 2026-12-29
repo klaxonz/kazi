@@ -1,0 +1,37 @@
+=== 120x36 · default · Ten successful commands ===
+   K   reading                                                                                                      F1
+
+   › Run the suite
+
+     ✓ Command Run tests · call part.cmd unit-01  exit 0
+     ✓ Command Run tests · call part.cmd unit-02  exit 0
+     ✓ Command Run tests · call part.cmd unit-03  exit 0
+     ✓ Command Run tests · call part.cmd unit-04  exit 0
+     ✓ Command Run tests · call part.cmd unit-05  exit 0
+     ✓ Command Run tests · call part.cmd unit-06  exit 0
+     ✓ Command Run tests · call part.cmd unit-07  exit 0
+     ✓ Command Run tests · call part.cmd unit-08  exit 0
+     ✓ Command Run tests · call part.cmd unit-09  exit 0
+     ✓ Command Run tests · call part.cmd unit-10  exit 0
+
+     All checks finished.
+
+     · 20 permission records · /tasks
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~6.6% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯

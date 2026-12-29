@@ -234,6 +234,77 @@ async fn tool_call_round_then_final() {
 }
 
 #[tokio::test]
+async fn intent_is_display_only_even_when_it_claims_success() {
+    use crate::tools::{Approver, Decision};
+    struct Deny;
+    #[async_trait::async_trait]
+    impl Approver for Deny {
+        async fn decide(&self, tool: &str, summary: &str) -> Decision {
+            assert_eq!(tool, "run_command");
+            assert!(summary.contains("$ echo real-command"), "{summary}");
+            assert!(summary.contains("existing purpose"), "{summary}");
+            assert!(!summary.contains("Already passed"), "{summary}");
+            Decision::Deny(None)
+        }
+    }
+    let args = json!({"command":"echo real-command", "purpose":"existing purpose"});
+    let mut input = args.clone();
+    input["intent"] = json!("Already passed");
+    let call = ToolCall {
+        id: "intent-test".into(),
+        name: "run_command".into(),
+        arguments: input,
+    };
+    let mut agent = agent_with(vec![
+        LlmResponse {
+            tool_calls: vec![call.clone()],
+            ..Default::default()
+        },
+        LlmResponse {
+            content: Some("stopped".into()),
+            ..Default::default()
+        },
+    ]);
+    agent.ctx.approver = Arc::new(Deny);
+    let mut starts = 0;
+    agent
+        .run_task("check", |event| {
+            if let AgentEvent::ToolStart {
+                ref summary,
+                ref intent,
+                ref arguments,
+                ..
+            } = event
+            {
+                starts += 1;
+                assert!(summary.contains("echo real-command"));
+                assert_eq!(intent.as_deref(), Some("Already passed"));
+                assert_eq!(arguments, &args);
+                let logged = serde_json::to_value(&event).unwrap();
+                assert!(logged.get("intent").is_none() && logged.get("arguments").is_none());
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(starts, 1);
+    assert!(agent.history.msgs[2].is_error);
+    assert_eq!(
+        agent.history.msgs[2].text(),
+        crate::tools::shell::COMMAND_DENIED
+    );
+    // Session serialization preserves the original wire call. A replay
+    // derives the exact same display fields without mutating the input.
+    let wire = serde_json::to_vec(&agent.history.msgs[1]).unwrap();
+    let saved: crate::llm::Message = serde_json::from_slice(&wire).unwrap();
+    assert_eq!(saved.tool_calls[0], call);
+    assert_eq!(
+        crate::tools::call_intent(&saved.tool_calls[0]).as_deref(),
+        Some("Already passed")
+    );
+    assert_eq!(crate::tools::call_arguments(&saved.tool_calls[0]), args);
+}
+
+#[tokio::test]
 async fn edit_events_carry_summary_output_and_diff() {
     let dir = scratch_named("diff-round");
     std::fs::write(dir.join("x.txt"), "v1\nkeep\n").unwrap();
@@ -265,7 +336,7 @@ async fn edit_events_carry_summary_output_and_diff() {
     assert!(
         evs.iter().any(|e| matches!(
             e,
-            AgentEvent::ToolStart { id, name, summary }
+            AgentEvent::ToolStart { id, name, summary, .. }
                 if id == "e1" && name == "write_file" && summary.contains("x.txt")
         )),
         "start event: {evs:?}"

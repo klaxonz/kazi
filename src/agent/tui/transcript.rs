@@ -74,6 +74,9 @@ pub struct ToolCard {
     pub name: String,
     summarized: bool,
     pub summary: String,
+    pub intent: Option<String>,
+    pub arguments: serde_json::Value,
+    awaiting_approval: bool,
     /// A producer-supplied one-line result digest for the conversation view.
     /// It is deliberately separate from the full output, which belongs in the
     /// reader and should never be used to guess a title after the fact.
@@ -271,6 +274,10 @@ impl Entry {
             Entry::User { text } | Entry::Assistant { text } => text.clone(),
             Entry::Tool(card) => {
                 let mut s = format!("{} {}", card.name, card.summary);
+                if let Some(intent) = &card.intent {
+                    s.push(' ');
+                    s.push_str(intent);
+                }
                 if !card.output.is_empty() {
                     s.push(' ');
                     s.push_str(&card.output);
@@ -351,7 +358,7 @@ pub struct Transcript {
     live: RefCell<Option<render::LiveRows>>,
     last_flush: Option<usize>,
     rev: Cell<u64>,
-    details: Cell<bool>,
+    display: Cell<crate::config::ToolDisplay>,
     /// Full materialisation cache for `rendered` (tests, one-shot copies).
     #[cfg(test)]
     cache: RefCell<Option<(CacheKey, Rendered)>>,
@@ -381,7 +388,7 @@ impl Default for Transcript {
             live: RefCell::default(),
             last_flush: None,
             rev: Cell::new(0),
-            details: Cell::new(false),
+            display: Cell::new(crate::config::ToolDisplay::Smart),
             #[cfg(test)]
             cache: RefCell::new(None),
             layout: RefCell::new(None),
@@ -466,14 +473,44 @@ impl Transcript {
         self.appended
     }
 
+    pub fn tool_display(&self) -> crate::config::ToolDisplay {
+        self.display.get()
+    }
+
+    pub fn set_tool_display(&self, mode: crate::config::ToolDisplay) {
+        if self.display.replace(mode) != mode {
+            self.invalidate_layout();
+            self.bump();
+        }
+    }
+
     pub fn details(&self) -> bool {
-        self.details.get()
+        self.tool_display() == crate::config::ToolDisplay::Detailed
     }
 
     pub fn set_details(&self, on: bool) {
-        if self.details.get() != on {
-            self.details.set(on);
-            self.bump();
+        use crate::config::ToolDisplay;
+        self.set_tool_display(if on {
+            ToolDisplay::Detailed
+        } else {
+            ToolDisplay::Smart
+        });
+    }
+
+    /// Called synchronously after a live or replayed tool start. Preserve
+    /// the actual arguments independently from the short purpose label.
+    pub(super) fn describe_call(
+        &mut self,
+        id: &str,
+        intent: Option<String>,
+        arguments: serde_json::Value,
+    ) {
+        let Some(index) = self.tool_index(id) else {
+            return;
+        };
+        if let Entry::Tool(card) = &mut self.entries[index] {
+            card.intent = intent;
+            card.arguments = arguments;
         }
     }
 
@@ -752,6 +789,16 @@ impl Transcript {
         self.open_tool(id, name, summary, ToolState::Queued);
     }
 
+    pub(super) fn mark_approval(&mut self, id: &str, waiting: bool) {
+        if let Some(index) = self.tool_index(id) {
+            if let Entry::Tool(card) = &mut self.entries[index] {
+                card.awaiting_approval = waiting;
+                self.touch_tool_run(index);
+                self.bump();
+            }
+        }
+    }
+
     pub(super) fn mark_running(&mut self, id: &str) {
         if let Some(index) = self.tool_index(id) {
             if let Entry::Tool(card) = &mut self.entries[index] {
@@ -799,6 +846,9 @@ impl Transcript {
         }
         self.push_entry(Entry::Tool(ToolCard {
             summarized: false,
+            intent: None,
+            arguments: serde_json::Value::Null,
+            awaiting_approval: false,
             id,
             name,
             summary,
@@ -903,9 +953,6 @@ impl Transcript {
                 card.live_tail = None;
                 card.diff = diff;
                 card.elapsed_ms = elapsed_ms;
-                if is_error && ToolOutcome::of(card) != ToolOutcome::Failed {
-                    card.expanded = false;
-                }
                 self.touch_tool_run(idx);
                 self.bump();
                 return;
@@ -914,6 +961,9 @@ impl Transcript {
         // no start observed (e.g. replayed events): append a finished card
         self.push_entry(Entry::Tool(ToolCard {
             summarized: false,
+            intent: None,
+            arguments: serde_json::Value::Null,
+            awaiting_approval: false,
             id: id.to_string(),
             name: name.to_string(),
             summary: String::new(),
@@ -1005,9 +1055,13 @@ impl Transcript {
         let Entry::Tool(card) = &self.entries[start] else {
             return false;
         };
-        card.folded.unwrap_or_else(|| {
-            card.name == "fetch_url"
-                || self.run_starts.get(start + OPEN_GROUP_LIMIT) == Some(&start)
+        card.folded.unwrap_or_else(|| match self.tool_display() {
+            crate::config::ToolDisplay::Detailed => false,
+            crate::config::ToolDisplay::Compact => true,
+            _ => {
+                card.name == "fetch_url"
+                    || self.run_starts.get(start + OPEN_GROUP_LIMIT) == Some(&start)
+            }
         })
     }
 
@@ -1023,6 +1077,18 @@ impl Transcript {
     /// How one entry is currently drawn. Kept on `Transcript` because the
     /// answer depends on the neighbouring cards, not only on the entry.
     pub(super) fn tool_view(&self, index: usize) -> ToolView {
+        if self.tool_display() == crate::config::ToolDisplay::Hidden {
+            return match self.entries.get(index) {
+                Some(Entry::Tool(c))
+                    if !ToolOutcome::of(c).is_failure()
+                        && c.diff.is_none()
+                        && !c.output.starts_with("staged ") =>
+                {
+                    ToolView::Hidden
+                }
+                _ => ToolView::Card,
+            };
+        }
         let Some(start) = self.group_start(index) else {
             return ToolView::Card;
         };
@@ -1086,6 +1152,12 @@ impl Transcript {
     pub fn visible_owner(&self, index: usize) -> usize {
         if index >= self.entries.len() || self.entry_visible(index) {
             return index;
+        }
+        if self.tool_display() == crate::config::ToolDisplay::Hidden {
+            return (0..index)
+                .rfind(|&i| self.entry_visible(i))
+                .or_else(|| (index + 1..self.entries.len()).find(|&i| self.entry_visible(i)))
+                .unwrap_or(self.entries.len());
         }
         self.group_start(index).unwrap_or(index)
     }
@@ -1532,5 +1604,53 @@ impl Transcript {
             });
         }
         hits
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+    use crate::config::ToolDisplay;
+
+    #[test]
+    fn display_preserves_call_identity_and_keeps_diagnostics_next_to_long_commands() {
+        let mut t = Transcript::new();
+        let command = format!("cargo test {}", "feature-".repeat(30));
+        t.queue_tool("a".into(), "run_command".into(), command.clone());
+        t.queue_tool("b".into(), "run_command".into(), "echo marker".into());
+        t.describe_call(
+            "a",
+            Some("Check".into()),
+            serde_json::json!({"command":command}),
+        );
+        let raw = "exit code: 7\n--- stdout ---\nlog\n--- stderr ---\nMISSING-DEPENDENCY\n--- end (1 ms) ---";
+        t.finish_tool("a", "run_command", true, raw, None, 1);
+        t.finish_tool("b", "run_command", false, "marker-result", None, 1);
+        let render = |mode| {
+            t.set_tool_display(mode);
+            t.rendered(super::super::theme::Theme::default(), 80)
+                .lines
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let compact = render(ToolDisplay::Compact);
+        let line = compact.lines().find(|row| row.contains("Check")).unwrap();
+        assert!(
+            line.contains("cargo test")
+                && line.contains("exit 7")
+                && line.contains("MISSING-DEPENDENCY"),
+            "{compact}"
+        );
+        assert_eq!(compact.lines().filter(|s| !s.trim().is_empty()).count(), 2);
+        let hidden = render(ToolDisplay::Hidden);
+        assert!(hidden.contains("MISSING-DEPENDENCY") && !hidden.contains("echo marker"));
+        let smart = render(ToolDisplay::Smart);
+        assert!(smart.contains("echo marker") && !smart.contains("marker-result"));
+        let detailed = render(ToolDisplay::Detailed);
+        assert!(detailed.contains("marker-result"));
+        assert_eq!(t.tool_at(0).unwrap().output, raw);
+        assert!(t.tool_at(1).unwrap().intent.is_none());
     }
 }

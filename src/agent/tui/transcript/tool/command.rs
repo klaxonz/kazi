@@ -21,7 +21,7 @@ pub(in crate::agent::tui::transcript) fn has_panel(card: &ToolCard) -> bool {
         )
 }
 
-fn command_parts(output: &str) -> Option<(&str, &str, &str)> {
+pub(super) fn command_parts(output: &str) -> Option<(&str, &str, &str)> {
     let (code, body) = output
         .strip_prefix("exit code: ")?
         .split_once("\n--- stdout ---\n")?;
@@ -176,13 +176,9 @@ pub(in crate::agent::tui::transcript) fn render(
         };
         facts.push(Span::styled(format!("{sep}{time} "), dim));
     }
-    let visible = excerpt(
-        name,
-        room.saturating_sub(spans_width(&facts)),
-        theme.glyphs.ellipsis,
-    );
+    let visible = super::subject(card, name, room.saturating_sub(spans_width(&facts)), theme);
     head.push(Span::styled(
-        visible,
+        visible.clone(),
         theme.body().add_modifier(Modifier::BOLD),
     ));
     head.push(Span::raw(" "));
@@ -192,6 +188,23 @@ pub(in crate::agent::tui::transcript) fn render(
     head.push(Span::styled(format!("{h}{}", theme.glyph("╮", "+")), edge));
     out.push(Line::from(clip_spans(head, width)));
 
+    if details || card.expanded {
+        let actual = card
+            .arguments
+            .get("command")
+            .and_then(|s| s.as_str())
+            .unwrap_or(name);
+        if !visible.contains(actual) {
+            let prefix = vec![Span::styled(format!("{left}{v} "), edge)];
+            out.extend(crate::agent::tui::transcript::wrap_plain(
+                actual,
+                theme.body(),
+                width.saturating_sub(2),
+                prefix.clone(),
+                prefix,
+            ));
+        }
+    }
     let limit = if card.expanded {
         10
     } else if details {

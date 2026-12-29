@@ -53,7 +53,7 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
             ("F10", "add a message to the front of the queue"),
             ("Alt+Up", "manage queued tasks"),
             ("Alt+Down", "append to the paused queue"),
-            ("Ctrl+O", "expand or collapse tool output"),
+            ("Ctrl+O", "cycle tool display for this session"),
             ("Ctrl+G", "open the latest tool result"),
             ("Ctrl+B", "show or hide the sidebar on wide screens"),
             ("Ctrl+K", "find commands · Enter choose · Tab insert"),

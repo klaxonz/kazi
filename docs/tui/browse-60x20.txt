@@ -1,20 +1,20 @@
    K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
-     ╰ let n = compact(&mut msgs);                          
-                                                            
-     ╭─ ✓ cargo test --lib test_7 ────────────────────╮     
-     │ test result: ok. 12 passed; 0 failed           │     
-     ╰────────────────────────────────────────────────╯     
-                                                            
-   › question 8: why does the test fail?                    
-                                                            
-     Answer 8.                                              
                                                             
      The compact() helper drops the pinned tail when the    
-     budget is tight, so the model loses the instructions │ 
-     it got at the start.                                 │ 
+     budget is tight, so the model loses the instructions   
+     it got at the start.                                   
                                                             
      ╭─ rust                                 Open  Copy     
+     ╰ let n = compact(&mut msgs);                          
+                                                            
+     ✓ Command cargo test --lib test_7                      
+                                                            
+   › question 8: why does the test fail?                    
+                                                          │ 
+     Answer 8.                                            │ 
+                                                            
+     The compact() helper drops the pinned tail when the    
      i edit  Enter preview  y copy  Turn 8     ↓ 42 new     
   ╭─ ◎ deepseek-chat  Edit        ~96.6% ━━━━━━━┃━━ 60k ─╮  
   ╰─                                                    ─╯  

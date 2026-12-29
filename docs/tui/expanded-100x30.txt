@@ -15,15 +15,15 @@
           1  - old                                                                                  
           1  + new                                                                                  
                                                                                                     
-     ╭─ ✓ cargo test ─────────────────────────────────────────────────────────────────────────╮     
-     │ ok                                                                                     │     
-     ╰────────────────────────────────────────────────────────────────────────────────────────╯     
-                                                                                                    
+     ✓ Command cargo test                                                                           
      ✗ Command cargo fmt  denied                                                                    
                                                                                                     
      ✗ Read build.log  cancelled                                                                    
                                                                                                     
      ✗ Command cargo doc  not started                                                               
+                                                                                                    
+                                                                                                    
+                                                                                                    
                                                                                                     
                                                                                                     
   ╭─ ◎ deepseek-chat  📁 D:/tmp  ⑂ main  Edit                        ~0% ──────────────┃─── 60k ─╮  
