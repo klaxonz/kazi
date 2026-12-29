@@ -346,7 +346,7 @@ async fn delegate_uses_approved_routes_and_counts_usage_once() {
     assert_eq!(agent.usage().input_tokens, Some(30));
     assert_eq!(agent.usage().output_tokens, Some(15));
     assert!((agent.cost_usd().unwrap() - 0.00002).abs() < 1e-9);
-    assert!(events.iter().any(|event| matches!(event, AgentEvent::SubAgentStarted { model, effort } if model == "gateway/worker" && effort.as_deref() == Some("low"))));
+    assert!(events.iter().any(|event| matches!(event, AgentEvent::SubAgentStarted { model, effort, .. } if model == "gateway/worker" && effort.as_deref() == Some("low"))));
     assert_eq!(
         events
             .iter()

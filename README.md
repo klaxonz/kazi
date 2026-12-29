@@ -235,7 +235,9 @@ Chat and `run` share the same engine and sessions.
   path. Click a setting above the draft, press `Enter` to apply a permission
   or effort change, or `Esc` to cancel. Model and effort changes are available
   while idle. When an approval arrives while you type, press `Tab` to focus it.
-- **Follow the workspace.** Chat starts in a single column unless you have a saved sidebar preference. Use `Ctrl+B` or `/sidebar on` to enable the workspace. It appears at 116 columns and 15 rows or more when there is a plan, an edited file, a live job or a queued message. Click an arrow to fold a section, a file for its latest result or a section label to open its list. With one column the plan sits above the conversation and the queue above the prompt.
+- **Follow the workspace.** Chat starts in a single column unless you have a saved sidebar preference. Use `Ctrl+B` or `/sidebar on` to enable the workspace. It appears at 116 columns and 15 rows or more when there is a plan, an edited file, a live job, a delegated task or a queued message. The sidebar ends above the full-width editor. Click an arrow to fold a section, a file for its latest result or a section label to open its list. With one column the plan sits above the conversation and the queue above the prompt.
+- **Follow a sub-agent.** Press `F4`, click Agents, or run `/agents`. Use `↑↓` to switch between live workers. The preview shows the model, elapsed time, recent tools and retry activity. `Enter` opens a searchable snapshot. `Esc` returns to the live list or chat.
+- **Retry one failed agent.** Once the parent task finishes, select a failed read-only agent and press `r`. Kazi checks that its original request is still in history and its model remains approved. The new attempt returns its own report without rerunning the parent or siblings. Writable agents require a fresh request. The list covers the latest delegation task in the current open chat and resets on session change.
 - **Check a plan or job.** In `/plan` or `/jobs`, use the arrow keys to select an item. Press `Enter` for the full plan or the selected job's latest 60 lines. Press `Ctrl+F` to search, `c` to copy and `Esc` to return. The job list keeps your selection when a process finishes. `/jobs <id>` opens that job directly.
 - **Keep reading while changing settings.** In `F2` settings, use `Enter` or `Space` to toggle tool previews, the sidebar or the completion bell. Review permission changes before applying them with `Enter`. Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
 - **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models` and `/cost` open a reader. An empty plan or queue gives a brief message in the composer. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
@@ -309,7 +311,7 @@ chat and launch. Use the picker to preview a restore or keep a chat backup.
 writes `KAZI.md` conventions; `/rename` repoints autosave
 and keeps the old file. A taken name leaves the new name editable. While a task runs, the commands that only read the
 UI/transcript (`/help`, `/theme`, `/details`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
-`/plan`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/task`, `/tasks`, `/diff`,
+`/plan`, `/agents`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/task`, `/tasks`, `/diff`,
 `/queue`, `/cost`, `/find`) act immediately instead of refusing the keystroke. `/copy` and
 right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 `xclip`, `xsel`) and fall back to the terminal's OSC 52 escape over SSH (or with
@@ -431,6 +433,8 @@ Each agent has its own read limit. Writable delegates share the serial
 write queue. Chat distinguishes queued, running and finished calls.
 JSON events use `tool_start` to open a card, `tool_running` on dispatch,
 and `tool_end` on completion, rejection or cancellation.
+`preparing_agents` counts requests still being generated. `sub_agent_started`,
+`sub_agent_progress` and `sub_agent_done` carry the parent tool call ID.
 
 Use `/model delegate ollama/qwen3:14b` to send delegated tasks to a specific
 model with its own saved settings. `/model delegate` shows the setting. `/model delegate off`

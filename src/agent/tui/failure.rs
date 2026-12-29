@@ -52,6 +52,12 @@ impl Failure {
                 "Choose a compatible model or start a session without attachments.",
                 MODEL,
             ),
+            AgentError::DelegateFailed(reason) => Self::new(
+                "Agent retry failed",
+                reason.clone(),
+                "Open /agents to review the failure.",
+                None,
+            ),
             AgentError::IncompleteOutput(reason) => Self::new(
                 "Incomplete response",
                 *reason,

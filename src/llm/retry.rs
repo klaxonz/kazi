@@ -3,11 +3,9 @@
 //! backoff, and never retries what would produce the same result again
 //! (auth errors, malformed bodies, mid-stream aborts).
 //!
-//! Streaming retry safety: an event may already have reached the UI before a
-//! stream fails — text or a tool block a wire starts streaming. Retry is only
-//! allowed while **nothing** was forwarded: the wrapper counts every forwarded
-//! variant and gives up the moment the first one goes out (a replay would
-//! duplicate whatever the user or protocol client already saw).
+//! Streaming retry safety: never replay assistant output. A preparation
+//! count carries no tool arguments and dispatches nothing, so the same
+//! pre-output retry policy applies when only that metadata was delivered.
 //!
 //! Cooldown: after two consecutive *exhausted* retryable
 //! failures the endpoint is remembered process-wide and calls fail fast (no
@@ -274,9 +272,9 @@ impl Provider for RetryProvider {
             let forwarder_sent = sent_any.clone();
             let forwarder = tokio::spawn(async move {
                 while let Some(ev) = inner_rx.recv().await {
-                    // any variant counts, not just text: a tool block a wire
-                    // starts streaming is exactly as unreplayable
-                    forwarder_sent.store(true, Ordering::Relaxed);
+                    if !matches!(ev, StreamEvent::PreparingAgents(_)) {
+                        forwarder_sent.store(true, Ordering::Relaxed);
+                    }
                     // a dropped consumer also stops the provider stream
                     if external_tx.send(ev).await.is_err() {
                         break;
@@ -676,8 +674,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn streamed_retry_before_any_delta() {
-        // fails before emitting anything (e.g. 429 on connect) → retried
+    async fn streamed_retry_after_preparation_but_before_any_output() {
         struct FailThenEmit {
             calls: AtomicUsize,
         }
@@ -696,9 +693,10 @@ mod tests {
             ) -> Result<LlmResponse, LlmError> {
                 let n = self.calls.fetch_add(1, Ordering::Relaxed);
                 if n == 0 {
+                    tx.send(StreamEvent::PreparingAgents(1)).await.unwrap();
                     return Err(LlmError::RateLimited {
                         retry_after_ms: None,
-                    }); // before any event
+                    });
                 }
                 tx.send(StreamEvent::TextDelta("ok".into())).await.ok();
                 Ok(LlmResponse {
@@ -729,6 +727,7 @@ mod tests {
         );
         let resp = result.expect("pre-delta retry recovers");
         assert_eq!(resp.content.as_deref(), Some("ok"));
+        assert_eq!(rx.recv().await, Some(StreamEvent::PreparingAgents(1)));
         let mut got = String::new();
         while let Some(StreamEvent::TextDelta(t)) = rx.recv().await {
             got.push_str(&t);

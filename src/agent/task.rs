@@ -265,8 +265,30 @@ impl Agent {
         &mut self,
         task: &str,
         images: Vec<crate::llm::ImagePart>,
+        on_event: impl FnMut(AgentEvent),
+    ) -> Result<String, AgentError> {
+        self.run_prepared(task, images, None, on_event).await
+    }
+
+    /// A user-selected read-only retry enters the normal approval, hook,
+    /// cancellation and accounting paths, without re-prompting the parent.
+    pub(super) async fn run_prepared(
+        &mut self,
+        task: &str,
+        images: Vec<crate::llm::ImagePart>,
+        mut retry: Option<ToolCall>,
         mut on_event: impl FnMut(AgentEvent),
     ) -> Result<String, AgentError> {
+        let retrying = retry.is_some();
+        if let Some(call) = &retry {
+            if call.name != "delegate"
+                || crate::tools::subagent::read_only(&call.arguments) != Ok(true)
+            {
+                return Err(AgentError::DelegateFailed(
+                    "Only read-only agents can be retried".into(),
+                ));
+            }
+        }
         let attachment_count = images.len()
             + self
                 .history
@@ -313,147 +335,154 @@ impl Agent {
                 self.stop_jobs();
                 return Err(AgentError::Cancelled);
             }
-            let mut req = LlmRequest {
-                messages: self.history.messages(),
-                tools: self.registry.specs(),
-            };
-            if let Some(runner) = &self.ctx.subagent {
-                let options = runner.models();
-                if !options.is_empty() {
-                    if let Some(tool) = req.tools.iter_mut().find(|tool| tool.name == "delegate") {
-                        tool.parameters["properties"]["model"]["enum"] = serde_json::json!(options);
-                    }
-                }
+            let (content, calls) = if let Some(call) = retry.take() {
+                (None, vec![call])
             } else {
-                req.tools.retain(|tool| tool.name != "delegate");
-            }
-            output.prepare(&mut req);
-            // `produced` = the task has put ANYTHING in front of the user or
-            // committed a tool round: streamed text (including a partial tool
-            // block a future protocol client may expose) is final, and earlier
-            // rounds' tool calls are already executed. A fallback may only
-            // re-issue the very first round while the task is still silent —
-            // established opt-in behavior; later rounds are never replayed.
-            let mut produced = false;
-            let mut result = self
-                .stream_round(&req, &mut |event| on_event(event), &mut produced)
-                .await;
-            if round == 0 && !produced {
-                if let Err(error) = &result {
-                    if let Some(event) = self.fallback_after(error, has_images) {
-                        on_event(event);
-                        // nothing of the failed first round was appended, so
-                        // the same request is re-issued (not replayed)
-                        result = if self.cancelled() {
-                            Err(AgentError::Cancelled)
-                        } else {
-                            self.stream_round(&req, &mut on_event, &mut produced).await
-                        };
+                let mut req = LlmRequest {
+                    messages: self.history.messages(),
+                    tools: self.registry.specs(),
+                };
+                if let Some(runner) = &self.ctx.subagent {
+                    let options = runner.models();
+                    if !options.is_empty() {
+                        if let Some(tool) =
+                            req.tools.iter_mut().find(|tool| tool.name == "delegate")
+                        {
+                            tool.parameters["properties"]["model"]["enum"] =
+                                serde_json::json!(options);
+                        }
+                    }
+                } else {
+                    req.tools.retain(|tool| tool.name != "delegate");
+                }
+                output.prepare(&mut req);
+                // `produced` = the task has put ANYTHING in front of the user or
+                // committed a tool round: streamed text (including a partial tool
+                // block a future protocol client may expose) is final, and earlier
+                // rounds' tool calls are already executed. A fallback may only
+                // re-issue the very first round while the task is still silent —
+                // established opt-in behavior; later rounds are never replayed.
+                let mut produced = false;
+                let mut result = self
+                    .stream_round(&req, &mut |event| on_event(event), &mut produced)
+                    .await;
+                if round == 0 && !produced {
+                    if let Err(error) = &result {
+                        if let Some(event) = self.fallback_after(error, has_images) {
+                            on_event(event);
+                            // nothing of the failed first round was appended, so
+                            // the same request is re-issued (not replayed)
+                            result = if self.cancelled() {
+                                Err(AgentError::Cancelled)
+                            } else {
+                                self.stream_round(&req, &mut on_event, &mut produced).await
+                            };
+                        }
                     }
                 }
-            }
-            let (resp, timing) = match result {
-                Ok(round) => round,
-                Err(error) => {
-                    if round == 0 {
-                        self.history.truncate_to(boundary);
+                let (resp, timing) = match result {
+                    Ok(round) => round,
+                    Err(error) => {
+                        if round == 0 {
+                            self.history.truncate_to(boundary);
+                        }
+                        if matches!(&error, AgentError::Cancelled) {
+                            self.stop_jobs();
+                        }
+                        return Err(error);
                     }
-                    if matches!(&error, AgentError::Cancelled) {
-                        self.stop_jobs();
+                };
+                self.usage.add(&resp.usage);
+                // history still matches what was just sent: calibrate here, not
+                // after the answer's own turn is pushed
+                self.observe_prompt_tokens(&resp.usage);
+                if let Some(price) = &self.price {
+                    if let Some(cost) = price.cost(&resp.usage) {
+                        self.cost_usd += cost;
+                        self.priced = true;
                     }
-                    return Err(error);
                 }
-            };
-            self.usage.add(&resp.usage);
-            // history still matches what was just sent: calibrate here, not
-            // after the answer's own turn is pushed
-            self.observe_prompt_tokens(&resp.usage);
-            if let Some(price) = &self.price {
-                if let Some(cost) = price.cost(&resp.usage) {
-                    self.cost_usd += cost;
-                    self.priced = true;
+                on_event(AgentEvent::RoundDone {
+                    round: round + 1,
+                    usage: self.usage.clone(),
+                    est_tokens: self.calibrated_est_tokens(),
+                    cost_usd: self.priced.then_some(self.cost_usd),
+                    latency_ms: timing.latency_ms,
+                    ttft_ms: timing.ttft_ms,
+                });
+                // agent.max_usd_per_task: stop between rounds, keeping the history
+                // (the work so far is still usable) instead of blowing a budget.
+                if let (Some(budget), Some(spent)) = (self.max_usd_per_task, self.cost_usd()) {
+                    if spent >= budget {
+                        return Err(AgentError::BudgetExceeded { spent, budget });
+                    }
                 }
-            }
-            on_event(AgentEvent::RoundDone {
-                round: round + 1,
-                usage: self.usage.clone(),
-                est_tokens: self.calibrated_est_tokens(),
-                cost_usd: self.priced.then_some(self.cost_usd),
-                latency_ms: timing.latency_ms,
-                ttft_ms: timing.ttft_ms,
-            });
-            // agent.max_usd_per_task: stop between rounds, keeping the history
-            // (the work so far is still usable) instead of blowing a budget.
-            if let (Some(budget), Some(spent)) = (self.max_usd_per_task, self.cost_usd()) {
-                if spent >= budget {
-                    return Err(AgentError::BudgetExceeded { spent, budget });
-                }
-            }
 
-            if self.cancelled() {
-                self.stop_jobs();
-                return Err(AgentError::Cancelled);
-            }
-            if let Some(event) =
-                output.recover(&resp, &mut self.history, self.max_rounds - round - 1)?
-            {
-                on_event(event);
-                continue;
-            }
-            if !resp.has_tool_calls() {
-                output.append(&mut self.history, resp.text_or_empty())?;
-                let text = self.history.msgs.last().unwrap().text().to_owned();
-                // post_task hooks are advisory: they run, get reported, and
-                // never change the answer that already exists
-                if !self.hooks.is_empty() {
-                    let hooks = self.hooks.after(
-                        "post_task",
-                        &self.ctx.cwd,
-                        serde_json::json!({
-                            "ok": true,
-                            "answer": crate::tools::clip_line(&text, 2000),
-                        }),
-                    );
-                    let Some(runs) = cancel_aware(&self.cancel, hooks).await else {
-                        self.stop_jobs();
-                        return Err(AgentError::Cancelled);
-                    };
-                    for run in runs {
-                        on_event(AgentEvent::Hook {
-                            event: run.event,
-                            command: run.command,
-                            ok: run.ok,
-                            preview: run.output,
+                if self.cancelled() {
+                    self.stop_jobs();
+                    return Err(AgentError::Cancelled);
+                }
+                if let Some(event) =
+                    output.recover(&resp, &mut self.history, self.max_rounds - round - 1)?
+                {
+                    on_event(event);
+                    continue;
+                }
+                if !resp.has_tool_calls() {
+                    output.append(&mut self.history, resp.text_or_empty())?;
+                    let text = self.history.msgs.last().unwrap().text().to_owned();
+                    // post_task hooks are advisory: they run, get reported, and
+                    // never change the answer that already exists
+                    if !self.hooks.is_empty() {
+                        let hooks = self.hooks.after(
+                            "post_task",
+                            &self.ctx.cwd,
+                            serde_json::json!({
+                                "ok": true,
+                                "answer": crate::tools::clip_line(&text, 2000),
+                            }),
+                        );
+                        let Some(runs) = cancel_aware(&self.cancel, hooks).await else {
+                            self.stop_jobs();
+                            return Err(AgentError::Cancelled);
+                        };
+                        for run in runs {
+                            on_event(AgentEvent::Hook {
+                                event: run.event,
+                                command: run.command,
+                                ok: run.ok,
+                                preview: run.output,
+                            });
+                        }
+                    }
+                    if let (Some(plan), Some(items)) = (&self.ctx.todos, pending_plan) {
+                        plan.replace(items);
+                        on_event(AgentEvent::TodosUpdated {
+                            items: plan.statuses(),
                         });
                     }
+                    return Ok(text);
                 }
-                if let (Some(plan), Some(items)) = (&self.ctx.todos, pending_plan) {
-                    plan.replace(items);
-                    on_event(AgentEvent::TodosUpdated {
-                        items: plan.statuses(),
-                    });
-                }
-                return Ok(text);
-            }
 
-            // ---- tool round ------------------------------------------
-            // 1) One `ToolStart` per call, in CALL order, before anything
-            //    runs: queued and cancelled calls still get a card that can
-            //    close.
-            // 2) Serial pre-flight: project hooks and approvals run one at a
-            //    time, so prompts never interleave. Cancellation wins over an
-            //    abandoned prompt (session/provider switch, Esc).
-            // 3) Dispatch is class-scheduled: reads overlap up to
-            //    `agent.max_parallel_tools`, writes run one at a time (two
-            //    overlapping writes make every `before` snapshot and diff
-            //    lie), background-job starts get their own small bound.
-            // 4) History is appended in CALL order — ids must not shuffle.
-            // 5) Every call ends with exactly one ToolEnd and one tool result,
-            //    even when the task is cancelled mid-round.
-            output = super::output::Output::default();
-            let calls = resp.tool_calls;
+                // ---- tool round ------------------------------------------
+                // 1) One `ToolStart` per call, in CALL order, before anything
+                //    runs: queued and cancelled calls still get a card that can
+                //    close.
+                // 2) Serial pre-flight: project hooks and approvals run one at a
+                //    time, so prompts never interleave. Cancellation wins over an
+                //    abandoned prompt (session/provider switch, Esc).
+                // 3) Dispatch is class-scheduled: reads overlap up to
+                //    `agent.max_parallel_tools`, writes run one at a time (two
+                //    overlapping writes make every `before` snapshot and diff
+                //    lie), background-job starts get their own small bound.
+                // 4) History is appended in CALL order — ids must not shuffle.
+                // 5) Every call ends with exactly one ToolEnd and one tool result,
+                //    even when the task is cancelled mid-round.
+                output = super::output::Output::default();
+                (resp.content, resp.tool_calls)
+            };
             self.history
-                .push(Message::assistant_with_calls(resp.content, calls.clone()));
+                .push(Message::assistant_with_calls(content, calls.clone()));
 
             let mut ledger = RoundLedger::new(&calls);
             for call in &calls {
@@ -540,8 +569,8 @@ impl Agent {
                     let began = std::time::Instant::now();
                     let before = crate::tools::edited_path(call)
                         .and_then(|rel| read_text_for_diff(&ctx.cwd, rel));
-                    let run =
-                        super::setup::SUB_EVENTS.scope(sub_events, registry.execute(call, ctx));
+                    let run = super::setup::SUB_EVENTS
+                        .scope((call.id.clone(), sub_events), registry.execute(call, ctx));
                     let run = async {
                         if call.name == "run_command" {
                             crate::tools::shell::COMMAND_ID
@@ -638,6 +667,20 @@ impl Agent {
                 message.images = outcome.attachments;
                 self.history.push(message);
             }
+            if retrying {
+                let result = self.history.msgs.last().expect("single retry result");
+                if result.is_error {
+                    return Err(AgentError::DelegateFailed(crate::tools::clip_line(
+                        result.text(),
+                        500,
+                    )));
+                }
+                let text = result.text().to_owned();
+                let note = "Agent retry completed. The report is in the tool result.";
+                self.history.push(Message::assistant(note));
+                on_event(AgentEvent::TextDelta { text: text.clone() });
+                return Ok(text);
+            }
             // surface plan changes to the UI
             if let Some(list) = &self.ctx.todos {
                 if plan_changed {
@@ -699,10 +742,8 @@ impl Agent {
         Err(AgentError::RoundsExceeded(self.max_rounds))
     }
 
-    /// One provider round, relaying streaming text deltas as they arrive.
-    /// `produced` flips on the first event of any kind: that round can no
-    /// longer be replayed (a fallback would duplicate what the user saw or a
-    /// tool block the protocol client already started streaming).
+    /// Only streamed output prevents a replay. A preparation count alone
+    /// carries no executable arguments and does not commit a call.
     async fn stream_round(
         &self,
         req: &LlmRequest,
@@ -712,6 +753,14 @@ impl Agent {
         let (tx, mut rx) = mpsc::channel(64);
         let started = std::time::Instant::now();
         let mut ttft: Option<std::time::Duration> = None;
+        let mut forward = |event| match event {
+            StreamEvent::TextDelta(text) => {
+                *produced = true;
+                ttft.get_or_insert_with(|| started.elapsed());
+                on_event(AgentEvent::TextDelta { text });
+            }
+            StreamEvent::PreparingAgents(count) => on_event(AgentEvent::PreparingAgents { count }),
+        };
         let fut = self.provider.complete_stream(req.clone(), tx);
         tokio::pin!(fut);
 
@@ -726,14 +775,7 @@ impl Agent {
             tokio::select! {
                 ev = rx.recv(), if !closed => match ev {
                     Some(event) => {
-                        // any forwarded variant means part of this round is
-                        // already out; future tool-block events included
-                        *produced = true;
-                        let StreamEvent::TextDelta(t) = event;
-                        if ttft.is_none() {
-                            ttft = Some(started.elapsed());
-                        }
-                        on_event(AgentEvent::TextDelta { text: t });
+                        forward(event);
                     }
                     None => closed = true,
                 },
@@ -743,12 +785,7 @@ impl Agent {
         };
         // Drain late events so nothing arrives after the final response.
         while let Ok(event) = rx.try_recv() {
-            *produced = true;
-            let StreamEvent::TextDelta(t) = event;
-            if ttft.is_none() {
-                ttft = Some(started.elapsed());
-            }
-            on_event(AgentEvent::TextDelta { text: t });
+            forward(event);
         }
         if self.cancelled() {
             return Err(AgentError::Cancelled);

@@ -44,6 +44,10 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
             ("Ctrl+E", "open a search hit or the latest tool result"),
             ("Ctrl+B", "show or hide the sidebar on wide screens"),
             ("Ctrl+K", "find a command without losing your draft"),
+            (
+                "F4 /agents",
+                "switch agents · r retries a failed read-only task",
+            ),
             ("F1 / F2", "shortcuts / settings"),
             ("F1 in a menu", "show or hide this menu’s shortcuts"),
             ("Tab in help", "switch between commands and shortcuts"),

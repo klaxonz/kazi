@@ -8,6 +8,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
+use super::super::agents::{Phase, Workers};
 use super::super::{theme::sanitize_terminal, ui, Screen, Theme};
 use super::{Hit, OutputView, Overlay};
 use crate::tools::jobs::{Job, JobStatus, JobTable};
@@ -103,6 +104,10 @@ pub(in crate::agent::tui) fn job_reader(job: &Job) -> OutputView {
 
 #[derive(Debug, Clone)]
 enum Source {
+    Agents {
+        workers: Workers,
+        busy: bool,
+    },
     Plan {
         steps: Vec<(String, String)>,
         restricted: bool,
@@ -121,6 +126,25 @@ pub struct Work {
 }
 
 impl Work {
+    pub(in crate::agent::tui) fn agents(workers: &Workers, busy: bool) -> Self {
+        Self {
+            cursor: 0,
+            source: Source::Agents {
+                workers: workers.clone(),
+                busy,
+            },
+        }
+    }
+    pub(in crate::agent::tui) fn refresh_agents(&mut self, live: &Workers, running: bool) {
+        if let Source::Agents { workers, busy } = &mut self.source {
+            workers.clone_from(live);
+            *busy = running;
+            self.cursor = self.cursor.min(workers.rows.len().saturating_sub(1));
+        }
+    }
+    pub(in crate::agent::tui) fn agent_index(&self) -> Option<usize> {
+        matches!(self.source, Source::Agents { .. }).then_some(self.cursor)
+    }
     pub fn plan(steps: &[(String, String)], restricted: bool) -> Self {
         let cursor = steps
             .iter()
@@ -151,6 +175,7 @@ impl Work {
 
     pub fn refresh(&mut self, todos: &[(String, String)], table: Option<&JobTable>) {
         match &mut self.source {
+            Source::Agents { .. } => {}
             Source::Plan { steps, .. } => {
                 if steps != todos {
                     let current = steps.get(self.cursor).map(|(title, _)| title);
@@ -196,6 +221,7 @@ impl Work {
 
     fn len(&self) -> usize {
         match &self.source {
+            Source::Agents { workers, .. } => workers.rows.len(),
             Source::Plan { steps, .. } => steps.len(),
             Source::Jobs { list, .. } => list.len(),
         }
@@ -211,6 +237,13 @@ impl Work {
 
     pub(in crate::agent::tui) fn reader(&self) -> Option<OutputView> {
         match &self.source {
+            Source::Agents { workers, .. } => {
+                let w = workers.rows.get(self.cursor)?;
+                Some(OutputView::report(
+                    &format!("Agent #{} · {}", self.cursor + 1, w.title),
+                    w.description(),
+                ))
+            }
             Source::Plan { steps, restricted } => {
                 if steps.is_empty() {
                     return None;
@@ -242,6 +275,12 @@ impl Work {
     pub fn keys(&self) -> &'static str {
         if self.len() == 0 {
             "Esc back"
+        } else if let Source::Agents { workers, busy } = &self.source {
+            if !busy && workers.rows.get(self.cursor).is_some_and(|w| w.retryable()) {
+                "↑↓ switch · Enter details · r retry failed · Esc back"
+            } else {
+                "↑↓ switch · Enter details · Esc back"
+            }
         } else if matches!(self.source, Source::Plan { .. }) {
             "Enter read plan · Ctrl+F find · c copy · ↑↓ move · Esc back"
         } else {
@@ -287,6 +326,14 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, t: Theme, panel: &Work, keys: bo
         return None;
     }
     let (title, meta) = match &panel.source {
+        Source::Agents { workers, .. } => (
+            "Agents",
+            if workers.preparing > 0 {
+                format!("Preparing {}", workers.preparing)
+            } else {
+                format!("{} total · ↑↓ switch · Esc back", workers.rows.len())
+            },
+        ),
         Source::Plan { steps, .. } => {
             let done = steps.iter().filter(|(_, s)| s == "completed").count();
             ("Plan", format!("{done} of {} complete", steps.len()))
@@ -318,6 +365,19 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, t: Theme, panel: &Work, keys: bo
     let window = ui::Choices::new(page.list, panel.cursor, panel.len(), panel.len());
     for idx in window.first..window.first + window.shown {
         let (name, status, ink) = match &panel.source {
+            Source::Agents { workers, .. } => {
+                let w = &workers.rows[idx];
+                (
+                    format!("#{}  {}", idx + 1, w.title),
+                    w.label(),
+                    match w.phase {
+                        Phase::Done => t.ok,
+                        Phase::Failed => t.err,
+                        Phase::Running => t.accent,
+                        _ => t.dim,
+                    },
+                )
+            }
             Source::Plan { steps, .. } => {
                 let (text, state) = &steps[idx];
                 let (mark, status, color) = match state.as_str() {
@@ -368,6 +428,59 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, t: Theme, panel: &Work, keys: bo
     let detail = page.detail;
     let mut lines = Vec::new();
     match &panel.source {
+        Source::Agents { workers, busy } => {
+            if let Some(w) = workers.rows.get(panel.cursor) {
+                let fit = |s: &str| {
+                    ui::fit(
+                        &sanitize_terminal(s).replace('\n', " "),
+                        detail.width.into(),
+                        t.glyphs.ellipsis,
+                    )
+                };
+                lines.push(Line::styled(
+                    fit(&format!(
+                        "#{} · {} · attempt {}",
+                        panel.cursor + 1,
+                        w.label(),
+                        w.attempt
+                    )),
+                    t.heading_style(),
+                ));
+                lines.push(Line::styled(
+                    fit(&format!("{} · {}", w.effort, w.model)),
+                    dim,
+                ));
+                let hint = if w.retryable() {
+                    if *busy {
+                        "Retry after task finishes"
+                    } else {
+                        "r retry this agent · Enter details"
+                    }
+                } else {
+                    "Enter details"
+                };
+                lines.push(Line::styled(fit(hint), Style::default().fg(t.accent)));
+                let available = usize::from(detail.height).saturating_sub(lines.len());
+                let head = w.report.lines().take(available.min(3)).collect::<Vec<_>>();
+                let start = w
+                    .events
+                    .len()
+                    .saturating_sub(available.saturating_sub(head.len()));
+                for event in &w.events[start..] {
+                    lines.push(Line::styled(fit(event), dim));
+                }
+                for line in head {
+                    lines.push(Line::styled(
+                        fit(line),
+                        if w.phase == Phase::Failed {
+                            Style::default().fg(t.err)
+                        } else {
+                            t.body()
+                        },
+                    ));
+                }
+            }
+        }
         Source::Plan { steps, restricted } => {
             if let Some((name, state)) = steps.get(panel.cursor) {
                 let status = match state.as_str() {
@@ -427,7 +540,12 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, t: Theme, panel: &Work, keys: bo
         }
     }
     if panel.len() == 0 {
-        f.render_widget(Line::styled("No items", dim), ui::row(page.list, 0));
+        let empty = match &panel.source {
+            Source::Agents { workers, .. } if workers.preparing > 0 => "Preparing agent requests…",
+            Source::Agents { .. } => "No agents started yet",
+            _ => "No items",
+        };
+        f.render_widget(Line::styled(empty, dim), ui::row(page.list, 0));
     }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), detail);
     ui::draw_shortcuts(f, page.footer, t, panel.keys());

@@ -112,7 +112,9 @@ impl Approver for StdinApprover {
 /// (headless progress; the TUI renders its own events).
 pub fn render_event(ev: &AgentEvent) {
     match ev {
-        AgentEvent::SubAgentStarted { model, effort } => {
+        AgentEvent::PreparingAgents { count } => eprintln!("{DIM}[sub] preparing {count}{RESET}"),
+        AgentEvent::SubAgentProgress { .. } => {}
+        AgentEvent::SubAgentStarted { model, effort, .. } => {
             let effort = effort.as_deref().unwrap_or("default");
             eprintln!("{DIM}[sub] {model} · {effort} · started{RESET}");
         }

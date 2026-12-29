@@ -148,6 +148,8 @@ impl Screen {
             && (!self.todos.is_empty()
                 || !files.is_empty()
                 || self.jobs_running > 0
+                || !self.workers.rows.is_empty()
+                || self.workers.preparing > 0
                 || !self.queued.is_empty());
         let column = ui::layout::workspace(area);
         let header = ui::Header::new(column, home);
@@ -158,12 +160,13 @@ impl Screen {
         } else {
             header.body
         };
-        let workspace = if show_sidebar {
+        // The workspace rail belongs to the transcript. Measure the draft
+        // against the full page so even a multiline editor clears both columns.
+        let (workspace, rail) = if show_sidebar {
             let (main, rail) = ui::layout::with_sidebar(page, area.width);
-            self.draw_sidebar(f, rail, &files);
-            main
+            (main, Some(rail))
         } else {
-            page
+            (page, None)
         };
         let footer_rows = if approval.is_some()
             || (dock
@@ -179,7 +182,7 @@ impl Screen {
         let plan_rows = u16::from(!show_sidebar && !self.todos.is_empty() && workspace.height >= 7);
         let draft = approval
             .is_none()
-            .then(|| self.draft(workspace.width, with_status));
+            .then(|| self.draft(page.width, with_status));
         // Keep the prompt on the reading axis. Measure and draw command
         // continuations at the same width, even on an ultra-wide screen.
         let approval_width = workspace.width.min(96);
@@ -214,7 +217,17 @@ impl Screen {
             .height
             .saturating_sub(input_rows + queue_rows + footer_rows);
         let (body, dock_area) = ui::layout::split(main, main_height);
-        let (queue, editor) = ui::layout::split(dock_area, queue_rows);
+        if let Some(mut rail) = rail {
+            rail.height = body.height;
+            self.draw_sidebar(f, rail, &files);
+        }
+        let (queue, editor) = ui::layout::split(
+            Rect {
+                width: page.width,
+                ..dock_area
+            },
+            queue_rows,
+        );
         let (status, mut input) = ui::layout::split(editor, footer_rows);
         let status = ui::inset(status, if status.width >= 30 { 3 } else { 0 });
         let body = ui::inset(
@@ -909,7 +922,9 @@ mod tests {
         let body = s.body_area.get();
         assert_eq!((body.x, body.width), (3, 225));
         assert_eq!(body.bottom(), area.bottom());
-        assert!(!s.click_input(Position::new(body.right() + 1, y)));
+        assert!(s.click_input(Position::new(body.right() + 1, y)));
+        assert!(s.click_input(Position::new(area.right() - 1, y)));
+        assert!(!s.click_input(Position::new(area.right() + 1, y)));
         assert!(s.click_input(Position::new(body.right() - 1, y)));
         let rows = frame_rows(&term);
         let (i, header) = rows

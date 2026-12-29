@@ -282,11 +282,10 @@ impl LlmResponse {
 
 /// Progressive updates while a provider streams a round.
 ///
-/// Tool calls are *not* streamed as events: providers accumulate fragments
-/// internally and return complete tool calls in the final [`LlmResponse`].
-/// The UI learns about tool calls from the agent loop when execution starts.
+/// Partial tool arguments never leave the provider. Progress exposes counts only.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
+    PreparingAgents(usize),
     /// A fragment of assistant text, in order.
     TextDelta(String),
 }

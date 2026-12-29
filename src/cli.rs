@@ -406,6 +406,7 @@ mod tests {
                 elapsed_ms: 2,
             },
             AgentEvent::SubAgentDone {
+                id: "one".into(),
                 model: "worker".into(),
                 success: true,
                 usage: Default::default(),
@@ -878,6 +879,8 @@ mod tests {
                 "tool_start",
                 "tool_running",
                 "sub_agent_started",
+                "sub_agent_progress",
+                "sub_agent_progress",
                 "sub_agent_done",
                 "tool_end",
                 "text_delta",
@@ -885,6 +888,9 @@ mod tests {
             ],
             "the sub-agent lifecycle is visible and the delegate end follows it"
         );
+        for i in 3..=6 {
+            assert_eq!(value["events"][i]["id"], "d1");
+        }
         assert!(
             agent
                 .history

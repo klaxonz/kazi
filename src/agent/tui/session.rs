@@ -137,6 +137,7 @@ impl Screen {
     }
 
     pub(super) fn change_session(&mut self, name: String) {
+        self.workers = Default::default();
         if self.rewind_conflict {
             self.save_failed = false;
         }

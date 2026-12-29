@@ -262,6 +262,7 @@ impl Provider for OpenAiProvider {
         let mut stream = resp.bytes_stream();
         let mut decoder = SseDecoder::new();
         let mut content = String::new();
+        let mut delegates = 0;
         let mut calls: BTreeMap<u64, CallFragments> = BTreeMap::new();
         let mut finish_reason: Option<String> = None;
         let mut usage = Usage::default();
@@ -293,6 +294,10 @@ impl Provider for OpenAiProvider {
                                     }
                                     if let Some(n) = tc["function"]["name"].as_str() {
                                         slot.name.push_str(n);
+                                        if !n.is_empty() && slot.name == "delegate" {
+                                            delegates+=1;
+                                            let _=tx.send(StreamEvent::PreparingAgents(delegates)).await;
+                                        }
                                     }
                                     if let Some(a) = tc["function"]["arguments"].as_str() {
                                         slot.arguments.push_str(a);

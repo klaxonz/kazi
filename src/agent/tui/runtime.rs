@@ -194,6 +194,7 @@ async fn launch_task(
     slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
     tx: &tokio::sync::mpsc::UnboundedSender<Pump>,
     task: String,
+    retry: Option<usize>,
 ) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
     if screen.rewind_conflict {
         if screen.state.inflight.is_none() && screen.input.text.is_empty() {
@@ -219,12 +220,26 @@ async fn launch_task(
         screen.push_notice(Level::Warn, BUSY_TEXT);
         return None;
     };
+    let retry_call = if let Some(index) = retry {
+        match screen.workers.retry(index, &owned, id) {
+            Ok(call) => Some(call),
+            Err(reason) => {
+                slot.lock().await.replace(owned);
+                screen.flash(reason);
+                return None;
+            }
+        }
+    } else {
+        None
+    };
     owned.fallback_cfg = cfg.agent.auto_fallback.then(|| Arc::new(cfg.clone()));
     screen.current_task = id;
     if screen.state.inflight.is_some() {
         crate::agent::console::remember_input(&task);
     }
-    screen.record_direct_task(&task);
+    if retry.is_none() {
+        screen.record_direct_task(&task);
+    }
     screen.begin_task(&task);
     screen.audit.boundary = Some((owned.history.msgs_len(), owned.history.head_dropped));
     // Clear the previous task's flag before exposing this one to Esc.
@@ -249,7 +264,7 @@ async fn launch_task(
         let checkpoint = owned.ctx.checkpointing.clone();
         let before = checkpoint.as_ref().and_then(|cp| cp.current_epoch());
         let command_tx = tx2.clone();
-        let task = owned.run_prepared_task(&expanded, images, |ev| {
+        let task = owned.run_prepared(&expanded, images, retry_call, |ev| {
             let _ = tx2.send(Pump::Ev(ev));
         });
         let task = crate::tools::shell::OBSERVE_COMMANDS.scope(
@@ -696,7 +711,7 @@ async fn tui_inner(
             }
             if let Some(next) = screen.next_queued_task() {
                 if let Some((handle, cancel)) =
-                    launch_task(screen, &sess.cfg, &shared_agent, &tx, next).await
+                    launch_task(screen, &sess.cfg, &shared_agent, &tx, next, None).await
                 {
                     runner = Some(handle);
                     current_cancel = Some(cancel);
@@ -716,6 +731,7 @@ async fn tui_inner(
             );
         }
         if let Some(Overlay::Work(panel)) = &mut screen.overlay {
+            panel.refresh_agents(&screen.workers, screen.busy);
             panel.refresh(&screen.todos, sess.jobs.as_deref());
         }
         screen.mentions.refresh(&screen.input, bg_tx);
@@ -1030,6 +1046,7 @@ async fn tui_inner(
                         let mut setting = SettingsAction::None;
                         let mut receipt_action = None;
                         let mut history_action = None;
+                        let mut retry_worker=None;
                         let mut changeset_done = None;
                         let queue_target = matches!(screen.overlay, Some(Overlay::Queue(_))).then(|| screen.target());
                         let body_h = screen.overlay_body.get() as usize;
@@ -1038,6 +1055,7 @@ async fn tui_inner(
                             let ov = screen.overlay.as_mut().expect("checked");
                             match ov {
                                 Overlay::Settings(panel) => setting = panel.key(key),
+                                Overlay::Work(panel) if key.code==KeyCode::Char('r') && key.modifiers.is_empty() && key.kind==KeyEventKind::Press => retry_worker=panel.agent_index(),
                                 Overlay::Work(_) => screen.work_key(key, page),
                                 Overlay::Queue(panel) => {
                                     let shortcut = panel.editor.is_none() && key.modifiers.is_empty()
@@ -1237,6 +1255,15 @@ async fn tui_inner(
                                 Overlay::Search(_) => screen.search_key(key),
                             }
                         }
+                        if let Some(index)=retry_worker {
+                            if screen.busy {screen.flash("Wait for the current task to finish");}
+                            else if let Some((handle,cancel))=launch_task(screen,&sess.cfg,&shared_agent,&tx,format!("Retry agent #{}",index+1),Some(index)).await{
+                                runner=Some(handle);
+                                current_cancel=Some(cancel);
+                                screen.close_overlay();
+                            }
+                            continue;
+                        }
                         if rewind_action != overlay::rewind::Action::None {
                             let mut guard=shared_agent.lock().await;
                             if let Some(agent)=guard.as_mut() { screen.handle_history_action(agent, rewind_action,session_allows,sess); }
@@ -1330,7 +1357,7 @@ async fn tui_inner(
                                         screen.leave_task_details();
                                         screen.browse.set(false);
                                         screen.focus.set(None);
-                                        if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
+                                        if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task, None).await {
                                             runner = Some(handle);
                                             current_cancel = Some(cancel);
                                         } else {
@@ -1390,7 +1417,7 @@ async fn tui_inner(
                         }
                         if let Some((picker_id, chosen, retry)) = accept {
                             if let Some(task) = apply_selection(screen, &shared_agent, sess, picker_id, chosen, retry).await {
-                                if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
+                                if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task, None).await {
                                     runner = Some(handle);
                                     current_cancel = Some(cancel);
                                 }
@@ -1465,6 +1492,10 @@ async fn tui_inner(
                         screen.highlight.set(None);
                     }
                     match (key.code, key.modifiers) {
+                        (KeyCode::F(4),KeyModifiers::NONE) => {
+                            screen.open_agents();
+                            continue;
+                        }
                         (KeyCode::F(2), KeyModifiers::NONE) => {
                             screen.open_settings(sess);
                             continue;
@@ -1592,7 +1623,7 @@ async fn tui_inner(
                                     )
                                     .await;
                                     if let Some(task) = follow {
-                                        match launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
+                                        match launch_task(screen, &sess.cfg, &shared_agent, &tx, task, None).await {
                                             Some((handle, cancel)) => {
                                                 runner = Some(handle);
                                                 current_cancel = Some(cancel);
@@ -1601,7 +1632,7 @@ async fn tui_inner(
                                         }
                                     }
                                 } else {
-                                    match launch_task(screen, &sess.cfg, &shared_agent, &tx, text).await {
+                                    match launch_task(screen, &sess.cfg, &shared_agent, &tx, text, None).await {
                                         Some((handle, cancel)) => {
                                             runner = Some(handle);
                                             current_cancel = Some(cancel);
@@ -1844,7 +1875,7 @@ async fn tui_inner(
                                     ComposerAction::Command(command) => {
                                         if let Some(task) = run_command(command, screen, &shared_agent, sess, session_allows, permission, bg_tx).await {
                                             screen.focus_input();
-                                            if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task).await {
+                                            if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task, None).await {
                                                 runner = Some(handle);
                                                 current_cancel = Some(cancel);
                                             }

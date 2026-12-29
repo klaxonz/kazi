@@ -58,6 +58,8 @@ pub enum AgentError {
     RoundsExceeded(u32),
     #[error("incomplete response: {0}")]
     IncompleteOutput(&'static str),
+    #[error("delegate retry failed: {0}")]
+    DelegateFailed(String),
     /// Stopped on request (Esc in the TUI / cancel token). History is kept.
     #[error("task cancelled")]
     Cancelled,
@@ -78,11 +80,21 @@ pub enum AgentError {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEvent {
+    PreparingAgents {
+        count: usize,
+    },
+    SubAgentProgress {
+        id: String,
+        detail: String,
+    },
     SubAgentStarted {
+        id: String,
+        read_only: bool,
         model: String,
         effort: Option<String>,
     },
     SubAgentDone {
+        id: String,
         model: String,
         success: bool,
         usage: Usage,
@@ -99,11 +111,18 @@ pub enum AgentEvent {
         context_tokens: u64,
     },
     /// Assistant text fragment, in order.
-    TextDelta { text: String },
+    TextDelta {
+        text: String,
+    },
     /// The scheduler admitted this call after approvals and queuing.
-    ToolRunning { id: String },
+    ToolRunning {
+        id: String,
+    },
     /// The next request repairs a truncated response without replaying tools.
-    RecoveringOutput { tools: bool, attempt: u32 },
+    RecoveringOutput {
+        tools: bool,
+        attempt: u32,
+    },
     /// Open a queued tool card. `id` matches the wire call id, so parallel
     /// calls never get their cards crossed; `summary` is a one-line digest of
     /// the arguments (path, command, query...).
@@ -114,7 +133,9 @@ pub enum AgentEvent {
     },
     /// The model's plan checklist changed: `(content, status)` pairs, in
     /// order. Emitted after a tool round when `todo_write` ran.
-    TodosUpdated { items: Vec<(String, String)> },
+    TodosUpdated {
+        items: Vec<(String, String)>,
+    },
     /// Tool call finished: error flag, one-line preview, the full (capped)
     /// output for an expanded UI card, an optional unified diff when the tool
     /// rewrote a file, and how long it took.
@@ -148,7 +169,10 @@ pub enum AgentEvent {
     },
     /// Auto-compact finished: `note` describes what happened, `est_tokens`
     /// is the post-compaction context estimate.
-    AutoCompactDone { note: String, est_tokens: u64 },
+    AutoCompactDone {
+        note: String,
+        est_tokens: u64,
+    },
     /// A provider round completed: `round` is 1-based, `usage` is the
     /// running per-task totals. Lets UIs show progress during long runs.
     RoundDone {
@@ -170,7 +194,9 @@ pub enum AgentEvent {
     /// Review mode: a round staged its writes and the changeset is waiting for
     /// a verdict. `files` are display paths with their `+added/-removed`
     /// counts, so a UI can render the summary without holding the agent.
-    ChangesetPending { files: Vec<(String, usize, usize)> },
+    ChangesetPending {
+        files: Vec<(String, usize, usize)>,
+    },
 }
 
 /// One plain safety trim, kept so `/context` can answer "what was cut".

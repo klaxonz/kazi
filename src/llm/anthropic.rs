@@ -334,6 +334,7 @@ impl Provider for AnthropicProvider {
         let mut stream = resp.bytes_stream();
         let mut decoder = SseDecoder::new();
         // content blocks arrive unordered by index; BTreeMap keeps them sorted.
+        let mut delegates = 0;
         let mut blocks: std::collections::BTreeMap<u64, BlockAcc> = Default::default();
         let mut stop_reason: Option<String> = None;
         let mut usage = Usage::default();
@@ -358,6 +359,10 @@ impl Provider for AnthropicProvider {
                                     slot.kind = cb["type"].as_str().unwrap_or("").to_string();
                                     if let Some(id) = cb["id"].as_str() { slot.id = id.to_string(); }
                                     if let Some(n) = cb["name"].as_str() { slot.name = n.to_string(); }
+                                    if slot.kind=="tool_use" && slot.name=="delegate" {
+                                        delegates+=1;
+                                        let _=tx.send(StreamEvent::PreparingAgents(delegates)).await;
+                                    }
                                 }
                                 "content_block_delta" => {
                                     let idx = v["index"].as_u64().unwrap_or_default();

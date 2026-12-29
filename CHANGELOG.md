@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.32.0] - Unreleased candidate
+
+### Added
+
+- `F4` and `/agents` open a live list of delegated workers. Select a failed read-only agent after the task finishes and press `r` to retry just that call.
+- **BREAKING** Rust event consumers need to handle preparation and progress events, correlated sub-agent IDs, and `AgentError::DelegateFailed`.
+
+### Fixed
+
+- The sidebar stops above the editor, which now spans the window even with a multiline draft.
+- Show elapsed time while waiting for the model and distinguish preparing agent requests from running them. Each worker reports its own retry activity.
+
 ## [0.31.0] - Unreleased candidate
 
 ### Changed

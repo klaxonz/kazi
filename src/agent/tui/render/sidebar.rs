@@ -167,9 +167,38 @@ impl Screen {
         let top = usize::from(roomy);
         f.render_widget(Paragraph::new("Workspace").style(title), row(top));
         ui::end(f, row(top), "Ctrl+B", Style::default().fg(theme.faint));
-        hits.add(row(top), Action::ctrl('b'));
+        let toggle = row(top);
+        if toggle.width >= 6 && toggle.height > 0 {
+            hits.add(
+                Rect {
+                    x: toggle.right() - 6,
+                    width: 6,
+                    ..toggle
+                },
+                Action::ctrl('b'),
+            );
+        }
         if roomy {
             ui::rule(f, row(top + 2), theme);
+        }
+        if !self.workers.rows.is_empty() || self.workers.preparing > 0 {
+            let area = if roomy { row(top + 1) } else { row(top) };
+            let link = Rect {
+                x: area.x,
+                width: area.width.saturating_sub(7),
+                ..area
+            };
+            let n = self.workers.rows.len();
+            let label = if self.workers.preparing > 0 {
+                "Agents · F4".to_owned()
+            } else {
+                format!("Agents {n} · F4")
+            };
+            f.render_widget(
+                Paragraph::new(label).style(Style::default().fg(theme.accent)),
+                link,
+            );
+            hits.add(link, Action::Command("agents"));
         }
 
         let mut offset = if roomy { 4 } else { 1 };

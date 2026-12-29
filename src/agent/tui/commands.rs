@@ -274,6 +274,7 @@ pub(super) async fn run_command(
                 }
             }
         }
+        "agents" => screen.open_agents(),
         "jobs" => {
             let Some(table) = sess.jobs.clone() else {
                 screen.show_text("background jobs are not available in this session");

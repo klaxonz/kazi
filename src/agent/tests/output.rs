@@ -72,9 +72,15 @@ async fn parallel_agents_keep_order_full_reports_and_costs() {
         let (mut agent, probe) = workers(6, ro, limit);
         let mut ends = Vec::new();
         let mut running = std::collections::HashSet::new();
+        let mut progress = std::collections::HashSet::new();
         let mut peak = 0;
         agent
             .run_task("research", |ev| match ev {
+                AgentEvent::SubAgentProgress { id, detail } => {
+                    assert!(running.contains(&id));
+                    assert_eq!(detail, "Round 1 complete");
+                    progress.insert(id);
+                }
                 AgentEvent::ToolRunning { id } => {
                     assert!(running.insert(id));
                     peak = peak.max(running.len());
@@ -90,6 +96,7 @@ async fn parallel_agents_keep_order_full_reports_and_costs() {
             .unwrap();
         assert_eq!((probe.calls(), probe.peak(), peak), (6, expected, expected));
         assert_eq!(ends.len(), 6);
+        assert_eq!(progress.len(), 6);
         if expected > 1 {
             assert_ne!(ends[0], "d0");
         }
@@ -215,4 +222,37 @@ async fn malformed_or_truncated_batches_never_partially_execute() {
         assert!(!agent.ctx.cwd.join("should-not-exist").exists());
         assert_eq!(agent.history.msgs.len(), 4);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn manual_delegate_retry_only_dispatches_one_reader() {
+    let (mut agent, probe) = workers(3, true, 2);
+    let mut call = delegates(1, true).tool_calls.remove(0);
+    let mut events = vec![];
+    let report = agent
+        .run_prepared("Retry agent #1", vec![], Some(call.clone()), |e| {
+            events.push(e)
+        })
+        .await
+        .unwrap();
+    assert!(report.ends_with("worker0"));
+    assert_eq!(probe.calls(), 1);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, AgentEvent::RoundDone { .. })));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::SubAgentDone { success: true, .. }))
+            .count(),
+        1
+    );
+    assert_eq!(agent.usage().output_tokens, Some(5));
+    assert_eq!(agent.history.msgs[2].text(), report);
+    call.arguments["read_only"] = json!(false);
+    assert!(agent
+        .run_prepared("bad retry", vec![], Some(call), |_| {})
+        .await
+        .is_err());
+    assert_eq!(probe.calls(), 1);
 }

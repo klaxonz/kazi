@@ -68,11 +68,11 @@ impl SubAgentRunnerImpl {
 }
 
 tokio::task_local! {
-    pub(super) static SUB_EVENTS: tokio::sync::mpsc::UnboundedSender<super::AgentEvent>;
+    pub(super) static SUB_EVENTS: (String,tokio::sync::mpsc::UnboundedSender<super::AgentEvent>);
 }
 
 fn report_sub(event: super::AgentEvent) {
-    let _ = SUB_EVENTS.try_with(|events| {
+    let _ = SUB_EVENTS.try_with(|(_, events)| {
         let _ = events.send(event);
     });
 }
@@ -173,29 +173,83 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
         );
         sub.set_price(price);
         sub.max_usd_per_task = budget;
+        let call_id = SUB_EVENTS
+            .try_with(|(call_id, _)| call_id.clone())
+            .unwrap_or_default();
         report_sub(super::AgentEvent::SubAgentStarted {
+            id: call_id.clone(),
+            read_only,
             model: id.clone(),
             effort: sub.provider().reasoning_effort().map(str::to_owned),
         });
         let mut latency = 0;
         let mut first = None;
-        let result = sub
-            .run_task(prompt, |event| {
-                if let super::AgentEvent::RoundDone {
-                    round,
-                    latency_ms,
-                    ttft_ms,
-                    ..
-                } = event
-                {
-                    latency += latency_ms;
-                    if round == 1 {
-                        first = ttft_ms;
+        let progress = |detail| {
+            report_sub(super::AgentEvent::SubAgentProgress {
+                id: call_id.clone(),
+                detail,
+            })
+        };
+        let mut writing = false;
+        let result = {
+            let (retry_tx, mut waits) = tokio::sync::watch::channel(None);
+            let run = sub.run_task(prompt, |event| {
+                use super::AgentEvent::*;
+                match event {
+                    RoundDone {
+                        round,
+                        latency_ms,
+                        ttft_ms,
+                        ..
+                    } => {
+                        latency += latency_ms;
+                        if round == 1 {
+                            first = ttft_ms;
+                        }
+                        writing = false;
+                        progress(format!("Round {round} complete"));
+                    }
+                    ToolStart { name, summary, .. } => progress(format!("{name} · {summary}")),
+                    ToolEnd { name, is_error, .. } => progress(format!(
+                        "{name} · {}",
+                        if is_error { "failed" } else { "done" }
+                    )),
+                    TextDelta { .. } if !writing => {
+                        writing = true;
+                        progress("Writing response".into());
+                    }
+                    RecoveringOutput { tools, attempt } => progress(format!(
+                        "{} · {attempt}",
+                        if tools {
+                            "Rebuilding tool calls"
+                        } else {
+                            "Continuing response"
+                        }
+                    )),
+                    _ => {}
+                }
+            });
+            // Each concurrent agent owns its countdown. Do not overwrite a
+            // sibling's wait state or the main model's status line.
+            let run = crate::llm::retry::RETRY_STATUS.scope(retry_tx, run);
+            tokio::pin!(run);
+            loop {
+                tokio::select! {
+                    result=&mut run=>break result,
+                    Ok(())=waits.changed()=>{
+                        let wait=*waits.borrow_and_update();
+                        if let Some(wait)=wait {
+                            let reason=if wait.rate_limited {"Rate limited"}else{"Request failed"};
+                            progress(format!("{reason} · retry {}/{}",wait.attempt,wait.limit));
+                        } else {
+                            progress("Retrying request".into());
+                        }
                     }
                 }
-            })
-            .await;
+            }
+        };
         report_sub(super::AgentEvent::SubAgentDone {
+            id: call_id,
             model: id,
             success: result.is_ok(),
             usage: sub.usage(),

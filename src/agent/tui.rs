@@ -11,6 +11,7 @@
 //! Chat is TUI-only: a terminal that cannot enter the alternate screen fails
 //! the invocation — scripts and pipes use `kazi run "<task>"`.
 
+mod agents;
 mod approval;
 mod clipboard;
 mod commands;
@@ -271,6 +272,7 @@ struct Screen {
     sub_cost: Option<f64>,
     task_progress: bool,
     retry_wait: Option<tokio::sync::watch::Receiver<Option<crate::llm::retry::RetryWait>>>,
+    workers: agents::Workers,
     active_tools: BTreeMap<String, String>,
     /// Time spent in the current phase, independent of wall-clock task time.
     activity_since: Option<std::time::Instant>,
@@ -415,6 +417,7 @@ impl Screen {
             sub_cost: None,
             task_progress: false,
             retry_wait: None,
+            workers: Default::default(),
             active_tools: BTreeMap::new(),
             activity_since: None,
             auto_compacting: false,
@@ -486,8 +489,16 @@ impl Screen {
                     .push(format!("Fallback · {from} → {to} · {reason}"));
                 self.push_notice(Level::Warn, format!("{from} · {reason} · retrying on {to}"));
             }
-            AgentEvent::SubAgentStarted { .. } => {}
+            AgentEvent::PreparingAgents { count } => self.workers.prepare(count, self.current_task),
+            AgentEvent::SubAgentProgress { id, detail } => self.workers.progress(&id, detail),
+            AgentEvent::SubAgentStarted {
+                id,
+                model,
+                effort,
+                read_only,
+            } => self.workers.started(&id, model, effort, read_only),
             AgentEvent::SubAgentDone {
+                id: _,
                 model,
                 success,
                 usage,
@@ -502,9 +513,6 @@ impl Screen {
                 self.sub_usage.add(&usage);
                 if let Some(cost) = cost_usd {
                     *self.sub_cost.get_or_insert(0.0) += cost;
-                }
-                if !success {
-                    self.push_notice(Level::Warn, format!("Delegate failed · {model}"));
                 }
             }
             AgentEvent::TextDelta { text } => {
@@ -522,11 +530,17 @@ impl Screen {
                 if self.active_tools.is_empty() {
                     self.activity_since = Some(std::time::Instant::now());
                 }
+                if name == "delegate" {
+                    self.workers.queue(&id, &summary, self.current_task);
+                }
                 self.active_tools.insert(id.clone(), name.clone());
                 self.flush_streaming();
                 self.transcript.queue_tool(id, name, summary);
             }
-            AgentEvent::ToolRunning { id } => self.transcript.mark_running(&id),
+            AgentEvent::ToolRunning { id } => {
+                self.workers.running(&id);
+                self.transcript.mark_running(&id)
+            }
             AgentEvent::RecoveringOutput { tools, attempt } => {
                 let action = if tools {
                     "Rebuilding incomplete tool batch"
@@ -547,6 +561,18 @@ impl Screen {
                 elapsed_ms,
             } => {
                 self.active_tools.remove(&id);
+                if name == "delegate" {
+                    self.workers
+                        .finish(&id, is_error, self.cancelling, &output, elapsed_ms);
+                    if is_error && !self.cancelling {
+                        let note = format!(
+                            "Agent failed · {} · F4 details",
+                            crate::tools::clip_line(&preview, 88)
+                        );
+                        self.audit.notes.push(note.clone());
+                        self.flash(note);
+                    }
+                }
                 if self.active_tools.is_empty() {
                     self.activity_since = Some(std::time::Instant::now());
                 }
@@ -630,6 +656,7 @@ impl Screen {
                 latency_ms,
                 ttft_ms,
             } => {
+                self.workers.preparing = 0;
                 self.task_progress = true;
                 if round == 1 {
                     self.first_token_ms = ttft_ms;
@@ -693,6 +720,7 @@ impl Screen {
         ));
         self.task_progress = false;
         self.auto_compacting = false;
+        self.workers.preparing = 0;
         self.active_tools.clear();
         self.activity_since = None;
         self.first_token_ms = None;
@@ -706,6 +734,7 @@ impl Screen {
     }
 
     fn show_task_result(&mut self, mut status: TaskStatus, changes: Option<TaskChanges>) {
+        self.workers.stop_pending();
         if matches!(status, TaskStatus::Cancelled) || matches!(self.task_check, Some((_, false))) {
             self.pause_queue_after_failure();
         }

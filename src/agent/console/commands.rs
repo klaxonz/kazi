@@ -126,6 +126,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Permission,
     },
     CmdSpec {
+        name: "/agents",
+        args: "",
+        help: "view live sub-agents and retry failures (F4)",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
         name: "/plan",
         args: "",
         help: "see all steps in the current plan",
@@ -652,6 +658,7 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/permission"
             | "/yolo"
             | "/allow"
+            | "/agents"
             | "/plan"
             | "/status"
             | "/usage"

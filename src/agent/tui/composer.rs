@@ -948,6 +948,12 @@ impl Screen {
                     false,
                 );
             } else if self.cancelling
+                || self.workers.preparing > 0
+                || (self.active_tools.is_empty()
+                    && self
+                        .started
+                        .get()
+                        .is_some_and(|s| s.elapsed().as_secs() >= 1))
                 || waiting
                 || self.compaction.is_some()
                 || self.auto_compacting
@@ -964,7 +970,18 @@ impl Screen {
                 } else {
                     theme.accent
                 };
-                bar.place(Line::styled(label, Style::default().fg(color)), None, false);
+                let agents = self.workers.preparing > 0
+                    || self.active_tools.values().any(|name| name == "delegate");
+                let label = if agents && label.width() + 5 <= available {
+                    format!("{label} · F4")
+                } else {
+                    label
+                };
+                bar.place(
+                    Line::styled(label, Style::default().fg(color)),
+                    agents.then_some(Action::Command("agents")),
+                    false,
+                );
             }
         }
         let show_queue = !show_sidebar
@@ -1054,6 +1071,8 @@ impl Screen {
             .map_or(0, |started| started.elapsed().as_secs());
         let activity = if self.compaction.is_some() || self.auto_compacting {
             "Compacting"
+        } else if self.workers.preparing > 0 {
+            return format!("Preparing agents · {} · {secs}s", self.workers.preparing);
         } else if self.active_tools.len() > 1
             || self.active_tools.values().any(|name| name == "delegate")
         {
@@ -1083,6 +1102,10 @@ impl Screen {
                 "fetch_url" => "Fetching",
                 _ => "Running tool",
             }
+        } else if self.busy && self.transcript.streaming().is_empty() {
+            "Waiting for model"
+        } else if self.busy {
+            "Receiving response"
         } else {
             return String::new();
         };
