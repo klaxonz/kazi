@@ -1,4 +1,4 @@
-"""Issue #14. Real Windows ConPTY + isolated chat state and loopback provider.
+"""Issues #14 and #18. Real Windows ConPTY + isolated chat state and loopback provider.
 
 uv run --python 3.12 --with pyte --with pywinpty python -B reading.py
 Add --record to refresh the full-screen text fixtures or --compare to verify
@@ -69,6 +69,45 @@ LONG = (
     + "\n\n## 复核方法\n\n> 引用内容\n\n- 先检查源文件\n- 再确认 **测试结果**"
 )
 OSC = re.compile(r"\x1b]52;c;([A-Za-z0-9+/=]+)(?:\x07|\x1b\\)")
+
+
+WIDE = [(80, 38), (120, 38), (160, 38), (200, 38)]
+QUESTION = (
+    "我们准备把阅读器移植到不同尺寸的终端。请检查长段落、引用和多级列表的换行方式，特别留意拉宽窗口时能否利用新增空间。"
+    "如果阅读过程中打开侧栏，已有段落会重新排版吗？请给出复核步骤，确认从历史记录中的同一处还能继续读下去。"
+)
+PASSAGE = (
+    "窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。"
+    "打开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽度。"
+    "调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新行开头。"
+)
+ITEM = (
+    "第一步，先把窗口调到八十列，再依次调整到一百二十列、一百六十列和两百列。"
+    "每次调整后都应等待当前画面稳定，再从同一行的起始位置开始计数，排除两端留白和角色标记。"
+    "除了比较每行的显示宽度，还要将所有续行拼接起来，核对文字与原文是否一致。"
+)
+NESTED = (
+    "检查子项。按 Ctrl+B 打开 Workspace，观察 English words 和中文标点的换行方式。"
+    "读到第二行时，文字仍然要与上方的正文对齐。最后进入 Answer 详情，复制原始 Markdown，确认标题、项目符号和引用标记完整保留。"
+)
+QUOTE = (
+    "审阅意见。请在回答还没有生成完毕时切换侧栏，随后等待最后一行出现。"
+    "如果之前正在阅读旧消息，画面应保留在当前段落附近；如果正在跟随最新消息，屏幕底部应该能看到新内容。"
+    "最后，再从搜索结果返回原处，检查侧栏开关是否影响定位。"
+)
+URL = "https://example.org/docs/" + "terminal-layout-" * 12 + "reference"
+WIDTH_ANSWER = (
+    PASSAGE
+    + "\n\n- "
+    + ITEM
+    + "\n  - "
+    + NESTED
+    + "\n\n> "
+    + QUOTE
+    + "\n\n"
+    + URL
+    + "\n\n检查完毕。"
+)
 
 
 class Server(Provider):
@@ -203,6 +242,91 @@ class Reading(unittest.TestCase):
             )
         self.session.write_text(json.dumps(data), encoding="utf8")
 
+    def wrapped(self, rows, width, text, prefix="     ", *, quote=False):
+        """Read a displayed paragraph, accounting for markers and hanging indents."""
+        start = next(i for i, r in enumerate(rows) if r.startswith(prefix + text[:4]))
+        continuation = prefix if quote else " " * wcswidth(prefix)
+        lines = []
+        source = text.replace(" ", "")
+        for row in rows[start:]:
+            mark = continuation if lines else prefix
+            self.assertTrue(row.startswith(mark), row)
+            line = row[len(mark) :]
+            self.assertTrue(
+                line and not line.startswith(tuple(" ，。？！；：、）")), row
+            )
+            lines.append(line)
+            joined = "".join(lines).replace(" ", "")
+            self.assertTrue(source.startswith(joined), row)
+            if joined == source:
+                break
+        self.assertEqual(joined, source)
+        # Three cells to the right of the transcript, plus the measured
+        # prefix on the left. Allow CJK punctuation or a whole English word
+        # to move to the following line.
+        budget = width - 3 - wcswidth(prefix)
+        self.assertGreater(len(lines), 1)
+        for line in lines:
+            self.assertLessEqual(wcswidth(line), budget)
+        for line in lines[:-1]:
+            self.assertGreaterEqual(
+                wcswidth(line), budget - (10 if text == NESTED else 3), line
+            )
+        return lines
+
+    def test_widths(self):
+        chat = self.start(WIDE[0])
+        self.ask(QUESTION, WIDTH_ANSWER, "检查完毕。")
+        frames = []
+        for size in WIDE:
+            width, _ = size
+            rows = self.resize(size, "检查完毕。", "审阅意见")
+            question = self.wrapped(rows, width, QUESTION, "   › ")
+            paragraph = self.wrapped(rows, width, PASSAGE)
+            self.wrapped(rows, width, ITEM, "       • ")
+            self.wrapped(rows, width, NESTED, "         ○ ")
+            self.wrapped(rows, width, QUOTE, "       ▎ ", quote=True)
+            self.wrapped(rows, width, URL)
+            self.assertEqual(max(map(wcswidth, paragraph)), width - 8)
+            print(
+                f"{width} columns · question {max(map(wcswidth, question))} · answer {max(map(wcswidth, paragraph))}",
+                flush=True,
+            )
+            frames.append(self.frame(size, "default", "Question and prose", rows))
+        self.snapshot("widths", frames)
+        self.assertEqual(self.server.posts[0][-1]["content"], QUESTION)
+        chat.step("/answer" + ENTER, "Answer", "窗口扩大")
+        self.assertEqual(self.copy(), WIDTH_ANSWER)
+
+    def test_stream_width(self):
+        chat = self.start(WIDE[0])
+        self.submit_edit()  # The workspace sidebar needs a tracked file.
+        self.server.script.append(((PASSAGE, "\n\n回答完毕。"), "split"))
+        chat.step(QUESTION + ENTER, "窗口扩大", "■")
+
+        def paragraphs(rows, width):
+            return (
+                self.wrapped(rows, width, QUESTION, "   › "),
+                self.wrapped(rows, width, PASSAGE),
+            )
+
+        for size in WIDE:
+            before = paragraphs(self.resize(size, "窗口扩大", "■"), size[0])
+        # The rail is 36 cells wide with a three-cell gap at 160 and 200.
+        narrow = paragraphs(chat.step(SIDEBAR, "Workspace", "■"), 200 - 39)
+        self.assertNotEqual(narrow, before)
+        paragraphs(self.resize(WIDE[2], "Workspace", "■"), 160 - 39)
+        again = self.resize(WIDE[3], "Workspace", "■")
+        self.assertEqual(paragraphs(again, 200 - 39), narrow)
+        expanded = chat.step(SIDEBAR, "窗口扩大", "■", missing=["Workspace"])
+        self.assertEqual(paragraphs(expanded, 200), before)
+        self.server.gate.set()
+        final = chat.wait("回答完毕。", missing=["■", "Latest"])
+        self.assertEqual(paragraphs(final, 200), before)
+        self.assertEqual(
+            self.saved()["messages"][-1]["content"], PASSAGE + "\n\n回答完毕。"
+        )
+
     def test_lines(self):
         chat = self.start()
         answer = STATS + "\n\n" + LINES
@@ -324,7 +448,7 @@ class Reading(unittest.TestCase):
         chat.step(DETAIL, "Anchor023 complete", "match 1/1")
         chat.step(ESC, "Find Anchor023")
         chat.step(ENTER, "Anchor023 complete", "Latest")
-        for size in [SIZES[1], SIZES[2], SIZES[0], SIZES[3]]:
+        for size in [SIZES[1], SIZES[2], SIZES[0], SIZES[3], WIDE[-1]]:
             self.resize(size, "Anchor023 complete", "Latest", missing=["Anchor200"])
         chat.step(SIDEBAR, "Workspace", "Anchor023 complete")
         chat.step(SIDEBAR, "Anchor023 complete", missing=["Workspace"])
@@ -534,7 +658,9 @@ class Reading(unittest.TestCase):
                     next(i for i, row in enumerate(rows) if "主要结论" in row)
                     + 1 : next(i for i, row in enumerate(rows) if "复核方法" in row)
                 ]
-                self.assertTrue(all(wcswidth(row.strip()) <= 104 for row in body), body)
+                lengths = [wcswidth(row.strip()) for row in body]
+                self.assertLessEqual(max(lengths), width - 8)
+                self.assertGreaterEqual(max(lengths), width - 8 - len("English "), body)
                 self.assertFalse(
                     any(row.strip().startswith(("，", "。", "）")) for row in body)
                 )

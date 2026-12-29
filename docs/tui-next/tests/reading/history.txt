@@ -26,8 +26,8 @@
 === 120x28 · default · Turn 23 of 40 ===
    K   reading                                                                                                      F1
 
-     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和
-     English，避免标点停在新行的开头。
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免
+     标点停在新行的开头。
 
      Anchor023 complete
 
@@ -35,8 +35,8 @@
 
      Answer 024
 
-     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和
-     English，避免标点停在新行的开头。
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免
+     标点停在新行的开头。
 
      Anchor024 complete
                                                                                                                       │
@@ -44,8 +44,8 @@
 
      Answer 025
 
-     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和
-     English，避免标点停在新行的开头。
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免
+     标点停在新行的开头。
 
      Anchor025 complete
 
@@ -76,8 +76,7 @@
 === 160x29 · default · Turn 23 of 40 ===
    K   reading                                                                                                                                              F1
 
-     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和
-     English，避免标点停在新行的开头。
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
 
      Anchor023 complete
 
@@ -85,21 +84,22 @@
 
      Answer 024
 
-     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和
-     English，避免标点停在新行的开头。
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
 
      Anchor024 complete
+
+   › Question 025
                                                                                                                                                               │
-   › Question 025                                                                                                                                             │
+     Answer 025                                                                                                                                               │
 
-     Answer 025
-
-     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和
-     English，避免标点停在新行的开头。
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
 
      Anchor025 complete
 
    › Question 026
+
+     Answer 026
+
                                                                                                                                                    ↓ Latest
   ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~9.6% ━────────────────── ~5.8k/60k · ~54.1k left · compact at 80% ─╮
   ╰─                                                                                                                                                        ─╯

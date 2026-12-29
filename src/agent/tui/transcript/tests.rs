@@ -57,7 +57,7 @@ fn wide_user_text_and_notices_wrap_without_losing_columns() {
 }
 
 #[test]
-fn questions_keep_a_readable_measure_while_notices_use_the_full_area() {
+fn questions_and_notices_use_the_full_area() {
     let mut t = Transcript::new();
     let text = "文".repeat(120);
     t.push_user(&text);
@@ -71,9 +71,23 @@ fn questions_keep_a_readable_measure_while_notices_use_the_full_area() {
             .iter()
             .map(|row| row.to_string().matches('文').count())
             .collect::<Vec<_>>(),
-        [50, 50, 20, 0, 120]
+        [120, 0, 120]
     );
     assert!(rendered.lines.iter().all(|line| line.width() <= 269));
+}
+
+#[test]
+fn question_wraps_before_chinese_punctuation_and_preserves_literal_markup() {
+    let mut t = Transcript::new();
+    t.push_user(format!("{}。后文\n  **原文**", "问".repeat(56)));
+    let rendered = t.rendered(Theme::default(), 114);
+    assert_eq!(rendered.lines.len(), 3);
+    assert_eq!(
+        rendered.lines[0].to_string(),
+        format!("› {}", "问".repeat(55))
+    );
+    assert_eq!(rendered.lines[1].to_string(), "  问。后文");
+    assert_eq!(rendered.lines[2].to_string(), "    **原文**");
 }
 
 #[test]
@@ -1172,19 +1186,15 @@ fn user_and_notice_wrap_at_word_boundaries_as_the_terminal_resizes() {
         let limit = usize::from(width);
         let widths: Vec<_> = r.lines.iter().map(prose_width).collect();
         assert!(widths.iter().all(|&used| used <= limit), "{widths:?}");
-        assert!(
-            widths
-                .iter()
-                .take_while(|&&used| used > 0)
-                .all(|&used| used <= limit.min(102))
-                && widths
-                    .iter()
-                    .filter(|&&used| used >= limit.min(102) - 7)
-                    .count()
-                    >= 2
-                && widths.iter().any(|&used| used >= limit - 7),
-            "{widths:?}"
-        );
+        let mut blocks = widths.split(|&used| used == 0).filter(|b| !b.is_empty());
+        for role in ["user", "notice"] {
+            let rows = blocks.next().unwrap();
+            assert!(rows.len() >= 2, "{role}: {rows:?}");
+            assert!(
+                rows[..rows.len() - 1].iter().all(|&used| used >= limit - 7),
+                "{role} at {limit}: {rows:?}"
+            );
+        }
         let visible = text_of(&r.lines);
         assert_eq!(visible.matches("long").count(), 80);
         assert_eq!(visible.matches("words").count(), 80);

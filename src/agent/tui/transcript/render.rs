@@ -831,13 +831,24 @@ fn question(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
         theme.glyph("› ", "> "),
         Style::default().fg(theme.user).add_modifier(Modifier::BOLD),
     );
-    wrap_plain(
-        text,
-        theme.body().add_modifier(Modifier::BOLD),
-        width.min(102),
-        vec![mark],
-        vec![Span::raw("  ")],
-    )
+    let style = theme.body().add_modifier(Modifier::BOLD);
+    text.split('\n')
+        .enumerate()
+        .flat_map(|(i, line)| {
+            let plain = super::super::theme::sanitize_terminal(line);
+            let prefix = if i == 0 {
+                mark.clone()
+            } else {
+                Span::raw("  ")
+            };
+            markdown::wrap_spans(
+                vec![Span::styled(plain, style)],
+                width,
+                vec![prefix],
+                vec![Span::raw("  ")],
+            )
+        })
+        .collect()
 }
 
 /// Render one entry's rows (without the separator that may precede it).

@@ -960,13 +960,19 @@ mod tests {
         assert_eq!((area.x, area.width), (3, 264));
         let rows = frame_rows(&term);
         let bottom = usize::from(area.bottom());
-        // Live and completed prose keep the same 100-column measure.
-        for end in [bottom, bottom - 11] {
-            for row in &rows[end - 10..end] {
-                assert_eq!(row.find("界"), Some(usize::from(area.x + 2)));
-                assert_eq!(row.matches('界').count(), 50);
+        // The last saved answer and the live one should have identical wrapping.
+        let check_answers = |rows: &[String], width: u16| {
+            let per_row = usize::from(width - 2) / 2;
+            let count = text.chars().count().div_ceil(per_row);
+            for end in [bottom, bottom - count - 1] {
+                for (i, row) in rows[end - count..end].iter().enumerate() {
+                    assert_eq!(row.find('界'), Some(usize::from(area.x + 2)));
+                    let remaining = text.chars().count() - i * per_row;
+                    assert_eq!(row.matches('界').count(), remaining.min(per_row));
+                }
             }
-        }
+        };
+        check_answers(&rows, area.width);
         assert!(thumb(&term, area.right() + 1, area.bottom()).is_empty());
         hover(&s, area.right() + 1, area.y);
         term.draw(|frame| s.draw(frame)).unwrap();
@@ -992,6 +998,7 @@ mod tests {
         assert!(!s.click_input(Position::new(area.right() + 1, y)));
         assert!(s.click_input(Position::new(body.right() - 1, y)));
         let rows = frame_rows(&term);
+        check_answers(&rows, body.width);
         let (i, header) = rows
             .iter()
             .enumerate()

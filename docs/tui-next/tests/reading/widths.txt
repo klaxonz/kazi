@@ -1,0 +1,156 @@
+=== 80x38 · default · Question and prose ===
+   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+
+   › 我们准备把阅读器移植到不同尺寸的终端。请检查长段落、引用和多级列表的换行
+     方式，特别留意拉宽窗口时能否利用新增空间。如果阅读过程中打开侧栏，已有段
+     落会重新排版吗？请给出复核步骤，确认从历史记录中的同一处还能继续读下去。
+
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打
+     开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽
+     度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新
+     行开头。
+
+       • 第一步，先把窗口调到八十列，再依次调整到一百二十列、一百六十列和两百
+         列。每次调整后都应等待当前画面稳定，再从同一行的起始位置开始计数，排
+         除两端留白和角色标记。除了比较每行的显示宽度，还要将所有续行拼接起
+         来，核对文字与原文是否一致。
+         ○ 检查子项。按 Ctrl+B 打开 Workspace，观察 English words 和中文标点
+           的换行方式。读到第二行时，文字仍然要与上方的正文对齐。最后进入
+           Answer 详情，复制原始 Markdown，确认标题、项目符号和引用标记完整保
+           留。
+
+       ▎ 审阅意见。请在回答还没有生成完毕时切换侧栏，随后等待最后一行出现。如
+       ▎ 果之前正在阅读旧消息，画面应保留在当前段落附近；如果正在跟随最新消
+       ▎ 息，屏幕底部应该能看到新内容。最后，再从搜索结果返回原处，检查侧栏开
+       ▎ 关是否影响定位。
+
+     https://example.org/docs/terminal-layout-terminal-layout-terminal-layout
+     -terminal-layout-terminal-layout-terminal-layout-terminal-layout-termina
+     l-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout
+     -reference
+
+     检查完毕。
+
+     x.xs
+
+
+
+  ╭─ ◎ deepseek-chat  Edit     ~3.9% ━───────────── ~2.3k/60k · ~57.6k left ─╮
+  ╰─                                                                        ─╯
+=== 120x38 · default · Question and prose ===
+   K   reading                                                                                                      F1
+
+   › 我们准备把阅读器移植到不同尺寸的终端。请检查长段落、引用和多级列表的换行方式，特别留意拉宽窗口时能否利用新增空
+     间。如果阅读过程中打开侧栏，已有段落会重新排版吗？请给出复核步骤，确认从历史记录中的同一处还能继续读下去。
+
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打开侧栏时，正文应该在左侧剩余区域内重新排
+     版，收起侧栏以后又恢复原来的宽度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新行开头。
+
+       • 第一步，先把窗口调到八十列，再依次调整到一百二十列、一百六十列和两百列。每次调整后都应等待当前画面稳定，再从
+         同一行的起始位置开始计数，排除两端留白和角色标记。除了比较每行的显示宽度，还要将所有续行拼接起来，核对文字与
+         原文是否一致。
+         ○ 检查子项。按 Ctrl+B 打开 Workspace，观察 English words 和中文标点的换行方式。读到第二行时，文字仍然要与上
+           方的正文对齐。最后进入 Answer 详情，复制原始 Markdown，确认标题、项目符号和引用标记完整保留。
+
+       ▎ 审阅意见。请在回答还没有生成完毕时切换侧栏，随后等待最后一行出现。如果之前正在阅读旧消息，画面应保留在当前段
+       ▎ 落附近；如果正在跟随最新消息，屏幕底部应该能看到新内容。最后，再从搜索结果返回原处，检查侧栏开关是否影响定
+       ▎ 位。
+
+     https://example.org/docs/terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-termina
+     l-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-referen
+     ce
+
+     检查完毕。
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~3.9% ━───────── ~2.3k/60k ─╮
+  ╰─                                                                                                                ─╯
+=== 160x38 · default · Question and prose ===
+   K   reading                                                                                                                                              F1
+
+   › 我们准备把阅读器移植到不同尺寸的终端。请检查长段落、引用和多级列表的换行方式，特别留意拉宽窗口时能否利用新增空间。如果阅读过程中打开侧栏，已有段落会重新
+     排版吗？请给出复核步骤，确认从历史记录中的同一处还能继续读下去。
+
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽度。调整窗
+     口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新行开头。
+
+       • 第一步，先把窗口调到八十列，再依次调整到一百二十列、一百六十列和两百列。每次调整后都应等待当前画面稳定，再从同一行的起始位置开始计数，排除两端留白和
+         角色标记。除了比较每行的显示宽度，还要将所有续行拼接起来，核对文字与原文是否一致。
+         ○ 检查子项。按 Ctrl+B 打开 Workspace，观察 English words 和中文标点的换行方式。读到第二行时，文字仍然要与上方的正文对齐。最后进入 Answer 详情，复制
+           原始 Markdown，确认标题、项目符号和引用标记完整保留。
+
+       ▎ 审阅意见。请在回答还没有生成完毕时切换侧栏，随后等待最后一行出现。如果之前正在阅读旧消息，画面应保留在当前段落附近；如果正在跟随最新消息，屏幕底部应
+       ▎ 该能看到新内容。最后，再从搜索结果返回原处，检查侧栏开关是否影响定位。
+
+     https://example.org/docs/terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout
+     -terminal-layout-terminal-layout-terminal-layout-terminal-layout-reference
+
+     检查完毕。
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~3.9% ━────────────────── ~2.3k/60k · ~57.6k left · compact at 80% ─╮
+  ╰─                                                                                                                                                        ─╯
+=== 200x38 · default · Question and prose ===
+   K   reading                                                                                                                                                                                      F1
+
+   › 我们准备把阅读器移植到不同尺寸的终端。请检查长段落、引用和多级列表的换行方式，特别留意拉宽窗口时能否利用新增空间。如果阅读过程中打开侧栏，已有段落会重新排版吗？请给出复核步骤，确认从历史记录中
+     的同一处还能继续读下去。
+
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽度。调整窗口大小只改变文字的位置，不应漏掉汉字，也
+     不应让逗号或句号落在新行开头。
+
+       • 第一步，先把窗口调到八十列，再依次调整到一百二十列、一百六十列和两百列。每次调整后都应等待当前画面稳定，再从同一行的起始位置开始计数，排除两端留白和角色标记。除了比较每行的显示宽度，还要将
+         所有续行拼接起来，核对文字与原文是否一致。
+         ○ 检查子项。按 Ctrl+B 打开 Workspace，观察 English words 和中文标点的换行方式。读到第二行时，文字仍然要与上方的正文对齐。最后进入 Answer 详情，复制原始 Markdown，确认标题、项目符号和引用标
+           记完整保留。
+
+       ▎ 审阅意见。请在回答还没有生成完毕时切换侧栏，随后等待最后一行出现。如果之前正在阅读旧消息，画面应保留在当前段落附近；如果正在跟随最新消息，屏幕底部应该能看到新内容。最后，再从搜索结果返回原
+       ▎ 处，检查侧栏开关是否影响定位。
+
+     https://example.org/docs/terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-terminal-layout-termina
+     l-layout-terminal-layout-reference
+
+     检查完毕。
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                         ~3.9% ━─────────────────────── ~2.3k/60k · ~57.6k left · compact at 80% ─╮
+  ╰─                                                                                                                                                                                                ─╯

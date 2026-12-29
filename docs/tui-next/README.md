@@ -86,6 +86,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [阅读回放](tests/reading.py)覆盖流式 Markdown、复制、工具归组、四档窗口、不同主题和 200 轮历史。`--compare` 对照[终端文本快照](tests/reading/)，`--record` 更新快照。脚本只在隔离的 ConPTY 里捕获 OSC 52，不接触桌面剪贴板。
 
+[宽度样例](tests/reading/widths.txt)在 80、120、160、200 列终端里展示相同的提问、段落、嵌套列表、引用和长链接。收起侧栏后，示例回答每行最多分别占 72、112、152、192 列。另有流式回放在生成中调整窗口并切换侧栏，逐行对照完成后的排版。
+
 [权限回放](tests/permissions.py)用隔离仓库验证命令执行次数、输入焦点、分段审阅、子代理、模型收到的约束及磁盘内容。可在命令末尾加 `Permissions.test_file_draft` 等名称独立运行。
 
 [模型发现回放](tests/discovery.py)验证分页、缓存隔离、离线启动和延迟刷新。[上下文回放](tests/context.py)使用本机模拟服务检查模型窗口、输出预留、用量校准及切换模型后的实际请求。

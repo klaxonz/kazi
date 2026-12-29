@@ -186,7 +186,9 @@ Chat and `run` share the same engine and sessions.
 - **Answers are rendered.** Markdown is formatted, fenced code is syntax
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
   SQL, HTML, CSS). The conversation uses the full terminal width with a
-  two-cell margin on each side. Very narrow panes use every cell.
+  two-cell margin on each side. Questions, streamed answers, lists and quotes
+  reflow to the available columns when you resize or toggle the sidebar.
+  Very narrow panes use every cell.
   The editor stays at the bottom and grows upward for multiline drafts. Logs
   and source files can use the full width.
   Hover over a linked title to preview the URL or click to copy it. On narrow

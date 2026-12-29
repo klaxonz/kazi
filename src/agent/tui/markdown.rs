@@ -135,7 +135,6 @@ fn render_document(
     preview: bool,
 ) -> (Vec<Line<'static>>, Vec<LinkHit>) {
     let width = width.max(12);
-    let prose = width.min(100);
     let mut links = LinkTargets::default();
     // never let a stray control byte (ANSI colour from a pasted log, CRLF...)
     // reach the terminal unescaped
@@ -227,7 +226,7 @@ fn render_document(
                 )
             };
             out.extend(wrap_inline(
-                title, theme, prose, style, first, rest, &mut links,
+                title, theme, width, style, first, rest, &mut links,
             ));
             if level == 1 {
                 out.push(Line::default());
@@ -251,13 +250,13 @@ fn render_document(
             if previous_item.is_some() {
                 out.push(Line::default());
             }
-            i += render_quote(&src[i..], &mut out, theme, prose, &mut links);
+            i += render_quote(&src[i..], &mut out, theme, width, &mut links);
             continue;
         }
         // ---- list item ---------------------------------------------------
         if let Some(item) = list_item(t) {
             let item_indent = leading_spaces(raw);
-            let depth = (item_indent / 2).min(list_depth_cap(prose));
+            let depth = (item_indent / 2).min(list_depth_cap(width));
             let mut body = item.text;
             i += 1;
             // Indented continuation lines belong to the same item, but never
@@ -307,7 +306,7 @@ fn render_document(
             let lines = wrap_inline(
                 &body,
                 theme,
-                prose,
+                width,
                 style,
                 vec![bullet],
                 cont_prefix,
@@ -357,7 +356,7 @@ fn render_document(
         out.extend(wrap_inline(
             &body,
             theme,
-            prose,
+            width,
             theme.body(),
             Vec::new(),
             Vec::new(),
@@ -1737,6 +1736,17 @@ fn wrap_inline(
             .collect();
     }
     let spans = inline_spans(text, base, &theme, links);
+    wrap_spans(spans, width, first_prefix, cont_prefix)
+}
+
+/// Share display-column breaks with questions without interpreting a user's
+/// Markdown, changing indentation or creating clickable links in their input.
+pub(super) fn wrap_spans(
+    spans: Vec<Span<'static>>,
+    width: usize,
+    first_prefix: Vec<Span<'static>>,
+    cont_prefix: Vec<Span<'static>>,
+) -> Vec<Line<'static>> {
     let first_room = width.saturating_sub(spans_width(&first_prefix));
     if spans_width(&spans) <= first_room {
         let mut line = first_prefix;
@@ -2243,13 +2253,13 @@ mod tests {
     }
 
     #[test]
-    fn wide_prose_caps_the_reading_measure_without_clipping() {
+    fn prose_uses_available_columns_including_structural_prefixes() {
         let text = "中文".repeat(150);
-        for width in [60, 100, 120, 139, 140, 141, 160, 180, 270] {
+        for width in [40, 60, 80, 100, 120, 139, 140, 141, 160, 200, 270] {
             for prefix in ["", "- ", "> ", "## "] {
                 let rows = render(&format!("{prefix}{text}"), Theme::default(), width);
                 assert!(
-                    rows[0].width().abs_diff(width.min(100)) <= 1,
+                    rows[0].width().abs_diff(width) <= 1,
                     "{prefix:?} at {width}"
                 );
                 assert!(rows.iter().all(|row| row.width() <= width));
