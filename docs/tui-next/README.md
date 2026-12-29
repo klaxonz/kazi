@@ -104,6 +104,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 Windows 11 26300 上另用 WezTerm 20240203 的独立 mux 服务执行 `cli send-text`，三种换行均只插入草稿，主动提交后收到一条含中文、制表符和末尾换行的消息。终端须支持并发送括号粘贴标记，未标记的回车与用户主动按键无法可靠区分。
 
+[文件工具回放](tests/files.py)在 [80 列](tests/files/workflow-80.txt) 和 [120 列](tests/files/workflow-120.txt) 检查批量读取、按文件浏览搜索命中和打开补丁。折叠时保留失败原因，展开仍按调用顺序排列。浏览模式中用方向键 `←` 和 `→` 切换搜索文件，按 `e` 查看原始结果。
+
 [失败诊断回放](tests/diagnostics.py)在 [80 列](tests/diagnostics/failure-80.txt) 和 [120 列](tests/diagnostics/failure-120.txt) 保留命令运行、完成和全文定位三种状态。预览中的诊断行、回执的 `View output` 均可打开原文，`d` 回到首条诊断。回放核对原始输出、实际执行次数、同命令重试、独立检查及恢复后状态。
 
 [工具调用回放](tests/tools.py)用本地模型模拟服务驱动真实命令，记录 [80 列](tests/tools/pipeline-80.txt) 和 [120 列](tests/tools/pipeline-120.txt) 整屏。覆盖审批、排队、分段输出、十条连续命令、四种模式的异常状态、主动展开、回看和恢复。按 `Ctrl+O` 临时切换，按 `F2` 再按 `t` 保存默认展示方式。
@@ -126,6 +128,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/w
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/tools.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/audit.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/diagnostics.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/files.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/compaction.py
 uv run --python 3.12 --with pywin32 --with winrt-Windows.Data.Text --with winrt-Windows.Foundation --with winrt-Windows.Foundation.Collections --with pywinpty --with pyte python -B docs/tui-next/tests/windows_composer.py
 ```

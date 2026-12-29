@@ -79,6 +79,10 @@ impl Screen {
             self.open_transcript_entry(index);
             return;
         }
+        self.keep_result_visible(index);
+    }
+
+    pub(super) fn keep_result_visible(&mut self, index: usize) {
         self.highlight.set(None);
         if self.browse.get() {
             self.focus.set(Some(index));
@@ -295,6 +299,16 @@ impl Screen {
     }
 
     fn jump_to_hit(&mut self, index: usize) {
+        // Commit navigation only on Enter/F3. Merely previewing a match
+        // leaves the user's folds and viewport intact.
+        if self.transcript.tool_display() != crate::config::ToolDisplay::Hidden
+            && matches!(
+                self.transcript.tool_view(index),
+                ToolView::Hidden | ToolView::GroupHead { folded: true }
+            )
+        {
+            self.transcript.toggle_group(index);
+        }
         let owner = self.transcript.visible_owner(index);
         self.match_query = None;
         // An empty search is the recent-prompts browser. Its selection
@@ -304,12 +318,15 @@ impl Screen {
             .then(|| Query::new(needle, false).ok())
             .flatten()
             .and_then(|query| {
-                let row = self.transcript.match_row(
-                    self.theme,
-                    self.body_width.get().max(10),
-                    owner,
-                    &query,
-                )?;
+                let width = self.body_width.get().max(10);
+                let mut row = self.transcript.match_row(self.theme, width, owner, &query);
+                if row.is_none()
+                    && owner == index
+                    && self.transcript.reveal_search_match(index, &query)
+                {
+                    row = self.transcript.match_row(self.theme, width, owner, &query);
+                }
+                let row = row?;
                 self.match_query = Some(query);
                 Some(row)
             });

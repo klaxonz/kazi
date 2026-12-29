@@ -157,8 +157,8 @@ Code · rust · 1/1 · c copy · w unwrap
 
    › 检查文件
 
-     ▸ Read 7 files  1 failed
-       ✗ Read note8.txt  failed
+     ▸ Read 7 files  1 failed  8 total
+       ✗ Read note8.txt  failed  file not found
 
      读完七份文件。最后一份不存在。
 
@@ -170,14 +170,14 @@ Code · rust · 1/1 · c copy · w unwrap
    K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
 
 
-     ▸ Read 7 files  1 failed
-       ✗ Read note8.txt  failed
+     ▸ Read 7 files  1 failed  8 total
+       ✗ Read note8.txt  failed  file not found
 
      读完七份文件。最后一份不存在。
 
    › 更新数组
 
-     ✓ Write list.rs (149B)
+     ✓ Write list.rs (149B)  +1  -1
 
      数组已更新。
 
@@ -212,7 +212,7 @@ Code · rust · 1/1 · c copy · w unwrap
    K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
 
 
-     ✓ Write list.rs (149B)
+     ✓ Write list.rs (149B)  +1  -1
 
      数组已更新。
 

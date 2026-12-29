@@ -39,8 +39,8 @@
 
    > 检查文件
 
-     > Read 7 files  1 failed
-       x Read note8.txt  failed
+     > Read 7 files  1 failed  8 total
+       x Read note8.txt  failed  file not found
 
      读完七份文件。最后一份不存在。
 
@@ -54,14 +54,14 @@
 
    > 检查文件
 
-     > Read 7 files  1 failed
-       x Read note8.txt  failed
+     > Read 7 files  1 failed  8 total
+       x Read note8.txt  failed  file not found
 
      读完七份文件。最后一份不存在。
 
    > 更新数组
 
-     + Write list.rs (149B)
+     + Write list.rs (149B)  +1  -1
 
      数组已更新。
 
@@ -105,7 +105,7 @@
 
    > 更新数组
 
-     + Write list.rs (149B)
+     + Write list.rs (149B)  +1  -1
 
      数组已更新。
 

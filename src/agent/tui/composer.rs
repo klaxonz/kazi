@@ -29,6 +29,7 @@ pub(super) enum ComposerAction {
     Follow,
     Stop,
     Result(usize),
+    SearchFile(usize, usize),
     CommandLog(u64, usize),
     Code {
         entry: usize,
@@ -871,6 +872,23 @@ impl Screen {
                     "open"
                 };
                 bar.shortcut("Enter", label, enter, false);
+                if self.transcript.tool_at(index).is_some_and(|card| {
+                    card.name == "search_files" && card.state == super::transcript::ToolState::Ok
+                }) {
+                    bar.shortcut(
+                        theme.glyph("←", "Left"),
+                        "prev file",
+                        Action::key(KeyCode::Left),
+                        false,
+                    );
+                    bar.shortcut(
+                        theme.glyph("→", "Right"),
+                        "next file",
+                        Action::key(KeyCode::Right),
+                        false,
+                    );
+                    bar.shortcut("e", "full", key('e'), false);
+                }
                 if !live {
                     bar.shortcut("y", "copy", key('y'), false);
                 }

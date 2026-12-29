@@ -34,7 +34,7 @@
 
    › Change timeout and test
 
-     ✓ Write api.py (29B)
+     ✓ Write api.py (29B)  +1  -1
 
      ╭─ ✗ python -u verify.py ──────────────────────────── exit 1 · x.xs ─╮
      │ FAILED api.py:2 expected 30, got 15                                │

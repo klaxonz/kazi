@@ -172,6 +172,14 @@ enum TaskDiff {
 }
 
 impl TaskFileChange {
+    pub(crate) fn created(&self) -> bool {
+        self.before == FileState::Missing
+    }
+
+    pub(crate) fn deleted(&self) -> bool {
+        self.after == FileState::Missing
+    }
+
     pub(crate) fn line_counts(&self) -> Option<(usize, usize)> {
         let TaskDiff::Text(old, new) = &self.diff else {
             return None;
@@ -185,16 +193,8 @@ impl TaskFileChange {
 
     pub fn unified_diff(&self) -> String {
         let path = self.path.to_string_lossy();
-        let old_path = if self.before == FileState::Missing {
-            "/dev/null"
-        } else {
-            &path
-        };
-        let new_path = if self.after == FileState::Missing {
-            "/dev/null"
-        } else {
-            &path
-        };
+        let old_path = if self.created() { "/dev/null" } else { &path };
+        let new_path = if self.deleted() { "/dev/null" } else { &path };
         let mut out = format!("--- {old_path}\n+++ {new_path}\n");
         match &self.diff {
             TaskDiff::Text(old, new) => {

@@ -541,8 +541,9 @@ impl Screen {
                 self.audit.has_text |= !text.is_empty();
                 self.transcript.append_delta(&text);
             }
-            AgentEvent::ChangesetPending { .. } => {
+            AgentEvent::ChangesetPending { files } => {
                 self.flush_streaming();
+                self.transcript.mark_review_pending(&files);
             }
             AgentEvent::ToolStart {
                 id,
@@ -818,19 +819,22 @@ impl Screen {
         if usage.input > 0 || usage.output > 0 || usage.usd.is_some() || elapsed.as_millis() > 0 {
             self.audit.usage = Some(usage);
         }
-        self.transcript.push_task_receipt(TaskReceipt {
-            audit: std::mem::take(&mut self.audit),
-            id: self.current_task,
-            goal: self.last_task.clone().unwrap_or_default(),
-            elapsed,
-            status,
-            check: self
-                .task_check
-                .take()
-                .map(|(command, passed)| TaskCheck { command, passed }),
-            changes,
-            undone: false,
-        });
+        self.transcript.push_project_receipt(
+            TaskReceipt {
+                audit: std::mem::take(&mut self.audit),
+                id: self.current_task,
+                goal: self.last_task.clone().unwrap_or_default(),
+                elapsed,
+                status,
+                check: self
+                    .task_check
+                    .take()
+                    .map(|(command, passed)| TaskCheck { command, passed }),
+                changes,
+                undone: false,
+            },
+            std::path::Path::new(&self.cwd),
+        );
         for overlay in self.overlay.iter_mut().chain(&mut self.overlay_parents) {
             if let Overlay::Tasks(tasks) = overlay {
                 tasks.refresh(&self.transcript);

@@ -88,7 +88,7 @@ pub struct TouchedFile {
 pub struct ToolCard {
     pub id: String,
     pub name: String,
-    summarized: bool,
+    change: tool::edit::Change,
     pub summary: String,
     pub intent: Option<String>,
     pub arguments: serde_json::Value,
@@ -110,6 +110,9 @@ pub struct ToolCard {
     /// Explicit choice on the first card. Short groups start open, long
     /// ones fold automatically unless the reader has interacted with them.
     folded: Option<bool>,
+    /// File whose matches are open in this search result.
+    search_file: Option<usize>,
+    search_offset: usize,
     /// Show this call's wrapped output in place of its compact summary excerpt.
     expanded: bool,
 }
@@ -246,6 +249,7 @@ pub(super) struct GroupSummary<'a> {
     pub name: &'a str,
     pub total: usize,
     pub queued: usize,
+    pub running: usize,
     pub done: usize,
     pub failed: usize,
     pub stopped: usize,
@@ -543,7 +547,25 @@ impl Transcript {
         };
         if let Entry::Tool(card) = &mut self.entries[index] {
             card.intent = intent;
+            // Retain the complete target for folded search and narrow screens.
+            // call_summary deliberately clips paths for line-oriented clients.
+            if card.name == "read_file" {
+                if let Some(path) = arguments["path"].as_str() {
+                    card.summary = path.to_string();
+                    let offset = arguments["offset"].as_u64();
+                    let limit = arguments["limit"].as_u64();
+                    if offset.is_some() || limit.is_some() {
+                        card.summary.push_str(&format!(":{}", offset.unwrap_or(1)));
+                        if let Some(n) = limit {
+                            card.summary.push_str(&format!("+{n}"));
+                        }
+                    }
+                }
+            }
             card.arguments = arguments;
+            if crate::tools::is_edit_tool(&card.name) {
+                card.restore_edit_target();
+            }
         }
     }
 
@@ -607,23 +629,14 @@ impl Transcript {
         self.push_entry(Entry::Assistant { text: text.into() });
     }
 
+    #[cfg(test)]
     pub(super) fn push_task_receipt(&mut self, receipt: TaskReceipt) {
-        // Once the final receipt owns the counts and patch links, keep each
-        // completed action discoverable without repeating the patch inline.
-        if receipt.changes.is_some() {
-            let revision = self.alloc_stamp();
-            for (entry, stamp) in self.entries.iter_mut().zip(&mut self.stamps).rev() {
-                match entry {
-                    Entry::Tool(c)
-                        if c.state == ToolState::Ok && crate::tools::is_edit_tool(&c.name) =>
-                    {
-                        c.summarized = true;
-                        *stamp = revision;
-                    }
-                    Entry::User { .. } | Entry::TaskReceipt(_) => break,
-                    _ => {}
-                }
-            }
+        self.push_project_receipt(receipt, &std::env::current_dir().unwrap_or_default());
+    }
+
+    pub(super) fn push_project_receipt(&mut self, receipt: TaskReceipt, cwd: &std::path::Path) {
+        if let Some(changes) = &receipt.changes {
+            self.record_changes(changes, receipt.undone, cwd);
         }
         self.push_entry(Entry::TaskReceipt(receipt));
     }
@@ -683,7 +696,11 @@ impl Transcript {
         }
     }
 
-    pub(super) fn restore_latest_receipt(&mut self, messages: &[crate::llm::Message]) {
+    pub(super) fn restore_latest_receipt(
+        &mut self,
+        messages: &[crate::llm::Message],
+        cwd: &std::path::Path,
+    ) {
         if self.archived.back().is_some_and(|r| {
             (r.interrupted()
                 || r.check.is_some()
@@ -694,7 +711,7 @@ impl Transcript {
                 && r.audit.turn.as_ref().is_some_and(|t| t.matches(messages))
         }) {
             let task = self.archived.pop_back().expect("checked last task");
-            self.push_task_receipt(task);
+            self.push_project_receipt(task, cwd);
         }
     }
 
@@ -752,6 +769,7 @@ impl Transcript {
             .rev()
             .find(|&index| self.task_result_epoch_at(index) == Some(epoch));
         if let Some(index) = index {
+            self.mark_edits_undone(index);
             if let Entry::TaskReceipt(receipt) = &mut self.entries[index] {
                 receipt.undone = true;
                 self.stamps[index] = self.alloc_stamp();
@@ -924,6 +942,7 @@ impl Transcript {
                 card.command_record = None;
                 card.live_tail = None;
                 card.diff = None;
+                card.change = Default::default();
                 card.elapsed_ms = 0;
                 self.touch_tool_run(idx);
                 self.bump();
@@ -931,7 +950,7 @@ impl Transcript {
             }
         }
         self.push_entry(Entry::Tool(ToolCard {
-            summarized: false,
+            change: Default::default(),
             intent: None,
             arguments: serde_json::Value::Null,
             awaiting_approval: false,
@@ -946,6 +965,8 @@ impl Transcript {
             diff: None,
             elapsed_ms: 0,
             folded: None,
+            search_file: None,
+            search_offset: 0,
             expanded: false,
         }));
         // The previous single card may now be the group header.
@@ -1064,6 +1085,7 @@ impl Transcript {
                 card.command_record = command_record;
                 card.live_tail = None;
                 card.diff = diff;
+                card.change = Default::default();
                 card.elapsed_ms = elapsed_ms;
                 self.touch_tool_run(idx);
                 self.bump();
@@ -1072,7 +1094,7 @@ impl Transcript {
         }
         // no start observed (e.g. replayed events): append a finished card
         self.push_entry(Entry::Tool(ToolCard {
-            summarized: false,
+            change: Default::default(),
             intent: None,
             arguments: serde_json::Value::Null,
             awaiting_approval: false,
@@ -1091,6 +1113,8 @@ impl Transcript {
             diff,
             elapsed_ms,
             folded: None,
+            search_file: None,
+            search_offset: 0,
             expanded: false,
         }));
         self.touch_tool_run(self.entries.len() - 1);
@@ -1214,7 +1238,8 @@ impl Transcript {
                 Some(Entry::Tool(c))
                     if !ToolOutcome::of(c).is_failure()
                         && c.diff.is_none()
-                        && !c.output.starts_with("staged ") =>
+                        && !c.change.recorded()
+                        && !c.in_review() =>
                 {
                     ToolView::Hidden
                 }
@@ -1316,12 +1341,17 @@ impl Transcript {
             match ToolOutcome::of(card) {
                 ToolOutcome::Queued => summary.queued += 1,
                 ToolOutcome::Running => {
+                    summary.running += 1;
                     summary.current.get_or_insert(card);
                 }
                 ToolOutcome::Done => {
                     summary.done += 1;
                     if let Some(paths) = &mut read_paths {
-                        if let Some(path) = read_path(&card.summary) {
+                        if let Some(path) = card.arguments["path"]
+                            .as_str()
+                            .map(std::path::Path::new)
+                            .or_else(|| read_path(&card.summary))
+                        {
                             paths.insert(path);
                         } else {
                             read_paths = None;
@@ -1359,6 +1389,7 @@ impl Transcript {
                 Entry::Tool(card) if card.state.pending() => {
                     card.state = ToolState::Error;
                     card.output = reason.to_string();
+                    card.change = Default::default();
                     card.expanded = false;
                     card.live_tail = None;
                     card.elapsed_ms = 0;
@@ -1533,6 +1564,11 @@ impl Transcript {
             let Entry::Tool(card) = entry else {
                 continue;
             };
+            if card.change.undone()
+                || (card.name == "delete_file" && card.output.starts_with("dry run:"))
+            {
+                continue;
+            }
             let Some(path) = edited_path(card) else {
                 continue;
             };

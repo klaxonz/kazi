@@ -258,11 +258,13 @@ Chat and `run` share the same engine and sessions.
   answer. `b` opens code and `t` opens a table. Use `w` in code to switch
   wrapping, the horizontal arrows to pan and `c` to copy the source.
   `Esc` returns one level without losing the draft or search.
-- **Scan the result.** Consecutive reads group within a model round and stay
-  in request order. A completed change moves its counts to the task summary.
-  Expand the tool, turn on details with `Ctrl+O` or open `/diff` to inspect
-  individual patches. The summary distinguishes unconfigured checks from
-  configured checks that did not run.
+- **Scan the result.** Reads stay in request order. A batch tracks completed,
+  running and queued calls. Expand the group to see each path and range.
+  Failed reads keep a reason even when folded. Search previews show hits
+  from different files first. Click a file or use `←` / `→` on a focused
+  search in browse mode to inspect its matches. Press `e` for the full result.
+  Change cards retain their line counts after the answer. Click a patch or
+  press `Enter` to inspect it. Review and undo status stay with the change.
 - **Find a passage.** Press `Ctrl+F` to browse recent prompts or type to search
   the transcript. On a question, press `Tab` to insert it at the current caret without sending. Press `Ctrl+R` in Find to search saved sessions for the same text. Clear the query with `Ctrl+U` to return to the prompt list.
   Matches are underlined, including inside long paths. Press `Enter` to jump to

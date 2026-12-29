@@ -1,0 +1,124 @@
+=== 80x30 · default · Writing ===
+   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+
+   › Adjust configuration
+
+     ▸ Read 5 files  1 failed  6 total
+       ✗ Read src/missing.py  failed  file not found
+
+     ✓ Search "timeout" in src (*.py)  10 matches in 5 files
+       ▸ alpha.py: 2  timeout = 15
+       ▸ cache.py: 2  timeout = 15
+       ▸ config.py:2  timeout = 15
+       7 more matches  Full output  Left/Right file
+
+     ✓ Write src/config.py (42B)  +1  -1
+          2  - timeout = 15
+          2  + timeout = 30
+
+     ✳ Thinking…
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat  Edit                         ~5.3% ━─────────┃─── 60k ─╮
+  ╰─                                                                      ■ ─╯
+=== 80x30 · default · Finished ===
+   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+
+   › Adjust configuration
+
+     ▸ Read 5 files  1 failed  6 total
+       ✗ Read src/missing.py  failed  file not found
+
+     ✓ Search "timeout" in src (*.py)  10 matches in 5 files
+       ▸ alpha.py: 2  timeout = 15
+       ▸ cache.py: 2  timeout = 15
+       ▸ config.py:2  timeout = 15
+       7 more matches  Full output  Left/Right file
+
+     ✓ Write src/config.py (42B)  +1  -1
+
+     Saved changes.
+
+
+       ✓ Task #1 completed · 1 file changed · x.xs
+         src/config.py                                                +1 -1
+         › View diff   › Details   › Undo
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat  Edit                         ~5.6% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+=== 80x30 · default · Read group ===
+   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+
+   › Adjust configuration
+
+     ▾ Read (6)
+       ├─ src/config.py
+       ├─ src/zeta.py
+       ├✗ src/missing.py  failed  file not found
+       ├─ src/alpha.py
+       ├─ src/cache.py
+       └─ src/reader.py
+
+     ✓ Search "timeout" in src (*.py)  10 matches in 5 files
+       ▸ alpha.py: 2  timeout = 15
+       ▸ cache.py: 2  timeout = 15
+       ▸ config.py:2  timeout = 15
+       7 more matches  Full output  Left/Right file
+
+     ✓ Write src/config.py (42B)  +1  -1
+
+     Saved changes.
+
+
+       ✓ Task #1 completed · 1 file changed · x.xs
+         src/config.py                                                +1 -1
+         › View diff   › Details   › Undo
+
+
+  ╭─ ◎ deepseek-chat  Edit                         ~5.6% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+=== 80x30 · default · One search file ===
+   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+
+   › Adjust configuration
+
+     ▸ Read 5 files  1 failed  6 total
+       ✗ Read src/missing.py  failed  file not found
+
+     ✓ Search "timeout" in src (*.py)  10 matches in 5 files
+       ▾ alpha.py: 2  timeout = 15
+                   4  value = timeout
+       ▸ cache.py: 2  timeout = 15
+       ▸ config.py:2  timeout = 15
+       6 more matches  Full output  Left/Right file
+
+     ✓ Write src/config.py (42B)  +1  -1
+
+     Saved changes.
+
+
+       ✓ Task #1 completed · 1 file changed · x.xs
+         src/config.py                                                +1 -1
+         › View diff   › Details   › Undo
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat  Edit                         ~5.6% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯

@@ -889,6 +889,12 @@ impl Transcript {
                 if view == ToolView::Hidden {
                     return (lines, actions, group_rows);
                 }
+                if card.name == "search_files" && card.state == super::ToolState::Ok {
+                    actions.extend(tool::search::render(
+                        card, index, theme, width, mode, indent, out,
+                    ));
+                    return (lines, actions, group_rows);
+                }
                 let compact = mode == ToolDisplay::Compact && !card.expanded;
                 let smart_success = mode == ToolDisplay::Smart
                     && card.state == super::ToolState::Ok
@@ -916,7 +922,7 @@ impl Transcript {
                     view,
                     ToolView::GroupFailure | ToolView::GroupHead { folded: true }
                 ) {
-                    tool::render_group_failure(card, theme, width, indent, out);
+                    tool::render_group_failure(card, theme, width, indent + 2, None, out);
                 } else {
                     let heading = out.len();
                     tool::render(card, theme, width, mode, branch, card_indent, out);

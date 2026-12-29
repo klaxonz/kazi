@@ -2012,6 +2012,11 @@ async fn tui_inner(
                                         if me.modifiers.contains(KeyModifiers::CONTROL){screen.click_transcript(position, me.modifiers);} else {copy_text(screen, &url);}
                                     }
                                     ComposerAction::Result(index) => screen.open_transcript_entry(index),
+                                    ComposerAction::SearchFile(index, file) => {
+                                        if screen.transcript.toggle_search_file(index,file) {
+                                            screen.keep_result_visible(index);
+                                        }
+                                    }
                                     ComposerAction::CommandLog(id,back) => {
                                         if let Some(index) = screen.transcript.command_log(id,back) {
                                             screen.open_transcript_entry(index);
@@ -2449,6 +2454,16 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
         }
         K::Char('i') => {
             screen.focus_input();
+        }
+        K::Left | K::Right => {
+            if let Some(index) = focus {
+                if screen
+                    .transcript
+                    .step_search_file(index, key.code == K::Left)
+                {
+                    screen.keep_result_visible(index);
+                }
+            }
         }
         K::Char(ch @ ('[' | ']' | 'a')) => {
             let current = focus

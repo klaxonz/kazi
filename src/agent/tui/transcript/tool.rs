@@ -29,6 +29,8 @@ pub(in crate::agent::tui) fn label(name: &str) -> &str {
 }
 
 pub(super) mod command;
+pub(super) mod edit;
+pub(super) mod search;
 
 pub(super) fn render(
     card: &ToolCard,
@@ -43,6 +45,15 @@ pub(super) fn render(
     let (summary, preview) = describe_output(card);
     let details = mode == crate::config::ToolDisplay::Detailed;
     let compact = mode == crate::config::ToolDisplay::Compact && !card.expanded;
+    if !details
+        && !card.expanded
+        && branch.is_some()
+        && card.name == "read_file"
+        && outcome.is_failure()
+    {
+        render_group_failure(card, theme, width, indent, branch, out);
+        return;
+    }
     // Reserve diagnostic space before clipping long commands and paths.
     let diagnostic = compact && outcome == ToolOutcome::Failed;
     let heading_width = if diagnostic {
@@ -80,7 +91,7 @@ pub(super) fn render(
         return;
     }
     let failed = outcome.is_failure();
-    if !details && !failed && (card.summarized || card.diff.is_none()) {
+    if !details && !failed && (card.change.recorded() || card.diff.is_none()) {
         return;
     }
     if let Some(diff) = &card.diff {
@@ -97,7 +108,7 @@ pub(super) fn render(
         if let Some(message) = command_diagnostic(card.output.trim()) {
             render_rows(message.lines(), false, theme, (width, indent), 3, out);
         }
-    } else if !failed && matches!(card.name.as_str(), "search_files" | "glob") {
+    } else if !failed && card.name == "glob" {
         render_hits(card, theme, width, indent, if details { 8 } else { 3 }, out);
     } else if details || preview {
         if !details
@@ -191,7 +202,7 @@ fn render_hits(
     limit: usize,
     out: &mut Vec<Line<'static>>,
 ) {
-    if card.output.starts_with("no matches for") || card.output.starts_with("no files match") {
+    if card.output.starts_with("no files match") {
         return;
     }
     let mut hits = card
@@ -209,30 +220,10 @@ fn render_hits(
         let room = width.saturating_sub(prefix.width());
         let mut spans = vec![Span::styled(prefix, Style::default().fg(theme.border))];
         let text = sanitize_terminal(raw);
-        // Parse the line suffix, leaving drive letters and colons in source intact.
-        let hit = text.split_once(": ").filter(|(location, _)| {
-            card.name == "search_files"
-                && location
-                    .rsplit_once(':')
-                    .is_some_and(|(_, line)| line.parse::<usize>().is_ok())
-        });
-        if let Some((location, source)) = hit {
-            let path = excerpt(location, room, theme.glyphs.ellipsis);
-            let remaining = room.saturating_sub(path.width() + 2);
-            spans.push(Span::styled(path, Style::default().fg(theme.accent_alt)));
-            if remaining > 0 {
-                spans.push(Span::raw("  "));
-                spans.push(Span::styled(
-                    excerpt(source.trim_start(), remaining, theme.glyphs.ellipsis),
-                    Style::default().fg(theme.dim),
-                ));
-            }
-        } else {
-            spans.push(Span::styled(
-                excerpt(&text, room, theme.glyphs.ellipsis),
-                Style::default().fg(theme.dim),
-            ));
-        }
+        spans.push(Span::styled(
+            excerpt(&text, room, theme.glyphs.ellipsis),
+            Style::default().fg(theme.dim),
+        ));
         out.push(Line::from(clip_spans(spans, width)));
     }
 }
@@ -291,9 +282,11 @@ fn tool_heading(
     let outcome = ToolOutcome::of(card);
     let failed = outcome.is_failure();
     let pending = card.state == ToolState::Queued || card.queued_command();
-    let active = outcome == ToolOutcome::Running && !pending;
+    let review = card.in_review();
+    let active = outcome == ToolOutcome::Running && !pending && !review;
     let dim = Style::default().fg(theme.dim);
     let color = match outcome {
+        _ if review || card.change.undone() => theme.warn,
         ToolOutcome::Running if pending => theme.dim,
         ToolOutcome::Running => theme.accent,
         ToolOutcome::Failed => theme.err,
@@ -313,7 +306,7 @@ fn tool_heading(
     if active {
         head.extend([progress(theme), Span::raw(" ")]);
     } else if failed || branch.is_none() || card.expanded {
-        let mark = if pending {
+        let mark = if pending || review || card.change.undone() {
             theme.glyphs.open_circle
         } else if failed {
             theme.glyphs.err
@@ -329,7 +322,7 @@ fn tool_heading(
             Style::default().fg(theme.border),
         ));
     }
-    if card.state == ToolState::Queued && card.name != "run_command" {
+    if card.state == ToolState::Queued && card.name != "run_command" && !review {
         head.push(Span::styled(
             if card.awaiting_approval {
                 "Awaiting approval "
@@ -341,6 +334,7 @@ fn tool_heading(
     }
     if branch.is_none() {
         let verb = match card.name.as_str() {
+            "write_file" if card.change.created() => "Create",
             "run_command" if pending && card.awaiting_approval => "Awaiting approval",
             "run_command" if pending => "Queued",
             "run_command" => "Command",
@@ -356,22 +350,9 @@ fn tool_heading(
         }
     }
     let mut facts = Vec::new();
-    if card.summarized && !details && !card.expanded {
-        // File counts live on the receipt until details are requested.
-    } else if let Some(diff) = card.diff.as_ref().filter(|_| !failed) {
-        let (added, removed) = crate::diff::UnifiedDiff::counts(diff);
-        if added > 0 {
-            facts.push(Span::styled(
-                format!("  +{added}"),
-                Style::default().fg(theme.add),
-            ));
-        }
-        if removed > 0 {
-            facts.push(Span::styled(
-                format!("  -{removed}"),
-                Style::default().fg(theme.del),
-            ));
-        }
+    let edit = crate::tools::is_edit_tool(&card.name) || card.diff.is_some();
+    if edit {
+        facts = edit::facts(card, theme, outcome);
     } else if failed {
         let code = (card.name == "run_command")
             .then(|| command::command_parts(card))
@@ -396,7 +377,8 @@ fn tool_heading(
         }
     }
     let room = width.saturating_sub(spans_width(&head));
-    if !card.summary.is_empty() && spans_width(&facts) + if failed { 1 } else { 10 } > room {
+    if !edit && !card.summary.is_empty() && spans_width(&facts) + if failed { 1 } else { 10 } > room
+    {
         facts.clear();
     }
     if card.elapsed_ms >= 1000
@@ -425,7 +407,18 @@ fn tool_heading(
     } else {
         0
     };
-    let subject = subject(card, &text, content - reserved, theme);
+    if card.name == "read_file" {
+        read_target(&mut head, card, &text, content, theme);
+        head.extend(facts);
+        return Line::from(clip_spans(head, width));
+    }
+    let subject = if edit && text.width() > content {
+        edit::target(&text, content, theme)
+    } else if card.name == "search_files" {
+        search::target(card, &text, content, theme)
+    } else {
+        subject(card, &text, content - reserved, theme)
+    };
     let left = content.saturating_sub(subject.width());
     if !subject.is_empty() {
         head.push(Span::styled(subject, theme.body()));
@@ -448,6 +441,42 @@ fn tool_heading(
     }
     head.extend(facts);
     Line::from(clip_spans(head, width))
+}
+
+/// Trim a directory before losing the basename and requested line range.
+fn read_target(
+    spans: &mut Vec<Span<'static>>,
+    card: &ToolCard,
+    text: &str,
+    mut room: usize,
+    theme: Theme,
+) {
+    let dim = Style::default().fg(theme.dim);
+    if let Some(intent) = card
+        .intent
+        .as_deref()
+        .filter(|s| !s.is_empty() && *s != text && room >= 18)
+    {
+        let purpose = excerpt(
+            &sanitize_terminal(intent).replace('\n', " "),
+            room / 3,
+            theme.glyphs.ellipsis,
+        );
+        let label = format!("{purpose}{}", theme.separator());
+        room = room.saturating_sub(label.width());
+        spans.push(Span::styled(label, theme.body()));
+    }
+    let split = text.rfind(['/', '\\']).map_or(0, |n| n + 1);
+    let (directory, file) = text.split_at(split);
+    let available = room.saturating_sub(file.width());
+    if available > 0 && !directory.is_empty() {
+        let path = ui::clip_middle(directory, available, theme.glyphs.ellipsis);
+        spans.push(Span::styled(path, dim));
+    }
+    spans.push(Span::styled(
+        ui::clip_middle(file, room, theme.glyphs.ellipsis),
+        theme.body().add_modifier(Modifier::BOLD),
+    ));
 }
 
 /// Only lay out the rows that fit. A long single line has the same budget
@@ -549,8 +578,19 @@ pub(super) fn render_group_head(
             dim.add_modifier(Modifier::BOLD)
         },
     ));
+    let reading = summary.name == "read_file" && (summary.running > 0 || summary.queued > 0);
+    if reading {
+        let finished = count - summary.running - summary.queued;
+        head.push(Span::styled(
+            format!(
+                "  {finished}/{count} done  {} running  {} queued",
+                summary.running, summary.queued
+            ),
+            dim,
+        ));
+    }
     if folded {
-        if summary.queued > 0 {
+        if !reading && summary.queued > 0 {
             head.push(Span::styled(format!("  {} queued", summary.queued), dim));
         }
         if summary.failed > 0 {
@@ -565,9 +605,21 @@ pub(super) fn render_group_head(
                 Style::default().fg(theme.warn),
             ));
         }
+        if summary.name == "read_file" && !reading {
+            if summary.done == 0 || summary.files_read.is_some_and(|n| n != summary.done) {
+                head.push(Span::styled(format!("  {} ok", summary.done), dim));
+            }
+            if summary.done != count && summary.done > 0 {
+                head.push(Span::styled(format!("  {count} total"), dim));
+            }
+        }
         if let Some(current) = summary.current {
             let finished = summary.done + summary.failed + summary.stopped;
-            head.push(Span::styled(format!("  {finished}/{count}  "), dim));
+            if reading {
+                head.push(Span::raw("  "));
+            } else {
+                head.push(Span::styled(format!("  {finished}/{count}  "), dim));
+            }
             let left = width.saturating_sub(spans_width(&head));
             head.push(Span::styled(
                 excerpt(
@@ -587,16 +639,60 @@ pub(super) fn render_group_failure(
     theme: Theme,
     width: usize,
     indent: usize,
+    branch: Option<bool>,
     out: &mut Vec<Line<'static>>,
 ) {
-    out.push(tool_heading(
-        card,
-        theme,
-        (width, indent + 2),
-        None,
-        false,
-        None,
-    ));
+    let reason = if card.name == "read_file" && ToolOutcome::of(card) == ToolOutcome::Failed {
+        let message = card
+            .output
+            .lines()
+            .find(|s| !s.trim().is_empty())
+            .unwrap_or("")
+            .trim();
+        // The OS string is localized and prefixed by a potentially very long
+        // absolute path. Keep the full original error in the output reader.
+        if message.ends_with("(os error 2)") || (cfg!(windows) && message.ends_with("(os error 3)"))
+        {
+            "file not found"
+        } else if message.ends_with("(tools.sandbox_root in config)")
+            && message.contains("is outside the sandbox root")
+        {
+            "outside sandbox"
+        } else if message.ends_with(if cfg!(windows) {
+            "(os error 5)"
+        } else {
+            "(os error 13)"
+        }) {
+            "access denied"
+        } else if message.contains("looks binary (NUL byte") {
+            "binary file"
+        } else {
+            message
+                .rsplit_once("\": ")
+                .map_or(message, |(_, cause)| cause)
+        }
+    } else {
+        ""
+    };
+    let reason = sanitize_terminal(reason);
+    let reserved = if reason.is_empty() {
+        0
+    } else {
+        (reason.width() + 2)
+            .min(width.saturating_sub(indent + 26))
+            .min(width / 2)
+    };
+    let mut line = tool_heading(card, theme, (width - reserved, indent), branch, false, None);
+    if !reason.is_empty() {
+        let room = width.saturating_sub(line.width() + 2);
+        if room >= 4 {
+            line.push_span(Span::styled(
+                format!("  {}", excerpt(&reason, room, theme.glyphs.ellipsis)),
+                Style::default().fg(theme.err),
+            ));
+        }
+    }
+    out.push(line);
 }
 
 fn elapsed(ms: u64) -> String {
@@ -642,17 +738,10 @@ fn describe_output(card: &ToolCard) -> (Option<String>, bool) {
             return (Some("empty directory".into()), false);
         }
         "glob" if first.starts_with("no files match") => return (Some("no files".into()), false),
-        "search_files" if first.starts_with("no matches for") => {
-            return (Some("no matches".into()), false);
-        }
-        "write_file" | "apply_patch" if first.starts_with("staged ") => {
-            return (Some("staged for review".into()), false);
-        }
         "fetch_url" if first.starts_with("Attachment · ") => return (Some(first.into()), false),
         "read_file" | "fetch_url" => ("line", "lines"),
         "list_dir" => ("entry", "entries"),
         "glob" => ("path", "paths"),
-        "search_files" => ("match", "matches"),
         "todo_write" => return (None, false),
         _ => return (None, true),
     };

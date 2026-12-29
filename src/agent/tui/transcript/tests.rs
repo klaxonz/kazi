@@ -128,7 +128,10 @@ fn cached_tree_reflows_only_where_the_shape_changes() {
             assert!(text.contains(&format!("└⠋ src/{i}.rs")));
         } else {
             assert_eq!(view.lines.len(), 1);
-            assert!(text.contains(&format!("{i}/{}  src/{i}.rs", i + 1)));
+            assert!(text.contains(&format!(
+                "{i}/{} done  1 running  0 queued  src/{i}.rs",
+                i + 1
+            )));
         }
         t.finish_tool(&id, "read_file", false, "body", None, 1);
         let done = t.viewport(theme, 80, (0, 0), 40);
@@ -192,19 +195,24 @@ fn search_previews_are_bounded_and_preserve_drive_letters_and_source_colons() {
     t.finish_tool("a", "search_files", false, raw, None, 8);
     let theme = Theme::default();
     let text = text_of(&t.rendered(theme, 80).lines);
-    assert_eq!(text.lines().count(), 1);
-    assert!(text.contains("9 matches") && !text.contains("first.rs") && !text.contains("stopped"));
+    assert_eq!(text.lines().count(), 5);
+    assert!(
+        text.contains("9+ matches in 9+ files") && text.contains("truncated"),
+        "{text}"
+    );
+    assert!(text.contains("C:\\项目\\first.rs:12  foo: bar"), "{text}");
+    assert!(text.contains("6 more matches") && !text.contains("last") && !text.contains("stopped"));
     t.set_details(true);
     let text = text_of(&t.rendered(theme, 80).lines);
     assert!(
-        text.contains("C:\\项目\\first.rs:12  foo: bar") && text.contains("c:2  3"),
+        text.contains("C:\\项目\\first.rs:12  foo: bar") && cells(&text).contains("c: 2 3"),
         "{text}"
     );
     assert!(
-        text.contains("d:4  last") && text.contains("└─ h:8  8"),
+        cells(&text).contains("d: 4 last") && cells(&text).contains("▸ h: 8 8"),
         "{text}"
     );
-    assert!(!text.contains("i:9") && !text.contains("stopped"), "{text}");
+    assert!(!text.contains("i:") && !text.contains("stopped"), "{text}");
     assert_eq!(t.tool_output(1).as_deref(), Some(raw));
 }
 
@@ -217,13 +225,26 @@ fn short_actions_keep_facts_close_and_reserve_milliseconds_for_details() {
     t.finish_tool("b", "search_files", false, "a.rs:1: bar", None, 25);
     let theme = Theme::default();
     let compact = text_of(&t.rendered(theme, 210).lines);
-    assert_eq!(compact.trim(), "✓ Read a.rs\n\n  ✓ Search needle  1 match");
+    assert_eq!(
+        compact.trim(),
+        "✓ Read a.rs\n\n  ✓ Search needle  1 match in 1 file\n    ▸ a.rs:1  bar\n    Full output  Left/Right file"
+    );
     t.set_details(true);
     let view = t.rendered(theme, 210);
     assert!(view.lines[0].to_string().ends_with("1 line  12ms"));
-    assert!(view.lines[3].to_string().ends_with("1 match  25ms"));
-    assert!(text_of(&view.lines).contains("└─ a.rs:1  bar"));
-    assert!(view.lines.iter().all(|line| line.width() < 40));
+    assert!(view.lines[3]
+        .to_string()
+        .ends_with("1 match in 1 file  25ms"));
+    assert!(text_of(&view.lines).contains("▸ a.rs:1  bar"));
+    assert_eq!(
+        view.lines[3].width(),
+        "  ✓ Search needle  1 match in 1 file  25ms".width()
+    );
+    assert!(view
+        .lines
+        .iter()
+        .enumerate()
+        .all(|(i, line)| i == 3 || line.width() < 40));
 }
 
 #[test]
@@ -1461,9 +1482,16 @@ fn read_groups_count_successful_files_and_keep_the_missing_path_clickable() {
     for width in [40, 60, 80, 210] {
         let text = text_of(&t.rendered(theme, width).lines);
         let mut rows = text.lines();
-        assert_eq!(rows.next().unwrap().trim(), "▸ Read 6 files  1 failed");
+        assert_eq!(
+            rows.next().unwrap().trim(),
+            "▸ Read 6 files  1 failed  7 total"
+        );
         assert!(
-            cells(rows.next().unwrap()).contains("Read missing.py failed"),
+            cells(rows.next().unwrap()).contains(if width >= 60 {
+                "Read missing.py failed file missing"
+            } else {
+                "Read missing.py failed"
+            }),
             "{text}"
         );
         assert!(rows.next().is_none());
@@ -1485,6 +1513,62 @@ fn read_groups_count_successful_files_and_keep_the_missing_path_clickable() {
 }
 
 #[test]
+fn six_reads_track_concurrent_states_and_keep_full_paths_in_order() {
+    let mut t = Transcript::new();
+    let theme = Theme::default();
+    let folder = "相同目录/".repeat(20);
+    for i in 0..6 {
+        let id = i.to_string();
+        t.queue_tool(id.clone(), "read_file".into(), "clipped…".into());
+        t.describe_call(
+            &id,
+            None,
+            serde_json::json!({"path": format!("{folder}{i}/test.rs"), "offset":10, "limit":3}),
+        );
+    }
+    for id in ["2", "0", "3", "4"] {
+        t.mark_running(id);
+    }
+    t.finish_tool("3", "read_file", false, "10: first", None, 1);
+    let live = text_of(&t.rendered(theme, 80).lines);
+    assert!(
+        live.contains("Read (6)  1/6 done  3 running  2 queued"),
+        "{live}"
+    );
+    for (id, message) in [
+        ("2", "cancelled"),
+        (
+            "0",
+            r#"cannot read "C:\\project\\file": error (os error 2)"#,
+        ),
+        ("1", "User denied read_file"),
+        ("5", "not started"),
+    ] {
+        t.finish_tool(id, "read_file", true, message, None, 1);
+    }
+    t.finish_tool("4", "read_file", false, "10: second", None, 1);
+    let folded = text_of(&t.rendered(theme, 80).lines);
+    for part in [
+        "Read 2 files  1 failed  3 stopped  6 total",
+        "file not found",
+        "denied",
+        "cancelled",
+        "not started",
+    ] {
+        assert!(folded.contains(part), "{part}: {folded}");
+    }
+    assert_eq!(t.search("4/test.rs")[0].entry, 4);
+    assert!(t.toggle_group(0));
+    let opened = text_of(&t.rendered(theme, 80).lines);
+    let mut offset = 0;
+    for i in 0..6 {
+        let file = format!("/{i}/test.rs:10+3");
+        assert_eq!(opened.matches(&file).count(), 1, "{opened}");
+        offset += opened[offset..].find(&file).unwrap() + file.len();
+    }
+}
+
+#[test]
 fn read_counts_distinguish_pages_directories_and_clipped_paths() {
     let mut t = Transcript::new();
     for (id, path) in [
@@ -1501,7 +1585,7 @@ fn read_counts_distinguish_pages_directories_and_clipped_paths() {
     assert!(t.toggle_group(0));
     assert_eq!(
         text_of(&t.rendered(theme, 80).lines).trim(),
-        "▸ Read 1 file"
+        "▸ Read 1 file  3 ok"
     );
     t.start_tool("dir", "list_dir", "C:/project");
     t.finish_tool("dir", "list_dir", false, "item", None, 3);
@@ -1721,7 +1805,7 @@ fn live_process_keeps_completed_work_and_queued_calls_visible() {
         assert_eq!(open.matches(fact).count(), 1, "missing {fact}: {open}");
     }
     assert!(!open.contains("40ms"));
-    assert!(!open.contains("file:1  text"));
+    assert_eq!(open.matches("file:1  text").count(), 1);
     t.set_details(true);
     let detailed = text_of(&t.rendered(theme, 80).lines);
     for fact in ["file:1  text", "test live ... ok", "Queued cargo check"] {
@@ -2074,7 +2158,7 @@ fn a_new_model_round_separates_reads_even_without_assistant_prose() {
 }
 
 #[test]
-fn a_completed_edit_has_one_set_of_counts_and_the_original_patch_is_reachable() {
+fn a_completed_edit_keeps_counts_on_card_and_receipt_and_the_original_patch_is_reachable() {
     let root = std::env::temp_dir().join(format!(
         "kazi-summary-{}-{}",
         std::process::id(),
@@ -2093,7 +2177,7 @@ fn a_completed_edit_has_one_set_of_counts_and_the_original_patch_is_reachable() 
     std::fs::remove_dir_all(root).unwrap();
     let mut t = Transcript::new();
     t.push_user("Please edit");
-    t.start_tool("id", "write_file", "edit-14.txt");
+    t.start_tool("id", "write_file", path.display().to_string());
     let patch = "--- a/edit-14.txt\n+++ b/edit-14.txt\n@@ -0,0 +1 @@\n+hello\n";
     t.finish_tool("id", "write_file", false, "changed", Some(patch.into()), 1);
     assert!(text_of(&t.rendered(Theme::default(), 80).lines).contains("hello"));
@@ -2112,7 +2196,13 @@ fn a_completed_edit_has_one_set_of_counts_and_the_original_patch_is_reachable() 
         undone: false,
     });
     let lines = text_of(&t.rendered(Theme::default(), 80).lines);
-    assert_eq!(lines.matches("+1").count(), 1, "{lines}");
+    assert_eq!(lines.matches("+1").count(), 2, "{lines}");
+    assert!(
+        lines.lines().any(|line| line.contains("Create ")
+            && line.contains("edit-14.txt")
+            && line.contains("+1")),
+        "{lines}"
+    );
     assert!(!lines.contains("hello"));
     assert!(lines.contains("Check configured but not run"));
     assert_eq!(t.diff_card(1).unwrap().2, patch);

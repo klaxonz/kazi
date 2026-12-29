@@ -2,7 +2,7 @@
                                                                                                                                                                                                                   
    › Check the failing build and review the patch                                                                                                                                                                 
                                                                                                                                                                               Workspace                 Ctrl+B    
-     ▾ Read (2)                                                                                                                                                                                                   
+     ▾ Read (2)  0/2 done  2 running  0 queued                                                                                                                                                                    
        ├⠋ src/lib.rs                                                                                                                                                          ────────────────────────────────    
        └⠋ src/main.rs                                                                                                                                                                                             
                                                                                                                                                                               Plan  ▾                    1 / 3    

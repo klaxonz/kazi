@@ -879,6 +879,31 @@ fn empty_find_browses_prompts_and_only_enter_moves_the_transcript() {
 }
 
 #[test]
+fn finding_a_folded_read_reveals_the_exact_file_only_after_navigation() {
+    let mut s = test_screen();
+    for i in 0..6 {
+        let id = i.to_string();
+        s.transcript
+            .start_tool(&id, "read_file", format!("file-{i}.rs"));
+        s.transcript
+            .finish_tool(&id, "read_file", false, format!("body-{i}"), None, 1);
+    }
+    for i in [3, 0] {
+        s.open_search();
+        for ch in format!("file-{i}.rs").chars() {
+            s.search_key(key(K::Char(ch)));
+        }
+        assert_eq!(s.transcript.visible_owner(3), 0);
+        s.search_key(key(K::Enter));
+        assert_eq!(s.selected_hit(), Some(i));
+        assert_eq!(s.transcript.visible_owner(3), 3);
+        assert!(draw(&s, 80).contains(&format!("file-{i}.rs")));
+        assert!(s.transcript.toggle_group(i));
+        s.search = Default::default();
+    }
+}
+
+#[test]
 fn find_keeps_the_match_visible_after_wide_text_and_inside_paths() {
     let mut s = test_screen();
     s.transcript

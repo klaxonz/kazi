@@ -3,7 +3,7 @@
      Plan  1/3 done · Check build and tests                                                         
    › Check the failing build and review the patch                                                   
                                                                                                     
-     ▾ Read (2)                                                                                     
+     ▾ Read (2)  0/2 done  2 running  0 queued                                                      
        ├⠋ src/lib.rs                                                                                
        └⠋ src/main.rs                                                                               
                                                                                                     
