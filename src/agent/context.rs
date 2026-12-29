@@ -8,7 +8,7 @@
 
 use crate::llm::{Message, Role};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct History {
     /// Always present as messages[0] in every request, never trimmed away.
     pub system: Option<String>,
@@ -157,36 +157,126 @@ impl History {
             .nth(1)
     }
 
-    /// Plan removal of the oldest droppable messages until the history fits
-    /// `target_tokens` or nothing is left to drop. Serialize only that prefix.
-    ///
-    /// Two granularities, oldest first:
-    /// 1. **Whole completed turns** — everything before the second user
-    ///    message (multi-task histories).
-    /// 2. **Completed tool ROUNDS inside the current task** — a long single
-    ///    task has one user message but many assistant/tool round-trips;
-    ///    everything before the *second-to-last* `assistant_with_calls`
-    ///    boundary is a finished round whose results the model no longer
-    ///    needs verbatim. The latest round (with its pending tool results)
-    ///    is always kept intact so the next provider call stays legal.
-    ///
-    /// `None` = already under `target_tokens` / nothing droppable.
-    pub(super) fn plan_compaction(
-        &self,
-        tokens: u64,
-        target_tokens: u64,
-    ) -> Option<(usize, String)> {
-        let cut = self.trim_boundary(tokens, target_tokens, |msgs| {
-            Self::turn_cut(msgs).or_else(|| Self::last_round_cut(msgs))
-        });
-        (cut > 0).then(|| (cut, serialize_turns(&self.msgs[..cut])))
+    /// Plan a non-destructive edit. Whole old conversations go first.
+    /// A task that spans many rounds can also release completed tool groups
+    /// without losing its original user instruction or an outstanding call.
+    pub(super) fn summary_scope(&self, target: u64, keep_recent: u64) -> Option<SummaryScope> {
+        let mut tokens = self.estimate_tokens();
+        if tokens <= target {
+            return None;
+        }
+        let latest = self.msgs.iter().rposition(|m| m.role == Role::User)?;
+        let mut floor = self.msgs.len();
+        let mut keep = keep_recent;
+        while floor > 0 && keep > 0 {
+            floor -= 1;
+            keep = keep.saturating_sub(estimate_msg_tokens(&self.msgs[floor]));
+        }
+        // Keep the entire pinned turn and attachments in their native form.
+        if let Some(pos) = self
+            .msgs
+            .iter()
+            .enumerate()
+            .position(|(i, msg)| self.is_pinned(i) || !msg.images.is_empty())
+        {
+            floor = floor.min(
+                self.msgs[..=pos]
+                    .iter()
+                    .rposition(|m| m.role == Role::User)
+                    .unwrap_or(0),
+            );
+        }
+        let mut cut = 0;
+        for end in 1..=latest.min(floor) {
+            if self.msgs[end].role != Role::User {
+                continue;
+            }
+            let turn = &self.msgs[cut..end];
+            if !complete_groups(turn) {
+                break;
+            }
+            tokens = tokens.saturating_sub(turn.iter().map(estimate_msg_tokens).sum::<u64>());
+            cut = end;
+            if tokens <= target {
+                break;
+            }
+        }
+        if cut > 0 {
+            return Some(SummaryScope::Turns(cut));
+        }
+        if latest != 0 || floor <= 1 {
+            return None;
+        }
+        let mut start = 1;
+        let mut rounds = Vec::new();
+        while start < floor {
+            let Some(end) = group_end(&self.msgs, start) else {
+                break;
+            };
+            if end > floor {
+                break;
+            }
+            rounds.push(start..end);
+            start = end;
+        }
+        // Keep the last group verbatim when possible. A completed group just
+        // before the protected suffix can be summarized in full.
+        let latest_group = rounds.last()?.clone();
+        if rounds.len() > 1
+            || self
+                .msgs
+                .get(latest_group.end)
+                .is_some_and(|m| !m.tool_calls.is_empty())
+        {
+            let mut end = 1;
+            for group in rounds {
+                if group == latest_group
+                    && self
+                        .msgs
+                        .get(group.end)
+                        .is_none_or(|m| m.tool_calls.is_empty())
+                {
+                    break;
+                }
+                tokens = tokens.saturating_sub(
+                    self.msgs[group.clone()]
+                        .iter()
+                        .map(estimate_msg_tokens)
+                        .sum::<u64>(),
+                );
+                end = group.end;
+                if tokens <= target {
+                    break;
+                }
+            }
+            if end > 1 {
+                return Some(SummaryScope::Rounds(1..end));
+            }
+        }
+        // A single oversized result can exceed the window on its own. Keep
+        // the original assistant calls, IDs, error flags and sibling results.
+        let index = (latest_group.start + 1..latest_group.end)
+            .filter(|&i| {
+                let text = self.msgs[i].text();
+                !text.starts_with(TOOL_SUMMARY) && estimate_str(text) >= 256
+            })
+            .max_by_key(|&i| estimate_msg_tokens(&self.msgs[i]))?;
+        Some(SummaryScope::Tool {
+            group: latest_group,
+            index,
+        })
     }
 
-    /// Automatic compaction drops the planned messages before summarizing.
+    /// Legacy explicit extraction only. Automatic compaction always prepares,
+    /// validates and archives a summary before committing any change.
     pub fn take_beyond_text(&mut self, target_tokens: u64) -> Option<String> {
-        let (cut, transcript) = self.plan_compaction(self.estimate_tokens(), target_tokens)?;
+        let cut = self.trim_boundary(self.estimate_tokens(), target_tokens, Self::turn_cut);
+        if cut == 0 || !complete_groups(&self.msgs[..cut]) {
+            return None;
+        }
+        let text = serialize_turns(&self.msgs[..cut]);
         self.drop_head(cut);
-        Some(transcript)
+        Some(text)
     }
 
     fn trim_boundary(
@@ -220,17 +310,6 @@ impl History {
         self.head_dropped += cut;
     }
 
-    /// Boundary before the second-to-last assistant-with-tool-calls message,
-    /// so everything before it (older rounds) can be summarized away while
-    /// the newest round — and whatever it is still executing — stays whole.
-    fn last_round_cut(msgs: &[Message]) -> Option<usize> {
-        msgs.iter()
-            .enumerate()
-            .rev()
-            .filter_map(|(i, m)| (!m.tool_calls.is_empty()).then_some(i))
-            .nth(1)
-    }
-
     /// Append a compaction summary to the system prompt — it rides along on
     /// every future request without breaking user/assistant alternation.
     pub fn insert_summary(&mut self, text: String) {
@@ -242,35 +321,95 @@ impl History {
     }
 }
 
-fn serialize_turns(msgs: &[Message]) -> String {
-    let mut text = String::new();
-    for m in msgs {
-        match m.role {
-            Role::User => text.push_str(&format!("user: {}\n\n", m.text())),
-            Role::Assistant => {
-                text.push_str(&format!("assistant: {}\n\n", m.text()));
-                for tc in &m.tool_calls {
-                    text.push_str(&format!("  (tool call: {} {})\n", tc.name, tc.arguments));
-                }
-            }
-            Role::Tool => text.push_str(&format!(
-                "  (tool result{}: {})\n\n",
-                if m.is_error { " ERROR" } else { "" },
-                first_lines(m.text(), 4)
-            )),
-            Role::System => {} // system lives separately, never dropped
-        }
-    }
-    text
+const TOOL_SUMMARY: &str = "[Compacted tool result]";
+
+/// The exact mutable range can differ from the evidence shown to the
+/// summarizer. In-progress tasks retain their user message verbatim.
+#[derive(Debug, Clone)]
+pub(super) enum SummaryScope {
+    Turns(usize),
+    Rounds(std::ops::Range<usize>),
+    Tool {
+        group: std::ops::Range<usize>,
+        index: usize,
+    },
 }
 
-fn first_lines(text: &str, max: usize) -> String {
-    let lines: Vec<&str> = text.lines().take(max).collect();
-    let mut out = lines.join(" | ");
-    if text.lines().count() > max {
-        out.push_str(" | ...");
+impl SummaryScope {
+    pub(super) fn range(&self) -> std::ops::Range<usize> {
+        match self {
+            Self::Turns(n) => 0..*n,
+            Self::Rounds(range) => range.clone(),
+            Self::Tool { index, .. } => *index..*index + 1,
+        }
     }
-    out
+
+    pub(super) fn transcript(&self, history: &History) -> String {
+        match self {
+            Self::Tool{group,index}=>format!("Summarize only the result for tool ID {:?}. Keep its outcome, changes, checks and remaining action. Other messages are context.\n{}",
+                history.msgs[*index].tool_call_id.as_deref().unwrap_or_default(),serialize_turns(&history.msgs[..group.end])),
+            _=>serialize_turns(&history.msgs[..self.range().end]),
+        }
+    }
+
+    pub(super) fn apply(&self, history: &mut History, summary: &str) {
+        match self {
+            Self::Turns(n) => history.drop_head(*n),
+            Self::Rounds(range) => {
+                history.msgs.drain(range.clone());
+                history.rebase_pins(range.len());
+                history.head_dropped += range.len();
+            }
+            Self::Tool { index, .. } => {
+                history.msgs[*index].content = Some(format!("{TOOL_SUMMARY}\n{summary}"));
+                return;
+            }
+        }
+        history.insert_summary(summary.to_owned());
+    }
+}
+
+/// Consume exactly one assistant call group. Missing, duplicate or orphaned
+/// results close the eligible prefix rather than shifting a cut through it.
+fn group_end(msgs: &[Message], start: usize) -> Option<usize> {
+    let owner = msgs.get(start)?;
+    if owner.role != Role::Assistant || owner.tool_calls.is_empty() {
+        return None;
+    }
+    let end = start + 1 + owner.tool_calls.len();
+    let mut pending: std::collections::HashSet<_> =
+        owner.tool_calls.iter().map(|c| c.id.as_str()).collect();
+    for result in msgs.get(start + 1..end)? {
+        if result.role != Role::Tool || !pending.remove(result.tool_call_id.as_deref()?) {
+            return None;
+        }
+    }
+    if msgs.get(end).is_some_and(|m| m.role == Role::Tool) {
+        return None;
+    }
+    Some(end)
+}
+
+fn complete_groups(msgs: &[Message]) -> bool {
+    let mut i = 0;
+    while i < msgs.len() {
+        if !msgs[i].tool_calls.is_empty() {
+            let Some(end) = group_end(msgs, i) else {
+                return false;
+            };
+            i = end;
+        } else if msgs[i].role == Role::Tool {
+            return false;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
+fn serialize_turns(msgs: &[Message]) -> String {
+    // Preserve every line of tool output, arguments, IDs and error markers.
+    serde_json::to_string(msgs).expect("message values are JSON serializable")
 }
 
 pub(super) fn estimate_msg_tokens(m: &Message) -> u64 {
@@ -304,6 +443,79 @@ mod tests {
             name: "t".into(),
             arguments: json!({}),
         }
+    }
+
+    #[test]
+    fn oversized_parallel_result_is_complete_in_transcript_and_stays_paired() {
+        let mut h = History::new(None);
+        h.push(Message::user("do not overwrite the notes"));
+        h.push(Message::assistant_with_calls(
+            None,
+            vec![call("one"), call("two")],
+        ));
+        h.push(Message::tool_result("two", "sibling", false));
+        let raw = format!("start\n{}\nend-of-file", "x".repeat(140_000));
+        h.push(Message::tool_result("one", raw, true));
+        let before = h.clone();
+        let scope = h.summary_scope(3000, 0).unwrap();
+        assert_eq!(scope.range(), 3..4);
+        let transcript = scope.transcript(&h);
+        let (_, json) = transcript.split_once('\n').unwrap();
+        assert_eq!(serde_json::from_str::<Vec<Message>>(json).unwrap(), h.msgs);
+        assert!(
+            h.summary_scope(3000, 1).is_none(),
+            "protect the most recent result"
+        );
+        scope.apply(&mut h, "read failed");
+        assert_eq!(before.msgs[..3], h.msgs[..3]);
+        assert_eq!(h.msgs[3].tool_call_id.as_deref(), Some("one"));
+        assert!(h.msgs[3].is_error && h.msgs[3].text().contains("read failed"));
+        assert_eq!(h.head_dropped, 0);
+        assert!(h.summary_scope(0, 0).is_none());
+    }
+
+    #[test]
+    fn completed_rounds_can_fold_without_touching_an_incomplete_group() {
+        let mut h = History::new(None);
+        h.push(Message::user("original"));
+        h.push(Message::assistant_with_calls(None, vec![call("a")]));
+        h.push(Message::tool_result("a", "result", false));
+        h.push(Message::assistant_with_calls(
+            None,
+            vec![call("b"), call("c")],
+        ));
+        h.push(Message::tool_result("b", "b".repeat(5000), false));
+        let before = h.clone();
+        let scope = h.summary_scope(0, 0).unwrap();
+        assert_eq!(scope.range(), 1..3);
+        assert!(!scope.transcript(&h).contains("bbbb"));
+        scope.apply(&mut h, "read a");
+        assert_eq!(&h.msgs[1..], &before.msgs[3..]);
+        assert_eq!(h.msgs[0], before.msgs[0]);
+        assert!(h.summary_scope(0, 0).is_none());
+        h.push(Message::tool_result("b", "duplicate", false));
+        assert!(h.summary_scope(0, 0).is_none());
+        h.push(Message::user("new turn"));
+        assert!(
+            h.summary_scope(0, 0).is_none(),
+            "a malformed group blocks the entire turn"
+        );
+    }
+
+    #[test]
+    fn recent_token_floor_and_pins_keep_whole_turns() {
+        let mut h = History::new(None);
+        for n in 0..3 {
+            h.push(Message::user(format!("goal {n}")));
+            h.push(Message::assistant(format!("answer {n}")));
+        }
+        let recent = h.msgs[4..].iter().map(estimate_msg_tokens).sum::<u64>();
+        assert_eq!(h.summary_scope(0, recent).unwrap().range(), 0..4);
+        assert_eq!(h.summary_scope(0, recent + 1).unwrap().range(), 0..2);
+        h.pin(3);
+        assert_eq!(h.summary_scope(0, 0).unwrap().range(), 0..2);
+        h.pin(1);
+        assert!(h.summary_scope(0, 0).is_none());
     }
 
     #[test]

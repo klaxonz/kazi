@@ -10,6 +10,7 @@ pub(crate) enum Choice<'a> {
     Delegate(&'a str),
     Effort(&'a str, &'a str),
     Output(&'a str, u32),
+    Compaction(Option<&'a str>, Option<&'a super::compaction::Policy>),
 }
 
 pub(super) fn profile_path(path: &Path, profile: &str) -> PathBuf {
@@ -39,6 +40,29 @@ pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
     let source = fs::read_to_string(&path)?;
     let mut doc = source.parse::<DocumentMut>().map_err(io::Error::other)?;
     match choice {
+        Choice::Compaction(route, policy) => {
+            if let Some(p) = policy {
+                let encoded = toml::to_string(p).map_err(io::Error::other)?;
+                let patch = encoded.parse::<DocumentMut>().map_err(io::Error::other)?;
+                let dst = match route {
+                    Some(r) => &mut doc["compaction"]["routes"][r],
+                    None => &mut doc["compaction"],
+                };
+                for (k, v) in patch.iter() {
+                    if let Some(value) = v.as_value() {
+                        replace(&mut dst[k], value.clone());
+                    }
+                }
+            } else if let Some(key) = route {
+                if let Some(table) = doc
+                    .get_mut("compaction")
+                    .and_then(|c| c.get_mut("routes"))
+                    .and_then(Item::as_table_like_mut)
+                {
+                    table.remove(key);
+                }
+            }
+        }
         Choice::Default(provider, model) => {
             replace(&mut doc["provider"], provider.into());
             if let Some(model) = model {

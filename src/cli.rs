@@ -1132,6 +1132,7 @@ async fn run_once(
         {
             anyhow::bail!("Session {name} belongs to {}. Current project is {}. Choose a project with kazi chat --resume {name}.",session::session_cwd(&file).unwrap_or_else(||"unknown".into()),cwd.display());
         }
+        agent.resume_context(&file);
         agent.history.msgs = file.messages;
         if fmt == OutputFmt::Text {
             println!("resumed {name} ({} messages)", agent.history.msgs_len());

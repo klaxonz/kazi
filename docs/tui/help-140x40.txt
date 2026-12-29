@@ -11,7 +11,7 @@
     /quit                    alias for /exit                                                                                                
     /new [name]              start a new session                                                                                            
     /clear                   hide or restore this view without changing the chat                                                            
-    /compact [force]         summarize earlier messages                                                                                     
+    /compact [force|history|restore [number]]  summarize or restore earlier messages                                                        
     /resume [prefix]         browse or resume a saved session                                                                               
     /provider [nick|#]       choose a provider                                                                                              
     /model [name|action]     switch, test or save a model (Ctrl+T)                                                                          

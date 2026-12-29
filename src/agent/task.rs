@@ -19,6 +19,33 @@ const MAX_DIFF_BYTES: u64 = 4 * 1024 * 1024;
 /// confusing which model actually served the task.
 const MAX_FALLBACK_SWITCHES: u32 = 1;
 
+impl AgentError {
+    pub(super) fn is_context_overflow(&self) -> bool {
+        use crate::llm::LlmError;
+        let Self::Provider(LlmError::Api {
+            status: 400 | 413 | 422,
+            body,
+        }) = self
+        else {
+            return false;
+        };
+        let body = body.to_ascii_lowercase();
+        [
+            "context_length_exceeded",
+            "context_window_exceeded",
+            "maximum context length",
+            "context length exceeded",
+            "exceeds the context window",
+            "too many input tokens",
+            "prompt is too long",
+            "prompt too long",
+            "上下文长度超",
+        ]
+        .iter()
+        .any(|needle| body.contains(needle))
+    }
+}
+
 /// Run the post-edit feedback check (`agent.feedback_command`) and shape its
 /// output for the model: `(ok, one-line preview, full message)`.
 async fn run_feedback(cmd: &str, ctx: &crate::tools::ToolCtx) -> (bool, String, String) {
@@ -188,6 +215,7 @@ impl Agent {
             return None;
         }
         backup.cancel = self.cancel.clone();
+        backup.archive_id = self.archive_id.clone();
         backup.capability_updates = self.capability_updates.take();
         // The running task's accounting survives the rebuild: usage, cost,
         // the conversation's trim/compaction ledger, and the switch count.
@@ -332,6 +360,7 @@ impl Agent {
         let mut last_todos: Option<Vec<(String, String)>> = None;
 
         let mut output = super::output::Output::default();
+        let mut overflow_retried = false;
         let mut pending_plan = None;
         for round in 0..self.max_rounds {
             if self.cancelled() {
@@ -342,7 +371,7 @@ impl Agent {
             let (content, calls) = if let Some(call) = retry.take() {
                 (None, vec![call])
             } else {
-                let mut req = self.prepare_request(&output, &mut on_event).await?;
+                let mut req = self.prepare_request(&output, &mut on_event, true).await?;
                 // Retain exactly the text delivered to the user if the stream
                 // breaks. Tool arguments are private to the provider until a
                 // complete response has passed whole-batch validation below.
@@ -355,13 +384,47 @@ impl Agent {
                             on_event(event);
                             // A smaller backup may need to summarize first.
                             // Rebuild the request from the surviving history.
-                            req = self.prepare_request(&output, &mut on_event).await?;
+                            req = self.prepare_request(&output, &mut on_event, true).await?;
                             result = if self.cancelled() {
                                 Err(AgentError::Cancelled)
                             } else {
                                 self.stream_round(&req, &mut on_event, &mut visible).await
                             };
                         }
+                    }
+                }
+                // Only a rejected, unstarted stream can be retried. The retry
+                // rebuilds the prompt, never the preceding tool batch.
+                if visible.is_empty() && result.as_ref().is_err_and(|e| e.is_context_overflow()) {
+                    if overflow_retried || !self.compaction_policy().policy.enabled {
+                        return Err(AgentError::ContextOverflow(
+                            "Provider rejected the input. No further automatic retries.".into(),
+                        ));
+                    }
+                    overflow_retried = true;
+                    let compacted = self
+                        .recover_overflow(Self::tool_weight(&req.tools), &mut on_event)
+                        .await;
+                    if self.cancelled() {
+                        self.stop_jobs();
+                        return Err(AgentError::Cancelled);
+                    }
+                    if !compacted {
+                        return Err(AgentError::ContextOverflow(
+                            "Cannot safely reduce this context. Original messages kept.".into(),
+                        ));
+                    }
+                    if !self.compaction_policy().policy.auto_continue {
+                        return Err(AgentError::CompactionPaused);
+                    }
+                    req = self.prepare_request(&output, &mut on_event, false).await?;
+                    result = self.stream_round(&req, &mut on_event, &mut visible).await;
+                    if visible.is_empty() && result.as_ref().is_err_and(|e| e.is_context_overflow())
+                    {
+                        return Err(AgentError::ContextOverflow(
+                            "Provider rejected the reduced context. Stopped after one retry."
+                                .into(),
+                        ));
                     }
                 }
                 let (resp, timing) = match result {
@@ -452,6 +515,7 @@ impl Agent {
                             items: plan.statuses(),
                         });
                     }
+                    self.finish_context(&mut on_event).await;
                     return Ok(text);
                 }
 
@@ -720,6 +784,7 @@ impl Agent {
                 let note = "Agent retry completed. The report is in the tool result.";
                 self.history.push(Message::assistant(note));
                 on_event(AgentEvent::TextDelta { text: text.clone() });
+                self.finish_context(&mut on_event).await;
                 return Ok(text);
             }
             // surface plan changes to the UI
@@ -795,13 +860,20 @@ impl Agent {
         }
     }
 
+    /// Completing a reply never launches a new model turn. Cancellation
+    /// here cancels only the summary, retaining the delivered answer.
+    async fn finish_context(&mut self, on_event: &mut impl FnMut(AgentEvent)) {
+        self.receive_capabilities();
+        self.maybe_auto_compact(on_event).await;
+    }
+
     async fn prepare_request(
         &mut self,
         output: &super::output::Output,
         on_event: &mut impl FnMut(AgentEvent),
+        check: bool,
     ) -> Result<LlmRequest, AgentError> {
         self.receive_capabilities();
-        let cancel = self.cancel.clone();
         // Continuations send a repair instruction and may omit tools.
         // Price that exact suffix before deciding how much history to keep.
         let mut req = LlmRequest {
@@ -815,20 +887,26 @@ impl Agent {
                 .iter()
                 .map(super::context::estimate_msg_tokens)
                 .sum::<u64>();
-        if cancel_aware(&cancel, self.compact_before_request(overhead, on_event))
-            .await
-            .is_none()
-            || self.cancelled()
-        {
+        let before = self.context_stats.compactions;
+        if check {
+            self.compact_before_request(overhead, on_event).await;
+        }
+        if self.cancelled() {
             self.stop_jobs();
             return Err(AgentError::Cancelled);
+        }
+        if self.context_stats.compactions > before && !self.compaction_policy().policy.auto_continue
+        {
+            return Err(AgentError::CompactionPaused);
         }
         let used = self.estimate_with(overhead);
         let limits = &self.context_budget;
         // A local trim target can be exceeded by a single pinned turn. A
         // known provider cap cannot. Keep the conversation for recovery.
         if used > self.context_budget.effective
-            && (limits.max_input.is_some() || limits.window.is_some())
+            && (limits.max_input.is_some()
+                || limits.window.is_some()
+                || limits.source != "explicit budget")
         {
             return Err(AgentError::ContextFull {
                 used,

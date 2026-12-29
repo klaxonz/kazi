@@ -146,6 +146,7 @@ class Context(unittest.TestCase):
             text += f'\n[providers.spare]\ntype = "openai"\nmodel = "{FLASH}"\nbase_url = "{self.backup.url}"\nno_auth = true\n'
         if route_limit is not None:
             text += f'\n[models."{ROUTE}"]\ncontext_tokens = {route_limit}\n'
+        text += '\n[compaction]\nmode = "percent"\ntrigger = 80\ntarget = 60\n'
         self.config.write_text(text.replace("[agent]", agent), encoding="utf8")
 
     def start(self, resume=False):
@@ -164,9 +165,18 @@ class Context(unittest.TestCase):
     def report(self, budget, *labels, route=ROUTE, estimate=None):
         chat = self.chat
         meter = chat.wait(
-            count(budget), predicate=lambda f: count(budget) in f.splitlines()[-2]
+            "/" + count(budget),
+            predicate=lambda f: "/" + count(budget) in f.splitlines()[-2],
         )[-2]
-        rows = chat.step("/context" + ENTER, "Context")
+        # Wait for the full report. A partial ConPTY frame can still contain
+        # the previous composer and omit capability or token breakdown rows.
+        rows = chat.step(
+            "/context" + ENTER,
+            "Context",
+            "Pinned",
+            f"/ {budget} tokens",
+            missing=["/context"],
+        )
         panel = "\n".join(rows)
         match = PANEL.search(panel)
         self.assertIsNotNone(match, panel)
@@ -449,7 +459,22 @@ class Context(unittest.TestCase):
         self.seed(47999)
         self.refresh(flash(60000))
         self.report(60000, estimate=47999 - cost(ASK))
-        self.checked_request(self.fast, FLASH, 60000, compact=False)
+        # The request itself fits. Its reply then crosses the threshold,
+        # so only the post-answer check should summarize the older turns.
+        self.chat.step(
+            ASK + ENTER,
+            DONE,
+            missing=["■"],
+            timeout=20,
+            predicate=lambda _: "compacted-123" in self.stored()["system"],
+        )
+        self.assertEqual([b["stream"] for b in self.fast.posts], [True, False])
+        sent, summary = self.fast.posts
+        self.assertEqual(sent["messages"][1]["content"], "old-0000")
+        self.assertEqual(sent["messages"][-1]["content"], ASK)
+        self.assertIn("old-0000", summary["messages"][1]["content"])
+        self.assertEqual(self.stored()["messages"][-1]["content"], DONE)
+        self.report(60000)
 
     def test_million_threshold(self):
         self.seed(800000)

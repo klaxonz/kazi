@@ -10,6 +10,8 @@ pub struct Metadata {
     /// Nanoseconds since the epoch, independent of metadata saves and views.
     pub active: u64,
     pub archived: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) context: Option<crate::agent::archive::ContextState>,
 }
 
 pub(crate) fn activity_time() -> u64 {

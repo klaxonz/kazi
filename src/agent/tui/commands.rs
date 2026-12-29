@@ -628,7 +628,8 @@ pub(super) async fn run_command(
             };
             let next = match a.for_project(&sess.cfg, &a.ctx.cwd) {
                 Ok(mut n) => {
-                    n.history.msgs = a.history.msgs.clone();
+                    n.history = a.history.clone();
+                    n.context_stats = a.context_stats.clone();
                     n
                 }
                 Err(e) => {
@@ -790,6 +791,38 @@ pub(super) async fn run_command(
             }
         }
         "compact" => {
+            use crate::agent::archive;
+            if arg == "history" {
+                match archive::list(&screen.session_name) {
+                    Ok(ids) if ids.is_empty() => screen.flash("No archived context"),
+                    Ok(ids) => screen.report(
+                        "Archived context",
+                        format!(
+                            "Use /compact restore <number> to open a separate chat.\n\n{}",
+                            ids.join("\n")
+                        ),
+                    ),
+                    Err(e) => screen.push_notice(Level::Error, e),
+                }
+                return None;
+            }
+            if arg == "restore" || arg.starts_with("restore ") {
+                match archive::restore(
+                    &screen.session_name,
+                    arg["restore".len()..].trim(),
+                    &screen.parked.keys().cloned().collect::<Vec<_>>(),
+                ) {
+                    Ok(name) => {
+                        if let Err(e) = resume_session(screen, slot, sess, &name).await {
+                            screen.push_notice(Level::Error, e);
+                        } else {
+                            screen.flash(format!("Restored original context in {name}"));
+                        }
+                    }
+                    Err(e) => screen.push_notice(Level::Error, e),
+                }
+                return None;
+            }
             let force = match arg {
                 "" => false,
                 "force" | "--force" | "f" => true,
@@ -798,11 +831,14 @@ pub(super) async fn run_command(
                     return None;
                 }
             };
-            let agent = slot
+            let mut agent = slot
                 .lock()
                 .await
                 .take()
                 .expect("an idle session owns its agent");
+            agent.archive_id = screen.state.enabled.then(|| screen.session_name.clone());
+            agent.prepared_compaction = None;
+            agent.clear_cancel();
             screen.busy = true;
             screen.started.set(Some(std::time::Instant::now()));
             screen.compaction = Some(Compaction::start(agent, force, slot, bg_tx));

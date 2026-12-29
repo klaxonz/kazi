@@ -1,6 +1,6 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
-  Commands                                                               20/62  
+  Commands                                                               20/63  
                                                                                 
     /help [command]          show commands and shortcuts                        
     /undo [n|--all [n]|restore]  preview and restore files from this chat,      
@@ -12,7 +12,8 @@
     /new [name]              start a new session                                
     /clear                   hide or restore this view without changing the     
                              chat                                               
-    /compact [force]         summarize earlier messages                         
+    /compact [force|history|restore [number]]  summarize or restore earlier     
+                                               messages                         
     /resume [prefix]         browse or resume a saved session                   
     /provider [nick|#]       choose a provider                                  
     /model [name|action]     switch, test or save a model (Ctrl+T)              
@@ -21,4 +22,3 @@
                                                    (Ctrl+P)                     
     /agents                  view live sub-agents and retry failures (F4)       
     /plan [on|off]           show plan or pause and restore execution           
-                             permissions                                        

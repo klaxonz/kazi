@@ -91,8 +91,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/compact",
-        args: "[force]",
-        help: "summarize earlier messages",
+        args: "[force|history|restore [number]]",
+        help: "summarize or restore earlier messages",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -619,7 +619,7 @@ pub fn arg_completions(
         "/sidebar" => ["on", "off", "show", "hide"].map(str::to_string).into(),
         "/branch" => vec!["--from".into()],
         "/find" => vec!["--regex".into()],
-        "/compact" => vec!["force".to_string()],
+        "/compact" => vec!["force".to_string(), "history".into(), "restore".into()],
         "/retry" => ["edit", "continue", "queue", "skip", "check"]
             .into_iter()
             .map(String::from)

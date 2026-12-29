@@ -22,6 +22,7 @@ pub mod session;
 pub mod skills;
 pub mod tui;
 
+mod archive;
 mod attachments;
 mod budget;
 mod compaction;
@@ -62,6 +63,12 @@ pub enum AgentError {
     RoundsExceeded(u32),
     #[error("estimated input of {used} tokens exceeds the {budget} token budget after compaction. Shorten the request or switch models")]
     ContextFull { used: u64, budget: u64 },
+    #[error("Compaction paused · use /retry continue to resume without repeating completed tools")]
+    CompactionPaused,
+    #[error("{0}")]
+    Compaction(String),
+    #[error("Context overflow · {0}")]
+    ContextOverflow(String),
     #[error("incomplete response: {0}")]
     IncompleteOutput(&'static str),
     #[error("delegate retry failed: {0}")]
@@ -206,7 +213,8 @@ pub enum AgentEvent {
 }
 
 /// One plain safety trim, kept so `/context` can answer "what was cut".
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct TrimRecord {
     /// Messages dropped by this trim.
     pub dropped_msgs: usize,
@@ -225,7 +233,8 @@ pub(crate) struct TrimRecord {
 /// One compaction attempt: what it replaced, which model summarized, whether
 /// the summary was structured, and — on failure — what of the original
 /// history survived.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct CompactionRecord {
     /// Model that produced (or failed to produce) the summary.
     pub model: String,
@@ -249,11 +258,15 @@ pub(crate) struct CompactionRecord {
 /// Session-lifetime context accounting behind `/context`: how often plain
 /// trimming or compaction ran, what the last of each did, and how many
 /// summarizer failures happened.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct ContextStats {
     pub trims: u32,
     pub dropped_turns: u64,
     pub compactions: u32,
+    pub released: u64,
+    pub last_method: Option<String>,
+    pub last_note: Option<String>,
     pub summarizer_failures: u32,
     pub last_trim: Option<TrimRecord>,
     pub last_compaction: Option<CompactionRecord>,
@@ -314,6 +327,10 @@ pub struct Agent {
     /// or the built-in default) — `/context` must not imply one implicit
     /// budget serves every model.
     context_budget: ContextBudget,
+    compaction_settings: crate::config::compaction::Settings,
+    last_compaction_attempt: Option<u64>,
+    prepared_compaction: Option<compaction::PreparedCompaction>,
+    archive_id: Option<String>,
     /// Discovery can finish while a tool round owns the agent.
     capability_updates: Option<tokio::sync::watch::Receiver<Arc<crate::config::Config>>>,
     /// Provider switches used by the CURRENT task: fallback happens at most
@@ -384,6 +401,10 @@ impl Agent {
             // direct constructors pass the budget explicitly; the CLI/config
             // paths overwrite this with the real provenance
             context_budget: ContextBudget::fixed(max_context_tokens),
+            compaction_settings: Default::default(),
+            last_compaction_attempt: None,
+            prepared_compaction: None,
+            archive_id: None,
             capability_updates: None,
             fallback_switches: 0,
             context_stats: ContextStats::default(),
@@ -448,6 +469,13 @@ impl Agent {
         &self.context_budget
     }
 
+    pub fn compaction_policy(&self) -> crate::config::compaction::Resolved {
+        self.compaction_settings.resolve(
+            &format!("{}/{}", self.nick, self.provider_model()),
+            self.max_context_tokens(),
+        )
+    }
+
     /// Trim/compaction accounting (the ledger `/context` prints).
     pub(crate) fn context_stats(&self) -> &ContextStats {
         &self.context_stats
@@ -458,6 +486,8 @@ impl Agent {
     /// even if the most recent summarizer failed before dropping any messages.
     pub(crate) fn reset_context_ledger(&mut self) {
         self.context_stats = ContextStats::default();
+        self.last_compaction_attempt = None;
+        self.prepared_compaction = None;
         self.measured_prompt = None;
         self.token_calib = 1.0;
     }

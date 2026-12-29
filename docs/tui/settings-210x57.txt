@@ -8,13 +8,13 @@
      Model          auto/deepseek-v4.1-flash                                                             magpie/auto/deepseek-v4.1-flash                                                                          
      Reasoning      Provider default                                                                                                                                                                              
      Permissions    Edit                                                                                 Uses the new provider's default model                                                                    
+     Context        Auto-compact                                                                                                                                                                                  
                                                                                                                                                                                                                   
    Interface                                                                                                                                                                                                      
      Theme          Dark                                                                                                                                                                                          
      Tool previews  Compact                                                                                                                                                                                       
      Sidebar        Off                                                                                                                                                                                           
      Task bell      Off                                                                                                                                                                                           
-                                                                                                                                                                                                                  
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   

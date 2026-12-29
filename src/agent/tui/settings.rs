@@ -18,6 +18,8 @@ use super::ui;
 use super::Screen;
 use crate::tools::PermissionMode;
 
+mod context;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Setting {
     Approvals,
@@ -29,6 +31,8 @@ pub(super) enum Setting {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SettingsAction {
+    EditContext,
+    SaveContext,
     ApplyEffort(String),
     None,
     Close,
@@ -40,17 +44,19 @@ pub(super) enum SettingsAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
+    Context,
     Provider,
     Model,
     Effort,
     Edit(Setting),
 }
 
-const ROWS: [Row; 8] = [
+const ROWS: [Row; 9] = [
     Row::Provider,
     Row::Model,
     Row::Effort,
     Row::Edit(Setting::Approvals),
+    Row::Context,
     Row::Edit(Setting::Theme),
     Row::Edit(Setting::ToolOutput),
     Row::Edit(Setting::Sidebar),
@@ -63,6 +69,7 @@ impl Row {
             Self::Provider => "Provider",
             Self::Model => "Model",
             Self::Effort => "Reasoning",
+            Self::Context => "Context",
             Self::Edit(Setting::Approvals) => "Permissions",
             Self::Edit(Setting::Theme) => "Theme",
             Self::Edit(Setting::ToolOutput) => "Tool previews",
@@ -76,6 +83,7 @@ impl Row {
             Self::Provider => "/provider",
             Self::Model => "Ctrl+T",
             Self::Effort => "Shift+Tab",
+            Self::Context => "/context",
             Self::Edit(Setting::Approvals) => "Ctrl+P",
             Self::Edit(Setting::Theme) => "/theme",
             Self::Edit(Setting::ToolOutput) => "Ctrl+O",
@@ -90,6 +98,13 @@ impl Row {
             Self::Provider => screen.model_provider.as_deref().unwrap_or("Unknown"),
             Self::Model => &screen.provider_model,
             Self::Effort => screen.effort_label(),
+            Self::Context => {
+                if screen.compaction_policy.policy.enabled {
+                    "Auto-compact"
+                } else {
+                    "Manual only"
+                }
+            }
             Self::Edit(Setting::Approvals) => screen.mode.as_str(),
             Self::Edit(Setting::Theme) => screen.theme.name.as_str(),
             Self::Edit(Setting::ToolOutput) => toggle(screen.transcript.details()),
@@ -131,6 +146,7 @@ impl Row {
             Self::Provider => "Uses the new provider's default model",
             Self::Model => "Choose a model for this chat",
             Self::Effort => "Choose a provider level or use its default",
+            Self::Context => "Enter or c opens context management",
             Self::Edit(Setting::Approvals) => match choice.and_then(PermissionMode::parse) {
                 Some(PermissionMode::Plan) => {
                     "No edits or commands. /plan off restores permissions."
@@ -165,7 +181,7 @@ impl Row {
 
     fn choices(self, levels: &[String]) -> impl Iterator<Item = &str> {
         (0..).map_while(move |i| match self {
-            Self::Provider | Self::Model => None,
+            Self::Provider | Self::Model | Self::Context => None,
             Self::Effort => levels.get(i).map(String::as_str),
             Self::Edit(Setting::Approvals) => {
                 PermissionMode::ALL.get(i).map(PermissionMode::as_str)
@@ -189,6 +205,7 @@ pub(super) struct SettingsPanel {
     levels: Vec<String>,
     cursor: usize,
     menu: Option<ChoiceMenu>,
+    context: Option<Box<context::Editor>>,
     feedback: Option<String>,
     current: Cell<[Option<usize>; ROWS.len()]>,
     // Root rows can span multiple screen lines, and headings are not clickable.
@@ -241,6 +258,7 @@ impl SettingsPanel {
             levels,
             cursor: 0,
             menu: None,
+            context: None,
             feedback: None,
             current: Cell::new([None; ROWS.len()]),
             root_hits: RefCell::new(Vec::new()),
@@ -302,6 +320,10 @@ impl SettingsPanel {
     }
 
     pub(super) fn set_feedback(&mut self, feedback: String) {
+        if let Some(editor) = &mut self.context {
+            editor.error = Some(feedback);
+            return;
+        }
         self.feedback = Some(feedback);
     }
 
@@ -331,16 +353,21 @@ impl SettingsPanel {
     }
 
     pub(super) fn shortcut(&self, hit: Hit, position: Position, theme: Theme) -> Option<KeyEvent> {
-        ui::shortcut_event(
-            hit.footer,
-            theme,
-            self.shortcuts(hit.footer.width),
-            position,
-        )
+        let width = hit.footer.width;
+        let keys = if let Some(editor) = &self.context {
+            let expanded =
+                usize::from(hit.footer.height) > editor.shortcuts(width, false).lines().count();
+            editor.shortcuts(width, expanded)
+        } else {
+            self.shortcuts(width)
+        };
+        ui::shortcut_event(hit.footer, theme, keys, position)
     }
 
     pub(super) fn move_cursor(&mut self, delta: isize) {
-        if let Some(menu) = &mut self.menu {
+        if let Some(editor) = &mut self.context {
+            editor.move_cursor(delta);
+        } else if let Some(menu) = &mut self.menu {
             menu.cursor = menu.cursor.saturating_add_signed(delta).min(menu.len - 1);
         } else {
             self.focus(self.cursor.saturating_add_signed(delta).min(ROWS.len() - 1));
@@ -348,7 +375,9 @@ impl SettingsPanel {
     }
 
     pub(super) fn select(&mut self, line: usize) {
-        if let Some(menu) = &mut self.menu {
+        if let Some(editor) = &mut self.context {
+            editor.select(line);
+        } else if let Some(menu) = &mut self.menu {
             if line < menu.len {
                 menu.cursor = line;
             }
@@ -371,7 +400,21 @@ impl SettingsPanel {
         if !key.modifiers.is_empty() {
             return SettingsAction::None;
         }
+        if let Some(editor) = &mut self.context {
+            let action = editor.key(key);
+            if action == SettingsAction::Close {
+                self.context = None;
+                return SettingsAction::None;
+            }
+            return action;
+        }
         match key.code {
+            KeyCode::Char('c')
+                if !self.direct && self.menu.is_none() && key.kind == KeyEventKind::Press =>
+            {
+                self.focus(ROWS.iter().position(|r| *r == Row::Context).unwrap());
+                return SettingsAction::EditContext;
+            }
             KeyCode::Esc => {
                 if self.direct || self.menu.take().is_none() {
                     return SettingsAction::Close;
@@ -421,12 +464,15 @@ impl SettingsPanel {
                     SettingsAction::ApplyTheme(ThemeName::ALL[menu.cursor])
                 }
                 Row::Edit(setting) => SettingsAction::Set(setting, value.to_string()),
-                Row::Provider | Row::Model => unreachable!("picker rows have no choice menu"),
+                Row::Provider | Row::Model | Row::Context => {
+                    unreachable!("picker rows have no choice menu")
+                }
             };
         }
         match row {
             Row::Provider => SettingsAction::Command("/provider".into()),
             Row::Model => SettingsAction::Command("/model".into()),
+            Row::Context => SettingsAction::EditContext,
             Row::Edit(setting) if row.is_toggle() => {
                 self.feedback = None;
                 let value = match current.and_then(|i| row.choices(&self.levels).nth(i)) {
@@ -657,6 +703,9 @@ pub(super) fn draw(
 ) -> Option<Hit> {
     if area.width < 3 || area.height < 3 {
         return None;
+    }
+    if let Some(editor) = &panel.context {
+        return editor.draw(f, area, screen);
     }
     // Paint the whole settings page in the candidate palette. The active
     // theme and the "current" marker remain unchanged until confirmation.
@@ -915,6 +964,84 @@ mod tests {
 
     fn key(panel: &mut SettingsPanel, code: KeyCode) -> SettingsAction {
         panel.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn context_editor_previews_the_effective_budget_and_rejects_invalid_drafts() {
+        use crate::agent::tui::SessionState;
+        let mut screen = screen();
+        screen.max_context = 100_000;
+        let mut sess = SessionState {
+            cfg: Default::default(),
+            provider: None,
+            model: None,
+            session_name: "session".into(),
+            config_file: None,
+            jobs: None,
+        };
+        let mut panel = SettingsPanel::default();
+        assert_eq!(
+            key(&mut panel, KeyCode::Char('c')),
+            SettingsAction::EditContext
+        );
+        screen.overlay = Some(super::super::overlay::Overlay::Settings(panel));
+        screen.edit_context(&sess);
+        let panel = |screen: &mut Screen, code| {
+            let Some(super::super::overlay::Overlay::Settings(panel)) = &mut screen.overlay else {
+                panic!("settings closed")
+            };
+            key(panel, code)
+        };
+        let preview = |screen: &Screen, w, h| {
+            let Some(super::super::overlay::Overlay::Settings(panel)) = &screen.overlay else {
+                panic!("settings closed")
+            };
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            paint(&mut terminal, screen, panel);
+            super::super::tests::frame_rows(&terminal).join("\n")
+        };
+        for (w, h) in [(40, 16), (60, 20), (120, 34)] {
+            let frame = preview(&screen, w, h);
+            for needle in [
+                "Context management",
+                "Global",
+                "Trigger 80000 · Target 60000",
+                "F6 save",
+                "F7 reset",
+                "Tab scope",
+            ] {
+                assert!(frame.contains(needle), "{needle} in {frame}");
+            }
+        }
+        for _ in 0..3 {
+            panel(&mut screen, KeyCode::Down);
+        }
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Char('8'),
+            KeyCode::Char('0'),
+            KeyCode::Enter,
+        ] {
+            panel(&mut screen, code);
+        }
+        assert!(preview(&screen, 60, 20).contains("Target must be positive and below trigger"));
+        assert_eq!(
+            panel(&mut screen, KeyCode::F(6)),
+            SettingsAction::SaveContext
+        );
+        assert!(!screen.save_context(&mut sess));
+        assert_eq!(sess.cfg.compaction.default.target, 60);
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Char('5'),
+            KeyCode::Char('0'),
+            KeyCode::Enter,
+        ] {
+            panel(&mut screen, code);
+        }
+        assert!(preview(&screen, 60, 20).contains("Trigger 80000 · Target 50000"));
+        assert!(screen.save_context(&mut sess));
+        assert_eq!(sess.cfg.compaction.default.target, 50);
     }
 
     #[test]

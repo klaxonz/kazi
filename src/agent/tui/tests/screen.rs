@@ -482,6 +482,7 @@ fn context_meter_keeps_the_effective_budget_and_marks_capped_estimates() {
     s.budget_warning = true;
     s.max_context = 60_000;
     s.est_tokens = 48_000;
+    s.compaction_policy = crate::config::compaction::Policy::default().resolve(s.max_context);
     for width in [40, 60, 80, 120, 160] {
         let mut term = Terminal::new(TestBackend::new(width, 20)).unwrap();
         term.draw(|f| s.draw(f)).unwrap();
@@ -500,6 +501,32 @@ fn context_meter_keeps_the_effective_budget_and_marks_capped_estimates() {
         if width == 160 {
             assert!(frame.contains("compact due"), "{frame}");
         }
+    }
+}
+
+#[test]
+fn context_meter_uses_the_live_trigger_and_handles_manual_only_compaction() {
+    use crate::config::compaction::{Mode, Policy};
+    let mut s = test_screen();
+    s.max_context = 100_000;
+    let mut term = Terminal::new(TestBackend::new(160, 20)).unwrap();
+    for (used, enabled, text) in [
+        (49_999, true, "compact at 50k"),
+        (50_000, true, "compact due"),
+        (90_000, false, "compact off"),
+    ] {
+        s.est_tokens = used;
+        s.compaction_policy = Policy {
+            mode: Mode::Tokens,
+            trigger: 50_000,
+            target: 30_000,
+            enabled,
+            ..Default::default()
+        }
+        .resolve(s.max_context);
+        term.draw(|f| s.draw(f)).unwrap();
+        let frame = frame_rows(&term).join("\n");
+        assert!(frame.contains(text), "{frame}");
     }
 }
 

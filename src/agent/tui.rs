@@ -21,6 +21,7 @@ mod exit;
 mod failure;
 mod highlight;
 mod input;
+mod maintenance;
 mod markdown;
 mod mentions;
 mod model_switch;
@@ -171,6 +172,7 @@ struct Screen {
     tasks_done: u32,
     est_tokens: u64,
     budget_warning: bool,
+    compaction_policy: crate::config::compaction::Resolved,
     capability_updates: Option<tokio::sync::watch::Sender<std::sync::Arc<crate::config::Config>>>,
     /// Apply input against the actual layout of the next frame, once.
     pending_scroll: std::cell::Cell<isize>,
@@ -360,6 +362,7 @@ impl Screen {
             tasks_done: 0,
             est_tokens: 0,
             budget_warning: false,
+            compaction_policy: crate::config::compaction::Policy::default().resolve(max_context),
             capability_updates: None,
             pending_scroll: Default::default(),
             new_lines: std::cell::Cell::new(0),
@@ -658,10 +661,10 @@ impl Screen {
             AgentEvent::AutoCompactDone { note, est_tokens } => {
                 self.auto_compacting = false;
                 self.est_tokens = est_tokens;
-                if note.contains("dropped") {
-                    self.push_notice(Level::Warn, note);
+                if note.starts_with("Compacted ") {
+                    self.flash(note);
                 } else {
-                    self.flash("Older turns summarized");
+                    self.push_notice(Level::Warn, note);
                 }
             }
             AgentEvent::RoundDone {

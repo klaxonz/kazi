@@ -150,6 +150,12 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
                 .unwrap_or(DEFAULT_MAX_PARALLEL),
         );
         sub.context_budget = context_budget;
+        if let Some((cfg, _)) = &self.config {
+            sub.compaction_settings = cfg.compaction.clone();
+            if let Some((nick, _)) = id.split_once('/') {
+                sub.nick = nick.to_string();
+            }
+        }
         sub.vision = vision;
         sub.set_price(price);
         sub.max_usd_per_task = budget;
@@ -412,6 +418,7 @@ impl Agent {
     /// rebuilding the transport, transcript, MCP registry or approval state.
     pub(super) fn refresh_capabilities(&mut self, cfg: &crate::config::Config) {
         let model = self.provider_model();
+        self.compaction_settings = cfg.compaction.clone();
         self.context_budget = ContextBudget::resolve(cfg, &self.nick, &model);
         self.provider
             .set_max_tokens(self.context_budget.request_max_tokens());

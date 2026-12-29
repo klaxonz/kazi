@@ -442,6 +442,7 @@ fn snap_conversation(s: &mut Screen) {
     s.model_provider = Some("magpie".into());
     s.mode = PermissionMode::Review;
     s.max_context = 128_000;
+    s.compaction_policy = crate::config::compaction::Policy::default().resolve(s.max_context);
     s.est_tokens = 30_720;
     for (index, (_, prompt, answers)) in dialogue::HISTORY.iter().enumerate() {
         s.transcript.push_user(*prompt);
@@ -1088,6 +1089,7 @@ pub(super) fn snap_receipt(s: &mut Screen) {
 /// A brand-new session: nothing has been asked yet.
 fn snap_idle(s: &mut Screen) {
     s.max_context = 1_000_000;
+    s.compaction_policy = crate::config::compaction::Policy::default().resolve(s.max_context);
     s.est_tokens = 64_000;
     s.cwd = "/Users/dev/Code/kazi".into();
     s.display_cwd = Some("~/Code/kazi".into());

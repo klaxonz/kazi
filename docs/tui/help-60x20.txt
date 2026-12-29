@@ -1,6 +1,6 @@
    K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
-  Commands                                           16/96  
+  Commands                                           16/97  
                                                             
     /help [command]          show commands and shortcuts    
     /undo [n|--all [n]|restore]  preview and restore        
@@ -14,7 +14,7 @@
     /new [name]              start a new session            
     /clear                   hide or restore this view      
                              without changing the chat      
-    /compact [force]         summarize earlier messages     
+    /compact [force|history|restore [number]]               
+      summarize or restore earlier messages                 
     /resume [prefix]         browse or resume a saved       
                              session                        
-    /provider [nick|#]       choose a provider              

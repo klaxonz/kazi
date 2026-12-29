@@ -428,17 +428,21 @@ pub(super) async fn open_target(
     let a = guard.as_mut().ok_or_else(|| BUSY_TEXT.to_string())?;
     let parked = screen.parked.get(id).and_then(|s| s.history.as_ref());
     let from_memory = parked.is_some();
-    let (messages, project) = if let Some(history) = parked {
+    let (messages, project, prior) = if let Some(history) = parked {
         if stored(id) {
             return Err(format!(
                 "A saved session now uses {id}. Your local draft is still in memory."
             ));
         }
-        (history.msgs.clone(), Some(screen.parked[id].root.clone()))
+        (
+            history.msgs.clone(),
+            Some(screen.parked[id].root.clone()),
+            None,
+        )
     } else {
         let file = store::load(id).map_err(|e| format!("resume failed: {e}"))?;
         let project = store::session_cwd(&file);
-        (file.messages, project)
+        (Vec::new(), project, Some(file))
     };
     let origin = project.as_deref().unwrap_or("Unknown project");
     let different = project
@@ -458,7 +462,17 @@ pub(super) async fn open_target(
         Path::new(origin)
     };
     let mut next = a.for_project(&sess.cfg, root).map_err(|e| e.to_string())?;
-    next.history.msgs = messages;
+    if let Some(file) = prior {
+        next.resume_context(&file);
+        next.history.msgs = file.messages;
+    } else {
+        next.history.msgs = messages;
+        if let Some(h) = parked {
+            crate::agent::archive::carry_summary(&mut next.history.system, h.system.as_deref());
+            next.history.pinned = h.pinned.clone();
+            next.history.head_dropped = h.head_dropped;
+        }
+    }
     if !reload {
         screen.ensure_saved(a)?;
     }

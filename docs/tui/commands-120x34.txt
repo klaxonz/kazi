@@ -24,11 +24,11 @@
                                                                                                                         
     Command                                                                        Enter run · Tab/Shift+Tab · 3 / 5    
                                                                                                                         
-      /clear            hide or restore this view without changing the chat                                             
-      /compact [force]  summarize earlier messages                                                                      
-    ❯ /context          inspect context usage                                                                           
-      /copy             copy an answer, output, code or diff                                                            
-      /cost [reset]     show token usage and configured costs                                                           
+      /clear         hide or restore this view without changing the chat                                                
+      /compact       summarize or restore earlier messages                                                              
+    ❯ /context       inspect context usage                                                                              
+      /copy          copy an answer, output, code or diff                                                               
+      /cost [reset]  show token usage and configured costs                                                              
                                                                                                                         
   ╭─ ◕ deepseek-v4.1-flash   📁 ~/Code/kazi  ⑂ main   Edit      ~6.4% ━────── ~64k/1M · ~936k left · compact at 80% ─╮  
   ╰─ /c                                                                                                             ─╯  

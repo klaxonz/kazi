@@ -73,6 +73,24 @@ impl Failure {
                 "Review the partial result before continuing or increasing the output budget.",
                 None,
             ),
+            AgentError::Compaction(reason) => Self::new(
+                "Compaction failed",
+                reason.clone(),
+                "Review /context or retry /compact force.",
+                Some(Remedy::Compact),
+            ),
+            AgentError::CompactionPaused => Self::new(
+                "Compaction paused",
+                "The updated context is ready.",
+                "Use /retry continue to resume without replaying completed tools.",
+                None,
+            ),
+            AgentError::ContextOverflow(note) => Self::new(
+                "Context overflow",
+                note.clone(),
+                "Review /context, use /compact force or switch models.",
+                Some(Remedy::Compact),
+            ),
             AgentError::ContextFull { used, budget } => Self::new(
                 "Context full",
                 format!("Estimated input {used} tokens exceeds the {budget} token budget."),

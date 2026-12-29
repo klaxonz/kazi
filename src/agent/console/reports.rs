@@ -117,8 +117,8 @@ pub(in crate::agent) fn context_percent(used: u64, limit: u64) -> String {
 
 /// `/context`: one auditable answer to "how full is the window, what gets
 /// cut, and why". Estimated and measured prompt sizes, budget provenance and
-/// what is left, the three bands the trimmer keeps (pinned turns, droppable
-/// middle, newest turn), the ledger of what was already dropped, the last
+/// what is left, the scope available to a forced summary, pinned turns,
+/// the ledger of what was already dropped, the last
 /// compaction's provenance, and what a summarizer failure retained.
 pub fn context_report(agent: &Agent) -> String {
     render_context(agent, false)
@@ -132,6 +132,7 @@ pub(in crate::agent) fn context_panel(agent: &Agent) -> String {
 
 fn render_context(agent: &Agent, panel: bool) -> String {
     use crate::agent::context::estimate_msg_tokens as weight;
+    use crate::config::compaction::Mode;
     use crate::llm::Role;
 
     /// Absolute transcript numbers are 1-based over every message ever
@@ -161,7 +162,33 @@ fn render_context(agent: &Agent, panel: bool) -> String {
     let calibrated = agent.calibrated_est_tokens();
     let percent = context_percent(calibrated, budget);
     let left = budget.saturating_sub(calibrated);
-    let threshold = crate::agent::compact_threshold(budget);
+    let resolved = agent.compaction_policy();
+    let policy = &resolved.policy;
+    let (trigger, target) = (resolved.trigger, resolved.target);
+    let boundary = match policy.mode {
+        Mode::Percent => format!("{}% · {trigger} tokens · target {}% · {target} tokens",policy.trigger,policy.target),
+        Mode::Auto => format!("{trigger} tokens · target {}% · {target} tokens\nAuto          10% headroom (min 8192, capped at 20%)",policy.target),
+        Mode::Tokens => format!("{trigger} tokens · target {target} tokens"),
+    };
+    let auto = if policy.enabled {
+        "Auto-compact at"
+    } else {
+        "Auto-compact off · configured at"
+    };
+    let stats = agent.context_stats();
+    let mut strategy = format!(
+        "{auto} {boundary} · /compact\nPolicy from   {} · {:?}\nCompactions   {} · ~{} tokens released · {} trims\n",
+        resolved.source,policy.mode,stats.compactions,stats.released,stats.trims
+    );
+    if let Some(warning) = &resolved.warning {
+        strategy.push_str(&format!("Warning       {warning}\n"));
+    }
+    if let Some(note) = &stats.last_note {
+        strategy.push_str(&format!("Last result   {note}\n"));
+    }
+    if let Some(method) = &stats.last_method {
+        strategy.push_str(&format!("Last method   {method}\n"));
+    }
     let current = format!("{}/{}", agent.nick(), agent.provider_model());
     let mut capabilities = String::new();
     if let Some(warning) = &limits.warning {
@@ -221,8 +248,12 @@ fn render_context(agent: &Agent, panel: bool) -> String {
     }
     let pinned_turns = pinned.len();
     let newest_turn = turn_start;
-    let droppable_msgs = pinned.first().copied().unwrap_or(newest_turn);
-    let droppable_tokens: u64 = h.msgs[..droppable_msgs].iter().map(weight).sum();
+    // Force can summarize complete tool groups inside the active turn,
+    // but still honors pinned turns, attachments and the recent text floor.
+    let recent = (policy.keep_recent as f64 / calib).ceil() as u64;
+    let scope = h.summary_scope(0, recent).map_or(0..0, |s| s.range());
+    let eligible = scope.len();
+    let eligible_tokens: u64 = h.msgs[scope].iter().map(weight).sum();
     let newest_tokens: u64 = h.msgs[newest_turn..].iter().map(weight).sum();
     let mut pinned_tokens = 0;
     let mut pin_ranges = Vec::new();
@@ -235,7 +266,6 @@ fn render_context(agent: &Agent, panel: bool) -> String {
         pin_ranges.push(range(h.head_dropped + start + 1, h.head_dropped + end));
     }
 
-    let stats = agent.context_stats();
     let mut out = if panel {
         let count = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
         let measured = match agent.measured_prompt_tokens() {
@@ -254,19 +284,16 @@ fn render_context(agent: &Agent, panel: bool) -> String {
             "~{calibrated} / {budget} tokens   {percent}   ~{left} left\n\
              Limit from    {}\n\
              Last prompt   {measured}\n\
-             Auto-compact at {}% · {threshold} tokens · target {}% · /compact\n\
-             {capabilities}System        ~{sys} tokens{summary_note}\n\
-             History       ~{hist} tokens · {}\n\
+             {strategy}{capabilities}System        ~{sys} tokens{summary_note}\n\
+             History       ~{hist} tokens · {} · latest turn ~{newest_tokens}\n\
              Tools         ~{tools} tokens · {} definitions\n\
-             Latest turn   ~{newest_tokens} tokens · kept\n\
-             Trim first    ~{droppable_tokens} tokens · {}\n\
+             Force scope   ~{eligible_tokens} tokens · {} · keep {} recent tokens\n\
              Pinned        {pins}\n",
             limits.source,
-            Agent::compact_threshold_percent(),
-            Agent::compact_target_percent(),
             count(h.msgs_len() as u64, "message"),
             specs.len(),
-            count(droppable_msgs as u64, "message")
+            count(eligible as u64, "message"),
+            policy.keep_recent
         )
     } else {
         let mut text = format!(
@@ -281,7 +308,8 @@ fn render_context(agent: &Agent, panel: bool) -> String {
             specs.len()
         );
         text.push_str(&format!(
-            "\n  bands\n    newest turn   ~{newest_tokens} tokens (never dropped)\n    droppable     ~{droppable_tokens} tokens in {droppable_msgs} message(s) — a trim eats these first\n    pinned        {pinned_turns} turn(s) ~{pinned_tokens} tokens (never dropped; /pin to manage)\n"
+            "\n  bands\n    newest turn   ~{newest_tokens} tokens\n    /compact force   ~{eligible_tokens} tokens in {eligible} message(s) · keep {} recent tokens\n    pinned        {pinned_turns} turn(s) ~{pinned_tokens} tokens (never dropped; /pin to manage)\n",
+            policy.keep_recent
         ));
         if pinned_turns == 0 {
             text.push_str("    (nothing pinned — a long task can lose its oldest instructions)\n");
@@ -298,12 +326,12 @@ fn render_context(agent: &Agent, panel: bool) -> String {
             h.pinned
         ));
     }
-    if panel && h.head_dropped == 0 {
-        out.push_str("Dropped       None\n");
-    } else if h.head_dropped == 0 {
-        out.push_str(
-            "    dropped       nothing yet — the whole conversation is still in the window\n",
-        );
+    if h.head_dropped == 0 {
+        if !panel {
+            out.push_str(
+                "    dropped       nothing yet — the whole conversation is still in the window\n",
+            );
+        }
     } else {
         out.push_str(&format!(
             "    dropped       {} message(s), {} turn(s) from the head ({} trim(s), {} compaction(s))\n",
@@ -370,11 +398,7 @@ fn render_context(agent: &Agent, panel: bool) -> String {
                 "\n  measured   none yet — the estimate assumes 4 chars ≈ 1 token, tool catalog included\n",
             );
         }
-        out.push_str(&format!(
-            "  policy     auto-compact at {}% of the budget ({threshold} tokens, target {}%) · /compact to summarize manually\n",
-            Agent::compact_threshold_percent(),
-            Agent::compact_target_percent()
-        ));
+        out.push_str(&strategy);
     }
     if let Some((id, tokens, source)) = agent.fallback_budget().filter(|(id, _, _)| id != &current)
     {
@@ -593,6 +617,42 @@ mod tests {
             context_percent(u64::MAX, 1),
             format!("{}%", u128::from(u64::MAX) * 100)
         );
+    }
+
+    #[test]
+    fn both_context_views_show_the_active_route_override_and_actual_savings() {
+        use crate::config::compaction::{Mode, Policy};
+        let mut agent = report_agent(32_000);
+        let key = format!("{}/{}", agent.nick(), agent.provider_model());
+        agent.compaction_settings.routes.insert(
+            key.clone(),
+            Policy {
+                mode: Mode::Tokens,
+                trigger: 50_000,
+                target: 30_000,
+                ..Default::default()
+            },
+        );
+        agent.context_stats.compactions = 2;
+        agent.context_stats.released = 21_000;
+        agent.context_stats.last_method = Some("Structured".into());
+        agent.context_stats.last_note = Some("Protected messages kept".into());
+        for report in [context_panel(&agent), context_report(&agent)] {
+            for needle in [
+                "Auto-compact at 25600 tokens · target 19200 tokens",
+                &format!("Policy from   {key}"),
+                "Fixed trigger 50000",
+                "Compactions   2 · ~21000 tokens released",
+                "Last method   Structured",
+                "Last result   Protected messages kept",
+            ] {
+                assert!(report.contains(needle), "{needle} in {report}");
+            }
+        }
+        agent.compaction_settings.routes.clear();
+        agent.compaction_settings.default.enabled = false;
+        let panel = context_panel(&agent);
+        assert!(panel.contains("Auto-compact off") && panel.contains("/compact"));
     }
 
     #[test]

@@ -481,7 +481,11 @@ impl Screen {
             .map(session::decode)
             .transpose()?;
         let chat = agent.is_some_and(|a| match &previous {
-            Some(f) => f.messages != a.history.msgs || f.meta.title != self.state.title,
+            Some(f) => {
+                f.messages != a.history.msgs
+                    || f.meta.title != self.state.title
+                    || f.meta.context != a.context_state()
+            }
             None => force || !a.history.msgs.is_empty() || self.state.persist_queue || tasks,
         });
         if !chat && !tasks && queue_bytes.is_none() && !force {
@@ -529,6 +533,7 @@ impl Screen {
                 return Err("Name in use · choose another".into());
             }
             meta.title = self.state.title.clone();
+            meta.context = a.context_state();
             meta.project = Some(a.ctx.cwd.display().to_string());
             let bytes = session::encode(&session::SessionFile {
                 version: session::SESSION_VERSION,

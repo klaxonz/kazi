@@ -17,6 +17,7 @@ use thiserror::Error;
 
 use crate::llm::{ProviderKind, ProviderSettings, Tuning};
 
+pub mod compaction;
 pub(crate) mod model_settings;
 
 /// Session state can be isolated from the platform profile for a disposable
@@ -62,6 +63,7 @@ pub struct Config {
     /// Provider used when neither flags nor env override; absent = first entry.
     pub provider: Option<String>,
     pub agent: AgentCfg,
+    pub compaction: compaction::Settings,
     pub tools: ToolsCfg,
     /// Terminal appearance (`[ui] theme = "dark"`, `details = false`).
     pub ui: UiCfg,

@@ -85,6 +85,7 @@ pub(crate) fn resume_exact(agent: &mut Agent, name: &str) -> (Option<String>, St
             }
             let sys = agent.history.system.clone();
             agent.history = History::new(sys);
+            agent.resume_context(&file);
             agent.history.msgs = file.messages;
             let count = agent.history.msgs_len();
             (

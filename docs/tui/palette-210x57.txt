@@ -52,6 +52,6 @@
       /settings                 change settings (F2)                                                                                                                                                              
       /sessions [prefix]        browse saved sessions (Ctrl+R)                                                                                                                                                    
       /context                  inspect context usage                                                                                                                                                             
-      /compact [force]          summarize earlier messages                                                                                                                                                        
+      /compact                  summarize or restore earlier messages                                                                                                                                             
                                                                                                                                                                                                                   
     Draft  Check the remaining tests                                                                                                                                                                              

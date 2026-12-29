@@ -7,13 +7,13 @@
      Model          auto/deepseek-v4.1-flash                                    
      Reasoning      Provider default                                            
      Permissions    Edit                                                        
+     Context        Auto-compact                                                
                                                                                 
    Interface                                                                    
      Theme          Dark                                                        
      Tool previews  Compact                                                     
      Sidebar        Off                                                         
      Task bell      Off                                                         
-                                                                                
                                                                                 
                                                                                 
                                                                                 

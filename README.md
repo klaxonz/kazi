@@ -754,19 +754,86 @@ made while an HTTP server was idle.
   its input limit allows it. `/output 64000` reduces that budget to 936,000.
   Anthropic reserves its required output parameter, normally 4,096.
   `!` marks a limit conflict. `/context` explains the adjustment.
-- Before each request, including the first request after a switch, Kazi
-  checks the estimated prompt size against 80% of the effective budget.
-  At that point it tries to summarize older turns toward 60%. A failed
-  automatic summary can trim unpinned older turns that exceed the budget.
-  If a known input limit still cannot be met, the prompt stays in history
-  for recovery. A catalog refresh by itself never compacts a conversation.
-  `/compact` acts when the context is over budget. `/compact force` summarizes all eligible
-  older turns. Both replace those turns only after receiving a summary. A
-  failed request or cancellation with `Esc` preserves the conversation.
-  `/context` shows the budget source, remaining tokens, estimate, measured
-  prompt usage, calibration, pinned turns, recent trims and summary provenance.
-  After a failed compaction it identifies the retained history. The report counts
-  turns from one. `/pin` takes a zero-based index in the retained messages.
+- `/context` shows the route, policy source, estimated use, remaining tokens,
+  last measured prompt, trigger, target, saved tokens and last result.
+  The estimate includes the system prompt, retained messages and tool schemas.
+  A catalog refresh by itself never rewrites history.
+
+### Context management
+
+Open `/settings` and press `c`. Use `Tab` to edit the global policy or the
+current model, arrows to move and `Enter` to edit a number. The preview uses
+the current input budget. `F6` validates and saves. `F7` stages a reset and
+`Esc` discards unsaved changes. Resetting a model removes its exact override
+when saved. A profile can inherit an exact override from its base file.
+
+```toml
+[compaction]
+enabled = true
+mode = "percent"
+trigger = 80
+target = 60
+keep_recent = 0
+auto_continue = true
+methods = ["summary"]
+timeout_seconds = 30
+prepare = false
+idle = false
+idle_seconds = 300
+idle_min_tokens = 10000
+
+[compaction.routes."gateway/*"]
+mode = "auto"
+target = 55
+
+[compaction.routes."gateway/vendor/*"]
+mode = "percent"
+trigger = 75
+target = 50
+
+[compaction.routes."gateway/vendor/large"]
+mode = "tokens"
+trigger = 50000
+target = 30000
+keep_recent = 6000
+methods = ["structured", "summary"]
+```
+
+An exact provider/model ID wins, followed by the longest matching prefix,
+then the global policy. Each route entry is independent and omitted fields
+use the defaults shown above. The trigger determines **when** Kazi acts.
+The target determines **how much** it tries to retain.
+
+- `percent` uses the effective input budget. With 100,000 available, the
+  defaults trigger at 80,000 and aim for 60,000. `auto` leaves 10% headroom,
+  with a minimum of 8,192 tokens capped at 20% of the budget. The target is
+  a percentage below 80. `tokens` uses fixed counts. If the trigger reaches
+  the available budget, Kazi warns and uses 80% and 60% for that window.
+- Kazi checks after an answer and before every request, including requests
+  following tools, a model change or a resumed session. Completed calls and
+  results stay paired. Pins, recent text and the current question can keep
+  usage above the target. `/pin` uses a zero-based retained message index.
+- `summary` requests a concise handoff. `structured` also verifies the seven
+  required headings. Each configured method gets one attempt with its own
+  timeout. A failed, empty, truncated or non-shrinking result leaves the
+  original intact. Esc cancels. A provider context overflow can trigger
+  one compact-and-retry per task before any output from that request.
+  Completed tools are never replayed by that retry. Set `auto_continue = false`
+  to pause after a successful preflight compaction and use `/retry continue`
+  to resume.
+- `prepare` can request a summary at 90% of the trigger and hold it until
+  the trigger is reached. `idle` allows a summary after the configured delay
+  if usage reaches the idle minimum and exceeds the target. Both options
+  are off by default. They can incur ordinary provider charges. Idle work
+  yields to new input and queued or running tasks. It never sends a follow-up.
+- `enabled = false` leaves manual commands available. `/compact` summarizes
+  toward the target. `/compact force` considers all eligible older messages.
+  In saved chats Kazi writes a private pre-compaction snapshot under
+  `context-archive/<session-id>` in the state directory. `/compact history`
+  lists snapshots. `/compact restore [number]` opens the original messages in
+  a separate chat, defaulting to the latest snapshot. Project files and task
+  queues are untouched. Snapshots contain conversation data and are retained
+  separately from the live session.
 
 Saved conversations are visible and exportable:
 

@@ -541,7 +541,9 @@ impl Screen {
         let project_width = location.as_ref().map_or(0, |p| p.width() + gap);
         if self.max_context > 0 && width >= min_left + 4 {
             let pct = crate::agent::console::context_percent(self.est_tokens, self.max_context);
-            let due = self.est_tokens >= crate::agent::compact_threshold(self.max_context);
+            let resolved = &self.compaction_policy;
+            let policy = &resolved.policy;
+            let due = policy.enabled && self.est_tokens >= resolved.trigger;
             let color = if due {
                 t.err
             } else if u128::from(self.est_tokens) * 5 < u128::from(self.max_context) * 3 {
@@ -575,13 +577,14 @@ impl Screen {
                         if remaining.width() + 6 <= spare {
                             spare -= remaining.width();
                             detail.push_str(&remaining);
-                            let trigger = if due {
+                            let trigger = if !policy.enabled {
+                                "compact off".to_owned()
+                            } else if due {
                                 "compact due".to_owned()
+                            } else if policy.mode == crate::config::compaction::Mode::Percent {
+                                format!("compact at {}%", policy.trigger)
                             } else {
-                                format!(
-                                    "compact at {}%",
-                                    crate::agent::Agent::compact_threshold_percent()
-                                )
+                                format!("compact at {}", compact_count(resolved.trigger))
                             };
                             if trigger.width() + t.separator().width() + 6 <= spare {
                                 spare -= trigger.width() + t.separator().width();

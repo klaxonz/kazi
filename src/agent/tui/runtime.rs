@@ -219,6 +219,7 @@ async fn launch_task(
         screen.push_notice(Level::Warn, BUSY_TEXT);
         return None;
     };
+    owned.archive_id = screen.state.enabled.then(|| screen.session_name.clone());
     owned.capability_updates = screen.capability_updates.as_ref().map(|tx| tx.subscribe());
     // Reserve the ID before the first task, including when persistence is
     // enabled from the queue while the task owns the agent.
@@ -416,6 +417,7 @@ pub async fn chat_loop_with_config(
         if store::session_cwd(&file)
             .is_some_and(|p| store::same_project(std::path::Path::new(&p), &agent.ctx.cwd))
         {
+            agent.resume_context(&file);
             agent.history.msgs = file.messages;
         } else {
             initial = Some(super::session::Switch::Project(
@@ -738,7 +740,9 @@ impl Screen {
     pub(super) fn sync_context(&mut self, agent: &Agent) {
         self.max_context = agent.max_context_tokens();
         self.est_tokens = agent.calibrated_est_tokens();
-        self.budget_warning = agent.context_budget().warning.is_some();
+        self.compaction_policy = agent.compaction_policy();
+        self.budget_warning =
+            agent.context_budget().warning.is_some() || self.compaction_policy.warning.is_some();
         for overlay in self.overlay.iter_mut().chain(&mut self.overlay_parents) {
             if let Overlay::Output(view) = overlay {
                 view.refresh_context(agent);
@@ -792,6 +796,7 @@ async fn tui_inner(
 
     let mut next_branch_check = Some(tokio::time::Instant::now());
     let mut discovery = super::discovery::Discovery::default();
+    let mut maintenance = super::maintenance::Maintenance::default();
     let mut refresh_agent = false;
     while !screen.quit {
         if discovery.sync(screen, sess, bg_tx) {
@@ -877,10 +882,47 @@ async fn tui_inner(
         }
         screen.mentions.refresh(&screen.cwd, &screen.input, bg_tx);
         screen.refresh_recent_sessions(bg_tx);
+        maintenance.sync(screen);
         pane.sync(screen.theme.canvas());
         let _ = terminal.draw(|f| screen.draw(f));
 
         tokio::select! {
+            ready = maintenance.wakeup() => {
+                // A queued input event takes priority over an idle commit.
+                use futures::FutureExt;
+                if std::pin::Pin::new(&mut events).peek().now_or_never().is_some(){
+                    maintenance.interrupt(false);
+                    continue;
+                }
+                let mut guard=shared_agent.lock().await;
+                let Some(agent)=guard.as_mut() else{continue};
+                if let Some(prepared)=ready {
+                    if maintenance.preparing(){
+                        if let Some(note)=prepared.failure_note(){
+                            screen.push_notice(Level::Warn,note);
+                        }else{
+                            screen.flash("Summary ready · waiting for trigger");
+                        }
+                        agent.prepared_compaction=Some(prepared);
+                    }else{
+                        agent.archive_id=screen.state.enabled.then(||screen.session_name.clone());
+                        match agent.commit_compaction(prepared,agent.tools_est_tokens()){
+                            Ok(Some(note))=>{
+                                screen.sync_context(agent);
+                                let saved=screen.autosave(agent,&on_session_save);
+                                screen.saved(saved);
+                                screen.flash(note);
+                            }
+                            Err(error)=>{
+                                screen.push_notice(Level::Warn,agent.context_stats.last_note.clone().unwrap_or_else(||error.to_string()));
+                            }
+                            Ok(None)=>{}
+                        }
+                    }
+                }else if maintenance.start(agent){
+                    screen.flash(if maintenance.preparing(){"Preparing summary · Esc cancel"}else{"Idle compaction · Esc cancel"});
+                }
+            }
             _ = jobs_tick.tick(), if !screen.busy && screen.jobs_running > 0 => {}
             _ = ticker.tick(), if screen.busy || screen.feedback.is_some() || screen.draft_pending() => {
                 screen.feedback.take_if(|(_, until)| *until <= std::time::Instant::now());
@@ -938,10 +980,17 @@ async fn tui_inner(
                                 screen.push_notice(Level::Info, note);
                             }
                             Some(Err(error)) => {
-                                let failure = Failure::describe(&error);
-                                screen.push_notice(Level::Error, format!("Compaction failed · {}. Your conversation was preserved.", failure.title));
+                                let mut guard=shared_agent.lock().await;
+                                let agent=guard.as_mut().expect("compaction returned its agent");
+                                let note=agent.context_stats.last_note.clone().unwrap_or_else(||format!("Compaction failed · {error}. Original history kept."));
+                                screen.push_notice(Level::Error, note);
                             }
-                            None => screen.push_notice(Level::Info, "Compaction cancelled"),
+                            None => {
+                                if let Some(agent)=shared_agent.lock().await.as_mut(){
+                                    agent.context_stats.last_note=Some("Compaction cancelled · original history kept".into());
+                                }
+                                screen.push_notice(Level::Info, "Compaction cancelled");
+                            }
                         }
                     }
                     BackgroundEvent::McpServer(state) => {
@@ -1043,7 +1092,9 @@ async fn tui_inner(
                     if let AgentEvent::ToolEnd { id, .. } = &ev {
                         live_command.take_if(|(current, _, _)| current == id);
                     }
-                    if let AgentEvent::ModelFallback { to, .. } = &ev {
+                    if let AgentEvent::ModelFallback { to,context_tokens, .. } = &ev {
+                        screen.compaction_policy=sess.cfg.compaction.resolve(to,*context_tokens);
+                        screen.budget_warning=screen.compaction_policy.warning.is_some();
                         if let Some((provider, model)) = to.split_once('/') {
                             sess.provider = Some(provider.to_owned());
                             sess.model = Some(model.to_owned());
@@ -1105,6 +1156,7 @@ async fn tui_inner(
                             }
                         }
                     }
+                    screen.auto_compacting=false;
                     screen.show_task_result(status, changes);
                     screen.retry_wait = None;
                     screen.finish_task_usage();
@@ -1131,7 +1183,15 @@ async fn tui_inner(
                 None => { screen.busy = false; runner = None; current_cancel = None; }
             },
 
-            maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| screen.command_click(event))) {
+            maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| {
+                let escape=matches!(&event,CtEvent::Key(k) if k.code==KeyCode::Esc && k.kind==KeyEventKind::Press);
+                let input = matches!(&event, CtEvent::Key(k) if k.kind != KeyEventKind::Release)
+                    || matches!(event, CtEvent::Paste(_) | CtEvent::Mouse(_));
+                if input && maintenance.interrupt(escape) {
+                    screen.flash("Compaction cancelled");
+                }
+                screen.command_click(event)
+            })) {
                 Some(Err(error)) => return Err(error.into()),
                 None => break,
                 Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
@@ -1518,6 +1578,13 @@ async fn tui_inner(
                         if let Some((title, output)) = companion {screen.open_tool_output(title, output);}
                         match setting {
                             SettingsAction::None => {}
+                            SettingsAction::EditContext => screen.edit_context(sess),
+                            SettingsAction::SaveContext => {
+                                if screen.save_context(sess) {
+                                    refresh_agent=true;
+                                    if let Some(tx)=&screen.capability_updates {tx.send_replace(Arc::new(sess.cfg.clone()));}
+                                }
+                            }
                             SettingsAction::Close => close = true,
                             SettingsAction::ApplyEffort(value)=>{
                                 if !screen.busy {set_effort(screen,&shared_agent,sess,EffortChoice::Named(&value)).await;}

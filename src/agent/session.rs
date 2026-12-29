@@ -433,7 +433,9 @@ fn branch_in(
     }
     if let Some((root, system)) = project {
         file.meta.project = Some(root.display().to_string());
-        file.system = system.map(str::to_owned);
+        let mut refreshed = system.map(str::to_owned);
+        super::archive::carry_summary(&mut refreshed, file.system.as_deref());
+        file.system = refreshed;
     }
     let name = pick_branch_name(dir, source, requested, reserved, "-branch")?;
     publish_branch(dir, source, name, file).map(|(branch, _)| branch)
@@ -453,6 +455,7 @@ fn publish_branch(
     let copy = SessionFile {
         meta: Metadata {
             project: session_cwd(&file),
+            context: file.meta.context,
             active: activity_time(),
             ..Default::default()
         },
