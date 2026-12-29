@@ -791,6 +791,23 @@ impl Transcript {
         self.task_receipts().next()
     }
 
+    // Keep one versioned plan in the latest receipt. It is saved atomically
+    // with the chat and annotations share the existing revision checks.
+    pub(super) fn store_plan(&mut self, book: Option<&super::plan_review::Book>) {
+        let mut latest = book.cloned().map(Box::new);
+        let live = self
+            .entries
+            .iter_mut()
+            .rev()
+            .filter_map(|entry| match entry {
+                Entry::TaskReceipt(receipt) => Some(receipt),
+                _ => None,
+            });
+        for receipt in live.chain(self.archived.iter_mut().rev()) {
+            receipt.audit.plan = latest.take();
+        }
+    }
+
     pub(super) fn task_receipts(&self) -> impl Iterator<Item = &TaskReceipt> {
         self.entries
             .iter()

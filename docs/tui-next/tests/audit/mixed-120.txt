@@ -33,7 +33,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.1% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.6% ━───────────┃─── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x36 · default · Completed ===
    K   reading                                                                                                      F1
@@ -70,7 +70,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.5% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5% ━─────────────┃─── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Approval history ===
    K   reading                                               📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1

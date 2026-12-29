@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                                                                                                                      📁 D:/tmp  ⑂ main  F1  
   ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                                                                   
-  Commands                                                                                                                                                                                                 52/55  
+  Commands                                                                                                                                                                                                 52/56  
                                                                                                                                                                                                                   
     /help [command]          show commands and shortcuts                                                                                                                                                          
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                                                                                                  
@@ -18,7 +18,8 @@
     /yolo [on|off]           toggle command auto-approval                                                                                                                                                         
     /permission [plan|read-only|review|edit|yolo]  choose a permission mode (Ctrl+P)                                                                                                                              
     /agents                  view live sub-agents and retry failures (F4)                                                                                                                                         
-    /plan [on|off]           show plan or pause and restore execution permissions                                                                                                                                 
+    /todos                   inspect the live checklist and progress                                                                                                                                              
+    /plan [on|off]           review a proposal or toggle read-only planning                                                                                                                                       
     /allow [history|add|revoke|clear]  inspect permissions, audit decisions or manage rules                                                                                                                       
     /context                 inspect context usage                                                                                                                                                                
     /jobs [id|kill <id>]     inspect or stop background jobs                                                                                                                                                      
@@ -54,4 +55,3 @@
     /branch [name|--from]    fork this session at a question or the end                                                                                                                                           
     /retry [edit|continue|queue|skip|check]  regenerate, edit, continue or recover the paused queue                                                                                                               
     /effort [level|default]  choose reasoning effort (Shift+Tab)                                                                                                                                                  
-    /output [tokens|default]  edit or reset the model output limit                                                                                                                                                

@@ -57,6 +57,7 @@ impl Screen {
         self.hidden_chat = false;
         self.pending_switch = None;
         self.todos.clear();
+        self.planning = Default::default();
         self.last_task = None;
         if let Some(cp) = &a.ctx.checkpointing {
             cp.identify(&self.session_name);

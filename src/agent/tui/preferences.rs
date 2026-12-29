@@ -43,6 +43,10 @@ impl Screen {
 
     pub(super) fn set_permission(&mut self, permission: &Permission, mode: PermissionMode) {
         permission.set(mode);
+        if mode != PermissionMode::Plan && self.planning.book.active {
+            self.planning.book.active = false;
+            self.record_plan_change();
+        }
         self.mode = mode;
     }
 }

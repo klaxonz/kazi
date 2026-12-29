@@ -314,7 +314,7 @@ Chat and `run` share the same engine and sessions.
 - **Follow the workspace.** Chat starts in a single column unless you have a saved sidebar preference. Use `Ctrl+B` or `/sidebar on` to enable the workspace. It appears at 116 columns and 15 rows or more when there is a plan, an edited file, a live job, a delegated task or a queued message. The sidebar ends above the full-width editor. Click an arrow to fold a section, a file for its latest result or a section label to open its list. With one column the plan sits above the conversation and the queue above the prompt.
 - **Follow a sub-agent.** Press `F4`, click Agents, or run `/agents`. Use `↑↓` to switch between live workers. The preview shows the model, elapsed time, recent tools and retry activity. `Enter` opens a searchable snapshot. `Esc` returns to the live list or chat.
 - **Retry one failed agent.** Once the parent task finishes, select a failed read-only agent and press `r`. Kazi checks that its original request is still in history and its model remains approved. The new attempt returns its own report without rerunning the parent or siblings. Writable agents require a fresh request. The list covers the latest delegation task in the current open chat and resets on session change.
-- **Check a plan or job.** In `/plan` or `/jobs`, use the arrow keys to select an item. Press `Enter` for the full plan or the selected job's latest 60 lines. Press `Ctrl+F` to search, `c` to copy and `Esc` to return. The job list keeps your selection when a process finishes. `/jobs <id>` opens that job directly.
+- **Check a plan or job.** In `/todos` or `/jobs`, use the arrow keys to select an item. Press `Enter` for the full plan or the selected job's latest 60 lines. Press `Ctrl+F` to search, `c` to copy and `Esc` to return. The job list keeps your selection when a process finishes. `/jobs <id>` opens that job directly.
 - **Keep reading while changing settings.** In `F2` settings, press `t` to choose a tool display mode or use `Enter` to toggle the sidebar or completion bell. Review permission changes before applying them with `Enter`. Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
 - **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models` and `/cost` open a reader. An empty plan or queue gives a brief message in the composer. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
 - **Continue interrupted work.** Stopping or losing a stream keeps the question, visible answer and completed tool results in the chat. Type a follow-up or use `/retry continue` to build on them. Check uncertain command outcomes before acting again. Stopping leaves file edits in place. Use **View diff** or `/undo` to review changes. File recovery cannot reverse external actions.
@@ -416,7 +416,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`, `/branch [name]`, `/branch --from`,
 `/dashboard`, `/resume [prefix]`, `/sessions [prefix]`, `/save`, `/saveas <name>`, `/reload`, `/stay`, `/rename [name]`,
 `/provider [nick|#]`, `/model`, `/permission [mode]`, `/yolo`, `/allow`, `/status`,
-`/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
+`/usage [models|reset]`, `/context`, `/plan`, `/todos`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/sidebar`,
@@ -492,9 +492,29 @@ where the token budget goes. `@screenshot.png` (png / jpg / webp / gif, up to
 provider marked `vision = false` refuses it locally with an actionable message
 instead of spending a round on a certain rejection.
 
-**Plan and execution.** `/plan` shows the checklist. `/plan on` pauses writes
-and commands while the model investigates. `/plan off` restores the previous
-permissions. `/yolo on` enables Auto-approve in the active session. `/yolo off`
+**Clarify and review.** The interactive agent can call `ask_user` when
+a decision would change its approach. Choose one or more options, enter a
+custom answer or add conditions. Go back to edit answers, then confirm
+once on the review page. Cancel to submit no answer. The form belongs to
+the current task. Switching sessions leaves it open and keeps your draft.
+A submitted answer is a tool result in the chat. Ordinary lists stay text.
+
+`/plan on` pauses writes and commands while the model investigates.
+A completed checklist proposal opens for review. `/plan` reopens it and
+`/todos` shows live progress. Select a step or extend the range with
+`Shift+Up/Down`. Use `c` for a comment or `g` for general feedback.
+`Enter` saves the note. Use `r` and confirm to request a new version.
+`[` and `]` browse versions, including their original annotations.
+The review compares new and old steps and retains answers and conditions.
+`Esc` closes review without starting work. Saved proposals and comments
+are stored locally with task receipts.
+
+`a` and `Enter` start only the reviewed version. The confirmation shows
+the permission that will apply. Any required command or file review still
+applies. A resumed proposal cannot restore an old Auto-approve grant.
+`/plan off` leaves planning without sending a request.
+
+**Execution permissions.** `/yolo on` enables Auto-approve in the active session. `/yolo off`
 restores the base permission, even after repeated toggles. A new, copied,
 branched or reopened chat clears temporary grants. Writable delegates use
 their own review batch and ask for commands. Read-only delegates cannot write.

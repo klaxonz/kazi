@@ -132,9 +132,15 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::No,
     },
     CmdSpec {
+        name: "/todos",
+        args: "",
+        help: "inspect the live checklist and progress",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
         name: "/plan",
         args: "[on|off]",
-        help: "show plan or pause and restore execution permissions",
+        help: "review a proposal or toggle read-only planning",
         arg: ArgKind::Toggle,
     },
     CmdSpec {
@@ -714,6 +720,7 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/allow"
             | "/answer"
             | "/agents"
+            | "/todos"
             | "/plan"
             | "/status"
             | "/usage"

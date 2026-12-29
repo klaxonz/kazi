@@ -23,6 +23,7 @@ pub(in crate::agent::tui) fn label(name: &str) -> &str {
         "job_kill" => "Stop job",
         "fetch_url" => "Fetch",
         "todo_write" => "Update plan",
+        "ask_user" => "Question",
         "delegate" => "Agent",
         _ => name,
     }

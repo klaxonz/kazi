@@ -14,7 +14,7 @@ use super::{Hit, OutputView, Overlay};
 use crate::llm::CommandRecord;
 use crate::tools::jobs::{Job, JobStatus, JobTable};
 
-const PLAN_NOTE: &str = "Choose Edit with Ctrl+P or run /permission edit";
+const PLAN_NOTE: &str = "Read-only planning · /plan to review the proposal";
 
 #[derive(Clone, Debug)]
 struct JobRow {

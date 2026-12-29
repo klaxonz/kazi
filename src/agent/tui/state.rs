@@ -284,6 +284,9 @@ impl Screen {
                     }
                 }
                 self.current_task = receipts.back().map_or(0, |receipt| receipt.id);
+                if let Some(plan) = receipts.back_mut().and_then(|r| r.audit.plan.take()) {
+                    self.restore_plan(agent, *plan);
+                }
                 self.transcript.restore_tasks(receipts);
                 self.transcript
                     .restore_latest_receipt(&agent.history.msgs, &agent.ctx.cwd);
@@ -500,6 +503,9 @@ impl Screen {
         let mut queue_revision = None;
         let mut snapshot = None;
         if tasks {
+            if self.planning.book.latest() != 0 || !self.planning.book.requirements.is_empty() {
+                self.transcript.store_plan(Some(&self.planning.book));
+            }
             let mut receipts: Vec<_> = self.transcript.task_receipts().take(MAX_ENTRIES).collect();
             receipts.reverse();
             if !receipts.is_empty() {

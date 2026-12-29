@@ -27,7 +27,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.3% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.8% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x30 · default · Finished ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -58,7 +58,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.6% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.1% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · Read group ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -89,7 +89,7 @@
          › View diff   › Details   › Undo
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.6% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.1% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · One search file ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -120,5 +120,5 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.6% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.1% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯

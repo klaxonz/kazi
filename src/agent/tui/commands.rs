@@ -89,6 +89,7 @@ pub(super) fn runs_on_selection(verb: &str) -> bool {
             | "/model"
             | "/permission"
             | "/agents"
+            | "/todos"
             | "/plan"
             | "/allow"
             | "/context"
@@ -1108,7 +1109,13 @@ pub(super) async fn run_command(
             if verb_key == "plan" && !arg.is_empty() {
                 match arg {
                     "on" => permission.set(PermissionMode::Plan),
-                    "off" => permission.end_plan(),
+                    "off" => {
+                        permission.end_plan();
+                        if screen.planning.book.active {
+                            screen.planning.book.active = false;
+                            screen.record_plan_change();
+                        }
+                    }
                     _ => {
                         screen.show_text(console::usage_for("/plan"));
                         return None;
@@ -1118,9 +1125,12 @@ pub(super) async fn run_command(
                 return None;
             }
             let restricted = permission.get() == PermissionMode::Plan;
+            if verb_key == "plan" && screen.show_plan_review(permission) {
+                return None;
+            }
             if screen.todos.is_empty() {
                 screen.flash(if restricted {
-                    "No plan yet · Ctrl+P to change permissions"
+                    "No plan yet · describe the task to start planning"
                 } else {
                     "No plan yet"
                 });

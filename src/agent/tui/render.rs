@@ -177,6 +177,14 @@ impl Screen {
             self.body_area.set(Rect::default());
             return;
         }
+        if let Some(question) = &self.question {
+            question.draw(f, self.theme);
+            return;
+        }
+        if let Some(panel) = &self.planning.review {
+            panel.draw(f, area, self.theme, &self.planning.book);
+            return;
+        }
         // Full pages own their scroll and hit regions. Do not reflow the
         // hidden conversation until the reader returns to it.
         if let Some(page) = self

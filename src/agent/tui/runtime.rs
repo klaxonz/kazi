@@ -316,14 +316,15 @@ async fn launch_task(
     let cancel = owned.cancel_token();
     // An explicitly added side answer is quoted provider output. Its @paths
     // must not be interpreted as user-authorized file attachments on replay.
-    let (expanded, (images, image_notes)) = if task.starts_with("BTW question:\n") {
-        (task.clone(), (Vec::new(), Vec::new()))
-    } else {
-        (
-            crate::agent::expand_file_refs(&task, &owned.ctx.cwd),
-            crate::agent::expand_image_refs(&task, &owned.ctx.cwd),
-        )
-    };
+    let (expanded, (images, image_notes)) =
+        if screen.planning.generated || task.starts_with("BTW question:\n") {
+            (task.clone(), (Vec::new(), Vec::new()))
+        } else {
+            (
+                crate::agent::expand_file_refs(&task, &owned.ctx.cwd),
+                crate::agent::expand_image_refs(&task, &owned.ctx.cwd),
+            )
+        };
     for note in &image_notes {
         screen.push_notice(Level::Warn, note.clone());
     }
@@ -601,6 +602,8 @@ async fn run_session(
     } = start;
     let id = port.id;
     let session_name = sess.session_name.clone();
+    let mut agent = agent;
+    let questions = super::question::install(&mut agent);
     let provider_desc = agent.provider().describe();
     let max_rounds = agent.max_rounds();
     let max_context = agent.max_context_tokens();
@@ -709,6 +712,7 @@ async fn run_session(
         &mut background,
         &bg_tx,
         &mut review_rx,
+        questions,
         lifecycle.as_ref(),
         &mut mcp_changes,
     )
@@ -848,6 +852,7 @@ async fn tui_inner(
     background: &mut tokio::sync::mpsc::UnboundedReceiver<BackgroundEvent>,
     bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
     reviews: &mut tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
+    mut questions: tokio::sync::mpsc::UnboundedReceiver<super::question::Request>,
     mcp: Option<&Arc<crate::mcp::McpLifecycle>>,
     mcp_changes: &mut Option<crate::mcp::CapabilityReceiver>,
 ) -> anyhow::Result<Option<Agent>> {
@@ -908,7 +913,16 @@ async fn tui_inner(
             });
         }
         screen.flush_pending();
-        if !screen.busy {
+        screen.question.take_if(|p| p.closed());
+        if screen.planning.opening
+            && screen.overlay.is_none()
+            && !screen.exit_pending()
+            && !screen.btw.editing()
+            && !screen.busy
+        {
+            screen.show_plan_review(permission);
+        }
+        if !screen.busy && screen.planning.review.is_none() {
             if let Some(lifecycle) = mcp.filter(|_| std::mem::take(&mut pending_mcp)) {
                 let mut slot = shared_agent.lock().await;
                 slot.as_mut()
@@ -990,6 +1004,7 @@ async fn tui_inner(
                     Control::Stop if screen.busy => {
                         handle_work_area_escape(screen, current_cancel.as_deref());
                         screen.deny_pending_approvals("task stopped");
+                        screen.question=None;
                     }
                     Control::Stop => {}
                     Control::Approve(id,decision) => {
@@ -1008,14 +1023,17 @@ async fn tui_inner(
                         if let Err(e)=result { port.feedback(e); }
                     }
                     Control::Reply(text) => {
-                        if screen.busy || !screen.queued.is_empty() {
+                        if screen.planning.review.is_some() || screen.planning.opening {
+                            screen.queue_paused=true;
+                            screen.enqueue(text);
+                        } else if screen.busy || !screen.queued.is_empty() {
                             screen.enqueue(text);
                         } else if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
                             runner=Some(handle); current_cancel=Some(cancel);
                         } else { port.feedback("Could not start task. Open the chat for details."); }
                     }
                     Control::Retry => {
-                        if !screen.busy {
+                        if !screen.busy && screen.planning.review.is_none() {
                             let id=screen.transcript.last_task_receipt().map(|t|t.id);
                             if let Some(text)=id.and_then(|id|screen.retry_task(id,false)) {
                                 if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
@@ -1190,6 +1208,11 @@ async fn tui_inner(
                 screen.push_overlay(Overlay::Changeset(panel));
             }
 
+            Some(request) = questions.recv(), if screen.question.is_none() => {
+                if !request.closed() && runner.is_some() && !screen.cancelling {
+                    screen.question=Some(super::question::Panel::new(request));
+                }
+            }
             Some(mut ask) = approvals.recv() => {
                 if ask.reply.is_closed() { continue; }
                 if runner.is_some() {
@@ -1298,6 +1321,7 @@ async fn tui_inner(
                         }
                     }
                     screen.auto_compacting=false;
+                    screen.plan_result(matches!(status,TaskStatus::Completed),permission);
                     let replacement = screen.finish_delivery();
                     screen.show_task_result(status, changes);
                     screen.retry_wait = None;
@@ -1343,10 +1367,32 @@ async fn tui_inner(
                 if input && maintenance.interrupt(escape) {
                     screen.flash("Compaction cancelled");
                 }
-                screen.command_click(event)
+                if !screen.exit_pending() && (screen.question.is_some() || screen.planning.review.is_some()) {
+                    event
+                } else { screen.command_click(event) }
             })) {
                 Some(Err(error)) => return Err(error.into()),
                 None => break,
+                Some(Ok(event)) if !screen.exit_pending() && (screen.question.is_some() || screen.planning.review.is_some()) => {
+                    if matches!(&event,CtEvent::Key(key) if key.kind==KeyEventKind::Press && key.modifiers==KeyModifiers::CONTROL && key.code==KeyCode::Char('c')) {
+                        screen.request_exit();
+                        continue;
+                    }
+                    if let Some(panel)=screen.question.as_mut() {
+                        if panel.event(event) {
+                            if let Some(answer)=panel.requirements() {
+                                screen.planning.book.requirements.push(answer.to_owned());
+                            }
+                            screen.question=None;
+                        }
+                    } else if let Some(prompt)=screen.plan_event(event,permission) {
+                        if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,prompt).await {
+                            runner=Some(handle);
+                            current_cancel=Some(cancel);
+                        }
+                        screen.planning.generated=false;
+                    }
+                }
                 Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
                     screen.link_pointer=None;
                     screen.scrollbar.set(None);

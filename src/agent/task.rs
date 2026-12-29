@@ -589,6 +589,7 @@ impl Agent {
 
             let mut permits = Vec::with_capacity(calls.len());
             let mut pending = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            let clarifying = calls.iter().any(|call| call.name == "ask_user");
             let mut cancelled = false;
             for (i, call) in calls.iter().enumerate() {
                 if self.cancelled() {
@@ -596,6 +597,15 @@ impl Agent {
                     break;
                 }
                 permits.push(None);
+                // All calls in this batch were generated before the user
+                // could answer. Don't even request a permit for a stale plan.
+                if clarifying && call.name != "ask_user" && may_write(call) {
+                    let outcome = ToolOutcome::err(
+                        "not started: wait for ask_user and reassess this step using the user's answer. A cancelled question is not consent.",
+                    );
+                    ledger.finish(i, outcome, 0, &self.ctx.cwd, &mut on_event);
+                    continue;
+                }
                 if reconsider(call, &steering) {
                     ledger.finish(i, deferred_for_steering(), 0, &self.ctx.cwd, &mut on_event);
                     continue;
@@ -953,6 +963,41 @@ impl Agent {
         self.maybe_auto_compact(on_event).await;
     }
 
+    // Reflect the live permission on every decision, including fallbacks
+    // and corrections. Never leave a temporary plan restriction in history.
+    fn plan_directive(&self) -> &'static str {
+        if self.ctx.permission.get() == crate::tools::PermissionMode::Plan {
+            "\n\nPlan mode is active. Investigate with read-only tools. Do not run commands or edit files. Resolve material uncertainties first. Preserve the user's choices and conditions in the proposal. When a proposal is ready, publish all its steps with todo_write, then stop for review. A revision must publish a complete replacement. Only the user can end plan mode."
+        } else {
+            ""
+        }
+    }
+
+    fn plan_overhead(&self) -> u64 {
+        let text = self.plan_directive();
+        if text.is_empty() {
+            0
+        } else {
+            super::context::estimate_msg_tokens(&Message::system(text))
+        }
+    }
+
+    fn request_history(&self) -> Vec<Message> {
+        let mut messages = self.history.messages();
+        let text = self.plan_directive();
+        if !text.is_empty() {
+            if let Some(first) = messages
+                .first_mut()
+                .filter(|m| m.role == crate::llm::Role::System)
+            {
+                first.content.get_or_insert_default().push_str(text);
+            } else {
+                messages.insert(0, Message::system(text));
+            }
+        }
+        messages
+    }
+
     async fn prepare_request(
         &mut self,
         output: &super::output::Output,
@@ -969,6 +1014,7 @@ impl Agent {
         };
         output.prepare(&mut req);
         let overhead = Self::tool_weight(&req.tools)
+            + self.plan_overhead()
             + req
                 .messages
                 .iter()
@@ -989,7 +1035,7 @@ impl Agent {
             return Err(AgentError::CompactionPaused);
         }
         self.check_input_limit(overhead)?;
-        let mut history = self.history.messages();
+        let mut history = self.request_history();
         history.append(&mut req.messages);
         req.messages = history;
         Ok(req)
@@ -1031,7 +1077,9 @@ impl Agent {
             // Never append continued assistant text to a user instruction.
             req.tools = self.request_tools();
             self.check_input_limit(
-                Self::tool_weight(&req.tools).saturating_add(steering_tokens(pending)),
+                Self::tool_weight(&req.tools)
+                    .saturating_add(self.plan_overhead())
+                    .saturating_add(steering_tokens(pending)),
             )?;
             if self.cancelled() {
                 return Err(AgentError::Cancelled);
@@ -1045,7 +1093,7 @@ impl Agent {
                 message.steering = true;
                 self.history.push(message);
             }
-            req.messages = self.history.messages();
+            req.messages = self.request_history();
         }
 
         let (tx, mut rx) = mpsc::channel(64);
@@ -1310,7 +1358,14 @@ impl<'a> RoundLedger<'a> {
             }
             if self.verdicts[i].is_none() {
                 let started = self.started[i].load(Ordering::Relaxed);
-                self.verdicts[i] = Some((cancelled_outcome(started), 0));
+                let outcome = if self.calls[i].name == "ask_user" {
+                    ToolOutcome::err(
+                        "Clarification interrupted. No answer recorded. Do not assume any option.",
+                    )
+                } else {
+                    cancelled_outcome(started)
+                };
+                self.verdicts[i] = Some((outcome, 0));
             }
             if !self.ended[i] {
                 let (outcome, elapsed) = self.verdicts[i]

@@ -163,7 +163,11 @@ fn snapshot(id: u64, screen: &Screen, pinned: bool) -> Row {
                 cwd.clone()
             },
         });
-    let state = if approval.is_some() || screen.changeset_reply.is_some() {
+    let state = if approval.is_some()
+        || screen.changeset_reply.is_some()
+        || screen.question.is_some()
+        || screen.planning.review.is_some()
+    {
         State::Waiting
     } else if screen.busy || screen.jobs_running > 0 {
         State::Running
@@ -202,7 +206,11 @@ fn snapshot(id: u64, screen: &Screen, pinned: bool) -> Row {
     } else {
         t.streaming()
     });
-    let mut activity = if let Some(request) = &approval {
+    let mut activity = if let Some(question) = &screen.question {
+        format!("Question · {}", question.title())
+    } else if screen.planning.review.is_some() {
+        format!("Review plan v{} in chat", screen.planning.book.latest())
+    } else if let Some(request) = &approval {
         request.summary.clone()
     } else if screen.changeset_reply.is_some() {
         "Review changes in chat".into()

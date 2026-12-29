@@ -21,4 +21,4 @@
     /permission [plan|read-only|review|edit|yolo]  choose a permission mode     
                                                    (Ctrl+P)                     
     /agents                  view live sub-agents and retry failures (F4)       
-    /plan [on|off]           show plan or pause and restore execution           
+    /todos                   inspect the live checklist and progress            

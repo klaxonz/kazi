@@ -21,7 +21,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.1% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · ascii · Summary before read ===
    K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
@@ -46,7 +46,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.1% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · ascii · Summary after read ===
    K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
@@ -71,7 +71,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.1% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.6% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · ascii · Answer starts ===
    K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
@@ -96,7 +96,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.1% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.6% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · ascii · Completed ===
    K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
@@ -121,7 +121,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.4% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.8% #---------|--- 60k -+
   +-                                                                        -+
 === 80x24 · ascii · Follow-up without summary ===
    K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
@@ -146,5 +146,5 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                     ~5% #---------|--- 60k -+
   +-                                                                        -+

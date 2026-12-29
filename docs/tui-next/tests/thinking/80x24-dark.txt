@@ -21,7 +21,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.5% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x24 · dark · Summary before read ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -46,7 +46,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.5% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x24 · dark · Summary after read ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -71,7 +71,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.6% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x24 · dark · Answer starts ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -96,7 +96,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.6% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x24 · dark · Completed ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -121,7 +121,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.4% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.8% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Follow-up without summary ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -146,5 +146,5 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.5% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                           ~5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯

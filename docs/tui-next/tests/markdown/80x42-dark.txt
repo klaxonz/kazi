@@ -39,7 +39,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.4% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.8% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x42 · dark · Reader ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1

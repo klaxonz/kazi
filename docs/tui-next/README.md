@@ -140,6 +140,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/r
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/discovery.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/context.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/meter.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/planning.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/steering.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/waiting.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/tools.py --compare

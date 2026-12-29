@@ -168,6 +168,18 @@ impl Permission {
             s.revision += 1;
         }
     }
+    /// Planning is a temporary restriction. Never infer a grant from a saved plan.
+    pub(crate) fn after_plan(&self) -> Mode {
+        let s = self.lock();
+        if self.child.is_some() || s.revise {
+            Mode::ReadOnly
+        } else if s.auto {
+            Mode::Yolo
+        } else {
+            s.base
+        }
+    }
+
     pub(crate) fn end_plan(&self) {
         let mut s = self.lock();
         if s.planning {

@@ -39,7 +39,7 @@
 
 
 
-  +- default deepseek-chat   ~\AppData\Local\Temp\reading-snapshot\kazi  git main   Edit      ~4.4% #-------|-- 60k -+
+  +- default deepseek-chat   ~\AppData\Local\Temp\reading-snapshot\kazi  git main   Edit      ~4.8% #-------|-- 60k -+
   +-                                                                                                                -+
 === 120x42 · ascii · Reader ===
    K   reading                                                ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1

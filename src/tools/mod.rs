@@ -13,6 +13,7 @@ pub mod glob;
 pub mod jobs;
 pub mod patch;
 pub mod pdf;
+pub(crate) mod question;
 pub mod search;
 pub mod shell;
 pub mod skill;
@@ -765,6 +766,10 @@ pub fn call_summary(call: &ToolCall) -> String {
         "job_kill" => format!("#{}", a.get("id").and_then(Value::as_u64).unwrap_or(0)),
         "fetch_url" => clip_line(text("url"), 100),
         "use_skill" => clip_line(text("name"), 80),
+        "ask_user" => a["questions"][0]["question"]
+            .as_str()
+            .map(|question| clip_line(&one_line(question), 100))
+            .unwrap_or_else(|| "Clarify requirements".into()),
         "todo_write" => {
             let n = a
                 .get("todos")

@@ -21,7 +21,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.2% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.7% #---------|--- 60k -+
   +-                                                                        -+
 === 80x24 · mono · Grouped tools ===
    K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
@@ -46,7 +46,7 @@
 
      x.xs
 
-  +- default deepseek-chat  Edit                   ~5.4% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~5.9% #---------|--- 60k -+
   +-                                                                        -+
 === 80x24 · mono · Changed file ===
    K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
@@ -71,7 +71,7 @@
          > View diff   > Details   > Undo
 
 
-  +- default deepseek-chat  Edit                   ~5.8% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~6.3% #---------|--- 60k -+
   +-                                                                        -+
 === 80x24 · mono · Patch ===
    K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
@@ -121,5 +121,5 @@
          /retry  /retry edit  Details  More
 
 
-  +- default deepseek-chat  Edit                   ~5.9% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~6.3% #---------|--- 60k -+
   +-                                                                        -+

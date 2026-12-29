@@ -27,7 +27,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.6% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x30 · default · Completed ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -58,7 +58,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.5% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                           ~5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · Approval history ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1

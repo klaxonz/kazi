@@ -31,7 +31,7 @@
 
 
 
-  +- default deepseek-chat   ~\AppData\Local\Temp\reading-snapshot\kazi  git main   Edit      ~4.5% #-------|-- 60k -+
+  +- default deepseek-chat   ~\AppData\Local\Temp\reading-snapshot\kazi  git main   Edit      ~5% #---------|-- 60k -+
   +-                                                                                                                -+
 Cells (1-based column,row)  marker(4,15) default/default  user(6,15) default/default  answer(6,17) default/default
 === 120x34 · mono · Headings and pasted log ===
@@ -67,6 +67,6 @@ Cells (1-based column,row)  marker(4,15) default/default  user(6,15) default/def
 
      x.xs
 
-  +- default deepseek-chat   ~\AppData\Local\Temp\reading-snapshot\kazi  git main   Edit      ~4.9% #-------|-- 60k -+
+  +- default deepseek-chat   ~\AppData\Local\Temp\reading-snapshot\kazi  git main   Edit      ~5.3% #-------|-- 60k -+
   +-                                                                                                                -+
 Cells (1-based column,row)  marker(4,23) default/default  user(6,23) default/default  answer(6,29) default/default  h3(6,16) default/default bold

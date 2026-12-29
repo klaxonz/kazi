@@ -21,7 +21,7 @@
 
      阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器
                                                                    ↓ Latest
-  ╭─ ◎ deepseek-chat  Edit                        ~10.3% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                        ~10.7% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 120x28 · default · Turn 23 of 40 ===
    K   reading                                                                                                      F1
@@ -50,7 +50,7 @@
      Anchor025 complete
 
                                                                                                            ↓ Latest
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~10.3% ━──────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~10.7% ━━─────────┃─── 60k ─╮
   ╰─                                                                                                                ─╯
 === 60x20 · default · Turn 23 of 40 ===
    K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
@@ -71,7 +71,7 @@
 
      Anchor024 complete
                                                ↓ Latest
-  ╭─ ◎ deepseek-chat  Edit        ~10.3% ━──────┃── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit        ~10.7% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 160x29 · default · Turn 23 of 40 ===
    K   reading                                                                                                                                              F1
@@ -101,5 +101,5 @@
      Answer 026
 
                                                                                                                                                    ↓ Latest
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                     ~10.3% ━━────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                     ~10.7% ━━────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯

@@ -30,7 +30,10 @@ mod mentions;
 mod model_switch;
 mod model_usage;
 mod overlay;
+mod plan_review;
+mod planning;
 mod preferences;
+mod question;
 mod reader;
 mod receipt;
 mod recovery;
@@ -164,6 +167,8 @@ struct Screen {
     bell: bool,
     /// The model's plan checklist: (content, status) pairs.
     todos: Vec<(String, String)>,
+    planning: planning::Planning,
+    question: Option<question::Panel>,
     rounds: u32,
     tokens_in: u64,
     tokens_out: u64,
@@ -360,6 +365,8 @@ impl Screen {
             reading: Default::default(),
             bell: false,
             todos: Vec::new(),
+            planning: Default::default(),
+            question: None,
             rounds: 0,
             tokens_in: 0,
             tokens_out: 0,
@@ -617,6 +624,7 @@ impl Screen {
                 diff,
                 elapsed_ms,
             } => {
+                self.planning.updated |= name == "todo_write" && !is_error;
                 self.audit.tool_ended(&id, &output, is_error);
                 if let Some(record) = command_record.as_deref().filter(|r| !r.source.is_empty()) {
                     self.audit.record_command(&id, record);

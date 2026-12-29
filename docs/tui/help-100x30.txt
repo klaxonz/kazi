@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                        📁 D:/tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                     
-  Commands                                                                                   25/57  
+  Commands                                                                                   25/58  
                                                                                                     
     /help [command]          show commands and shortcuts                                            
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup    
@@ -18,7 +18,8 @@
     /yolo [on|off]           toggle command auto-approval                                           
     /permission [plan|read-only|review|edit|yolo]  choose a permission mode (Ctrl+P)                
     /agents                  view live sub-agents and retry failures (F4)                           
-    /plan [on|off]           show plan or pause and restore execution permissions                   
+    /todos                   inspect the live checklist and progress                                
+    /plan [on|off]           review a proposal or toggle read-only planning                         
     /allow [history|add|revoke|clear]  inspect permissions, audit decisions or manage rules         
     /context                 inspect context usage                                                  
     /jobs [id|kill <id>]     inspect or stop background jobs                                        
@@ -27,4 +28,3 @@
     /instructions            list loaded project instructions                                       
     /skills [name]           list skills or read a skill                                            
     /hooks                   inspect project hooks and policies                                     
-    /status                  show session details and usage                                         

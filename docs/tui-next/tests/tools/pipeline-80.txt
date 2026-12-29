@@ -58,7 +58,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.6% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x30 · default · Next response ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -89,7 +89,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.6% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x30 · default · Completed ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -120,7 +120,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.7% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.2% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · Detailed ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -151,7 +151,7 @@
 
 
                                                            Tools · Detailed
-  ╭─ ◎ deepseek-chat  Edit                         ~4.7% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.2% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · Compact ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -182,7 +182,7 @@
 
 
                                                             Tools · Compact
-  ╭─ ◎ deepseek-chat  Edit                         ~4.7% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.2% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · Hidden ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -213,7 +213,7 @@
 
 
                                                              Tools · Hidden
-  ╭─ ◎ deepseek-chat  Edit                         ~4.7% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.2% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · Smart ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -244,5 +244,5 @@
 
 
                                                               Tools · Smart
-  ╭─ ◎ deepseek-chat  Edit                         ~4.7% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.2% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯

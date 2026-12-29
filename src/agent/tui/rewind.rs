@@ -277,6 +277,8 @@ impl Screen {
             self.last_task = None;
             self.last_elapsed.set(None);
             self.todos.clear();
+            self.planning = Default::default();
+            self.transcript.store_plan(None);
             if let Some(plan) = &agent.ctx.todos {
                 plan.replace(Vec::new());
             }

@@ -131,6 +131,8 @@ impl TurnUsage {
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::agent::tui) struct TaskAudit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Box<super::super::plan_review::Book>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TurnUsage>,
     /// Kept for inspection after /rewind, never an implicit retry target.
     #[serde(default)]
