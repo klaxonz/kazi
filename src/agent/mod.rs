@@ -31,6 +31,8 @@ pub use compaction::compact_threshold;
 pub(crate) mod model_cache;
 mod output;
 mod setup;
+mod steering;
+pub(crate) use steering::Steering;
 mod task;
 
 pub use attachments::{expand_file_refs, expand_image_refs, file_ref_names, image_media_type};
@@ -93,6 +95,11 @@ pub enum AgentError {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEvent {
+    /// The next provider request has accepted this instruction.
+    SteeringDelivered {
+        id: u64,
+        text: String,
+    },
     /// Public presentation data, scoped to the current provider round.
     SummaryStart,
     SummaryDelta {
@@ -319,6 +326,7 @@ pub struct Agent {
     /// while streaming (the in-flight provider response is dropped, the
     /// agent and its history survive).
     cancel: Arc<AtomicBool>,
+    steering: Steering,
     /// Optional post-edit check (`agent.feedback_command`): run after a round
     /// that changed files, its output is fed back to the model.
     feedback: Option<String>,
@@ -409,6 +417,7 @@ impl Agent {
             token_calib: 1.0,
             measured_prompt: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            steering: Steering::default(),
             feedback: None,
             nick: String::new(),
             auth_hint: None,

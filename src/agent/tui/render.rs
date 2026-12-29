@@ -324,21 +324,28 @@ impl Screen {
             })
         };
         let available = workspace.height.saturating_sub(footer_rows + plan_rows + 1);
-        let queue_rows =
-            if show_sidebar || area.height < QUEUE_DOCK_MIN_HEIGHT || self.queued.is_empty() {
-                0
-            } else if available.saturating_sub(desired) >= 15 && workspace.width >= 42 {
-                self.queued.len().min(3) as u16
-            } else {
-                1
-            };
+        let delivery = self
+            .delivery_status()
+            .filter(|_| self.overlay.is_none() && area.height >= 9);
+        let delivery_rows = u16::from(delivery.is_some());
+        let queue_rows = u16::from(
+            !show_sidebar && area.height >= QUEUE_DOCK_MIN_HEIGHT && !self.queued.is_empty(),
+        );
+        let aside_rows = if approval.is_none() && self.overlay.is_none() {
+            self.btw
+                .height(page.width)
+                .min(available.saturating_sub(queue_rows + delivery_rows + 3))
+        } else {
+            0
+        };
+        let dock_rows = queue_rows + delivery_rows + aside_rows;
         let input_rows = desired
-            .min(available.saturating_sub(queue_rows))
+            .min(available.saturating_sub(dock_rows))
             .max(u16::from(!dock));
         let (plan, main) = ui::layout::split(workspace, plan_rows);
         let main_height = main
             .height
-            .saturating_sub(input_rows + queue_rows + footer_rows);
+            .saturating_sub(input_rows + dock_rows + footer_rows);
         let (body, dock_area) = ui::layout::split(main, main_height);
         if let Some(mut rail) = rail {
             rail.height = body.height;
@@ -351,6 +358,8 @@ impl Screen {
             },
             queue_rows,
         );
+        let (aside, editor) = ui::layout::split(editor, aside_rows);
+        let (route, editor) = ui::layout::split(editor, delivery_rows);
         let (status, mut input) = ui::layout::split(editor, footer_rows);
         let status = ui::inset(status, if status.width >= 30 { 3 } else { 0 });
         let body = ui::inset(
@@ -373,6 +382,21 @@ impl Screen {
         if self.overlay.is_some() || approval.is_some() {
             self.composer_hits.borrow_mut().clear();
         }
+        if let Some(text) = delivery {
+            let route = ui::inset(route, u16::from(route.width >= 40) * 3);
+            let label = self
+                .theme
+                .clip(&super::theme::sanitize_terminal(&text), route.width.into());
+            f.render_widget(Line::styled(label, self.theme.key_style()), route);
+            self.composer_hits.borrow_mut().add(
+                route,
+                Action::Key(ratatui::crossterm::event::KeyEvent::new(
+                    ratatui::crossterm::event::KeyCode::Char('u'),
+                    ratatui::crossterm::event::KeyModifiers::ALT,
+                )),
+            );
+        }
+        self.btw.draw(f, aside, self.theme);
         let location_in_editor = draft
             .filter(|_| self.overlay.is_none() || dock)
             .is_some_and(|draft| self.draw_input(f, input, draft));
@@ -381,7 +405,7 @@ impl Screen {
         }
         if let Some(view) = approval {
             input.width = approval_width;
-            if queue_rows == 0 && self.reading.get().is_none() && area.height >= 24 {
+            if dock_rows == 0 && self.reading.get().is_none() && area.height >= 24 {
                 input.y = input.y.min(
                     body.y
                         .saturating_add(self.hit_owner.borrow().len() as u16 + 1),
@@ -449,42 +473,31 @@ impl Screen {
         }
         let width = usize::from(area.width);
         let dim = Style::default().fg(self.theme.dim);
-        let mut header = self.queue_status(width);
-        let indent = spans_width(&header);
-        // The whole preview opens the queue. Keep the shortcut in F1.
-        for (index, item) in self.queued.iter().take(area.height.into()).enumerate() {
-            let row = Rect {
-                y: area.y + index as u16,
-                height: 1,
-                ..area
-            };
-            let (mut spans, action) = if index == 0 {
-                (std::mem::take(&mut header), Action::Command("queue"))
+        let mut spans = self.queue_status(width);
+        let room = width.saturating_sub(spans_width(&spans));
+        if let Some(item) = self.queued.front().filter(|_| room >= 10) {
+            let prefix = if self.queued.len() > 1 {
+                "   1. "
             } else {
-                (
-                    vec![Span::raw(" ".repeat(indent))],
-                    Action::QueueItem(index),
-                )
+                "   "
             };
-            let room = width.saturating_sub(indent + 1);
-            if room >= 10 {
-                let prefix = if self.queued.len() > 1 {
-                    format!("   {}. ", index + 1)
-                } else {
-                    "   ".into()
-                };
-                let available = room - prefix.len();
-                spans.push(Span::styled(prefix, dim));
-                spans.extend(sidebar::queue_preview(
-                    item,
-                    available,
-                    self.theme,
-                    self.theme.body(),
-                ));
+            spans.push(Span::styled(prefix, dim));
+            spans.extend(sidebar::queue_preview(
+                item,
+                room - prefix.len(),
+                self.theme,
+                self.theme.body(),
+            ));
+            if self.queue_paused && room >= 24 {
+                let mut preview = clip_spans(spans, width - 9);
+                preview.push(Span::styled("   Alt+Up", self.theme.key_style()));
+                spans = preview;
             }
-            self.composer_hits.borrow_mut().add(row, action);
-            f.render_widget(Line::from(clip_spans(spans, width)), row);
         }
+        self.composer_hits
+            .borrow_mut()
+            .add(area, Action::Command("queue"));
+        f.render_widget(Line::from(clip_spans(spans, width)), area);
     }
 
     /// Only the live edge borrows these rows. They have no entry id, copy

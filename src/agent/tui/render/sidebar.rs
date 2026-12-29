@@ -102,7 +102,16 @@ impl Screen {
     }
 
     pub(super) fn queue_status(&self, width: usize) -> Vec<Span<'static>> {
-        let state = if self.queue_paused {
+        let state = if self.queue_paused
+            && width >= 45
+            && self
+                .queued
+                .front()
+                .and_then(|q| q.target.as_ref())
+                .is_some_and(|target| target != &self.target())
+        {
+            "paused · target changed"
+        } else if self.queue_paused {
             "paused"
         } else {
             "waiting"
@@ -125,7 +134,7 @@ impl Screen {
             (Plan, self.todos.len().min(6)),
             (Changes, files),
             (Jobs, self.jobs_running.min(self.sidebar_jobs.len().min(3))),
-            (Queue, self.queued.len().min(3)),
+            (Queue, self.queued.len().min(1)),
         ]
         .into_iter()
         .filter(|&(kind, limit)| limit > 0 || (kind == Jobs && self.jobs_running > 0))

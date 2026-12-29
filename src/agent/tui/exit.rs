@@ -40,6 +40,9 @@ impl Screen {
 
     fn exit_losses(&mut self) -> Vec<String> {
         let mut losses = Vec::new();
+        if self.has_unsent_delivery() {
+            losses.push("Undelivered corrections or replacements will be lost.".into());
+        }
         if self.busy && !self.cancelling {
             losses.push("The running task will stop.".into());
         }

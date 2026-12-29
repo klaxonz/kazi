@@ -6,7 +6,7 @@ use super::{
     catalog, complete_tool_batches, now_secs, parse_session, pick_branch_name, publish_branch,
     replace_file_checked, sessions_dir, validate_name, PreparedRewind, SessionError,
 };
-use crate::llm::{Message, Role};
+use crate::llm::Message;
 
 fn read_session(path: &Path) -> io::Result<Vec<u8>> {
     if !fs::symlink_metadata(path)?.is_file() {
@@ -38,7 +38,7 @@ pub(crate) fn prepare_rewind(
         )
         .into());
     }
-    if !matches!(expected.get(keep), Some(message) if message.role == Role::User) {
+    if !matches!(expected.get(keep), Some(message) if message.starts_turn()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Select a user prompt to rewind to.",

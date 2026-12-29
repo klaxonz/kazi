@@ -312,6 +312,9 @@ enum SummaryChange {
 #[derive(Debug)]
 enum Entry {
     Summary(Summary),
+    Steering {
+        text: String,
+    },
     User {
         text: String,
         fold: Option<QuestionFold>,
@@ -375,7 +378,7 @@ impl Entry {
                 }
                 s
             }
-            Entry::Notice { text, .. } => text.clone(),
+            Entry::Notice { text, .. } | Entry::Steering { text } => text.clone(),
             Entry::TaskReceipt(receipt) => receipt.plain(),
             Entry::Rule { label } => label.clone(),
         }
@@ -974,6 +977,12 @@ impl Transcript {
         }
         summary.entry = Some(self.appended);
         self.push_notice(Level::Warn, body);
+    }
+
+    pub(super) fn push_steering(&mut self, text: &str) {
+        self.push_entry(Entry::Steering {
+            text: text.to_owned(),
+        });
     }
 
     pub fn push_notice(&mut self, level: Level, text: impl Into<String>) {
@@ -2160,7 +2169,7 @@ impl Transcript {
             .iter()
             .enumerate()
             .filter_map(|(i, entry)| match entry {
-                Entry::User { text, .. } if !text.is_empty() => {
+                Entry::User { text, .. } | Entry::Steering { text } if !text.is_empty() => {
                     Some((i, crate::llm::Role::User, text.as_str()))
                 }
                 Entry::Assistant { text } if !text.is_empty() => {
@@ -2183,6 +2192,7 @@ impl Transcript {
         };
         match self.entries.get(index) {
             Some(Entry::User { .. }) => "Question",
+            Some(Entry::Steering { .. }) => "Steer",
             Some(Entry::Assistant { .. }) | None => "Answer",
             Some(Entry::Tool(_)) => "Tool",
             Some(Entry::TaskReceipt(_)) => "Task",
@@ -2219,6 +2229,7 @@ impl Transcript {
             let found = match entry {
                 Entry::User { text, .. }
                 | Entry::Assistant { text }
+                | Entry::Steering { text }
                 | Entry::Notice { text, .. } => preview(text),
                 Entry::Rule { label } => preview(label),
                 Entry::Tool(card) => preview(&card.output)

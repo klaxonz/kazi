@@ -228,6 +228,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Flag,
     },
     CmdSpec {
+        name: "/btw",
+        args: "[question]",
+        help: "ask privately alongside this task without using tools",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
         name: "/queue",
         args: "[pause|resume|next|clear|drop <n>|persist on|off]",
         help: "manage queued messages",
@@ -698,6 +704,7 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/tasks"
             | "/theme"
             | "/details"
+            | "/btw"
             | "/dashboard"
             | "/new"
             | "/thinking"

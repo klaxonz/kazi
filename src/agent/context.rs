@@ -110,7 +110,7 @@ impl History {
         let first = *self.pinned.range(start..).next()?;
         (start..=first.min(self.msgs.len() - 1))
             .rev()
-            .find(|&i| self.msgs[i].role == Role::User)
+            .find(|&i| self.msgs[i].starts_turn())
     }
 
     pub fn msgs_len(&self) -> usize {
@@ -153,7 +153,7 @@ impl History {
     fn turn_cut(msgs: &[Message]) -> Option<usize> {
         msgs.iter()
             .enumerate()
-            .filter_map(|(i, m)| (m.role == Role::User).then_some(i))
+            .filter_map(|(i, m)| m.starts_turn().then_some(i))
             .nth(1)
     }
 
@@ -165,7 +165,7 @@ impl History {
         if tokens <= target {
             return None;
         }
-        let latest = self.msgs.iter().rposition(|m| m.role == Role::User)?;
+        let latest = self.msgs.iter().rposition(Message::starts_turn)?;
         let mut floor = self.msgs.len();
         let mut keep = keep_recent;
         while floor > 0 && keep > 0 {
@@ -182,13 +182,13 @@ impl History {
             floor = floor.min(
                 self.msgs[..=pos]
                     .iter()
-                    .rposition(|m| m.role == Role::User)
+                    .rposition(Message::starts_turn)
                     .unwrap_or(0),
             );
         }
         let mut cut = 0;
         for end in 1..=latest.min(floor) {
-            if self.msgs[end].role != Role::User {
+            if !self.msgs[end].starts_turn() {
                 continue;
             }
             let turn = &self.msgs[cut..end];

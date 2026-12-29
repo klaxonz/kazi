@@ -169,6 +169,9 @@ pub struct Message {
     /// Session replay must keep it inside the task which initiated the check.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check_feedback: bool,
+    /// User instruction delivered inside a task, not a new turn. Local only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steering: bool,
     /// Display-only segments on assistant messages. Local replay follows
     /// the same retention and branching rules as the containing message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -176,6 +179,9 @@ pub struct Message {
 }
 
 impl Message {
+    pub(crate) fn starts_turn(&self) -> bool {
+        self.role == Role::User && !self.steering && !self.check_feedback
+    }
     pub(crate) fn for_model(&self) -> Self {
         Self {
             role: self.role,
@@ -186,6 +192,7 @@ impl Message {
             images: self.images.clone(),
             command_record: None,
             check_feedback: false,
+            steering: false,
             summaries: Vec::new(),
         }
     }
@@ -198,6 +205,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            steering: false,
             summaries: Vec::new(),
             images: vec![],
         }
@@ -211,6 +219,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            steering: false,
             summaries: Vec::new(),
             images: vec![],
         }
@@ -231,6 +240,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            steering: false,
             summaries: Vec::new(),
             images,
         }
@@ -244,6 +254,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            steering: false,
             summaries: Vec::new(),
             images: vec![],
         }
@@ -259,6 +270,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            steering: false,
             summaries: Vec::new(),
             images: vec![],
         }
@@ -276,6 +288,7 @@ impl Message {
             is_error,
             command_record: None,
             check_feedback: false,
+            steering: false,
             summaries: Vec::new(),
             images: vec![],
         }

@@ -95,7 +95,10 @@ impl Approver for StdinApprover {
 /// (headless progress; the TUI renders its own events).
 pub fn render_event(ev: &AgentEvent) {
     match ev {
-        AgentEvent::SummaryStart | AgentEvent::SummaryDelta { .. } | AgentEvent::SummaryEnd => {}
+        AgentEvent::SteeringDelivered { .. }
+        | AgentEvent::SummaryStart
+        | AgentEvent::SummaryDelta { .. }
+        | AgentEvent::SummaryEnd => {}
         AgentEvent::PreparingAgents { count } => eprintln!("{DIM}[sub] preparing {count}{RESET}"),
         AgentEvent::SubAgentProgress { .. } => {}
         AgentEvent::SubAgentStarted { model, effort, .. } => {

@@ -158,6 +158,8 @@ impl Screen {
         }
         self.rewind_conflict = false;
         if self.session_name != name {
+            self.btw.close();
+            self.delivery.choice = None;
             let old = std::mem::replace(&mut self.session_name, name);
             self.remember_reading_position(&old);
             self.previous_session = Some(old.clone());
@@ -240,6 +242,7 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
             // The check already has its own status in the receipt. Do not
             // manufacture a new question between that receipt and its tools.
             crate::llm::Role::User if m.check_feedback => continue,
+            crate::llm::Role::User if m.steering => screen.transcript.push_steering(m.text()),
             crate::llm::Role::User => {
                 screen.transcript.merge_summaries();
                 screen

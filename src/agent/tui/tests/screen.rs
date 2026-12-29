@@ -907,15 +907,16 @@ fn queue_stays_with_the_prompt_and_stops_with_the_current_turn() {
     term.draw(|f| s.draw(f)).unwrap();
     let rows = frame_rows(&term);
     // Queuing a task never moves the editing line.
-    let dock = before - 4;
+    let dock = before - 3;
     assert!(rows[dock].contains("1. Check accounts") && !rows[dock].contains("Alt+Up"));
-    assert!(rows[dock + 1].contains("2. Check payments"));
+    assert!(!rows.iter().any(|line| line.contains("Check payments")));
+    assert!(rows[dock].contains("2 waiting"));
     assert!(rows[before].contains("unsent draft"));
     assert_eq!(
         s.composer_hits
             .borrow()
-            .at(Position::new(s.body_area.get().x + 4, dock as u16 + 1)),
-        Some(ComposerAction::QueueItem(1))
+            .at(Position::new(s.body_area.get().x + 4, dock as u16)),
+        Some(ComposerAction::Command("queue"))
     );
     handle_work_area_escape(&mut s, None);
     assert!(s.queue_paused && s.cancelling);
@@ -943,6 +944,55 @@ fn queue_stays_with_the_prompt_and_stops_with_the_current_turn() {
         .iter()
         .any(|r| r.contains("Task cancelled") && r.contains("/retry edit")));
     assert_eq!(s.input.text, "unsent draft");
+}
+
+#[test]
+fn undelivered_corrections_keep_session_identity_text_and_the_parked_caret() {
+    let mut s = test_screen();
+    s.busy = true;
+    s.delivery.handle = Some(Default::default());
+    s.input.set_text("未发草稿".into());
+    s.input.set_cursor(2);
+    s.cycle_delivery();
+    s.route_draft("先读取\n再评估".into(), None);
+    assert!(s.delivery_status().unwrap().contains("Steer pending"));
+    assert!(s.queued.is_empty());
+    assert!(s.finish_delivery().is_none());
+    let id = s.session_name.clone();
+    s.session_name = "elsewhere".into();
+    assert!(s.delivery_status().is_none());
+    s.session_name = id;
+    assert!(s.delivery_status().unwrap().contains("Not delivered"));
+    s.withdraw_delivery();
+    assert_eq!(s.input.text, "先读取\n再评估");
+    assert!(s.input.restore_draft());
+    assert_eq!((s.input.text.as_str(), s.input.cursor), ("未发草稿", 2));
+    assert!(!s.has_unsent_delivery());
+}
+
+#[test]
+fn replacement_waits_for_confirmed_tool_results_and_never_retries_unknown_writes() {
+    for confirmed in [false, true] {
+        let mut s = test_screen();
+        s.busy = true;
+        s.delivery.handle = Some(Default::default());
+        s.audit.tool_started(1, "call", "run_command", "compile");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        s.cycle_delivery();
+        s.cycle_delivery();
+        s.route_draft("check instead".into(), Some(&cancel));
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(s.queued.is_empty());
+        if confirmed {
+            s.audit.tool_ended("call", "done", false);
+        }
+        assert_eq!(
+            s.finish_delivery().as_deref(),
+            confirmed.then_some("check instead")
+        );
+        assert_eq!(s.has_unsent_delivery(), !confirmed);
+        assert!(s.finish_delivery().is_none());
+    }
 }
 
 #[test]

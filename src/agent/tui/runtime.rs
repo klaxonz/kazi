@@ -309,12 +309,21 @@ async fn launch_task(
     }
     screen.audit.boundary = Some((owned.history.msgs_len(), owned.history.head_dropped));
     // Clear the previous task's flag before exposing this one to Esc.
+    let steering = crate::agent::Steering::default();
+    owned.set_steering(steering.clone());
+    screen.delivery.handle = Some(steering);
     owned.clear_cancel();
     let cancel = owned.cancel_token();
-    let expanded = crate::agent::expand_file_refs(&task, &owned.ctx.cwd);
-    // images go as message parts, not as text; anything that could not be
-    // attached is said out loud instead of vanishing
-    let (images, image_notes) = crate::agent::expand_image_refs(&task, &owned.ctx.cwd);
+    // An explicitly added side answer is quoted provider output. Its @paths
+    // must not be interpreted as user-authorized file attachments on replay.
+    let (expanded, (images, image_notes)) = if task.starts_with("BTW question:\n") {
+        (task.clone(), (Vec::new(), Vec::new()))
+    } else {
+        (
+            crate::agent::expand_file_refs(&task, &owned.ctx.cwd),
+            crate::agent::expand_image_refs(&task, &owned.ctx.cwd),
+        )
+    };
     for note in &image_notes {
         screen.push_notice(Level::Warn, note.clone());
     }
@@ -634,6 +643,7 @@ async fn run_session(
     // is a restart, which keeps the dropdown and the help text consistent
     screen.customs = crate::agent::custom::discover(std::path::Path::new(&screen.cwd));
     screen.bell = sess.cfg.ui.bell.unwrap_or(false);
+    screen.delivery.default = sess.cfg.ui.busy_enter;
     if let Some(enabled) = sess.cfg.ui.sidebar {
         screen.sidebar = enabled;
     }
@@ -807,6 +817,7 @@ impl Screen {
     }
 
     pub(super) fn sync_context(&mut self, agent: &Agent) {
+        self.btw.bind(agent);
         self.max_context = agent.max_context_tokens();
         self.est_tokens = agent.calibrated_est_tokens();
         self.compactions = agent.context_stats().compactions;
@@ -947,6 +958,25 @@ async fn tui_inner(
         }
         screen.mentions.refresh(&screen.cwd, &screen.input, bg_tx);
         screen.refresh_recent_sessions(bg_tx);
+        screen.btw.poll();
+        if screen.has_approval() {
+            let old = screen.front_approval().map(|p| p.ask.id);
+            screen.approvals.retain(|p| !p.ask.reply.is_closed());
+            if old != screen.front_approval().map(|p| p.ask.id) {
+                screen.approval_viewport.set(Default::default());
+                screen.approval_draft_focus = screen.has_approval() && screen.needs_review_focus();
+            }
+        }
+        if screen
+            .changeset_reply
+            .as_ref()
+            .is_some_and(|(_, tx)| tx.is_closed())
+        {
+            screen.changeset_reply = None;
+            if matches!(screen.overlay, Some(Overlay::Changeset(_))) {
+                screen.close_overlay();
+            }
+        }
         maintenance.sync(screen);
         port.paint(screen, sess)?;
 
@@ -1038,7 +1068,7 @@ async fn tui_inner(
                 }
             }
             _ = jobs_tick.tick(), if !screen.busy && screen.jobs_running > 0 => {}
-            _ = ticker.tick(), if screen.busy || screen.feedback.is_some() || screen.draft_pending() => {
+            _ = ticker.tick(), if screen.busy || screen.btw.pending() || screen.feedback.is_some() || screen.draft_pending() => {
                 screen.feedback.take_if(|(_, until)| *until <= std::time::Instant::now());
                 screen.spinner.set(screen.spinner.get().wrapping_add(1));
                 if let Some((id, tail, started)) = &live_command {
@@ -1268,6 +1298,7 @@ async fn tui_inner(
                         }
                     }
                     screen.auto_compacting=false;
+                    let replacement = screen.finish_delivery();
                     screen.show_task_result(status, changes);
                     screen.retry_wait = None;
                     screen.finish_task_usage();
@@ -1284,6 +1315,12 @@ async fn tui_inner(
                         screen.sync_context(agent);
                         let saved = screen.autosave(agent,&on_session_save);
                         screen.saved(saved);
+                    }
+                    if let Some(text)=replacement {
+                        if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
+                            runner=Some(handle);
+                            current_cancel=Some(cancel);
+                        }
                     }
                     if screen.bell {
                         let mut out = std::io::stdout();
@@ -1330,6 +1367,30 @@ async fn tui_inner(
                         screen.workspace.create("");
                         continue;
                     }
+                    if screen.overlay.is_none() && !screen.has_approval() {
+                        if let Some(action) = screen.btw.key(key) {
+                            if let Some(text) = screen.handle_btw(action) { port.submit(text); }
+                            continue;
+                        }
+                        if key.modifiers==KeyModifiers::ALT && key.code==KeyCode::Char('b') {
+                            if key.kind==KeyEventKind::Press {screen.ask_btw("");}
+                            continue;
+                        }
+                    }
+                    if screen.overlay.is_none() && !screen.front_approval().is_some_and(|p| p.reason_mode)
+                        && key.modifiers==KeyModifiers::ALT && matches!(key.code,KeyCode::Char('m' | 'u')) {
+                        if key.kind==KeyEventKind::Press {
+                            if key.code==KeyCode::Char('m') {screen.cycle_delivery();}
+                            else {screen.withdraw_delivery();}
+                        }
+                        continue;
+                    }
+                    if screen.has_approval() && screen.approval_draft_focus && screen.delivery.choice.is_some()
+                        && key.code==KeyCode::Enter && key.modifiers.is_empty() && key.kind==KeyEventKind::Press {
+                        if let Some(text)=screen.input.submit() {screen.route_draft(text,current_cancel.as_deref());}
+                        continue;
+                    }
+
                     // 1) the approval prompt is modal
                     if screen.has_approval() {
                         if key.kind == KeyEventKind::Repeat
@@ -2002,13 +2063,34 @@ async fn tui_inner(
                         KeyCode::Enter => {
                             if screen.blocked_command().is_some() { continue; }
                             let command = screen.input.is_command();
+                            if !command && screen.delivery.choice==Some(super::delivery::Mode::Expired) {
+                                screen.delivery.choice=None;
+                                screen.flash(if screen.busy {
+                                    "Turn ended · not delivered · choose a new action with Alt+M"
+                                } else {
+                                    "Turn ended · not delivered · Enter sends a new turn"
+                                });
+                                continue;
+                            }
                             let Some(text) = screen.input.submit() else {continue;};
                             let task = if command {
-                                screen.record_input(&text, true);
+                                if !text.split_whitespace().next().is_some_and(|v|v.eq_ignore_ascii_case("/btw")) {
+                                    screen.record_input(&text, true);
+                                }
                                 run_command(text[1..].trim(), screen, &shared_agent, sess,
                                     permission, bg_tx).await
                             } else if screen.busy {
-                                screen.enqueue(text);
+                                screen.route_draft(text,current_cancel.as_deref());
+                                None
+                            } else if let Some(mode) = screen.delivery.choice.take() {
+                                match mode {
+                                    super::delivery::Mode::Aside => screen.ask_btw(&text),
+                                    super::delivery::Mode::Queue => screen.enqueue(text),
+                                    _ => {
+                                        screen.input.set_text(text);
+                                        screen.flash("Turn ended · not delivered · Enter sends a new turn");
+                                    }
+                                }
                                 None
                             } else {
                                 Some(text)
@@ -2056,6 +2138,12 @@ async fn tui_inner(
                     }
                 }
                 Some(Ok(CtEvent::Mouse(me))) => {
+                    if screen.overlay.is_none() && !screen.has_approval() && me.kind==MouseEventKind::Down(MouseButton::Left) {
+                        if let Some(action) = screen.btw.click(Position::new(me.column,me.row)) {
+                            if let Some(text) = screen.handle_btw(action) { port.submit(text); }
+                            continue;
+                        }
+                    }
                     screen.link_pointer = if me.kind==MouseEventKind::Moved && screen.overlay.is_none() && !screen.has_approval(){
                         let position=Position::new(me.column,me.row);
                         screen.composer_hits.borrow().link_at(position).map(|_|position)
@@ -2197,6 +2285,7 @@ async fn tui_inner(
                 }
                 Some(Ok(CtEvent::Paste(text))) => {
                     screen.draft_changed();
+                    if screen.overlay.is_none() && !screen.has_approval() && screen.btw.paste(&text) {continue;}
                     if screen.paste_review(&text) { continue; }
                     if !screen.has_approval() {
                         if let Some(reader) = screen.overlay.as_mut().and_then(Overlay::reader_mut) {

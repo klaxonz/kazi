@@ -184,6 +184,16 @@ impl SummaryDisplay {
     }
 }
 
+/// What Enter does for an ordinary draft while a model turn is running.
+/// Destructive interruption always requires an explicit per-message choice.
+#[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BusyEnter {
+    #[default]
+    Queue,
+    Steer,
+}
+
 /// Appearance and default verbosity of the full-screen TUI.
 #[derive(Debug, Deserialize, Default, Clone)]
 #[serde(from = "UiSettings")]
@@ -194,6 +204,7 @@ pub struct UiCfg {
     pub tools: ToolDisplay,
     /// Initial summary visibility. Alt+S only changes the running session.
     pub summaries: SummaryDisplay,
+    pub busy_enter: BusyEnter,
     /// Legacy value, read only when tools is omitted.
     pub details: Option<bool>,
     /// Ring the terminal bell when a task finishes (default false).
@@ -208,6 +219,8 @@ struct UiSettings {
     tools: Option<ToolDisplay>,
     #[serde(default)]
     summaries: SummaryDisplay,
+    #[serde(default)]
+    busy_enter: BusyEnter,
     details: Option<bool>,
     bell: Option<bool>,
     sidebar: Option<bool>,
@@ -223,6 +236,7 @@ impl From<UiSettings> for UiCfg {
             }),
             theme: raw.theme,
             summaries: raw.summaries,
+            busy_enter: raw.busy_enter,
             details: raw.details,
             bell: raw.bell,
             sidebar: raw.sidebar,

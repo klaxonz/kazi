@@ -13,10 +13,12 @@
 
 mod agents;
 mod approval;
+mod btw;
 mod clipboard;
 mod commands;
 mod composer;
 mod dashboard;
+mod delivery;
 mod discovery;
 mod exit;
 mod failure;
@@ -213,6 +215,8 @@ struct Screen {
     /// Follow-ups typed while a task runs; started automatically when it ends.
     queued: VecDeque<state::FollowUp>,
     queue_paused: bool,
+    delivery: delivery::Delivery,
+    btw: btw::Btw,
     parked: BTreeMap<String, session::ParkedSession>,
     previous_session: Option<String>,
     pending_switch: Option<String>,
@@ -392,6 +396,8 @@ impl Screen {
             busy: false,
             queued: VecDeque::new(),
             queue_paused: false,
+            delivery: Default::default(),
+            btw: Default::default(),
             parked: BTreeMap::new(),
             previous_session: None,
             pending_switch: None,
@@ -510,6 +516,10 @@ impl Screen {
                     .notes
                     .push(format!("Fallback · {from} → {to} · {reason}"));
                 self.push_notice(Level::Warn, format!("{from} · {reason} · retrying on {to}"));
+            }
+            AgentEvent::SteeringDelivered { text, .. } => {
+                self.flush_streaming();
+                self.transcript.push_steering(&text);
             }
             AgentEvent::SummaryStart => {
                 self.flush_streaming();

@@ -48,6 +48,7 @@ provider = "deepseek"
 # [ui]
 # theme = "dark"                   # dark | light | nord | solarized | mono (the TUI's /theme changes this line)
 # tools = "smart"                  # smart, detailed, compact or hidden (Ctrl+O switches temporarily)
+# busy_enter = "queue"            # queue | steer (Alt+M for one message)
 # summaries = "auto"             # auto | expanded | hidden (Alt+S for this session)
 # bell = false                     # ring the terminal when a task finishes
 # sidebar = true                   # opt into the workspace at 116+ columns (Ctrl+B or /sidebar)

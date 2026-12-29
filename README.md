@@ -344,6 +344,23 @@ Chat and `run` share the same engine and sessions.
   A paste longer than six lines or at least 600 characters folds into a line and character count in the compact editor. `F8` toggles the latest block. Editing inside it removes the fold. Backspace just after a folded block or Delete just before it removes the entire block. Undo restores it.
 - **Reuse earlier input.** Press `F6` to search. `Tab` cycles through all entries, this project and this session. `F2` filters messages or commands. Select a row with `↑/↓` and scroll its preview with `PgUp/PgDn`. `Enter` inserts the text at the caret without running it. `Esc` returns to the draft. New chat history entries include the project directory, session name and input type in the local plaintext history file. Older entries appear under All.
 - **Set a draft aside.** Press `F9` to stash one draft for this session. Press it again to restore the draft or swap it with your current text. Both keep their caret positions.
+- **Choose where the next message goes.** During a task, `Enter` queues a
+  follow-up by default. Press or click `Alt+M` to cycle the action beside
+  the draft, then press `Enter` or click the action. `[ui] busy_enter = "steer"`
+  in the config changes the default to Steer.
+  - **Steer** adds a correction at the next model decision. Use `Alt+M`
+    during approval to compose one before deciding on the action. Pending
+    writes are reconsidered. Running commands can still have side effects.
+    `Alt+U` withdraws the latest pending correction or retrieves a missed
+    one if the turn ended first. Missed messages stay in this window.
+  - **Stop & send** stops the current task and waits for tool results. If
+    an outcome is unknown, check `/task` and the working tree, then retrieve
+    the message with `Alt+U` and decide whether to send it.
+  - **BTW** or `/btw question` asks the current model a separate question
+    with recent visible conversation and no tools. `Alt+B` opens a side
+    editor without moving the main caret. `Alt+C` copies the answer,
+    `Alt+X` closes it and `Alt+A` explicitly adds the exchange as a new
+    prompt. Only that last action brings it into the main conversation.
 - **Review follow-ups before they run.** Press `Alt+Up` to manage follow-ups without clearing your draft, click a preview or use `/queue`. The panel holds the queue while open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders and `Delete` removes. In the list, `Ctrl+Z` restores a removed item and its settings before you close the panel. Restoring an item or cancelling an edit with `Esc` pauses execution. Another `Esc` closes the panel. Press `p` in the list to pause or resume. With a paused queue and no running task, `Enter` sends the draft now and `Alt+Down` appends it to the queue.
   While a task runs or the queue is paused, `F10` puts a draft ahead of existing pending messages. Review an interrupted, failed or retargeted first item before inserting ahead of it. The queue editor shares the main editor's movement, undo, mouse placement, `F7` and `F8` controls. Type `@path` and press `Tab` to complete a file reference.
   When idle, `/queue next` runs just the first item. A failure, failed check or cancellation leaves the item at the front and pauses the queue. After stopping a task, `/retry edit` restores its prompt for editing without sending it. For an interrupted follow-up it opens the matching queue item. An edited or deleted follow-up cannot be resent from its old receipt.
@@ -402,7 +419,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/sidebar`,
+`/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit|continue|queue|skip|check]`,
 `/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] [pattern]`,
 `/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,

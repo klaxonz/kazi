@@ -306,7 +306,7 @@ impl Screen {
             text_offset,
             free,
         }));
-        if !browse {
+        if !browse && !self.btw.editing() {
             f.set_cursor_position(Position::new(
                 (body.x + (text_offset + draft.caret_col) as u16).min(body.right() - 1),
                 body.y + (draft.caret_row - first) as u16,
@@ -669,12 +669,8 @@ impl Screen {
             hit.first + hit.below > 0 || self.input.expanded || self.input.folded().is_some();
         let send = if !editing || !ready {
             None
-        } else if self.busy {
-            Some(if long && bar.area.width >= 40 {
-                "Enter queue"
-            } else {
-                "Queue"
-            })
+        } else if self.busy || self.delivery.choice.is_some() {
+            Some(self.send_mode().label())
         } else if self.queue_paused && !self.queued.is_empty() {
             Some(if long { "Enter send now" } else { "Send now" })
         } else if long {
@@ -682,7 +678,14 @@ impl Screen {
         } else {
             Some(self.theme.glyph("↑", ">"))
         };
-        let width = stop.as_ref().map_or(0, Line::width)
+        let mode_switch = editing
+            && self.busy
+            && !self.cancelling
+            && !self.input.is_command()
+            && (ready || self.delivery.choice.is_some())
+            && bar.area.width >= 26;
+        let width = usize::from(mode_switch) * 7
+            + stop.as_ref().map_or(0, Line::width)
             + send.map_or(0, UnicodeWidthStr::width)
             + if stop.is_some() && send.is_some() {
                 2
@@ -697,6 +700,16 @@ impl Screen {
                 row.place(
                     Line::styled(label, self.theme.key_style()),
                     Some(Action::key(KeyCode::Enter)),
+                    true,
+                );
+            }
+            if mode_switch {
+                row.place(
+                    Line::styled("Alt+M", Style::default().fg(self.theme.dim)),
+                    Some(Action::Key(KeyEvent::new(
+                        KeyCode::Char('m'),
+                        KeyModifiers::ALT,
+                    ))),
                     true,
                 );
             }

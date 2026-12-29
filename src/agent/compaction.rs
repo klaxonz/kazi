@@ -1,4 +1,4 @@
-use crate::llm::{LlmError, LlmRequest, Message, Role, Usage};
+use crate::llm::{LlmError, LlmRequest, Message, Usage};
 
 use super::{
     context::{History, SummaryScope},
@@ -227,7 +227,7 @@ impl Agent {
             }
             self.context_stats.dropped_turns += self.history.msgs[range.clone()]
                 .iter()
-                .filter(|m| m.role == Role::User)
+                .filter(|m| m.starts_turn())
                 .count() as u64;
             self.history = next;
             record.tokens_after = after;
@@ -487,7 +487,7 @@ impl CompactionPlan {
             && current.pinned == base.pinned
             && current.head_dropped == base.head_dropped
             && current.msgs.len() == base.msgs.len() + 1
-            && current.msgs.last().is_some_and(|m| m.role == Role::User)
+            && current.msgs.last().is_some_and(Message::starts_turn)
             && current.msgs.starts_with(&base.msgs)
     }
 

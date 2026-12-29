@@ -12,6 +12,7 @@ use super::{Agent, AgentError, AgentEvent, SubAgentRunnerImpl};
 
 mod output;
 mod routing;
+mod steering;
 mod summaries;
 mod summary_lifecycle;
 

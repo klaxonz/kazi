@@ -1,6 +1,7 @@
    K   Turn 1  Fix the flaky test and run the sui…  Alt+P Back to question  F1  
                                                                                 
      Plan  2/4 done · Run test suite                                            
+                                                                                
      I found a shared test directory. Each test now gets its own fixture.       
                                                                                 
      ▾ Read (2)                                                                 
@@ -18,7 +19,6 @@
      │ test context::fixture ... ok                                       │     
      ╰────────────────────────────────────────────────────────────────────╯     
      Queue  2 waiting   1. Update test notes                                    
-                        2. Run clippy                                           
                                                                                 
   ╭─ ◎ deepseek-chat  Edit                           ~0% ──────────┃─── 60k ─╮  
   ╰─                                                                      ■ ─╯  

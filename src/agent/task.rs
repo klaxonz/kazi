@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 use crate::llm::{LlmRequest, LlmResponse, Message, StreamEvent, ToolCall, Usage};
 use crate::tools::ToolOutcome;
 
-use super::{Agent, AgentError, AgentEvent, MAX_EVENT_OUTPUT};
+use super::{Agent, AgentError, AgentEvent, Steering, MAX_EVENT_OUTPUT};
 
 /// Don't try to diff files bigger than this (they are all `output_limit`
 /// guarded anyway; this keeps the event loop from reading a huge file).
@@ -308,6 +308,9 @@ impl Agent {
         mut retry: Option<ToolCall>,
         mut on_event: impl FnMut(AgentEvent),
     ) -> Result<String, AgentError> {
+        // Never let a late correction escape this launch, including when
+        // the provider is replaced by an automatic fallback.
+        let steering = std::mem::take(&mut self.steering);
         self.ctx.permission.begin();
         let retrying = retry.is_some();
         if let Some(call) = &retry {
@@ -371,12 +374,22 @@ impl Agent {
             let (content, mut calls, summaries) = if let Some(call) = retry.take() {
                 (None, vec![call], Vec::new())
             } else {
-                let mut req = self.prepare_request(&output, &mut on_event, true).await?;
+                let mut req = self
+                    .prepare_request(&output, &steering, &mut on_event, true)
+                    .await?;
                 // Retain exactly the text delivered to the user if the stream
                 // breaks. Tool arguments are private to the provider until a
                 // complete response has passed whole-batch validation below.
                 let mut visible = RoundOutput::default();
-                let mut result = self.stream_round(&req, &mut on_event, &mut visible).await;
+                let mut result = self
+                    .stream_round(
+                        &mut req,
+                        &mut output,
+                        &steering,
+                        &mut on_event,
+                        &mut visible,
+                    )
+                    .await;
                 if round == 0 && visible.is_empty() {
                     if let Err(error) = &result {
                         self.receive_capabilities();
@@ -384,11 +397,20 @@ impl Agent {
                             on_event(event);
                             // A smaller backup may need to summarize first.
                             // Rebuild the request from the surviving history.
-                            req = self.prepare_request(&output, &mut on_event, true).await?;
+                            req = self
+                                .prepare_request(&output, &steering, &mut on_event, true)
+                                .await?;
                             result = if self.cancelled() {
                                 Err(AgentError::Cancelled)
                             } else {
-                                self.stream_round(&req, &mut on_event, &mut visible).await
+                                self.stream_round(
+                                    &mut req,
+                                    &mut output,
+                                    &steering,
+                                    &mut on_event,
+                                    &mut visible,
+                                )
+                                .await
                             };
                         }
                     }
@@ -417,8 +439,18 @@ impl Agent {
                     if !self.compaction_policy().policy.auto_continue {
                         return Err(AgentError::CompactionPaused);
                     }
-                    req = self.prepare_request(&output, &mut on_event, false).await?;
-                    result = self.stream_round(&req, &mut on_event, &mut visible).await;
+                    req = self
+                        .prepare_request(&output, &steering, &mut on_event, false)
+                        .await?;
+                    result = self
+                        .stream_round(
+                            &mut req,
+                            &mut output,
+                            &steering,
+                            &mut on_event,
+                            &mut visible,
+                        )
+                        .await;
                     if visible.is_empty() && result.as_ref().is_err_and(|e| e.is_context_overflow())
                     {
                         return Err(AgentError::ContextOverflow(
@@ -564,6 +596,10 @@ impl Agent {
                     break;
                 }
                 permits.push(None);
+                if reconsider(call, &steering) {
+                    ledger.finish(i, deferred_for_steering(), 0, &self.ctx.cwd, &mut on_event);
+                    continue;
+                }
                 // project policy first: a pre_tool hook may refuse before the
                 // human is even asked (the hook IS the project's own gate)
                 if !self.hooks.is_empty() {
@@ -583,7 +619,14 @@ impl Agent {
                         continue;
                     }
                 }
-                match cancel_aware(
+                let authorization = tokio::select! {
+                    biased;
+                    _ = steering.wait(), if may_write(call) => {
+                        on_event(AgentEvent::ToolApproval{id:call.id.clone(),waiting:false});
+                        ledger.finish(i, deferred_for_steering(), 0, &self.ctx.cwd, &mut on_event);
+                        continue;
+                    }
+                    result = cancel_aware(
                     &self.cancel,
                     self.ctx.authorize_with_intent(
                         &self.registry,
@@ -596,9 +639,9 @@ impl Agent {
                             });
                         },
                     ),
-                )
-                .await
-                {
+                ) => result,
+                };
+                match authorization {
                     None => {
                         cancelled = true;
                         break;
@@ -633,12 +676,16 @@ impl Agent {
                 let ctx = &ctx;
                 let flag = &flag;
                 let sub_events = sub_tx.clone();
+                let steering = &steering;
                 async move {
                     if flag.load(Ordering::Relaxed) {
                         return (i, cancelled_outcome(false), 0, None);
                     }
                     let command = call.name == "run_command";
                     let background = call.arguments["background"].as_bool() == Some(true);
+                    if reconsider(call, steering) {
+                        return (i, deferred_for_steering(), 0, None);
+                    }
                     let scan = if command && !background && ctx.checkpointing.is_some() {
                         let cwd = ctx.cwd.clone();
                         tokio::task::spawn_blocking(move || {
@@ -657,6 +704,11 @@ impl Agent {
                         Ok(source) => source,
                         Err(reason) => return (i, ToolOutcome::err(reason), 0, None),
                     };
+                    // Scanning and earlier serial writes may have taken
+                    // time. This is the final handoff to the actual tool.
+                    if reconsider(call, steering) {
+                        return (i, deferred_for_steering(), 0, None);
+                    }
                     started[i].store(true, Ordering::Relaxed);
                     let _ = sub_events.send(AgentEvent::ToolRunning {
                         id: call.id.clone(),
@@ -775,7 +827,10 @@ impl Agent {
             // accepted, then broadcast each staged call's REAL result: exactly
             // one ToolEnd per call, after `apply_reviewed` (which owns the
             // conflict checks) — never a "staged" card that never closes.
-            if let Some(error) = self.review_staged(&mut ledger, &mut on_event).await {
+            if let Some(error) = self
+                .review_staged(&mut ledger, &steering, &mut on_event)
+                .await
+            {
                 return Err(error);
             }
             self.flush_deferred(&mut ledger, &mut on_event).await;
@@ -834,7 +889,7 @@ impl Agent {
             if wrote {
                 if let Some(cmd) = self.feedback.clone() {
                     let writes = self.ctx.permission.get().writes_allowed();
-                    if writes && !self.ctx.permission.blocked() {
+                    if writes && !self.ctx.permission.blocked() && !steering.waiting() {
                         // Esc must bite during the check too: dropping the
                         // wait kills the command (kill_on_drop), and a
                         // cancelled check contributes no half-message.
@@ -901,6 +956,7 @@ impl Agent {
     async fn prepare_request(
         &mut self,
         output: &super::output::Output,
+        steering: &Steering,
         on_event: &mut impl FnMut(AgentEvent),
         check: bool,
     ) -> Result<LlmRequest, AgentError> {
@@ -920,7 +976,9 @@ impl Agent {
                 .sum::<u64>();
         let before = self.context_stats.compactions;
         if check {
-            self.compact_before_request(overhead, on_event).await;
+            let extra = steering_tokens(&steering.pending());
+            self.compact_before_request(overhead.saturating_add(extra), on_event)
+                .await;
         }
         if self.cancelled() {
             self.stop_jobs();
@@ -930,6 +988,14 @@ impl Agent {
         {
             return Err(AgentError::CompactionPaused);
         }
+        self.check_input_limit(overhead)?;
+        let mut history = self.history.messages();
+        history.append(&mut req.messages);
+        req.messages = history;
+        Ok(req)
+    }
+
+    fn check_input_limit(&self, overhead: u64) -> Result<(), AgentError> {
         let used = self.estimate_with(overhead);
         let limits = &self.context_budget;
         // A local trim target can be exceeded by a single pinned turn. A
@@ -944,47 +1010,85 @@ impl Agent {
                 budget: self.context_budget.effective,
             });
         }
-        let mut history = self.history.messages();
-        history.append(&mut req.messages);
-        req.messages = history;
-        Ok(req)
+        Ok(())
     }
 
     /// Only streamed output prevents a replay. A preparation count alone
     /// carries no executable arguments and does not commit a call.
     async fn stream_round(
-        &self,
-        req: &LlmRequest,
+        &mut self,
+        req: &mut LlmRequest,
+        output: &mut super::output::Output,
+        steering: &Steering,
         on_event: &mut impl FnMut(AgentEvent),
         visible: &mut RoundOutput,
     ) -> Result<(LlmResponse, RoundTiming), AgentError> {
+        if self.cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let batch = steering.commit(|pending| {
+            // A correction supersedes synthetic output-repair prompts.
+            // Never append continued assistant text to a user instruction.
+            req.tools = self.request_tools();
+            self.check_input_limit(
+                Self::tool_weight(&req.tools).saturating_add(steering_tokens(pending)),
+            )?;
+            if self.cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            Ok(())
+        })?;
+        if !batch.is_empty() {
+            *output = Default::default();
+            for (_, text) in &batch {
+                let mut message = Message::user(text);
+                message.steering = true;
+                self.history.push(message);
+            }
+            req.messages = self.history.messages();
+        }
+
         let (tx, mut rx) = mpsc::channel(64);
         let started = std::time::Instant::now();
         let mut ttft: Option<std::time::Duration> = None;
+        let fut = self.provider.complete_stream(req.clone(), tx);
+        tokio::pin!(fut);
+        // Commit and first provider poll happen without a suspension point.
+        // Announce delivery only after the provider accepted the request.
+        let first = if batch.is_empty() {
+            std::task::Poll::Pending
+        } else {
+            let first = futures::poll!(&mut fut);
+            for (id, text) in batch {
+                on_event(AgentEvent::SteeringDelivered { id, text });
+            }
+            first
+        };
         let mut forward = |event| {
             if matches!(&event, StreamEvent::TextDelta(text) if !text.is_empty()) {
                 ttft.get_or_insert_with(|| started.elapsed());
             }
             visible.forward(event, on_event);
         };
-        let fut = self.provider.complete_stream(req.clone(), tx);
-        tokio::pin!(fut);
-
         // Relay deltas as they land; the loop resolves when the provider
         // future completes (it owns the sender for its whole lifetime).
         let mut closed = false;
         let mut cancellation = tokio::time::interval(CANCEL_POLL);
-        let response = loop {
-            if self.cancelled() {
-                break Err(AgentError::Cancelled);
-            }
-            tokio::select! {
-                ev = rx.recv(), if !closed => match ev {
-                    Some(event) => forward(event),
-                    None => closed = true,
-                },
-                r = &mut fut => break r.map_err(AgentError::from),
-                _ = cancellation.tick() => continue,
+        let response = if let std::task::Poll::Ready(result) = first {
+            result.map_err(AgentError::from)
+        } else {
+            loop {
+                if self.cancelled() {
+                    break Err(AgentError::Cancelled);
+                }
+                tokio::select! {
+                    ev = rx.recv(), if !closed => match ev {
+                        Some(event) => forward(event),
+                        None => closed = true,
+                    },
+                    r = &mut fut => break r.map_err(AgentError::from),
+                    _ = cancellation.tick() => continue,
+                }
             }
         };
         // Each request owns its receiver. Discard queued fragments once
@@ -1059,6 +1163,25 @@ fn tool_class(call: &ToolCall) -> ToolClass {
         | "use_skill" | "mcp_resources" | "mcp_prompts" => ToolClass::Read,
         _ => ToolClass::Write,
     }
+}
+
+fn steering_tokens(pending: &[(u64, String)]) -> u64 {
+    pending
+        .iter()
+        .map(|(_, text)| super::context::estimate_msg_tokens(&Message::user(text)))
+        .sum()
+}
+
+fn may_write(call: &ToolCall) -> bool {
+    matches!(tool_class(call), ToolClass::Write | ToolClass::Background)
+}
+
+fn reconsider(call: &ToolCall, steering: &Steering) -> bool {
+    may_write(call) && steering.waiting()
+}
+
+fn deferred_for_steering() -> ToolOutcome {
+    ToolOutcome::err("not started: a new user instruction arrived. Re-evaluate this action before proposing it again.")
 }
 
 /// Explicit terminal text for a call the task never let run (or cut short).
@@ -1226,6 +1349,7 @@ impl Agent {
     async fn review_staged(
         &mut self,
         ledger: &mut RoundLedger<'_>,
+        steering: &Steering,
         on_event: &mut impl FnMut(AgentEvent),
     ) -> Option<AgentError> {
         if !self.ctx.reviewing() {
@@ -1258,9 +1382,13 @@ impl Agent {
         let outcome = match self.ctx.reviewer.clone() {
             Some(reviewer) => {
                 // An abandoned review prompt must not park the round.
-                match cancel_aware(&cancel, reviewer.review_current(&cwd, &mut changes)).await {
-                    Some(outcome) => outcome,
-                    None => return Some(self.finish_cancelled_round(ledger, on_event)),
+                tokio::select! {
+                    biased;
+                    _ = steering.wait() => return None,
+                    result = cancel_aware(&cancel, reviewer.review_current(&cwd, &mut changes)) => match result {
+                        Some(outcome) => outcome,
+                        None => return Some(self.finish_cancelled_round(ledger, on_event)),
+                    }
                 }
             }
             // fail closed: no reviewer, nothing is written
@@ -1279,6 +1407,10 @@ impl Agent {
         };
         if outcome.blocked() || outcome.revising() {
             self.ctx.permission.constrain(outcome.blocked());
+        }
+        if steering.waiting() {
+            // Leave deferred tools to flush_deferred as NOT written.
+            return None;
         }
         let results = crate::tools::apply_reviewed(
             &changes,

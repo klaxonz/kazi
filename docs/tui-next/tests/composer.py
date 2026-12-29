@@ -106,7 +106,9 @@ def long_draft(chat, posts):
     chat.step(UNDO, "草X稿")
     assert prompts(posts) == before
     chat.step(F9, "12 lines")
-    chat.step(ENTER, "item-12", missing=["■", "F8 show paste"])
+    chat.step(ENTER, "12 lines", "Expand", missing=["■", "F8 show paste", "item-12"])
+    chat.click("Expand", "item-06", "Latest")
+    chat.click("Latest", "item-12", "Collapse")
     state(chat, "", [])
     assert prompts(posts) == [*before, "a" + block + "b"]
     print(

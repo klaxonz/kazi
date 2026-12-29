@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                                                📁 D:/tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                             
-  Commands                                                                                                                           35/54  
+  Commands                                                                                                                           35/55  
                                                                                                                                             
     /help [command]          show commands and shortcuts                                                                                    
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                            
@@ -34,7 +34,7 @@
     /diff [n|task [epoch]]   review changes by tool or task                                                                                 
     /task [id]               review or rerun a finished task                                                                                
     /tasks [filter]          search finished tasks in this session                                                                          
+    /btw [question]          ask privately alongside this task without using tools                                                          
     /queue [pause|resume|next|clear|drop <n>|persist on|off]  manage queued messages                                                        
     /auth                    check the active API key source                                                                                
     /settings                change settings (F2)                                                                                           
-    /theme [name]            preview a colour theme                                                                                         

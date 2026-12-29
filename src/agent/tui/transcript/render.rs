@@ -1118,6 +1118,16 @@ impl Transcript {
             Entry::TaskReceipt(receipt) => {
                 actions.extend(receipt.render(theme, width, indent, out, latest));
             }
+            Entry::Steering { text } => {
+                let padding = vec![Span::raw(" ".repeat(indent + 2))];
+                out.extend(wrap_plain(
+                    &format!("Steer delivered{}{text}", theme.separator()),
+                    Style::default().fg(theme.dim),
+                    width,
+                    padding.clone(),
+                    padding,
+                ));
+            }
             Entry::Notice { level, text } => {
                 let (mark, style) = match level {
                     Level::Info => (

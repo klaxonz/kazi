@@ -52,6 +52,10 @@ impl CommandFact {
 }
 
 impl ToolEffect {
+    pub(super) fn unknown_effect(&self) -> bool {
+        self.result == "result unknown"
+    }
+
     pub(super) fn risky(&self) -> bool {
         if self.result == "not started" {
             return false;
@@ -187,7 +191,7 @@ pub(super) struct Turn {
 impl Turn {
     pub(super) fn capture(messages: &[Message], start: usize) -> Option<Self> {
         let tail = messages.get(start..)?;
-        if tail.first()?.role != Role::User {
+        if !tail.first()?.starts_turn() {
             return None;
         }
         let mut hash = DefaultHasher::new();

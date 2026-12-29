@@ -20,6 +20,28 @@ fn text_of(lines: &[Line<'static>]) -> String {
 }
 
 #[test]
+fn delivered_steering_is_searchable_and_stays_in_the_original_turn() {
+    let mut t = Transcript::new();
+    t.push_user("check timeout");
+    let correction = "only inspect\n不要修改重试次数";
+    t.push_steering(correction);
+    t.push_assistant("15 seconds");
+    t.push_user("next task");
+    assert_eq!(t.turn_bounds(1), Some((0, 3)));
+    assert_eq!(t.prompt_at(1), None);
+    assert_eq!(t.entry_text(1).as_deref(), Some(correction));
+    assert_eq!(t.chat_turns().count(), 4);
+    let hits = t.search("重试");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(t.hit_label(&hits[0]), "Steer");
+    let view = t.viewport(Theme::default(), 80, (0, 0), 24);
+    let rendered = text_of(&view.lines);
+    assert!(rendered.contains("Steer delivered"));
+    assert!(rendered.contains("only inspect"));
+    assert!(rendered.contains("不要修改重试次数"));
+}
+
+#[test]
 fn summary_preview_updates_one_row_owner_and_stays_out_of_answers_and_search() {
     use super::SummaryState::*;
     let mut t = Transcript::new();

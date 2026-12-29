@@ -138,7 +138,7 @@ impl Sessions {
             };
             let turn = session::load(&info.parent).ok().and_then(|source| {
                 let message = source.messages.get(info.parent_messages)?;
-                if message.role != crate::llm::Role::User {
+                if !message.starts_turn() {
                     return None;
                 }
                 let index = source.messages[..info.parent_messages]

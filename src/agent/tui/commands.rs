@@ -700,6 +700,7 @@ pub(super) async fn run_command(
             screen.enter_project(a, sess);
             screen.flash("Independent copy saved · original kept");
         }
+        "btw" => screen.ask_btw(arg),
         "dashboard" => screen.workspace.dashboard(),
         "new" if screen.busy => screen.workspace.create(arg),
         "new" => {
@@ -1066,12 +1067,7 @@ pub(super) async fn run_command(
                 screen.show_text(BUSY_TEXT);
                 return None;
             };
-            let count = a
-                .history
-                .msgs
-                .iter()
-                .filter(|m| m.role == crate::llm::Role::User)
-                .count();
+            let count = a.history.msgs.iter().filter(|m| m.starts_turn()).count();
             if tasks.is_some_and(|n| n > count) {
                 screen.flash(format!("Only {count} questions in this chat"));
             } else {

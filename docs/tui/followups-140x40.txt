@@ -33,8 +33,8 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-     Queue  2 paused   1. Check accounts.                                                                                                   
-                       2. Check payments.                                                                                                   
+                                                                                                                                            
+     Queue  2 paused   1. Check accounts.   Alt+Up                                                                                          
                                                                                                       F10 queue first    Alt+Down queue     
   ╭─ ◕ deepseek-v4.1-flash   📁 ~/Code/kazi  ⑂ main   Edit                                            ~6.4% ━─────────────────┃───── 1M ─╮  
   ╰─ Summarize the results                                                                                                     Send now ─╯  

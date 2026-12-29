@@ -411,7 +411,7 @@ fn branch_in(
                 .messages
                 .iter()
                 .enumerate()
-                .filter(|(_, message)| message.role == crate::llm::Role::User)
+                .filter(|(_, message)| message.starts_turn())
                 .nth(before_user)
                 .ok_or_else(|| {
                     std::io::Error::new(

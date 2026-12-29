@@ -130,7 +130,6 @@ pub(in crate::agent) fn context_panel(agent: &Agent) -> String {
 fn render_context(agent: &Agent, panel: bool) -> String {
     use crate::agent::context::estimate_msg_tokens as weight;
     use crate::config::compaction::Mode;
-    use crate::llm::Role;
 
     /// Absolute transcript numbers are 1-based over every message ever
     /// pushed (`head_dropped + local index + 1`).
@@ -236,7 +235,7 @@ fn render_context(agent: &Agent, panel: bool) -> String {
     let mut turn_start = 0;
     let mut pins = h.pinned.iter().copied().peekable();
     for (index, message) in h.msgs.iter().enumerate() {
-        if message.role == Role::User {
+        if message.starts_turn() {
             turn_start = index;
         }
         if pins.next_if_eq(&index).is_some() && pinned.last() != Some(&turn_start) {
@@ -257,7 +256,7 @@ fn render_context(agent: &Agent, panel: bool) -> String {
     for start in pinned {
         let end = h.msgs[start + 1..]
             .iter()
-            .position(|m| m.role == Role::User)
+            .position(|m| m.starts_turn())
             .map_or(h.msgs_len(), |n| start + 1 + n);
         pinned_tokens += h.msgs[start..end].iter().map(weight).sum::<u64>();
         pin_ranges.push(range(h.head_dropped + start + 1, h.head_dropped + end));

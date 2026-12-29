@@ -8,7 +8,7 @@ use ratatui::Frame;
 use super::super::theme::sanitize_terminal;
 use super::super::ui;
 use super::{draw_shortcuts, Hit, Theme};
-use crate::llm::{Message, Role};
+use crate::llm::Message;
 
 /// A user turn is a safe editing boundary. Never offer intermediate tool
 /// messages as branch points, and never send the selected prompt on Enter.
@@ -29,7 +29,7 @@ impl BranchPoint {
         let prompts: Vec<_> = messages
             .iter()
             .enumerate()
-            .filter_map(|(i, m)| (m.role == Role::User).then_some(i))
+            .filter_map(|(i, m)| m.starts_turn().then_some(i))
             .collect();
         let cursor = prompts.len();
         Self {

@@ -4,7 +4,7 @@ use super::overlay::rewind::{Action, Rewind, Scope};
 use super::session::replay_history;
 use super::{theme, Agent, Level, Overlay, Screen, SessionState};
 use crate::agent::session;
-use crate::llm::{Message, Role};
+use crate::llm::Message;
 use crate::tools::checkpoint::UndoPreview;
 
 #[derive(Debug, Clone)]
@@ -118,7 +118,7 @@ impl Screen {
         let questions: Vec<_> = messages
             .iter()
             .enumerate()
-            .filter_map(|(idx, m)| (m.role == Role::User).then_some(idx))
+            .filter_map(|(idx, m)| m.starts_turn().then_some(idx))
             .collect();
         if questions.is_empty() {
             self.push_notice(
