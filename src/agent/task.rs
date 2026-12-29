@@ -279,6 +279,7 @@ impl Agent {
         mut retry: Option<ToolCall>,
         mut on_event: impl FnMut(AgentEvent),
     ) -> Result<String, AgentError> {
+        self.ctx.permission.begin();
         let retrying = retry.is_some();
         if let Some(call) = &retry {
             if call.name != "delegate"
@@ -318,7 +319,12 @@ impl Agent {
         self.fallback_switches = 0;
         // every task run gets a fresh checkpoint epoch: `/undo` restores the
         // files, `/rewind` also cuts the conversation back to `boundary`
-        if let Some(cp) = &self.ctx.checkpointing {
+        if let Some(cp) = self
+            .ctx
+            .checkpointing
+            .as_ref()
+            .filter(|_| !self.ctx.permission.is_child())
+        {
             cp.open_task_epoch(&crate::tools::clip_line(task, 120), boundary, head_dropped);
         }
         // plan snapshot across rounds: emit `TodosUpdated` only on change
@@ -492,6 +498,7 @@ impl Agent {
                 });
             }
 
+            let mut permits = Vec::with_capacity(calls.len());
             let mut pending = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
             let mut cancelled = false;
             for (i, call) in calls.iter().enumerate() {
@@ -499,6 +506,7 @@ impl Agent {
                     cancelled = true;
                     break;
                 }
+                permits.push(None);
                 // project policy first: a pre_tool hook may refuse before the
                 // human is even asked (the hook IS the project's own gate)
                 if !self.hooks.is_empty() {
@@ -510,33 +518,26 @@ impl Agent {
                         break;
                     };
                     if let Some(reason) = decision {
+                        self.ctx
+                            .permission
+                            .record("Blocked", format!("{} · hook · {reason}", call.name));
                         let denied = ToolOutcome::err(reason);
                         ledger.finish(i, denied, 0, &self.ctx.cwd, &mut on_event);
                         continue;
                     }
                 }
-                if let Some(summary) = self.registry.approval_summary(call, &self.ctx) {
-                    let approver = self.ctx.approver.clone();
-                    let flag = self.cancel.clone();
-                    // An abandoned prompt must not hang the round: cancelling
-                    // the wait leaves the queued calls with an explicit status.
-                    match cancel_aware(&flag, approver.decide(&call.name, &summary)).await {
-                        None => {
-                            cancelled = true;
-                            break;
-                        }
-                        Some(crate::tools::Decision::Deny(reason)) => {
-                            let denied = ToolOutcome::err(crate::tools::shell::command_denied(
-                                reason.as_deref(),
-                            ));
-                            ledger.finish(i, denied, 0, &self.ctx.cwd, &mut on_event);
-                        }
-                        // Allow / AllowSession (the approver already recorded
-                        // session memory) both run the call now.
-                        Some(_) => pending[tool_class(call) as usize].push(i),
+                match cancel_aware(&self.cancel, self.ctx.authorize(&self.registry, call)).await {
+                    None => {
+                        cancelled = true;
+                        break;
                     }
-                } else {
-                    pending[tool_class(call) as usize].push(i);
+                    Some(Err(reason)) => {
+                        ledger.finish(i, ToolOutcome::err(reason), 0, &self.ctx.cwd, &mut on_event)
+                    }
+                    Some(Ok(permit)) => {
+                        permits[i] = Some(permit);
+                        pending[tool_class(call) as usize].push(i);
+                    }
                 }
             }
             if cancelled || self.cancelled() {
@@ -553,6 +554,9 @@ impl Agent {
             // the next snapshot is taken only after the preceding write ends.
             let execute = |i: usize| {
                 let call = &calls[i];
+                let permit = permits[i]
+                    .as_ref()
+                    .expect("only authorized calls are scheduled");
                 let registry = &registry;
                 let ctx = &ctx;
                 let flag = &flag;
@@ -561,6 +565,26 @@ impl Agent {
                     if flag.load(Ordering::Relaxed) {
                         return (i, cancelled_outcome(false), 0, None);
                     }
+                    let command = call.name == "run_command";
+                    let background = call.arguments["background"].as_bool() == Some(true);
+                    let scan = if command && !background && ctx.checkpointing.is_some() {
+                        let cwd = ctx.cwd.clone();
+                        tokio::task::spawn_blocking(move || {
+                            crate::tools::checkpoint::shell::Scan::capture(&cwd)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    } else {
+                        None
+                    };
+                    if flag.load(Ordering::Relaxed) {
+                        return (i, cancelled_outcome(false), 0, None);
+                    }
+                    let auto = match ctx.validate(call, permit) {
+                        Ok(source) => source,
+                        Err(reason) => return (i, ToolOutcome::err(reason), 0, None),
+                    };
                     started[i].store(true, Ordering::Relaxed);
                     let _ = sub_events.send(AgentEvent::ToolRunning {
                         id: call.id.clone(),
@@ -579,12 +603,44 @@ impl Agent {
                             run.await
                         }
                     };
-                    let outcome = std::panic::AssertUnwindSafe(run)
+                    let mut outcome = std::panic::AssertUnwindSafe(run)
                         .catch_unwind()
                         .await
                         .unwrap_or_else(|_| {
                             ToolOutcome::err("the tool panicked before returning a result")
                         });
+                    if !outcome.is_error
+                        && (command
+                            || (crate::tools::is_edit_tool(&call.name)
+                                && !ctx.reviewing()
+                                && call.arguments["dry_run"].as_bool() != Some(true)))
+                    {
+                        ctx.permission.record("Executed", &call.name);
+                    }
+                    if command {
+                        let impact = match (scan, ctx.checkpointing.clone()) {
+                            (Some(scan), Some(cp)) => {
+                                tokio::task::spawn_blocking(move || scan.finish(&cp))
+                                    .await
+                                    .ok()
+                            }
+                            _ => None,
+                        }
+                        .unwrap_or_else(|| {
+                            if background {
+                                "Background effects untracked · no automatic undo".into()
+                            } else {
+                                "Shell effects untracked · no automatic undo".into()
+                            }
+                        });
+                        ctx.permission.record("Shell", &impact);
+                        outcome.text.push_str(&format!("\nShell · {impact}"));
+                    }
+                    if let Some(source) = auto {
+                        outcome
+                            .text
+                            .push_str(&format!("\nAuto-approved · {source}"));
+                    }
                     (i, outcome, began.elapsed().as_millis() as u64, before)
                 }
             };
@@ -698,7 +754,7 @@ impl Agent {
             if wrote {
                 if let Some(cmd) = self.feedback.clone() {
                     let writes = self.ctx.permission.get().writes_allowed();
-                    if writes {
+                    if writes && !self.ctx.permission.blocked() {
                         // Esc must bite during the check too: dropping the
                         // wait kills the command (kill_on_drop), and a
                         // cancelled check contributes no half-message.
@@ -1052,32 +1108,33 @@ impl Agent {
         if self.cancelled() {
             return Some(self.finish_cancelled_round(ledger, on_event));
         }
+        let outcome = if !self.ctx.reviewing() || self.ctx.permission.blocked() {
+            crate::tools::ReviewOutcome::reject_all(&changes, "permissions changed during review")
+        } else {
+            outcome
+        };
+        if outcome.blocked() || outcome.revising() {
+            self.ctx.permission.constrain(outcome.blocked());
+        }
         let results = crate::tools::apply_reviewed(
             &changes,
             &outcome,
             self.ctx.checkpointing.as_ref().map(|c| c.as_ref()),
         );
-        // The note (if any) rides inside each rejected tool result: a user
-        // message inserted here would sit between the assistant's tool_calls
-        // and their results, which the Anthropic wire rejects outright.
-        let note_suffix = outcome
-            .note
-            .as_deref()
-            .map(|n| format!(" ({n})"))
-            .unwrap_or_default();
         for (change, result) in changes.iter().zip(results) {
             let is_error = result.is_err();
-            let text = match result {
-                Ok(()) => format!(
-                    "reviewed + written: {} ({} bytes)",
-                    change.display_path(&self.ctx.cwd),
-                    change.after.len()
-                ),
-                Err(reason) => format!(
-                    "NOT written: {} — {reason}{note_suffix}. Keep the rest of the plan; do not retry this file unless the user asks.",
-                    change.display_path(&self.ctx.cwd)
-                ),
+            let kind = if !outcome.is_accepted(&change.path) {
+                "Denied"
+            } else if is_error {
+                "Blocked"
+            } else {
+                "Manual"
             };
+            self.ctx.permission.record(
+                kind,
+                format!("Review · {}", change.display_path(&self.ctx.cwd)),
+            );
+            let text = outcome.report(change, &self.ctx.cwd, result);
             // one path can be touched by several calls in a round; the last
             // staged content wins, so every call that wrote it shares the
             // verdict
@@ -1120,7 +1177,8 @@ impl Agent {
         else {
             return false;
         };
-        staging.pending_text(&self.ctx.cwd.join(rel)).is_some()
+        !(call.name == "delete_file" && call.arguments["dry_run"].as_bool() == Some(true))
+            && staging.contains(&self.ctx.cwd.join(rel))
     }
 
     /// post_tool hooks are advisory: they run, get reported, and never change

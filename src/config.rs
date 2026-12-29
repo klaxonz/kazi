@@ -286,7 +286,8 @@ pub struct ToolsCfg {
     pub command_timeout_secs: Option<u64>,
     /// Max characters of tool output fed back into the model.
     pub output_limit: Option<usize>,
-    /// `run_command` prefixes auto-approved (safety-checked).
+    /// Trusted prefixes for foreground `run_command` at the project root, main agent only.
+    /// A prefix allows arbitrary additional arguments. See `/allow` for effective rules.
     pub allow_commands: Option<Vec<String>>,
 }
 

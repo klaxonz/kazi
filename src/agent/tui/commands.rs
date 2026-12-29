@@ -8,7 +8,7 @@ use super::runtime::{BackgroundEvent, Compaction};
 use super::session::{export_session, export_task, resume_session};
 use super::theme::ThemeName;
 use super::transcript::Level;
-use super::{clip, first_lines, Agent, Screen, SessionAllows, SessionState};
+use super::{clip, first_lines, Agent, Screen, SessionState};
 use crate::tools::PermissionMode;
 
 /// What `/init` sends to the model. It is a task, not a built-in writer: the
@@ -245,7 +245,6 @@ impl Screen {
         &mut self,
         slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
         sess: &mut SessionState,
-        session_allows: &SessionAllows,
     ) -> Result<(), String> {
         if self.busy {
             return Err(BUSY_TEXT.into());
@@ -275,9 +274,7 @@ impl Screen {
             return Ok(());
         }
         if panel.field == Field::Branch {
-            return self
-                .create_history_branch(slot, sess, session_allows, Some(&name))
-                .await;
+            return self.create_history_branch(slot, sess, Some(&name)).await;
         }
         let guard = slot.lock().await;
         let agent = guard.as_ref().ok_or_else(|| BUSY_TEXT.to_owned())?;
@@ -321,7 +318,6 @@ impl Screen {
         &mut self,
         slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
         sess: &mut SessionState,
-        session_allows: &SessionAllows,
         requested: Option<&str>,
     ) -> Result<(), String> {
         if self.busy {
@@ -384,10 +380,6 @@ impl Screen {
         )
         .await
         .map_err(|e| format!("Saved {} · {e}", branch.name))?;
-        session_allows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
         self.close_all_overlays();
         if let Some(text) = draft {
             self.input.set_text(text);
@@ -404,7 +396,6 @@ pub(super) async fn run_command(
     screen: &mut Screen,
     slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
     sess: &mut SessionState,
-    session_allows: &SessionAllows,
     permission: &crate::tools::Permission,
     bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
 ) -> Option<String> {
@@ -684,10 +675,6 @@ pub(super) async fn run_command(
                 }
             }
             screen.enter_project(a, sess);
-            session_allows
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
             screen.flash("Independent copy saved · original kept");
         }
         "new" => {
@@ -736,10 +723,6 @@ pub(super) async fn run_command(
             screen.enter_project(a, sess);
             screen.est_tokens = a.history.estimate_tokens();
             screen.transcript.clear();
-            session_allows
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
             if screen.state.enabled {
                 screen.restore_state(a);
             }
@@ -825,18 +808,12 @@ pub(super) async fn run_command(
             screen.compaction = Some(Compaction::start(agent, force, slot, bg_tx));
         }
         "resume" | "sessions" => {
-            let previous = sess.session_name.clone();
             if arg.is_empty() {
                 screen.open_sessions(bg_tx, "");
             } else if let Err(error) = resume_session(screen, slot, sess, arg).await {
                 if !matches!(screen.overlay, Some(Overlay::Output(_))) {
                     screen.push_notice(Level::Error, error);
                 }
-            } else if previous != sess.session_name {
-                session_allows
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clear();
             }
         }
         "provider" => {
@@ -929,7 +906,7 @@ pub(super) async fn run_command(
         }
         "yolo" => {
             let on = match arg.to_ascii_lowercase().as_str() {
-                "" => permission.get() != PermissionMode::Yolo,
+                "" => !permission.auto(),
                 "on" | "true" | "1" => true,
                 "off" | "false" | "0" => false,
                 _ => {
@@ -937,12 +914,8 @@ pub(super) async fn run_command(
                     return None;
                 }
             };
-            let next = if on {
-                PermissionMode::Yolo
-            } else {
-                PermissionMode::Edit
-            };
-            screen.set_permission(permission, next);
+            permission.set_auto(on);
+            screen.mode = permission.get();
         }
         "permission" => {
             if arg.is_empty() {
@@ -954,34 +927,50 @@ pub(super) async fn run_command(
             }
         }
         "allow" | "allows" => {
-            let mut allows = session_allows.lock().unwrap_or_else(|e| e.into_inner());
-            match arg.to_ascii_lowercase().as_str() {
-                "" => {
-                    if allows.is_empty() {
-                        screen.flash("No commands allowed for this session");
-                    } else {
-                        let list = allows
-                            .iter()
-                            .map(|summary| super::theme::sanitize_terminal(summary))
-                            .collect::<Vec<_>>()
-                            .join("\n\n");
-                        screen.push_notice(Level::Info,format!("Allowed this session\n{list}\n/allow clear   Ask again for these commands"));
+            if let Some(filter) = arg.strip_prefix("history") {
+                let filter = filter.trim().to_lowercase();
+                let mut rows = Vec::new();
+                let mut add = |id: u64, notes: &[String]| {
+                    for note in notes.iter().filter(|s| s.starts_with("Permission · ")) {
+                        let row = format!("#{id} {}", note.trim_start_matches("Permission · "));
+                        if row.to_lowercase().contains(&filter) {
+                            rows.push(row);
+                        }
                     }
+                };
+                for receipt in screen.transcript.task_receipts() {
+                    add(receipt.id, &receipt.audit.notes);
                 }
-                "clear" | "reset" => {
-                    let n = allows.len();
-                    allows.clear();
-                    drop(allows);
-                    screen.flash(if n == 0 {
-                        "No saved approvals"
-                    } else {
-                        "Session approvals cleared"
-                    });
+                if screen.busy {
+                    add(
+                        screen.current_task,
+                        &permission
+                            .history()
+                            .iter()
+                            .map(|n| format!("Permission · {n}"))
+                            .collect::<Vec<_>>(),
+                    );
                 }
-                _ => {
-                    drop(allows);
-                    screen.show_text(console::usage_for("/allow"));
+                if rows.is_empty() {
+                    rows.push("No matching decisions".into());
                 }
+                screen.report(
+                    "Approval history",
+                    super::theme::sanitize_terminal(&rows.join("\n")),
+                );
+            } else {
+                let cfg = sess.cfg.tools.allow_commands.as_deref().unwrap_or_default();
+                match permission.manage(std::path::Path::new(&screen.cwd), cfg, arg) {
+                    Ok(report) if arg.is_empty() => screen.report(
+                        "Effective permissions",
+                        super::theme::sanitize_terminal(&report),
+                    ),
+                    Ok(report) => {
+                        screen.push_notice(Level::Info, super::theme::sanitize_terminal(&report))
+                    }
+                    Err(e) => screen.push_notice(Level::Warn, e),
+                }
+                screen.mode = permission.get();
             }
         }
         "undo" => {
@@ -1069,6 +1058,18 @@ pub(super) async fn run_command(
             return Some(INIT_PROMPT.to_string());
         }
         "plan" | "todos" => {
+            if verb_key == "plan" && !arg.is_empty() {
+                match arg {
+                    "on" => permission.set(PermissionMode::Plan),
+                    "off" => permission.end_plan(),
+                    _ => {
+                        screen.show_text(console::usage_for("/plan"));
+                        return None;
+                    }
+                }
+                screen.mode = permission.get();
+                return None;
+            }
             let restricted = permission.get() == PermissionMode::Plan;
             if screen.todos.is_empty() {
                 screen.flash(if restricted {

@@ -568,6 +568,7 @@ fn pending_patch_pages_through_a_wide_line_and_switches_files_without_changing_v
         removed: 0,
         diff,
         accepted: i == 0,
+        ..Default::default()
     })
     .collect();
     s.overlay = Some(Overlay::Changeset(Changeset::new(files, Some(3))));

@@ -7,7 +7,7 @@ use super::{frame_rows, screen_text, stub_agent, test_screen};
 use crate::agent::tui::commands::run_command;
 use crate::agent::tui::overlay::Overlay;
 use crate::agent::tui::runtime::BackgroundEvent;
-use crate::agent::tui::{SessionAllows, SessionState};
+use crate::agent::tui::SessionState;
 use crate::tools::PermissionMode;
 
 #[test]
@@ -154,7 +154,6 @@ fn queue_report_lists_and_drops_follow_ups() {
         };
         let mut screen = test_screen();
         let perm = crate::tools::Permission::default();
-        let allows = SessionAllows::default();
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
         screen.queued.push_back("first task".into());
         screen.queued.push_back("second task".into());
@@ -165,7 +164,6 @@ fn queue_report_lists_and_drops_follow_ups() {
             &mut screen,
             &slot,
             &mut sess,
-            &allows,
             &perm,
             &bg_tx,
         )
@@ -188,7 +186,6 @@ fn queue_report_lists_and_drops_follow_ups() {
             &mut screen,
             &slot,
             &mut sess,
-            &allows,
             &perm,
             &bg_tx,
         )
@@ -201,7 +198,6 @@ fn queue_report_lists_and_drops_follow_ups() {
             &mut screen,
             &slot,
             &mut sess,
-            &allows,
             &perm,
             &bg_tx,
         )
@@ -214,36 +210,34 @@ fn queue_report_lists_and_drops_follow_ups() {
             &mut screen,
             &slot,
             &mut sess,
-            &allows,
             &perm,
             &bg_tx,
         )
         .await;
         assert!(screen.queued.is_empty());
 
-        allows.lock().unwrap().push("$ cargo test".to_string());
+        screen.cwd=std::env::current_dir().unwrap().display().to_string();
+        sess.cfg.tools.allow_commands=Some(vec!["cargo test".into()]);
         run_command(
             "allow",
             &mut screen,
             &slot,
             &mut sess,
-            &allows,
             &perm,
             &bg_tx,
         )
         .await;
-        assert!(screen_text(&screen).contains("cargo test"));
+        assert!(matches!(screen.overlay.take(),Some(Overlay::Output(v)) if v.raw().contains("cargo test")));
         run_command(
             "allow clear",
             &mut screen,
             &slot,
             &mut sess,
-            &allows,
             &perm,
             &bg_tx,
         )
         .await;
-        assert!(allows.lock().unwrap().is_empty());
+        assert!(perm.manage(std::path::Path::new(&screen.cwd),&["cargo test".into()],"").unwrap().contains("disabled this session"));
 
         // while a task runs the agent slot is empty; status/context/plan
         // still answer from the screen instead of saying "busy"
@@ -262,7 +256,6 @@ fn queue_report_lists_and_drops_follow_ups() {
                 &mut screen,
                 &busy_slot,
                 &mut sess,
-                &allows,
                 &perm,
                 &bg_tx,
             )
@@ -307,7 +300,6 @@ async fn a_project_command_expands_into_the_task() {
         scope: crate::agent::custom::Scope::Project,
     }];
     let perm = crate::tools::Permission::default();
-    let allows = SessionAllows::default();
     let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
     let follow = run_command(
@@ -315,7 +307,6 @@ async fn a_project_command_expands_into_the_task() {
         &mut screen,
         &slot,
         &mut sess,
-        &allows,
         &perm,
         &bg_tx,
     )
@@ -347,7 +338,6 @@ async fn reading_reports_and_retrying_an_empty_save_preserve_the_editor() {
         jobs: None,
     };
     let perm = crate::tools::Permission::default();
-    let allows = SessionAllows::default();
     let (sender, _) = tokio::sync::mpsc::unbounded_channel();
     let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
     screen
@@ -369,16 +359,7 @@ async fn reading_reports_and_retrying_an_empty_save_preserve_the_editor() {
         (99 - 15 - usize::from(screen.body_area.get().height)).div_ceil(2)
     );
     for command in ["status", "context", "plan", "usage", "usage models", "cost"] {
-        run_command(
-            command,
-            &mut screen,
-            &slot,
-            &mut sess,
-            &allows,
-            &perm,
-            &sender,
-        )
-        .await;
+        run_command(command, &mut screen, &slot, &mut sess, &perm, &sender).await;
         terminal.draw(|frame| screen.draw(frame)).unwrap();
         if command == "plan" {
             assert!(matches!(screen.overlay, Some(Overlay::Work(_))));
@@ -404,16 +385,7 @@ async fn reading_reports_and_retrying_an_empty_save_preserve_the_editor() {
         );
         assert_eq!(screen_text(&screen), original);
     }
-    run_command(
-        "save",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &sender,
-    )
-    .await;
+    run_command("save", &mut screen, &slot, &mut sess, &perm, &sender).await;
     assert_eq!(screen.feedback_text(), Some("Nothing to save yet"));
     assert!(crate::agent::session::load(&screen.session_name).is_err());
 }
@@ -431,7 +403,6 @@ async fn tui_commands_cover_the_shared_command_set() {
     };
     let mut screen = test_screen();
     let perm = crate::tools::Permission::default();
-    let allows = SessionAllows::default();
     let (bg_tx, mut bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
     for cmd in [
@@ -459,7 +430,7 @@ async fn tui_commands_cover_the_shared_command_set() {
         "retry",
     ] {
         let before = screen_text(&screen);
-        let follow = run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+        let follow = run_command(cmd, &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
         if cmd == "resume" {
             // The list loads independently of the later compaction task.
             assert!(matches!(
@@ -518,29 +489,11 @@ async fn tui_commands_cover_the_shared_command_set() {
     assert!(text.contains("unknown command"), "unknown:\n{text}");
 
     // `/help` opens the overlay rather than dumping text
-    run_command(
-        "help",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &bg_tx,
-    )
-    .await;
+    run_command("help", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
     assert!(matches!(screen.overlay, Some(Overlay::Help(_))));
     screen.overlay = None;
 
-    run_command(
-        "settings",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &bg_tx,
-    )
-    .await;
+    run_command("settings", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
     assert!(matches!(screen.overlay, Some(Overlay::Settings(_))));
     screen.close_overlay();
 
@@ -569,16 +522,7 @@ async fn tui_commands_cover_the_shared_command_set() {
             false,
         ));
     }
-    run_command(
-        "last 2",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &bg_tx,
-    )
-    .await;
+    run_command("last 2", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
     assert!(matches!(&screen.overlay, Some(Overlay::Output(view)) if view.raw() == output));
     screen.close_overlay();
     let mut term = Terminal::new(TestBackend::new(70, 20)).unwrap();
@@ -589,30 +533,12 @@ async fn tui_commands_cover_the_shared_command_set() {
     screen.current_task = 32;
     screen.last_task = Some("inspect a config".into());
     screen.show_task_result(crate::agent::tui::transcript::TaskStatus::Completed, None);
-    run_command(
-        "task 32",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &bg_tx,
-    )
-    .await;
+    run_command("task 32", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
     assert!(matches!(&screen.overlay, Some(Overlay::Receipt(panel)) if panel.id == 32));
     screen.close_overlay();
 
     // `/new` clears the transcript and repoints autosave
-    run_command(
-        "new demo",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &bg_tx,
-    )
-    .await;
+    run_command("new demo", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
     assert_eq!(
         sess.session_name, "demo",
         "session switched for later saves"
@@ -621,16 +547,7 @@ async fn tui_commands_cover_the_shared_command_set() {
     assert!(screen.transcript.is_empty());
 
     // compact takes the agent out and finishes in the background
-    run_command(
-        "compact",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &bg_tx,
-    )
-    .await;
+    run_command("compact", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
     assert!(screen.busy);
     let Some(BackgroundEvent::Compacted(Some(Ok(note)))) = bg_rx.recv().await else {
         panic!("the compact command did not finish successfully");
@@ -664,32 +581,23 @@ fn branch_command_switches_to_a_copy_and_clears_session_approvals() {
         let mut screen = test_screen();
         screen.session_name = source.clone();
         let perm = crate::tools::Permission::default();
-        let allows = SessionAllows::default();
-        allows.lock().unwrap().push("cargo test".into());
+        let grants = slot.lock().await.as_ref().unwrap().ctx.permission.clone();
+        grants.set_auto(true);
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
-        run_command(
-            "branch",
-            &mut screen,
-            &slot,
-            &mut sess,
-            &allows,
-            &perm,
-            &bg_tx,
-        )
-        .await;
+        run_command("branch", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
         assert!(matches!(screen.overlay, Some(Overlay::Branch(_))));
         assert_eq!(sess.session_name, source);
-        assert!(!allows.lock().unwrap().is_empty());
+        assert!(grants.auto());
         let mut editor =
             crate::agent::tui::overlay::Editor::new(crate::agent::tui::overlay::Field::Branch);
         editor.paste(&format!("{source}-copy"));
         screen.push_overlay(Overlay::Edit(editor));
-        screen.submit_edit(&slot, &mut sess, &allows).await.unwrap();
+        screen.submit_edit(&slot, &mut sess).await.unwrap();
         assert_ne!(sess.session_name, source);
         assert_eq!(screen.session_name, sess.session_name);
         assert!(
-            allows.lock().unwrap().is_empty(),
+            !grants.auto(),
             "a new branch starts with no session approvals"
         );
         let copy = crate::agent::session::load(&sess.session_name).unwrap();
@@ -726,8 +634,8 @@ fn history_branch_moves_first_question_to_draft_and_keeps_source() {
         };
         let mut screen = test_screen();
         screen.session_name = source.clone();
-        let allows = SessionAllows::default();
-        allows.lock().unwrap().push("cargo test".into());
+        let grants = slot.lock().await.as_ref().unwrap().ctx.permission.clone();
+        grants.set_auto(true);
         screen
             .save_now(slot.lock().await.as_ref().unwrap())
             .unwrap();
@@ -738,7 +646,7 @@ fn history_branch_moves_first_question_to_draft_and_keeps_source() {
         assert_eq!(panel.before(), None);
         panel.step(-1);
         screen
-            .create_history_branch(&slot, &mut sess, &allows, None)
+            .create_history_branch(&slot, &mut sess, None)
             .await
             .unwrap();
         assert!(screen.overlay.is_none());
@@ -747,7 +655,7 @@ fn history_branch_moves_first_question_to_draft_and_keeps_source() {
         assert_ne!(sess.session_name, source);
         assert_eq!(screen.session_name, sess.session_name);
         assert!(
-            allows.lock().unwrap().is_empty(),
+            !grants.auto(),
             "a new branch starts with no session approvals"
         );
         let copy = crate::agent::session::load(&sess.session_name).unwrap();
@@ -781,7 +689,6 @@ fn rename_preserves_identity_and_has_only_one_file() {
         };
         let mut screen = test_screen();
         let perm = crate::tools::Permission::default();
-        let allows = SessionAllows::default();
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
         let new_name = format!("rename-test-{}", std::process::id());
         sess.session_name = format!("immutable-{}", std::process::id());
@@ -793,7 +700,6 @@ fn rename_preserves_identity_and_has_only_one_file() {
             &mut screen,
             &slot,
             &mut sess,
-            &allows,
             &perm,
             &bg_tx,
         )
@@ -812,16 +718,7 @@ fn rename_preserves_identity_and_has_only_one_file() {
         );
         let _ = crate::agent::session::delete(&new_name);
 
-        run_command(
-            "rename ",
-            &mut screen,
-            &slot,
-            &mut sess,
-            &allows,
-            &perm,
-            &bg_tx,
-        )
-        .await;
+        run_command("rename ", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
         assert!(matches!(screen.overlay, Some(Overlay::Edit(_))));
         assert!(screen.input.text.is_empty());
         assert_eq!(screen.session_name, id);
@@ -852,11 +749,10 @@ fn ui_choices_are_persisted_to_the_config_file() {
         };
         let mut screen = test_screen();
         let perm = crate::tools::Permission::default();
-        let allows = SessionAllows::default();
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
         for cmd in ["theme nord", "details on"] {
-            run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+            run_command(cmd, &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
         }
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# keep"), "comments survive:\n{text}");
@@ -869,28 +765,10 @@ fn ui_choices_are_persisted_to_the_config_file() {
 
         // a session with no config file never claims to have saved
         sess.config_file = None;
-        run_command(
-            "theme light",
-            &mut screen,
-            &slot,
-            &mut sess,
-            &allows,
-            &perm,
-            &bg_tx,
-        )
-        .await;
+        run_command("theme light", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
         assert!(screen.transcript.is_empty());
         sess.config_file = Some(dir.clone());
-        run_command(
-            "sidebar hide",
-            &mut screen,
-            &slot,
-            &mut sess,
-            &allows,
-            &perm,
-            &bg_tx,
-        )
-        .await;
+        run_command("sidebar hide", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
         assert!(!screen.sidebar);
         assert!(screen_text(&screen).contains("Could not save sidebar"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -916,7 +794,6 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
             jobs: None,
         };
         let perm = crate::tools::Permission::default();
-        let allows = SessionAllows::default();
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
         let mut s = test_screen();
@@ -964,16 +841,7 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
         assert!(wide_text.contains("src/agent/tui.rs"), "{wide_text}");
 
         // `/sidebar off` hides it and persists `[ui] sidebar = false`
-        run_command(
-            "sidebar off",
-            &mut s,
-            &slot,
-            &mut sess,
-            &allows,
-            &perm,
-            &bg_tx,
-        )
-        .await;
+        run_command("sidebar off", &mut s, &slot, &mut sess, &perm, &bg_tx).await;
         assert!(!s.sidebar);
         wide.draw(|f| s.draw(f)).unwrap();
         let hidden_text = frame_rows(&wide).join("\n");
@@ -983,7 +851,7 @@ fn sidebar_shows_on_wide_screens_and_toggles_cleanly() {
         let parsed: crate::config::Config = toml::from_str(&saved).unwrap();
         assert_eq!(parsed.ui.sidebar, Some(false));
         for command in ["sidebar show", "sidebar hide", "sidebar"] {
-            run_command(command, &mut s, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+            run_command(command, &mut s, &slot, &mut sess, &perm, &bg_tx).await;
         }
         assert!(s.sidebar);
         assert_eq!(s.transcript.len(), 1);
@@ -1004,7 +872,6 @@ async fn init_runs_as_a_task_and_respects_existing_conventions() {
         jobs: None,
     };
     let perm = crate::tools::Permission::default();
-    let allows = SessionAllows::default();
     let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
     let dir = std::env::temp_dir().join(format!(
@@ -1019,43 +886,17 @@ async fn init_runs_as_a_task_and_respects_existing_conventions() {
     let mut screen = test_screen();
     screen.cwd = dir.display().to_string();
 
-    let follow = run_command(
-        "init",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &bg_tx,
-    )
-    .await
-    .expect("/init yields a task");
+    let follow = run_command("init", &mut screen, &slot, &mut sess, &perm, &bg_tx)
+        .await
+        .expect("/init yields a task");
     assert!(follow.contains("KAZI.md"), "{follow}");
 
     std::fs::write(dir.join("KAZI.md"), "# conventions").unwrap();
-    let blocked = run_command(
-        "init",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &bg_tx,
-    )
-    .await;
+    let blocked = run_command("init", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
     assert!(blocked.is_none(), "existing KAZI.md must not be replaced");
     assert!(screen_text(&screen).contains("already exists"));
 
-    let forced = run_command(
-        "init force",
-        &mut screen,
-        &slot,
-        &mut sess,
-        &allows,
-        &perm,
-        &bg_tx,
-    )
-    .await;
+    let forced = run_command("init force", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
     assert!(forced.is_some(), "force regenerates");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1073,14 +914,13 @@ async fn undo_counts_tasks_and_rejects_junk() {
     };
     let mut screen = test_screen();
     let perm = crate::tools::Permission::default();
-    let allows = SessionAllows::default();
     let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
     for cmd in ["undo 2", "undo"] {
-        run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+        run_command(cmd, &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
         assert!(screen_text(&screen).contains("nothing to undo"), "{cmd}");
     }
     for cmd in ["undo 0", "undo x", "undo -1"] {
-        run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+        run_command(cmd, &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
         assert!(
             screen_text(&screen).contains("usage: /undo"),
             "{cmd} must show usage"
@@ -1104,26 +944,15 @@ fn retry_returns_the_last_task() {
         let mut screen = test_screen();
         screen.last_task = Some("fix the test".into());
         let perm = crate::tools::Permission::default();
-        let allows = SessionAllows::default();
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
-        let follow = run_command(
-            "retry",
-            &mut screen,
-            &slot,
-            &mut sess,
-            &allows,
-            &perm,
-            &bg_tx,
-        )
-        .await;
+        let follow = run_command("retry", &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
         assert_eq!(follow.as_deref(), Some("fix the test"));
         for (cmd, expected) in [
             ("retry bad-option", ""),
             ("retry edit", "fix the test"),
             ("retry edit", "new draft"),
         ] {
-            let follow =
-                run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+            let follow = run_command(cmd, &mut screen, &slot, &mut sess, &perm, &bg_tx).await;
             assert!(follow.is_none());
             assert_eq!(screen.input.text, expected);
             if !expected.is_empty() {
@@ -1154,7 +983,6 @@ async fn retry_text_directly_or_edit_without_losing_a_draft() {
             &mut screen,
             &slot,
             &mut session,
-            &SessionAllows::default(),
             &crate::tools::Permission::default(),
             &sender,
         )
@@ -1270,7 +1098,6 @@ async fn cross_launch_undo_requires_visible_preview_and_rechecks_file() {
         &slot,
         &mut sess,
         &Default::default(),
-        &Default::default(),
         &tx,
     )
     .await;
@@ -1281,7 +1108,6 @@ async fn cross_launch_undo_requires_visible_preview_and_rechecks_file() {
             &mut screen,
             &slot,
             &mut sess,
-            &SessionAllows::default(),
             &crate::tools::Permission::default(),
             &tx,
         )

@@ -365,6 +365,7 @@ async fn discarded_conflict_keeps_external_edits_and_creates_no_checkpoint() {
         path: file.clone(),
         before: Some("old".into()),
         after: "proposed".into(),
+        ..Default::default()
     }];
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let reviewer = TuiReviewer::new(tx);
@@ -373,9 +374,11 @@ async fn discarded_conflict_keeps_external_edits_and_creates_no_checkpoint() {
         initial
             .reply
             .send(ReviewOutcome {
+                intent: Default::default(),
                 files: vec![ReviewedFile {
                     path: file.clone(),
                     accepted: true,
+                    ..Default::default()
                 }],
                 note: None,
             })
@@ -385,9 +388,11 @@ async fn discarded_conflict_keeps_external_edits_and_creates_no_checkpoint() {
         conflict
             .reply
             .send(ReviewOutcome {
+                intent: Default::default(),
                 files: vec![ReviewedFile {
                     path: file.clone(),
                     accepted: false,
+                    ..Default::default()
                 }],
                 note: Some("discard".into()),
             })
@@ -493,6 +498,7 @@ async fn review_refreshes_external_edits_and_archives_the_approved_diff() {
         tool: "write_file".into(),
         before: Some("base\n".into()),
         after: "edited\n".into(),
+        ..Default::default()
     }];
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let reviewer = TuiReviewer::new(tx);
@@ -508,11 +514,17 @@ async fn review_refreshes_external_edits_and_archives_the_approved_diff() {
             }
             ask.reply
                 .send(ReviewOutcome {
+                    intent: if round == 1 {
+                        crate::tools::ReviewIntent::Reread
+                    } else {
+                        Default::default()
+                    },
                     files: vec![ReviewedFile {
                         path: file.clone(),
                         accepted: true,
+                        ..Default::default()
                     }],
-                    note: (round == 1).then(|| "reread".into()),
+                    note: None,
                 })
                 .unwrap();
         }
@@ -579,6 +591,7 @@ fn review_conflicts_stop_the_whole_selection_and_preserve_external_files() {
             before: None,
             tool: "write_file".into(),
             after: "planned".into(),
+            ..Default::default()
         })
         .collect();
     let mut accepted = ReviewOutcome::accept_all(&changes);

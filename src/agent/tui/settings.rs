@@ -105,7 +105,7 @@ impl Row {
             (Self::Edit(Setting::Approvals), "edit") => "Edit",
             (Self::Edit(Setting::Approvals), "review") => "Review",
             (Self::Edit(Setting::Approvals), "read-only") => "Read-only",
-            (Self::Edit(Setting::Approvals), "yolo") => "YOLO",
+            (Self::Edit(Setting::Approvals), "yolo") => "Auto-approve",
             (Self::Edit(Setting::Theme), "dark") => "Dark",
             (Self::Edit(Setting::Theme), "light") => "Light",
             (Self::Edit(Setting::Theme), "nord") => "Nord",
@@ -132,10 +132,14 @@ impl Row {
             Self::Model => "Choose a model for this chat",
             Self::Effort => "Choose a provider level or use its default",
             Self::Edit(Setting::Approvals) => match choice.and_then(PermissionMode::parse) {
-                Some(PermissionMode::Plan) => "Plan only. No edits or commands.",
+                Some(PermissionMode::Plan) => {
+                    "No edits or commands. /plan off restores permissions."
+                }
                 Some(PermissionMode::ReadOnly) => "Read files. No edits or commands.",
-                Some(PermissionMode::Review) => "Review edits before saving. Confirm commands.",
-                Some(PermissionMode::Edit) => "Apply edits immediately. Confirm commands.",
+                Some(PermissionMode::Review) => "Review edits. Ask before untrusted commands.",
+                Some(PermissionMode::Edit) => {
+                    "Apply edits. Confirm deletion, overwrite moves and untrusted commands."
+                }
                 Some(PermissionMode::Yolo) => "No prompts for edits or commands.",
                 None => "Choose what needs approval",
             },

@@ -233,13 +233,16 @@ impl Tool for WriteFile {
         }
         // review mode: park the planned content instead of touching the disk
         if let Some(staging) = ctx.staged.as_ref().filter(|_| ctx.reviewing()) {
-            let before = super::checkpoint::read_text_lossy(&path);
-            staging.stage(super::checkpoint::StagedChange {
-                tool: self.name().to_string(),
-                path: path.clone(),
-                before,
-                after: content.to_string(),
-            });
+            staging.stage(
+                super::checkpoint::StagedChange::plan(
+                    self.name(),
+                    path,
+                    content.to_string(),
+                    None,
+                    false,
+                )
+                .map_err(ToolError::new)?,
+            )?;
             return Ok(format!(
                 "staged {rel} ({} bytes) for review — nothing written yet",
                 content.len()
@@ -289,19 +292,25 @@ impl Tool for DeleteFile {
         })
     }
     fn approval_summary(&self, args: &Value, ctx: &ToolCtx) -> Option<String> {
-        // deletion always asks, even when run_command is allowlisted: it is
-        // the one operation /undo can only fix if the checkpoint survived.
-        // Plan mode never asks: the run() gate refuses before any prompt
-        // could matter.
-        if matches!(
-            ctx.permission.get(),
-            crate::tools::PermissionMode::Yolo | crate::tools::PermissionMode::Plan
-        ) {
+        let dry = args
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !ctx.permission.get().writes_allowed()
+            || ctx.permission.get() == crate::tools::PermissionMode::Yolo
+            || (ctx.reviewing() && !dry)
+        {
             return None;
         }
-        let path = args.get("path").and_then(Value::as_str)?;
-        let abs = ctx.cwd.join(path);
-        Some(format!("delete {}?", abs.display()))
+        let abs = ctx.cwd.join(args.get("path").and_then(Value::as_str)?);
+        if dry {
+            Some(format!(
+                "Preview deletion only (no removal): {}",
+                abs.display()
+            ))
+        } else {
+            Some(format!("delete {}?", abs.display()))
+        }
     }
     async fn run(&self, args: &Value, ctx: &ToolCtx) -> Result<String, ToolError> {
         let rel = arg_path(args)?;
@@ -328,6 +337,19 @@ impl Tool for DeleteFile {
                 path.display(),
                 meta.len()
             ));
+        }
+        if let Some(staging) = ctx.staged.as_ref().filter(|_| ctx.reviewing()) {
+            staging.stage(
+                super::checkpoint::StagedChange::plan(
+                    self.name(),
+                    path,
+                    String::new(),
+                    None,
+                    false,
+                )
+                .map_err(ToolError::new)?,
+            )?;
+            return Ok(format!("staged deletion of {rel} for review"));
         }
         // checkpoint BEFORE deleting, so /undo can put the bytes back
         if let Some(cp) = &ctx.checkpointing {
@@ -390,6 +412,19 @@ impl Tool for MoveFile {
                 "{to:?} already exists; pass overwrite=true only if replacing it is intended",
             )));
         }
+        if let Some(staging) = ctx.staged.as_ref().filter(|_| ctx.reviewing()) {
+            staging.stage(
+                super::checkpoint::StagedChange::plan(
+                    self.name(),
+                    to,
+                    String::new(),
+                    Some(from),
+                    overwrite,
+                )
+                .map_err(ToolError::new)?,
+            )?;
+            return Ok(format!("staged move of {from_rel} -> {to_rel} for review"));
+        }
         if let Some(parent) = to.parent().filter(|p| !p.as_os_str().is_empty()) {
             tokio::fs::create_dir_all(parent)
                 .await
@@ -450,6 +485,153 @@ mod tests {
             reviewer: None,
             jobs: None,
         }
+    }
+
+    fn review_context(d: &std::path::Path) -> ToolCtx {
+        let mut ctx = ctx_for(d.to_owned(), None);
+        ctx.permission = crate::tools::Permission::new(crate::tools::PermissionMode::Review);
+        ctx.staged = Some(Arc::new(crate::tools::checkpoint::Staging::new()));
+        ctx
+    }
+
+    #[tokio::test]
+    async fn review_move_overwrite_and_delete_are_deferred_and_undoable() {
+        use crate::tools::{apply_reviewed, checkpoint::Checkpointing, ReviewOutcome};
+        use std::fs;
+        let d = tempdir("review-move");
+        let ctx = review_context(&d);
+        let staging = ctx.staged.as_ref().unwrap();
+        let cp = Checkpointing::new(d.join("store"));
+        let epoch = cp.open_task_epoch("review move and delete", 0, 0);
+        fs::write(d.join("src"), "new").unwrap();
+        fs::write(d.join("dest"), "old").unwrap();
+        fs::write(d.join("remove"), [0, 2, 4]).unwrap();
+        let dry = json!({"path":"remove","dry_run":true});
+        assert!(DeleteFile
+            .approval_summary(&dry, &ctx)
+            .unwrap()
+            .contains("no removal"));
+        DeleteFile.run(&dry, &ctx).await.unwrap();
+        assert!(staging.is_empty());
+        let delete = json!({"path":"remove"});
+        assert_eq!(DeleteFile.approval_summary(&delete, &ctx), None);
+        DeleteFile.run(&delete, &ctx).await.unwrap();
+        let mv_args = json!({"from":"src","to":"dest","overwrite":true});
+        MoveFile.run(&mv_args, &ctx).await.unwrap();
+        assert!(WriteFile
+            .run(&json!({"path":"src","content":"oops"}), &ctx)
+            .await
+            .is_err());
+        let changes = staging.take();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].kind(), "Delete");
+        assert_eq!(changes[1].kind(), "Move + overwrite");
+        assert_eq!(changes[1].display_path(&d), "src -> dest");
+        assert_eq!(fs::read_to_string(d.join("dest")).unwrap(), "old");
+        let verdict = ReviewOutcome::accept_all(&changes);
+        for (path, original) in [("src", "new"), ("dest", "old")] {
+            fs::write(d.join(path), "external").unwrap();
+            let results = apply_reviewed(&changes, &verdict, Some(&cp));
+            assert!(results.iter().all(Result::is_err));
+            assert!(d.join("remove").exists());
+            fs::write(d.join(path), original).unwrap();
+        }
+        fs::write(d.join("remove"), [0, 3, 4]).unwrap();
+        assert!(apply_reviewed(&changes, &verdict, Some(&cp))
+            .iter()
+            .all(Result::is_err));
+        fs::write(d.join("remove"), [0, 2, 4]).unwrap();
+        let results = apply_reviewed(&changes, &verdict, Some(&cp));
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        assert!(!d.join("remove").exists());
+        assert!(!d.join("src").exists());
+        assert_eq!(fs::read_to_string(d.join("dest")).unwrap(), "new");
+        let receipt = cp.task_changes(epoch).unwrap().unwrap();
+        cp.undo_task_changes(&receipt).unwrap();
+        assert_eq!(fs::read_to_string(d.join("dest")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(d.join("src")).unwrap(), "new");
+        assert_eq!(fs::read(d.join("remove")).unwrap(), [0, 2, 4]);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn review_directory_move_checks_contents_and_target() {
+        use crate::tools::{apply_reviewed, ReviewOutcome};
+        use std::fs;
+        let d = tempdir("review-dir");
+        let ctx = review_context(&d);
+        fs::create_dir(d.join("old")).unwrap();
+        fs::write(d.join("old/x"), "before").unwrap();
+        MoveFile
+            .run(&json!({"from":"old","to":"sub/new"}), &ctx)
+            .await
+            .unwrap();
+        assert!(!d.join("sub").exists());
+        let changes = ctx.staged.as_ref().unwrap().take();
+        let verdict = ReviewOutcome::accept_all(&changes);
+        assert_eq!(changes[0].kind(), "Move");
+        assert!(changes[0].diff(&d).unwrap().text.contains("1 entries"));
+        fs::write(d.join("old/x"), "edited").unwrap();
+        assert!(apply_reviewed(&changes, &verdict, None)[0].is_err());
+        assert!(!d.join("sub").exists());
+        fs::write(d.join("old/x"), "before").unwrap();
+        assert!(apply_reviewed(&changes, &verdict, None)[0].is_ok());
+        assert_eq!(fs::read_to_string(d.join("sub/new/x")).unwrap(), "before");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn review_partial_hunks_preserve_line_endings_and_rejected_files() {
+        use crate::tools::{apply_reviewed, ReviewIntent, ReviewOutcome};
+        use std::fs;
+        let d = tempdir("review-hunks");
+        let ctx = review_context(&d);
+        let unchanged = "middle\r\n".repeat(14);
+        fs::write(d.join("edit"), format!("before\r\n{unchanged}last")).unwrap();
+        WriteFile
+            .run(
+                &json!({"path":"edit","content":format!("after\r\n{unchanged}end\n")}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        WriteFile
+            .run(&json!({"path":"other","content":"no"}), &ctx)
+            .await
+            .unwrap();
+        let changes = ctx.staged.as_ref().unwrap().take();
+        assert_eq!(changes[0].kind(), "Overwrite");
+        assert_eq!(changes[1].kind(), "Create");
+        let mut verdict = ReviewOutcome::accept_all(&changes);
+        for intent in [
+            ReviewIntent::Revise,
+            ReviewIntent::Block,
+            ReviewIntent::Reread,
+        ] {
+            verdict.intent = intent;
+            assert!(apply_reviewed(&changes, &verdict, None)
+                .iter()
+                .all(Result::is_err));
+        }
+        verdict.intent = ReviewIntent::Decide;
+        verdict.files[0].hunks = vec![false, true];
+        verdict.files[1].accepted = false;
+        verdict.files[1].feedback = Some("Please leave this alone.\nJust this file.".into());
+        let results = apply_reviewed(&changes, &verdict, None);
+        assert!(results[0].is_ok());
+        assert!(results[1].is_err());
+        assert!(verdict
+            .report(&changes[0], &d, results[0].clone())
+            .contains("partially applied"));
+        assert!(verdict
+            .report(&changes[1], &d, results[1].clone())
+            .ends_with("Please leave this alone.\nJust this file."));
+        assert_eq!(
+            fs::read_to_string(d.join("edit")).unwrap(),
+            format!("before\r\n{unchanged}end\n")
+        );
+        assert!(!d.join("other").exists());
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[tokio::test]

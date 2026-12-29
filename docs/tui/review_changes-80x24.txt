@@ -2,10 +2,10 @@
                                                                                 
   Review changes · Task #3                                     1 of 2 selected  
                                                                                 
-   [x] src/greeting.py                                                  +2 −2   
-   [ ] tests/test_greeting.py                                           +1 −1   
+   [x] src/greeting.py                                             read +2 −2   
+   [ ] tests/test_greeting.py                                    unread +1 −1   
                                                                                 
-   src/greeting.py                                                              
+   Modify · src/greeting.py                                                     
        │ @@ -1,2 +1,2 @@                                                        
      1 │  def greet(name):                                                      
      2 │ -    return 'Hello ' + name                                            
@@ -21,4 +21,4 @@
                                                                                 
   ────────────────────────────────────────────────────────────────────────────  
                                                                                 
-   Enter apply 1                                                  Esc discard   
+   Enter review 1                                                 Esc discard   

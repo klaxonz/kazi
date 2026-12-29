@@ -80,6 +80,7 @@ pub struct EpochMeta {
     pub launch: u64,
 }
 
+pub(crate) mod shell;
 mod undo;
 
 /// Read-only selection for file-only undo. The private fields bind this
@@ -985,77 +986,8 @@ pub fn read_text_lossy(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// One planned file change parked in review mode.
-#[derive(Debug, Clone)]
-pub struct StagedChange {
-    /// Tool that planned the change (`write_file` / `apply_patch`).
-    pub tool: String,
-    /// Absolute path the change targets.
-    pub path: PathBuf,
-    /// Content before the change (`None` = the file does not exist yet).
-    pub before: Option<String>,
-    /// Content as it will be written when accepted.
-    pub after: String,
-}
-
-impl StagedChange {
-    /// Missing is distinct from empty. Never refresh an unreadable, binary or
-    /// redirected path into an apparently safe new file.
-    pub(crate) fn disk_text(&self) -> Result<Option<String>, String> {
-        let name = self.path.display();
-        for ancestor in self.path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
-            match std::fs::symlink_metadata(ancestor) {
-                Ok(meta) if meta.is_symlink() => {
-                    return Err(format!("{name} traverses a symbolic link"))
-                }
-                Ok(_) => (),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(e) => return Err(format!("cannot check {name}: {e}")),
-            }
-        }
-        match read_task_file(&self.path, MAX_DIFF_BYTES as usize) {
-            Ok((FileState::Missing, _)) => Ok(None),
-            Ok((FileState::File { .. }, Some(text))) => Ok(Some(text)),
-            Ok(_) => Err(format!(
-                "cannot review {name} as UTF-8 text within the file size limit"
-            )),
-            Err(e) => Err(format!("cannot check {name}: {e}")),
-        }
-    }
-
-    pub(crate) fn verify_base(&self) -> Result<(), String> {
-        if self.disk_text()? != self.before {
-            return Err(format!("{} changed during review", self.path.display()));
-        }
-        Ok(())
-    }
-
-    /// Displayed path: relative to `cwd` when it lives underneath it.
-    pub fn display_path(&self, cwd: &Path) -> String {
-        self.path
-            .strip_prefix(cwd)
-            .unwrap_or(&self.path)
-            .display()
-            .to_string()
-    }
-
-    /// Unified diff of the planned change (no change → `None`).
-    pub fn diff(&self, cwd: &Path) -> Option<crate::diff::UnifiedDiff> {
-        crate::diff::unified(
-            self.before.as_deref().unwrap_or(""),
-            &self.after,
-            &self.display_path(cwd),
-            3,
-        )
-    }
-
-    /// `+added` / `-removed` counts, computed from the diff.
-    pub fn counts(&self, cwd: &Path) -> (usize, usize) {
-        self.diff(cwd)
-            .map(|d| (d.added, d.removed))
-            .unwrap_or((0, 0))
-    }
-}
+mod review;
+pub use review::{ReviewBase, StagedChange};
 
 /// Review-mode staging area: write tools park their planned content here
 /// instead of touching the disk, and the engine turns the batch into a
@@ -1081,22 +1013,42 @@ impl Staging {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .find(|c| c.path == path)
+            .find(|c| c.path == path && c.is_text_edit())
             .map(|c| c.after.clone())
     }
 
     /// Park one change; replaces an earlier pending change for the same path
     /// while keeping the original position.
-    pub fn stage(&self, change: StagedChange) {
+    pub fn stage(&self, change: StagedChange) -> Result<(), super::ToolError> {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        match pending.iter_mut().find(|c| c.path == change.path) {
-            Some(existing) => {
-                // keep the ORIGINAL `before` so the diff stays truthful
-                existing.tool = change.tool;
+        for existing in pending.iter_mut() {
+            if existing.path == change.path && existing.is_text_edit() && change.is_text_edit() {
+                if change.tool == "write_file" {
+                    existing.tool = change.tool;
+                }
                 existing.after = change.after;
+                return Ok(());
             }
-            None => pending.push(change),
+            // A rename or deletion may not be approved via a different tool's
+            // selection. Require a separate reviewed round for dependent edits.
+            for first in std::iter::once(existing.path.as_path()).chain(existing.source()) {
+                for second in std::iter::once(change.path.as_path()).chain(change.source()) {
+                    if first.starts_with(second) || second.starts_with(first) {
+                        return Err(super::ToolError::new("This path overlaps a pending operation. Review it before making another change."));
+                    }
+                }
+            }
         }
+        pending.push(change);
+        Ok(())
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|c| c.path == path)
     }
 
     pub fn len(&self) -> usize {

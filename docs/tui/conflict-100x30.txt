@@ -2,11 +2,11 @@
   ────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                     
   Conflict · files changed on disk                                                 1 of 1 selected  
-   Reread before overwriting. Enter will not write.                                                 
+   Check files again. Reselect partial changes after rereading.                                     
                                                                                                     
-   [x] src/config.rs                                                                        +1 −1   
+   [x] src/config.rs                                                                   read +1 −1   
                                                                                                     
-   src/config.rs                                                                                    
+   Modify · src/config.rs                                                                           
        │ @@ -1 +1 @@                                                                                
      1 │ -const LIMIT: usize = 8;                                                                   
      1 │ +const LIMIT: usize = 12;                                                                  
@@ -27,4 +27,4 @@
                                                                                                     
   ────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                     
-   r reread   o overwrite selected                                                    Esc discard   
+   r reread   o overwrite                                                             Esc discard   

@@ -1115,7 +1115,7 @@ async fn run_once(
     cfg.api_key_for(&nick)?;
     if mode == crate::tools::PermissionMode::Review && fmt == OutputFmt::Text {
         eprintln!(
-            "{DIM}note: review mode has no prompt in 'kazi run' — staged changes are accepted automatically (use the TUI for per-file review){RESET}"
+            "{DIM}note: review mode has no prompt in 'kazi run' — staged changes are refused (use the TUI for per-file review){RESET}"
         );
     }
     let agent =

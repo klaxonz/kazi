@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::input::accepted_char;
 use super::transcript::Level;
@@ -93,15 +93,11 @@ impl crate::tools::Reviewer for TuiReviewer {
     ) -> crate::tools::ReviewOutcome {
         let mut outcome = self.review(cwd, changes).await;
         loop {
-            let mut conflict = outcome.note.as_deref() == Some("reread");
+            let mut conflict = outcome.intent == crate::tools::ReviewIntent::Reread;
             for change in changes.iter_mut().filter(|c| outcome.is_accepted(&c.path)) {
-                let current = match change.disk_text() {
-                    Ok(current) => current,
+                match change.refresh() {
+                    Ok(changed) => conflict |= changed,
                     Err(error) => return crate::tools::ReviewOutcome::reject_all(changes, error),
-                };
-                if current != change.before {
-                    change.before = current;
-                    conflict = true;
                 }
             }
             if !conflict {
@@ -122,6 +118,7 @@ impl TuiReviewer {
         let files = changes
             .iter()
             .map(|c| {
+                let prior = previous.and_then(|p| p.files.iter().find(|f| f.path == c.path));
                 let diff = c.diff(cwd);
                 let (added, removed) = diff.as_ref().map_or((0, 0), |d| (d.added, d.removed));
                 overlay::ChangesetFile {
@@ -129,7 +126,13 @@ impl TuiReviewer {
                     added,
                     removed,
                     diff: diff.map(|d| d.text).unwrap_or_default(),
-                    accepted: previous.is_none_or(|p| p.is_accepted(&c.path)),
+                    // A fresh diff can have different hunk boundaries. Never
+                    // silently expand a partial verdict into whole-file consent.
+                    accepted: previous.is_none()
+                        || prior.is_some_and(|f| f.accepted && !f.hunks.contains(&false)),
+                    kind: c.kind(),
+                    feedback: prior.and_then(|f| f.feedback.clone()),
+                    ..Default::default()
                 }
             })
             .collect();
@@ -159,17 +162,9 @@ impl TuiReviewer {
     }
 }
 
-/// Session-scoped "always allow" memory. Shared by every approver instance so
-/// it survives in-TUI agent rebuilds (`/provider`, `/model`) instead of
-/// forgetting approvals halfway through a session.
-pub type SessionAllows = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
-
-/// Channel-based approver for the TUI: the agent asks over a channel, the
-/// main loop renders the question and answers with a keystroke. Never touches
-/// stdin (raw mode owns it) and remembers "always" for the exact command.
+/// Only transports the decision. A display summary cannot identify a grant.
 pub struct TuiApprover {
     tx: tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
-    session_allows: SessionAllows,
     /// Task this approver belongs to (one per agent, so a rebuild gets a new
     /// one and a prompt always names its task).
     task: u64,
@@ -178,16 +173,8 @@ pub struct TuiApprover {
 
 impl TuiApprover {
     pub fn new(tx: tokio::sync::mpsc::UnboundedSender<ApprovalAsk>) -> Self {
-        Self::with_allows(tx, SessionAllows::default())
-    }
-
-    pub fn with_allows(
-        tx: tokio::sync::mpsc::UnboundedSender<ApprovalAsk>,
-        session_allows: SessionAllows,
-    ) -> Self {
         Self {
             tx,
-            session_allows,
             task: next_task_id(),
             origin: AskOrigin::Main,
         }
@@ -212,24 +199,12 @@ impl Approver for TuiApprover {
         };
         Some(Arc::new(Self {
             tx: self.tx.clone(),
-            session_allows: self.session_allows.clone(),
             task: self.task,
             origin,
         }))
     }
 
     async fn decide(&self, tool: &str, summary: &str) -> Decision {
-        let key = crate::tools::approval_key(summary);
-        if !key.is_empty()
-            && self
-                .session_allows
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .any(|p| p == &key)
-        {
-            return Decision::Allow;
-        }
         let (rtx, rrx) = tokio::sync::oneshot::channel();
         if self
             .tx
@@ -245,19 +220,7 @@ impl Approver for TuiApprover {
         {
             return Decision::Deny(None); // UI gone: fail closed
         }
-        match rrx.await {
-            Ok(Decision::AllowSession) => {
-                if !key.is_empty() {
-                    self.session_allows
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(key);
-                }
-                Decision::Allow
-            }
-            Ok(d) => d,
-            Err(_) => Decision::Deny(None),
-        }
+        rrx.await.unwrap_or(Decision::Deny(None))
     }
 }
 
@@ -265,7 +228,8 @@ pub(super) struct PendingApproval {
     pub(super) ask: ApprovalAsk,
     /// Explicit selection belongs to this prompt, never to the whole queue.
     pub(super) selection: Option<char>,
-    /// `r` was pressed: the next Enter denies with the typed reason.
+    /// The reason editor belongs to this request. A 'v' selection asks for
+    /// revision, otherwise the text is a constraint on a denial.
     pub(super) reason_mode: bool,
     pub(super) reason: String,
     /// First body row shown (long commands are scrollable).
@@ -273,6 +237,62 @@ pub(super) struct PendingApproval {
 }
 
 impl Screen {
+    /// Both kinds of review take the same focus precautions, including when
+    /// the preceding review was already dismissed before this one arrived.
+    pub(super) fn needs_review_focus(&mut self) -> bool {
+        std::mem::replace(&mut self.review_seen, true)
+            || !self.input.text.is_empty()
+            || self.input.has_unsent()
+            || self.overlay.is_some()
+    }
+
+    pub(super) fn pending_review_key(&mut self, key: KeyEvent) -> bool {
+        let Some(overlay::Overlay::Changeset(panel)) = &mut self.overlay else {
+            return false;
+        };
+        if !panel.draft_focus {
+            return false;
+        }
+        if key.code == KeyCode::F(2)
+            && key.modifiers.is_empty()
+            && key.kind == KeyEventKind::Press
+            && self.overlay_hit.get().is_some()
+        {
+            panel.draft_focus = false;
+            // Never dispatch a following key using the pending view's hits.
+            self.overlay_hit.set(None);
+        } else if key.kind != KeyEventKind::Release {
+            self.input.edit_key(key, usize::MAX, false);
+            panel.draft_preview = self.input.text.clone();
+        }
+        true
+    }
+
+    pub(super) fn paste_review(&mut self, text: &str) -> bool {
+        if let Some(pending) = self.front_approval_mut() {
+            if pending.reason_mode {
+                pending.reason.push_str(text);
+            } else {
+                pending.selection = None;
+                self.approval_draft_focus = true;
+                self.approval_viewport.set(Default::default());
+                self.input.paste(text);
+            }
+            return true;
+        }
+        if let Some(overlay::Overlay::Changeset(panel)) = &mut self.overlay {
+            panel.paste(text);
+            if !panel.editing() {
+                panel.draft_focus = true;
+                self.overlay_hit.set(None);
+                self.input.paste(text);
+                panel.draft_preview = self.input.text.clone();
+            }
+            return true;
+        }
+        false
+    }
+
     pub(super) fn front_approval(&self) -> Option<&PendingApproval> {
         self.approvals.front()
     }
@@ -292,8 +312,7 @@ impl Screen {
         approval.selection = None;
         let queued_behind = self.approvals.len();
         if queued_behind == 0 {
-            self.approval_draft_focus =
-                self.overlay.is_none() && !self.browse.get() && !self.input.text.is_empty();
+            self.approval_draft_focus = self.needs_review_focus();
         }
         let label = approval.ask.origin.label().to_string();
         let task = approval.ask.task;
@@ -332,8 +351,8 @@ impl Screen {
     }
 }
 
-/// Answer the modal approval prompt (y/a/n/r/Esc).
-pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::event::KeyEvent) {
+/// An explicit review key transfers focus but never grants permission.
+pub(super) fn handle_approval(screen: &mut Screen, key: &KeyEvent) {
     if key.kind == KeyEventKind::Release {
         return;
     }
@@ -349,22 +368,19 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
     if screen.approval_draft_focus {
         match key.code {
             KeyCode::Esc => {}
-            KeyCode::Tab => {
+            KeyCode::F(2)
+                if key.modifiers.is_empty()
+                    && key.kind == KeyEventKind::Press
+                    && screen
+                        .front_approval()
+                        .is_some_and(|p| viewport.id == p.ask.id && viewport.page > 0) =>
+            {
                 screen.approval_draft_focus = false;
+                screen.approval_viewport.set(Default::default());
                 return;
             }
             _ => {
-                match key.code {
-                    KeyCode::Backspace => screen.input.backspace(),
-                    KeyCode::Delete => screen.input.delete(),
-                    KeyCode::Left => screen.input.left(),
-                    KeyCode::Right => screen.input.right(),
-                    code => {
-                        if let Some(ch) = accepted_char(&code, key.modifiers) {
-                            screen.input.insert(ch);
-                        }
-                    }
-                }
+                screen.input.edit_key(*key, usize::MAX, false);
                 return;
             }
         }
@@ -382,12 +398,21 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
         if p.reason_mode {
             match key.code {
                 KeyCode::Enter => {
+                    if p.selection == Some('v') && p.reason.trim().is_empty() {
+                        return;
+                    }
                     let reason = std::mem::take(&mut p.reason);
-                    decision = Some(Decision::Deny(Some(reason)));
+                    decision = Some(if p.selection == Some('v') {
+                        Decision::Revise(reason)
+                    } else {
+                        Decision::Deny(Some(reason))
+                    });
                 }
                 KeyCode::Esc => {
+                    p.selection = None;
                     p.reason_mode = false;
                     p.reason.clear();
+                    screen.approval_viewport.set(Default::default());
                 }
                 KeyCode::Backspace => {
                     p.reason.pop();
@@ -414,7 +439,10 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
                     {
                         return;
                     }
-                    let keys = ['y', 'a', 'n', 'r'];
+                    let keys = viewport.choices();
+                    if keys.is_empty() {
+                        return;
+                    }
                     let index = p
                         .selection
                         .and_then(|selected| keys.iter().position(|&key| key == selected));
@@ -436,16 +464,25 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
                 KeyCode::Char('y') | KeyCode::Char('Y') if viewport.offers(p.ask.id, 'y') => {
                     Some(Decision::Allow)
                 }
-                KeyCode::Char('a') | KeyCode::Char('A') if viewport.offers(p.ask.id, 'a') => {
+                KeyCode::Char('t' | 'T') if viewport.offers(p.ask.id, 't') => {
+                    Some(Decision::AllowTask)
+                }
+                KeyCode::Char('a' | 'A') if viewport.offers(p.ask.id, 'a') => {
                     Some(Decision::AllowSession)
+                }
+                KeyCode::Char('b' | 'B') if viewport.offers(p.ask.id, 'b') => {
+                    Some(Decision::BlockTask)
                 }
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                     Some(Decision::Deny(None))
                 }
-                KeyCode::Char('r') | KeyCode::Char('R') => {
-                    p.selection = None;
+                KeyCode::Char(c @ ('r' | 'R' | 'v' | 'V'))
+                    if viewport.offers(p.ask.id, c.to_ascii_lowercase()) =>
+                {
+                    p.selection = Some(c.to_ascii_lowercase());
                     p.reason_mode = true;
                     p.reason.clear();
+                    screen.approval_viewport.set(Default::default());
                     None
                 }
                 _ => None,
@@ -457,10 +494,13 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
             return;
         };
         let verdict = match &decision {
-            Decision::Allow => "allowed",
-            Decision::AllowSession => "allowed (this command, this session)",
-            Decision::Deny(None) => "denied",
-            Decision::Deny(Some(_)) => "denied with a reason",
+            Decision::Allow => "manually allowed once".to_string(),
+            Decision::AllowTask => "manually allowed for this task".to_string(),
+            Decision::AllowSession => "manually allowed for this session".to_string(),
+            Decision::Deny(None) => "denied".to_string(),
+            Decision::Deny(Some(reason)) => format!("denied · {reason}"),
+            Decision::Revise(reason) => format!("revision requested · {reason}"),
+            Decision::BlockTask => "blocked commands and writes for this task".to_string(),
         };
         screen.audit.notes.push(format!(
             "{} · {} · {verdict} · {}",
@@ -469,6 +509,17 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
             p.ask.summary
         ));
         let feedback = match &decision {
+            Decision::BlockTask => Some((
+                Level::Warn,
+                "Commands and writes blocked for the rest of this task.".into(),
+            )),
+            Decision::Revise(_) => Some((
+                Level::Info,
+                "Revision requested · further commands require review.".into(),
+            )),
+            Decision::AllowTask => {
+                Some((Level::Info, "This command is allowed for this task.".into()))
+            }
             Decision::AllowSession => Some((
                 Level::Info,
                 "This command is allowed for this session.".to_string(),
@@ -484,9 +535,7 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &ratatui::crossterm::eve
         };
         let _ = p.ask.reply.send(decision);
         screen.approval_viewport.set(Default::default());
-        if screen.approvals.is_empty() {
-            screen.approval_draft_focus = false;
-        }
+        screen.approval_draft_focus = !screen.approvals.is_empty();
         if let Some((level, text)) = feedback {
             screen.push_notice(level, text);
         }

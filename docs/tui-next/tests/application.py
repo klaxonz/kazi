@@ -54,16 +54,19 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         ALLOW_CATALOG.wait(4)
-        self.data(200, {
-            "data": [
-                {
-                    "id": MODELS[0],
-                    "reasoning_levels": ["none", "low", "high", "max"],
-                    "max_output_tokens": 20000,
-                },
-                {"id": MODELS[1]},
-            ]
-        })
+        self.data(
+            200,
+            {
+                "data": [
+                    {
+                        "id": MODELS[0],
+                        "reasoning_levels": ["none", "low", "high", "max"],
+                        "max_output_tokens": 20000,
+                    },
+                    {"id": MODELS[1]},
+                ]
+            },
+        )
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -164,7 +167,9 @@ def native_settings(chat):
         chat.step("/effort" + ENTER, "Loading reasoning levels", missing=["◕ high"])
     finally:
         ALLOW_CATALOG.set()
-    chat.wait("◕ high", "○ none", "◎ Provider default", missing=["Loading reasoning levels"])
+    chat.wait(
+        "◕ high", "○ none", "◎ Provider default", missing=["Loading reasoning levels"]
+    )
     chat.step(ESC, "◎ " + MODELS[0], missing=["Reasoning effort"])
     chat.step("/output 12000" + ENTER, "Output · 12000")
     chat.step("/effort none" + ENTER, "○ " + MODELS[0])
@@ -177,7 +182,10 @@ def native_settings(chat):
     assert "temperature" not in body
     chat.step("/output default" + ENTER, "Output · default", "○ " + MODELS[0])
     chat.step("/effort default" + ENTER, "◎ " + MODELS[0])
-    print("Delayed catalog, explicit none, independent output limit and resets passed.", flush=True)
+    print(
+        "Delayed catalog, explicit none, independent output limit and resets passed.",
+        flush=True,
+    )
 
 
 def conversation(chat):
@@ -203,18 +211,30 @@ def conversation(chat):
         ("○", "default", "◎"),
     ]:
         chat.click(
-            dial, "Reasoning effort", "◔ low", "◕ high", "● max",
-            "○ none", "◎ Provider default", "Saves to config",
+            dial,
+            "Reasoning effort",
+            "◔ low",
+            "◕ high",
+            "● max",
+            "○ none",
+            "◎ Provider default",
+            "Saves to config",
         )
         label = target + " " + ("Provider default" if name == "default" else name)
         chat.click(label, "❯ " + label)
         chat.step(ENTER, target + " " + MODELS[0], missing=["Reasoning effort"])
         saved = (chat.home / "config.toml").read_text(encoding="utf8")
-        assert 'local/deepseek-chat' in saved and f'reasoning_effort = "{name}"' in saved
+        assert (
+            "local/deepseek-chat" in saved and f'reasoning_effort = "{name}"' in saved
+        )
     # The path appears temporarily above the draft. Wait for that feedback
     # to clear before comparing the two Settings frames across an F1 toggle.
-    chat.click("📁", predicate=lambda frame: str(chat.project) in frame.splitlines()[-3])
-    chat.wait("◎ " + MODELS[0], predicate=lambda frame: not frame.splitlines()[-3].strip())
+    chat.click(
+        "📁", predicate=lambda frame: str(chat.project) in frame.splitlines()[-3]
+    )
+    chat.wait(
+        "◎ " + MODELS[0], predicate=lambda frame: not frame.splitlines()[-3].strip()
+    )
     settings = chat.step(
         "\x1bOQ", "Settings", "Theme", missing=["Enter open", "Esc close", "in chat"]
     )
@@ -285,8 +305,15 @@ def conversation(chat):
         assert rows[-2].index("second") == rows[-1].index("另一行") == 5
         assert next(row for row in rows if "ONE-READY" in row).index("ONE-READY") == 5
     rows = chat.click(
-        "↑", "TWO-READY", "ONE-READY", "起点", "second", "另一行", "2.5k",
-        missing=["■", *TUTORIAL], predicate=empty_editor,
+        "↑",
+        "TWO-READY",
+        "ONE-READY",
+        "起点",
+        "second",
+        "另一行",
+        "2.5k",
+        missing=["■", *TUTORIAL],
+        predicate=empty_editor,
     )
     positions = [
         next(i for i, line in enumerate(rows) if v in line)
@@ -345,14 +372,17 @@ def work(chat):
     chat.step(
         "make-marker" + ENTER, "Review changes", "1 of 1 selected", "original", "KZ42"
     )
-    chat.wait("Enter apply", "Esc discard", missing=["Space toggle"])
-    chat.step(F1, "Space toggle", "Enter apply", "Esc discard")
-    chat.step(F1, "Enter apply", "Esc discard", missing=["Space toggle"])
-    chat.step(" ", "0 of 1 selected", missing=["Enter apply"])
-    chat.step(ENTER, "0 of 1 selected", missing=["Enter apply"])
+    chat.wait("Enter review 1", "Esc discard")
+    chat.step(F1, "Space toggle", "Enter review 1")
+    chat.step(F1, "Enter review 1", "Esc discard")
+    chat.step(" ", "0 of 1 selected", "Enter review 0")
+    chat.step(ENTER, "Confirm changes", "Discard", "marker.txt")
     assert marker.read_text(encoding="utf8") == "original\n"
-    chat.step(" ", "1 of 1 selected", "Enter apply")
-    chat.step(ENTER, "SAVED-LINE", "marker.txt", "Details", missing=["Review changes"])
+    chat.step(ESC, "0 of 1 selected")
+    chat.step(" ", "1 of 1 selected", "Enter review 1")
+    chat.step(ENTER, "Confirm changes", "y apply", "marker.txt")
+    assert marker.read_text(encoding="utf8") == "original\n"
+    chat.step("y", "SAVED-LINE", "marker.txt", "Details", missing=["Review changes"])
     assert marker.read_text(encoding="utf8") == "KZ42\n"
     chat.wait("⑂ ui-check", "SAVED-LINE", missing=["⑂ main"])
     chat.step("/diff" + ENTER, "marker.txt", "KZ42", "original")
@@ -382,7 +412,12 @@ def work(chat):
     chat.wait("Workspace", "queued-prompt")
     chat.step("\x02", "1 waiting", missing=["Workspace"])
     RELEASE.set()
-    chat.wait("FIRST-DONE", "FOLLOWUP-DONE", missing=["■", "1 waiting", *TUTORIAL], predicate=empty_editor)
+    chat.wait(
+        "FIRST-DONE",
+        "FOLLOWUP-DONE",
+        missing=["■", "1 waiting", *TUTORIAL],
+        predicate=empty_editor,
+    )
     chat.step("fail-sample" + ENTER, "HTTP 400", "Details")
     chat.step("/tasks" + ENTER, "fail-sample", "Tasks")
     chat.step(ESC, "HTTP 400", "60k")
@@ -416,11 +451,18 @@ def stop(chat):
     draft = "下一步检查日志"
     chat.step(draft, draft, "Queue  ■", missing=TUTORIAL)
     rows = chat.click(
-        "■", draft, "Task cancelled", "↑", missing=["■", "Queue  ", *TUTORIAL],
+        "■",
+        draft,
+        "Task cancelled",
+        "↑",
+        missing=["■", "Queue  ", *TUTORIAL],
         predicate=lambda frame: draft in frame.splitlines()[-1],
     )
     assert rows[-1].strip().startswith("╰─ " + draft)
-    print("Escape dismissed suggestions before cancellation. Stop click preserved the draft.", flush=True)
+    print(
+        "Escape dismissed suggestions before cancellation. Stop click preserved the draft.",
+        flush=True,
+    )
 
 
 def scrolling(chat):
@@ -477,7 +519,10 @@ def scrolling(chat):
     assert thumb(active=True) == initial
     chat.step(
         mouse(32, rows // 2, cols - 17),
-        "│", "↓ Latest", draft, missing=["check-001", "check-120"],
+        "│",
+        "↓ Latest",
+        draft,
+        missing=["check-001", "check-120"],
     )
     assert thumb(active=True)[-1] == rows // 2
     chat.step(mouse(32, 1, 3), "check-001", "│", "↓ Latest", draft)
@@ -485,7 +530,10 @@ def scrolling(chat):
     chat.step(mouse(32, rows, 3), "│", "check-120", draft, missing=["Latest"])
     assert thumb(active=True) == initial
     assert chat.step(release(rows, 3), "check-120", missing=["│", "┃"]) == tail
-    print("Scroll hover, wheel, paging, dragging, follow and draft preservation passed.", flush=True)
+    print(
+        "Scroll hover, wheel, paging, dragging, follow and draft preservation passed.",
+        flush=True,
+    )
 
 
 def run(exe):
@@ -512,7 +560,9 @@ def run(exe):
             ]:
                 env = {"NO_PROXY": "127.0.0.1"}
                 if test is scrolling:
-                    env.update(NO_COLOR="", TERM="xterm-256color", COLORTERM="truecolor")
+                    env.update(
+                        NO_COLOR="", TERM="xterm-256color", COLORTERM="truecolor"
+                    )
                 chat = Chat(tmp, args, binary=exe, extra=env)
                 try:
                     test(chat)

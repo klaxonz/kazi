@@ -67,13 +67,10 @@ async fn capture_pipe(
 pub const COMMAND_DENIED: &str =
     "the user declined to run this command. Do not retry it; acknowledge and propose a different approach.";
 
-/// Denial text for the model: a typed reason lets it *correct* the command
-/// instead of giving up on the approach.
+/// Preserve the user constraint without adding a retry instruction.
 pub fn command_denied(reason: Option<&str>) -> String {
-    match reason.map(str::trim).filter(|r| !r.is_empty()) {
-        Some(reason) => format!(
-            "the user declined to run this command. Their reason: {reason}\nFix the command along those lines and retry a corrected version if it still serves the task."
-        ),
+    match reason.filter(|r| !r.trim().is_empty()) {
+        Some(reason) => format!("the user declined to run this command. User constraint: {reason}"),
         None => COMMAND_DENIED.to_string(),
     }
 }
@@ -115,6 +112,7 @@ impl Tool for RunCommand {
             "type": "object",
             "properties": {
                 "command": {"type": "string", "description": "Full command line, e.g. `cargo test --lib`"},
+                "purpose": {"type":"string", "description":"What this command should accomplish, including expected effects"},
                 "cwd": {"type": "string", "description": "Optional working directory (default: launch directory)"},
                 "background": {"type": "boolean", "description": "Run detached and return a job id (default false). Use job_output to poll it."}
             },

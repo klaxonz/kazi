@@ -133,14 +133,14 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/plan",
-        args: "",
-        help: "see all steps in the current plan",
-        arg: ArgKind::No,
+        args: "[on|off]",
+        help: "show plan or pause and restore execution permissions",
+        arg: ArgKind::Toggle,
     },
     CmdSpec {
         name: "/allow",
-        args: "[clear]",
-        help: "list or clear session approvals",
+        args: "[history|add|revoke|clear]",
+        help: "inspect permissions, audit decisions or manage rules",
         arg: ArgKind::Flag,
     },
     CmdSpec {

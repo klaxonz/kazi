@@ -58,14 +58,9 @@ const RED: &str = "\x1b[31m";
 const YELLOW: &str = "\x1b[33m";
 const RESET: &str = "\x1b[0m";
 
-/// Terminal prompt approver: `y` once, `a` always (this session, per
-/// command prefix), anything else denies. A blocking stdin read is
-/// deliberate here — nothing else runs while we wait.
+/// CLI prompts collect a decision. The engine owns the grants.
 #[derive(Default)]
-pub struct StdinApprover {
-    /// Command prefixes approved for the rest of this session.
-    session_allows: std::sync::Mutex<Vec<String>>,
-}
+pub struct StdinApprover {}
 
 /// Pure answer mapping so the prompt logic is testable.
 fn decision_from_input(input: &str) -> Decision {
@@ -81,31 +76,18 @@ fn decision_from_input(input: &str) -> Decision {
 #[async_trait]
 impl Approver for StdinApprover {
     async fn decide(&self, tool: &str, summary: &str) -> Decision {
-        let key = crate::tools::approval_key(summary);
-        if !key.is_empty()
-            && self
-                .session_allows
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .any(|p| p == &key)
-        {
-            return Decision::Allow;
-        }
+        let remember = if tool == "run_command" {
+            "[a] exact command (session)"
+        } else {
+            ""
+        };
         print!(
-            "\n{YELLOW}[{tool}] requests approval{RESET}\n{summary}\napprove? [y] once  [a] always (session)  [n] no  — or type a reason to decline with it: "
+            "\n{YELLOW}[{tool}] requests approval{RESET}\n{summary}\napprove? [y] once  {remember}  [n] no  — or type a reason to decline with it: "
         );
         let _ = std::io::stdout().flush();
         let mut line = String::new();
         let _ = std::io::stdin().read_line(&mut line);
-        let decision = decision_from_input(&line);
-        if decision == Decision::AllowSession && !key.is_empty() {
-            self.session_allows
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(key);
-        }
-        decision
+        decision_from_input(&line)
     }
 }
 
@@ -151,12 +133,9 @@ pub fn render_event(ev: &AgentEvent) {
             let _ = std::io::stdout().flush();
         }
         AgentEvent::ChangesetPending { files } => {
-            // headless builds have no reviewer prompt: say so instead of
-            // pretending the write happened (the agent auto-accepts, and the
-            // per-file tool results follow)
             println!();
             println!(
-                "{YELLOW}>> changeset: {} file(s) staged (auto-accepted in this mode){RESET}",
+                "{YELLOW}>> changeset: {} file(s) staged (no interactive file review available){RESET}",
                 files.len()
             );
         }

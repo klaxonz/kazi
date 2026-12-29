@@ -127,7 +127,8 @@ impl Tool for ApplyPatch {
                 path: path.clone(),
                 before,
                 after: patched,
-            });
+                ..Default::default()
+            })?;
             let delta: i64 = replace.chars().count() as i64 - find.chars().count() as i64;
             return Ok(format!(
                 "staged a patch to {rel} at line {start_line} ({delta:+} chars) for review — nothing written yet"

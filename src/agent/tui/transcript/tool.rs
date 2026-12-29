@@ -178,6 +178,9 @@ fn command_diagnostic(message: &str) -> Option<std::borrow::Cow<'_, str>> {
             let reason = message
                 .strip_prefix("the user declined to run this command. Their reason: ")
                 .and_then(|rest| rest.strip_suffix("\nFix the command along those lines and retry a corrected version if it still serves the task."));
+            let reason = reason.or_else(|| {
+                message.strip_prefix("the user declined to run this command. User constraint: ")
+            });
             Some(match reason {
                 Some(reason) => format!("Reason  {reason}").into(),
                 None => message.into(),

@@ -3,8 +3,8 @@
                                                                                                                         
   Review changes · Task #3                                                                             1 of 2 selected  
                                                                                                                         
-   [x] src/greeting.py      +2 −2     src/greeting.py                                                                   
-   [ ] tests/…t_greeting.py +1 −1         │ @@ -1,2 +1,2 @@                                                             
+   [x] src/greeting.py read +2 −2     Modify · src/greeting.py                                                          
+   [ ] tests/…ing.py unread +1 −1         │ @@ -1,2 +1,2 @@                                                             
                                         1 │  def greet(name):                                                           
                                         2 │ -    return 'Hello ' + name                                                 
                                         2 │ +    return f'Hello, {name}!'                                               
@@ -31,4 +31,4 @@
                                                                                                                         
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                         
-   Enter apply 1                                                                                          Esc discard   
+   Enter review 1   Space toggle   f feedback   v revise                                                  Esc discard   

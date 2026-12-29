@@ -35,8 +35,7 @@ use super::shortcuts::{self, Action};
 use super::theme;
 use super::transcript::{Level, TaskStatus};
 use super::{
-    Agent, AgentEvent, ApprovalAsk, ChangesetAsk, Screen, SessionAllows, SessionState, TuiApprover,
-    TuiReviewer,
+    Agent, AgentEvent, ApprovalAsk, ChangesetAsk, Screen, SessionState, TuiApprover, TuiReviewer,
 };
 use crate::tools::checkpoint::TaskChanges;
 use crate::tools::{Approver, PermissionMode};
@@ -395,9 +394,7 @@ pub async fn chat_loop_with_config(
     };
     let (ask_tx, ask_rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
     let (review_tx, review_rx) = tokio::sync::mpsc::unbounded_channel::<ChangesetAsk>();
-    let session_allows = SessionAllows::default();
-    let approver: Arc<dyn Approver> =
-        Arc::new(TuiApprover::with_allows(ask_tx, session_allows.clone()));
+    let approver: Arc<dyn Approver> = Arc::new(TuiApprover::new(ask_tx));
     let mut agent = Agent::local_cli_with_approver(
         &cfg,
         provider.as_deref(),
@@ -405,8 +402,16 @@ pub async fn chat_loop_with_config(
         approver,
         mode,
     )?;
+    if mode == crate::tools::PermissionMode::Yolo {
+        let prior = Agent::initial_mode(&cfg, false);
+        if prior != mode {
+            agent.ctx.permission.set(prior);
+            agent.ctx.permission.set(mode);
+        }
+    }
     let checkpointing = agent.ctx.checkpointing.clone();
     agent.ctx.reviewer = Some(Arc::new(TuiReviewer::new(review_tx)));
+    agent.configure_routing(&cfg);
     use crate::agent::session as store;
     let mut initial = None;
     if resume.is_some() {
@@ -451,7 +456,6 @@ pub async fn chat_loop_with_config(
         initial,
         ask_rx,
         &mut sess,
-        session_allows,
         review_rx,
     )
     .await
@@ -486,7 +490,6 @@ pub async fn chat_loop_tui(
     on_session_save: impl Fn(&str, &Agent),
     approval_rx: tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
     sess: &mut SessionState,
-    session_allows: SessionAllows,
     review_rx: tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
 ) -> anyhow::Result<u8> {
     run_tui(
@@ -500,7 +503,6 @@ pub async fn chat_loop_tui(
         None,
         approval_rx,
         sess,
-        session_allows,
         review_rx,
     )
     .await
@@ -516,7 +518,6 @@ async fn run_tui(
     initial: Option<super::session::Switch>,
     mut approvals: tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
     sess: &mut SessionState,
-    session_allows: SessionAllows,
     mut review_rx: tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
 ) -> anyhow::Result<(u8, Option<Result<(), String>>)> {
     let provider_desc = agent.provider().describe();
@@ -631,7 +632,6 @@ async fn run_tui(
         &mut approvals,
         &permission,
         sess,
-        &session_allows,
         &mut background,
         &bg_tx,
         &mut review_rx,
@@ -683,7 +683,6 @@ async fn handle_switch_key(
     key: KeyEvent,
     slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
     sess: &mut SessionState,
-    allows: &SessionAllows,
     cancel: Option<&AtomicBool>,
 ) -> bool {
     use super::session::{open_target, Switch};
@@ -734,7 +733,6 @@ async fn handle_switch_key(
     match result {
         Ok(()) => {
             screen.close_all_overlays();
-            allows.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
         Err(e) => screen.report("Could not switch", e),
     }
@@ -754,7 +752,6 @@ async fn tui_inner(
     approvals: &mut tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
     permission: &crate::tools::Permission,
     sess: &mut SessionState,
-    session_allows: &SessionAllows,
     background: &mut tokio::sync::mpsc::UnboundedReceiver<BackgroundEvent>,
     bg_tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,
     reviews: &mut tokio::sync::mpsc::UnboundedReceiver<ChangesetAsk>,
@@ -833,10 +830,6 @@ async fn tui_inner(
                     .await
                 {
                     Ok(()) => {
-                        session_allows
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clear();
                         screen.close_all_overlays();
                     }
                     Err(e) => screen.push_notice(Level::Warn, e),
@@ -1009,6 +1002,10 @@ async fn tui_inner(
                 screen.changeset_reply = Some((ask.paths, ask.reply));
                 let mut panel = overlay::Changeset::new(ask.files, (screen.current_task != 0).then_some(screen.current_task));
                 panel.conflict = ask.conflict;
+                panel.draft_focus = screen.needs_review_focus();
+                if panel.draft_focus {
+                    panel.draft_preview = screen.input.text.clone();
+                }
                 screen.push_overlay(Overlay::Changeset(panel));
             }
 
@@ -1098,6 +1095,13 @@ async fn tui_inner(
                             None
                         }
                     };
+                    for row in permission.finish(){
+                        if row.starts_with("Auto ·") || row.starts_with("Shell ·"){
+                            screen.push_notice(Level::Info,super::theme::sanitize_terminal(&row));
+                        }
+                        screen.audit.notes.push(format!("Permission · {row}"));
+                    }
+                    screen.mode=permission.get();
                     screen.audit.epoch = epoch;
                     if screen.changeset_reply.take().is_some() && matches!(screen.overlay, Some(Overlay::Changeset(_))) {
                         screen.close_overlay();
@@ -1170,6 +1174,7 @@ async fn tui_inner(
                         handle_approval(screen, &key);
                         continue;
                     }
+                    if screen.pending_review_key(key) { continue; }
 
                     if let Some(Overlay::Output(view))=&mut screen.overlay {
                         if let Some((id,action))=view.recovery {
@@ -1193,7 +1198,7 @@ async fn tui_inner(
                             continue;
                         }
                     }
-                    if handle_switch_key(screen, key, &shared_agent, sess, session_allows, current_cancel.as_deref()).await {
+                    if handle_switch_key(screen, key, &shared_agent, sess, current_cancel.as_deref()).await {
                         continue;
                     }
                     // A palette choice borrows the composer until submit or Esc.
@@ -1482,7 +1487,7 @@ async fn tui_inner(
                         }
                         if rewind_action != overlay::rewind::Action::None {
                             let mut guard=shared_agent.lock().await;
-                            if let Some(agent)=guard.as_mut() { screen.handle_history_action(agent, rewind_action,session_allows,sess); }
+                            if let Some(agent)=guard.as_mut() { screen.handle_history_action(agent, rewind_action,sess); }
                             continue;
                         }
                         if apply_restore {
@@ -1501,7 +1506,7 @@ async fn tui_inner(
                             continue;
                         }
                         if submit_edit {
-                            if let Err(error) = screen.submit_edit(&shared_agent, sess, session_allows).await {
+                            if let Err(error) = screen.submit_edit(&shared_agent, sess).await {
                                 if let Some(Overlay::Edit(panel)) = &mut screen.overlay {
                                     panel.error = Some(error);
                                 }
@@ -1558,7 +1563,7 @@ async fn tui_inner(
                                 } else {
                                     let parent = screen.overlay.take();
                                     screen.menu_keys = false;
-                                    run_command(command.trim_start_matches('/'), screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
+                                    run_command(command.trim_start_matches('/'), screen, &shared_agent, sess, permission, bg_tx).await;
                                     if screen.overlay.is_some() {
                                         screen.overlay_parents.extend(parent);
                                     } else {
@@ -1644,32 +1649,34 @@ async fn tui_inner(
                             if let Some((paths, reply)) = screen.changeset_reply.take() {
                                 // Approval is provisional until the reviewer rechecks the disk.
                                 // ToolEnd reports the actual result once per call.
-                                let note = match review {
-                                    ReviewAction::Discard => Some("the user discarded the changeset without writing any files".into()),
-                                    ReviewAction::Reread => Some("reread".into()),
-                                    _ => None,
+                                use crate::tools::ReviewIntent;
+                                let intent = match &review {
+                                    ReviewAction::Reread => ReviewIntent::Reread,
+                                    ReviewAction::Block => ReviewIntent::Block,
+                                    ReviewAction::Revise(_) => ReviewIntent::Revise,
+                                    _ => ReviewIntent::Decide,
                                 };
                                 let verdicts = paths.into_iter().zip(files).map(|(path, file)| {
-                                    let action = match review {
+                                    let action = match &review {
                                         ReviewAction::Reread => "reread requested",
+                                        ReviewAction::Block => "blocked for task",
+                                        ReviewAction::Revise(_) => "revision requested",
                                         _ if !file.accepted => "rejected",
+                                        _ if file.hunks.contains(&false) => "partial selection",
                                         ReviewAction::Overwrite => "overwrite approved",
                                         _ => "approved pending disk check",
                                     };
-                                    screen.audit.notes.push(format!("Review · {action} · {}", file.path));
-                                    crate::tools::ReviewedFile { path, accepted: file.accepted }
+                                    screen.audit.notes.push(format!("Review · {action} · {} {}", file.kind,file.path));
+                                    crate::tools::ReviewedFile { path, accepted: file.accepted, feedback:file.feedback, hunks:file.hunks }
                                 }).collect();
-                                let _ = reply.send(crate::tools::ReviewOutcome { files: verdicts, note });
+                                let note=if let ReviewAction::Revise(reason)=review {Some(reason)}else{None};
+                                let _ = reply.send(crate::tools::ReviewOutcome { files: verdicts, note, intent });
                             }
                         }
                         if let Some((prefix, found)) = resume {
-                            let previous = sess.session_name.clone();
                             let result=resume_session(screen,&shared_agent,sess,&prefix).await;
                             match result {
                                 Ok(()) => {
-                                    if previous != sess.session_name {
-                                        session_allows.lock().unwrap_or_else(|e| e.into_inner()).clear();
-                                    }
                                     // A successful switch also dismisses any search or
                                     // model picker belonging to the previous conversation.
                                     screen.close_all_overlays();
@@ -1714,7 +1721,7 @@ async fn tui_inner(
                                 screen.cmd_sel.set(0);
                             }
                             Action::Models => {
-                                run_command("model", screen, &shared_agent, sess, session_allows, permission, bg_tx).await;
+                                run_command("model", screen, &shared_agent, sess, permission, bg_tx).await;
                             }
                             Action::Sidebar => screen.set_preference(sess, Preference::Sidebar(!screen.sidebar)),
                             Action::Details => screen.set_preference(sess, Preference::ToolOutput(!screen.transcript.details())),
@@ -1796,7 +1803,7 @@ async fn tui_inner(
                             let task = if command {
                                 screen.record_input(&text, true);
                                 run_command(text[1..].trim(), screen, &shared_agent, sess,
-                                    session_allows, permission, bg_tx).await
+                                    permission, bg_tx).await
                             } else if screen.busy {
                                 screen.enqueue(text);
                                 None
@@ -1866,6 +1873,9 @@ async fn tui_inner(
                         continue;
                     }
                     let position = Position::new(me.column, me.row);
+                    if matches!(&screen.overlay,Some(Overlay::Changeset(panel)) if panel.draft_focus) {
+                        continue;
+                    }
                     if screen.overlay.is_some() {
                         match me.kind {
                             MouseEventKind::ScrollUp => screen.overlay_scroll(-1, position),
@@ -1939,7 +1949,7 @@ async fn tui_inner(
                                     ComposerAction::ToggleSidebarSection(section) => screen.sidebar_folds.toggle(section),
                                     ComposerAction::Key(_) => {}
                                     ComposerAction::Command(command) => {
-                                        if let Some(task) = run_command(command, screen, &shared_agent, sess, session_allows, permission, bg_tx).await {
+                                        if let Some(task) = run_command(command, screen, &shared_agent, sess, permission, bg_tx).await {
                                             screen.focus_input();
                                             if let Some((handle, cancel)) = launch_task(screen, &sess.cfg, &shared_agent, &tx, task, None).await {
                                                 runner = Some(handle);
@@ -1967,9 +1977,8 @@ async fn tui_inner(
                 }
                 Some(Ok(CtEvent::Paste(text))) => {
                     screen.draft_changed();
-                    if screen.approval_draft_focus {
-                        screen.input.paste(&text);
-                    } else if !screen.has_approval() {
+                    if screen.paste_review(&text) { continue; }
+                    if !screen.has_approval() {
                         if let Some(reader) = screen.overlay.as_mut().and_then(Overlay::reader_mut) {
                             reader.paste(&text);
                             continue;
@@ -2038,6 +2047,13 @@ async fn tui_inner(
                     changes,
                     epoch,
                 } => {
+                    for row in permission.finish() {
+                        if row.starts_with("Auto ·") || row.starts_with("Shell ·") {
+                            screen.push_notice(Level::Info, super::theme::sanitize_terminal(&row));
+                        }
+                        screen.audit.notes.push(format!("Permission · {row}"));
+                    }
+                    screen.mode = permission.get();
                     screen.audit.epoch = epoch;
                     let status = match result {
                         Ok(_) => TaskStatus::Completed,

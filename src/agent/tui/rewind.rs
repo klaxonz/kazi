@@ -2,7 +2,7 @@
 //! log and cannot identify a point in a resumed (or compacted) chat.
 use super::overlay::rewind::{Action, Rewind, Scope};
 use super::session::replay_history;
-use super::{theme, Agent, Level, Overlay, Screen, SessionAllows, SessionState};
+use super::{theme, Agent, Level, Overlay, Screen, SessionState};
 use crate::agent::session;
 use crate::llm::{Message, Role};
 use crate::tools::checkpoint::UndoPreview;
@@ -161,7 +161,6 @@ impl Screen {
         &mut self,
         agent: &mut Agent,
         action: Action,
-        allows: &SessionAllows,
         sess: &SessionState,
     ) {
         if action == Action::Close {
@@ -181,7 +180,8 @@ impl Screen {
                     .ok_or("Review this question first.")?;
                 self.apply_selection(agent, selection, scope)?;
                 if scope != Scope::Files {
-                    allows.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                    agent.ctx.permission.reset_session();
+                    self.mode = agent.ctx.permission.get();
                     if let Some(jobs) = &sess.jobs {
                         jobs.stop_all();
                     }
@@ -388,12 +388,8 @@ mod tests {
             self.act(Action::Review(idx));
         }
         fn act(&mut self, action: Action) {
-            self.screen.handle_history_action(
-                &mut self.agent,
-                action,
-                &Default::default(),
-                &self.sess,
-            );
+            self.screen
+                .handle_history_action(&mut self.agent, action, &self.sess);
         }
         fn saved_len(&self) -> usize {
             session::load(&self.sess.session_name)

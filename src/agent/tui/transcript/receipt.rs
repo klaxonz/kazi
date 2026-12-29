@@ -195,9 +195,31 @@ impl TaskReceipt {
             })
     }
 
+    fn restricted(&self) -> usize {
+        self.audit
+            .notes
+            .iter()
+            .filter(|n| {
+                n.starts_with("Permission · Denied ·") || n.starts_with("Permission · Blocked ·")
+            })
+            .count()
+    }
+
     pub(in crate::agent::tui) fn outcome(&self) -> &str {
         if self.status == TaskStatus::Completed && self.check_failed() {
             "Finished with a failed check"
+        } else if self.status == TaskStatus::Completed && self.restricted() > 0 {
+            if self.changes.is_some()
+                || self
+                    .audit
+                    .notes
+                    .iter()
+                    .any(|n| n.starts_with("Permission · Executed ·"))
+            {
+                "Partially completed"
+            } else {
+                "Restricted"
+            }
         } else {
             self.status.label()
         }
@@ -208,6 +230,7 @@ impl TaskReceipt {
     pub(super) fn show_inline(&self, latest: bool) -> bool {
         self.status != TaskStatus::Completed
             || self.changes.is_some()
+            || self.restricted() > 0
             || self.check_failed()
             || (latest && self.audit.usage.is_some())
     }
@@ -313,8 +336,10 @@ impl TaskReceipt {
                 || self.status == TaskStatus::Cancelled
                 || self.check_failed());
         let top = out.len();
-        let simple =
-            self.status == TaskStatus::Completed && self.changes.is_none() && !self.check_failed();
+        let simple = self.status == TaskStatus::Completed
+            && self.changes.is_none()
+            && !self.check_failed()
+            && self.restricted() == 0;
         if simple {
             let mut label = self.elapsed_label();
             if let Some(usage) = &self.audit.usage {
@@ -349,6 +374,10 @@ impl TaskReceipt {
         let indent = if panel { indent + 2 } else { indent };
         let changed = self.changes.as_ref().filter(|_| latest && !self.undone);
         let status = match &self.status {
+            TaskStatus::Completed if self.restricted() > 0 => Some(Span::styled(
+                format!("{} · {} denied/blocked", self.outcome(), self.restricted()),
+                Style::default().fg(theme.warn),
+            )),
             TaskStatus::Completed if changed.is_some() => {
                 let label = if self.check_failed() {
                     format!("Task #{}", self.id)

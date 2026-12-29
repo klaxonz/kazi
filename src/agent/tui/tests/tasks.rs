@@ -123,7 +123,7 @@ fn history_handles_small_screens_and_all_palettes() {
 }
 
 async fn retry(screen: &mut Screen, command: &str) -> Option<String> {
-    use crate::agent::tui::{commands::run_command, SessionAllows, SessionState};
+    use crate::agent::tui::{commands::run_command, SessionState};
     let slot = std::sync::Arc::new(tokio::sync::Mutex::new(Some(super::stub_agent())));
     let mut session = SessionState {
         cfg: Default::default(),
@@ -139,7 +139,6 @@ async fn retry(screen: &mut Screen, command: &str) -> Option<String> {
         screen,
         &slot,
         &mut session,
-        &SessionAllows::default(),
         &crate::tools::Permission::default(),
         &sender,
     )

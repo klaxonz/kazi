@@ -11,10 +11,10 @@
      $ git push --force origin main                         
        cwd: D:/Code/init/kazi                               
      ▲ Force push can overwrite commits.                    
-       y Allow once                                         
-       a Allow this exact command for this session          
-       n Deny                                               
-       r Give a reason                                      
+       y Allow once              n Deny                     
+       t Same cmd/task           r Give a reason            
+       a Same cmd/session        v Request revision         
+       b Block task writes and commands                     
                              ↑/↓ select · Enter confirm     
     Esc deny this · task may continue                       
     Ctrl+C stop entire task                                 

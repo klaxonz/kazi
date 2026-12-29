@@ -43,13 +43,12 @@ impl Screen {
         }
     }
     pub(super) fn enter_project(&mut self, a: &Agent, sess: &mut SessionState) {
-        use crate::tools::PermissionMode;
         if let Some(jobs) = &sess.jobs {
             jobs.stop_all();
         }
         sess.jobs = a.ctx.jobs.clone();
-        self.mode = a.ctx.permission.get().min(PermissionMode::Edit);
-        a.ctx.permission.set(self.mode);
+        a.ctx.permission.reset_session();
+        self.mode = a.ctx.permission.get();
         self.cwd = a.ctx.cwd.display().to_string();
         self.git_branch = None;
         self.customs = crate::agent::custom::discover(&a.ctx.cwd);
@@ -717,20 +716,14 @@ mod tests {
             &slot,
             &mut session,
             &Default::default(),
-            &Default::default(),
             &tx,
         )
         .await;
         let mut agent = slot.lock().await.take().unwrap();
         assert_eq!(agent.history.msgs_len(), 2);
         use super::super::overlay::rewind::{Action, Scope};
-        screen.handle_history_action(&mut agent, Action::Review(1), &Default::default(), &session);
-        screen.handle_history_action(
-            &mut agent,
-            Action::Apply(1, Scope::Chat),
-            &Default::default(),
-            &session,
-        );
+        screen.handle_history_action(&mut agent, Action::Review(1), &session);
+        screen.handle_history_action(&mut agent, Action::Apply(1, Scope::Chat), &session);
         assert_eq!(agent.history.msgs_len(), 1);
         assert!(screen_text(&screen).contains("keep me"));
         assert!(!screen_text(&screen).contains("removed prompt"));
@@ -763,7 +756,6 @@ mod tests {
                 &mut restored,
                 &slot,
                 &mut session,
-                &Default::default(),
                 &Default::default(),
                 &tx,
             )

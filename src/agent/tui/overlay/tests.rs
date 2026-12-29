@@ -281,6 +281,7 @@ fn pending_changes_show_the_write_action_at_narrow_widths() {
             removed: 0,
             diff: "@@ -0,0 +1 @@\n+new line".into(),
             accepted: true,
+            ..Default::default()
         }],
         Some(3),
     )));
@@ -291,7 +292,7 @@ fn pending_changes_show_the_write_action_at_narrow_widths() {
     assert!(
         frame
             .lines()
-            .any(|line| line.trim_start().starts_with("Enter apply 1 ")
+            .any(|line| line.trim_start().starts_with("Enter review 1 ")
                 && line.trim_end().ends_with("Esc discard")),
         "{frame}"
     );
@@ -300,8 +301,8 @@ fn pending_changes_show_the_write_action_at_narrow_widths() {
     assert!(screen.menu_key(super::KeyCode::F(1).into()));
     term.draw(|f| screen.draw(f)).unwrap();
     let expanded = super::super::tests::frame_rows(&term);
-    assert!(expanded[14].contains("Enter apply 1") && expanded[14].contains("Esc discard"));
-    assert!(expanded[15].contains("Space toggle"));
+    assert!(expanded[13].contains("Enter review 1") && expanded[13].contains("Esc discard"));
+    assert!(expanded[14].contains("Space toggle"));
     let hit = screen.overlay_hit.get().unwrap();
     assert_eq!(hit.shown, 1);
     assert!(screen.overlay_click(hit.area.as_position()));
@@ -321,6 +322,7 @@ fn only_a_visible_unmodified_decision_can_apply_a_review() {
         removed: 1,
         accepted: true,
         diff: "@@ -1 +1 @@\n-before\n+after".into(),
+        ..Default::default()
     };
     let press = |s: &mut super::Screen, key| {
         let Some(Overlay::Changeset(c)) = &mut s.overlay else {
@@ -353,11 +355,19 @@ fn only_a_visible_unmodified_decision_can_apply_a_review() {
             if conflict {
                 assert_eq!(press(&mut s, KeyCode::Enter.into()), None);
             }
+            assert_eq!(press(&mut s, key), None);
+            let y = KeyCode::Char('y').into();
+            assert_eq!(press(&mut s, y), None, "confirmation not yet drawn");
+            term.draw(|f| s.draw(f)).unwrap();
             assert_eq!(
-                press(&mut s, key).as_ref(),
+                press(&mut s, y).as_ref(),
                 (w >= 60).then_some(&verdict),
                 "{w}x{h}"
             );
+            if w >= 60 {
+                assert_eq!(press(&mut s, KeyCode::Esc.into()), None);
+            }
+            term.draw(|f| s.draw(f)).unwrap();
         }
         assert_eq!(
             press(&mut s, KeyCode::Char('r').into()),
@@ -365,6 +375,7 @@ fn only_a_visible_unmodified_decision_can_apply_a_review() {
         );
         assert_eq!(press(&mut s, KeyCode::Char('n').into()), None);
         assert_eq!(press(&mut s, key), None);
+        assert_eq!(press(&mut s, KeyCode::Esc.into()), None);
         assert_eq!(
             press(&mut s, KeyCode::Esc.into()),
             Some(ReviewAction::Discard)
@@ -386,6 +397,7 @@ fn wide_review_keeps_selection_and_navigation_independent() {
             removed: 0,
             accepted: true,
             diff: format!("@@ -0,0 +1 @@\n+{name}"),
+            ..Default::default()
         })
         .collect();
     screen.overlay = Some(Overlay::Changeset(Changeset::new(files, Some(3))));
@@ -406,7 +418,7 @@ fn wide_review_keeps_selection_and_navigation_independent() {
         "1 of 2 selected",
         "[ ] test_parser.py",
         "+test_parser.py",
-        "Enter apply 1",
+        "Enter review 1",
         "Esc discard",
     ] {
         assert!(frame.contains(label), "{frame}");
@@ -566,7 +578,15 @@ fn approval_prompt_renders_keys() {
     // the hint adapts to the width; the keys themselves never move
     assert!(text.contains("y Allow once"), "{text}");
     assert!(
-        text.contains("a Allow this exact command for this session"),
+        !text.contains("this session"),
+        "A sub-agent cannot extend a session grant. {text}"
+    );
+    assert!(
+        !text.contains("this task"),
+        "A sub-agent cannot extend a task grant. {text}"
+    );
+    assert!(
+        text.contains("v Request revision") && text.contains("b Block task writes"),
         "{text}"
     );
     assert!(text.contains("n Deny"), "{text}");

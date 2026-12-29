@@ -380,14 +380,12 @@ TUI 只负责上色;`kazi run --output json` 也顺带得到全部信息。
 
 这一版没有新增协议,但改了三件事的**所有权**,值得单独说明。
 
-### 12.1 权限单元:clone 不等于共享
+### 12.1 权限与执行边界
 
-`ToolCtx` 是 `Clone`,但里面的 `permission` 是 `Arc<AtomicU8>`。0.18 之前,
-`delegate` 克隆上下文后直接把副本设为只读——因为共享同一个原子量,**父会话也被
-静默切成只读**。修法是 `ToolCtx::derive(mode)`:`/delegate`、子代理这类
-"另一个作用域"必须走它,副本拿到新的权限单元;其余字段仍共享(审批器、检查点、
-待办本来就应该共享)。回归测试 `derived_ctx_does_not_touch_the_parent_permission`
-锁死这条。
+`tools/policy.rs` 在工具调度前判断模式、任务限制和命令授权，实际执行前再次核验授权版本及目录。
+`Permission` 共享基础模式、计划开关、会话授权和任务记录。`/plan off` 恢复计划前的权限。
+子代理共享任务禁令和检查点，单独暂存文件，不继承主任务自动授权。任务授权在下一任务之前清除，
+会话切换撤销临时授权。项目规则保存在工作区之外，`/allow` 展示当前目录的有效规则。
 
 ### 12.2 审批的身份:队列,而不是最后一个
 
@@ -398,7 +396,7 @@ TUI 端从"一个槽位"改成 `VecDeque`:先到的先答,弹窗上写清是哪�
 
 ### 12.3 审阅模式:写工具只"登记",引擎统一落盘
 
-`review` 权限下,`write_file` / `apply_patch` 不碰磁盘:它们把
+`review` 权限下,`write_file`、`apply_patch`、`move_file` 和 `delete_file` 暂不写盘:它们把
 `StagedChange { path, before, after }` 放进 `ctx.staged`(`Staging`,同一路径后写覆盖
 前写,后续 patch 基于**已登记的内容**而不是旧盘面),然后返回 "staged"。
 
@@ -407,12 +405,12 @@ TUI 端从"一个槽位"改成 `VecDeque`:先到的先答,弹窗上写清是哪�
 ```text
 staging.take() → Reviewer::review_current(cwd, changes)
                    ├─ TUI 逐文件取舍，检测到外部修改时显示刷新后的差异
-                   └─ 默认委托已有的 review 实现，AutoReviewer 接受全部
+                   └─ 缺少审阅器时拒绝写入
 → apply_reviewed() 整批预检，逐文件复核，接受的文件先 checkpoint 再写
 → 每个 staged call 的工具结果被改写成「reviewed + written」或「NOT written: 原因」
 ```
 
-冲突时 `Enter` 无效，`r` 重读、`o` 明确覆盖选中项、`Esc` 放弃。不可读、二进制、超限或
+冲突时 `Enter` 无效，`r` 重读、`o` 查看覆盖清单后按 `y` 确认、`Esc` 放弃。不可读、二进制、超限或
 经过符号链接的路径拒写。整批预检失败时不会写入任何文件。随后逐个写入，无法保证跨文件
 事务或阻止外部程序在最后一次检查之后同时写入。拒绝的路径以 `is_error` 回传。
 提交后才计算 `wrote`,所以 `feedback_command` 不会为一次被拒绝的改动白跑一遍。

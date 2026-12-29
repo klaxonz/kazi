@@ -1024,11 +1024,13 @@ async fn review_mode_stages_instead_of_writing() {
                 seen.push((c.display_path(cwd), diff));
             }
             ReviewOutcome {
+                intent: Default::default(),
                 files: changes
                     .iter()
                     .map(|c| ReviewedFile {
                         path: c.path.clone(),
                         accepted: c.path != self.reject,
+                        ..Default::default()
                     })
                     .collect(),
                 note: None,
@@ -1618,11 +1620,13 @@ async fn review_mode_emits_one_final_tool_end_after_apply() {
             changes: &[crate::tools::checkpoint::StagedChange],
         ) -> ReviewOutcome {
             ReviewOutcome {
+                intent: Default::default(),
                 files: changes
                     .iter()
                     .map(|c| ReviewedFile {
                         path: c.path.clone(),
                         accepted: c.path != self.reject,
+                        ..Default::default()
                     })
                     .collect(),
                 note: None,

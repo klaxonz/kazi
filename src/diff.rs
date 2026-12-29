@@ -222,11 +222,7 @@ fn lcs_ops(old: &[&str], new: &[&str]) -> Vec<Op> {
     ops
 }
 
-fn render_hunks(rows: &[Row<'_>], context: usize) -> UnifiedDiff {
-    let mut out: Vec<String> = Vec::new();
-    let mut added = 0usize;
-    let mut removed = 0usize;
-
+fn hunk_ranges(rows: &[Row<'_>], context: usize) -> Vec<(usize, usize)> {
     // ranges of rows to include: every change ± context, merged when close
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
@@ -240,16 +236,69 @@ fn render_hunks(rows: &[Row<'_>], context: usize) -> UnifiedDiff {
         while end + 1 < rows.len() && rows[end + 1].tag != Tag::Eq {
             end += 1;
         }
+        // Scan context too. A second change inside the first window extends it.
+        i = end + 1;
         let end = (end + context).min(rows.len() - 1);
         match ranges.last_mut() {
             // overlapping or adjacent windows become one hunk
             Some(last) if start <= last.1 + 1 => last.1 = end,
             _ => ranges.push((start, end)),
         }
-        i = end + 1;
     }
 
-    for (start, end) in ranges {
+    ranges
+}
+
+// Review uses the exact same hunk boundaries for display and application.
+// Preserve terminators during alignment so a partial selection never rewrites
+// untouched bytes, including CRLF and a missing final newline.
+fn review_rows<'a>(old: &'a str, new: &'a str) -> Vec<Row<'a>> {
+    let old = old.split_inclusive('\n').collect::<Vec<_>>();
+    let new = new.split_inclusive('\n').collect::<Vec<_>>();
+    build_rows(&old, &new)
+}
+
+pub(crate) fn review_diff(old: &str, new: &str) -> Option<UnifiedDiff> {
+    if old == new {
+        return None;
+    }
+    let mut rows = review_rows(old, new);
+    for row in &mut rows {
+        row.text = row.text.strip_suffix('\n').unwrap_or(row.text);
+    }
+    Some(render_hunks(&rows, 3))
+}
+
+pub(crate) fn selected_text(old: &str, new: &str, accepted: &[bool]) -> Result<String, String> {
+    let rows = review_rows(old, new);
+    let ranges = hunk_ranges(&rows, 3);
+    if ranges.len() != accepted.len() || !accepted.contains(&true) {
+        return Err("Hunks changed. Review the file again.".into());
+    }
+    let mut result = String::new();
+    let mut next = 0;
+    for ((start, end), &apply) in ranges.into_iter().zip(accepted) {
+        for row in &rows[next..start] {
+            result.push_str(row.text);
+        }
+        for row in &rows[start..=end] {
+            if row.tag != if apply { Tag::Del } else { Tag::Ins } {
+                result.push_str(row.text);
+            }
+        }
+        next = end + 1;
+    }
+    for row in &rows[next..] {
+        result.push_str(row.text);
+    }
+    Ok(result)
+}
+
+fn render_hunks(rows: &[Row<'_>], context: usize) -> UnifiedDiff {
+    let mut out: Vec<String> = Vec::new();
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for (start, end) in hunk_ranges(rows, context) {
         let (mut old_count, mut new_count) = (0usize, 0usize);
         for row in &rows[start..=end] {
             if row.tag != Tag::Ins {

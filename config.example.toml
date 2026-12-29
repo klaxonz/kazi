@@ -14,6 +14,9 @@ provider = "deepseek"
 # max_parallel_agents = 4          # concurrent read-only delegates (1 serializes them)
 # Writes run one at a time. Up to 2 background commands can start together,
 # with a limit of 8 live jobs per session.
+# Review holds file edits, moves and deletions for confirmation in the TUI.
+# Commands can write directly. Use /plan on and /plan off to pause and restore
+# permission, /yolo on and /yolo off for temporary main-session Auto-approve.
 # permission_mode = "edit"         # plan | read-only | review | edit | yolo
 # fallback = "ollama/qwen3:14b"    # suggested backup for the model picker
 # auto_fallback = false            # on eligible failures, send the conversation to this backup once
@@ -71,7 +74,11 @@ provider = "deepseek"
 # sandbox_root = "D:/Code"         # if set, file tools stay inside this root; leave the line commented to disable
 # command_timeout_secs = 120       # per run_command call
 # output_limit = 64000             # max characters of stdout/stderr fed back to the model
-# allow_commands = ["cargo build", "cargo test", "git status"]   # auto-approved after safety check
+# Trusted prefixes include additional arguments. Use narrowly scoped entries.
+# Only foreground commands from the main agent in the project root qualify.
+# /allow lists effective permissions. /allow clear config suspends these until
+# the session changes. /allow add COMMAND saves an exact project rule separately.
+# allow_commands = ["cargo build", "cargo test", "git status"]
 
 # Each entry under [providers.*] is a selectable provider, pick any nickname.
 # type: "openai"  -> any OpenAI-compatible endpoint (OpenAI, DeepSeek, Kimi, Qwen, gateways...)

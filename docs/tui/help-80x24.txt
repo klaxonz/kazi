@@ -1,6 +1,6 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
-  Commands                                                               20/58  
+  Commands                                                               20/60  
                                                                                 
     /help [command]          show commands and shortcuts                        
     /undo [n|--all [n]|restore]  preview and restore files from this chat,      
@@ -20,5 +20,5 @@
     /permission [plan|read-only|review|edit|yolo]  choose a permission mode     
                                                    (Ctrl+P)                     
     /agents                  view live sub-agents and retry failures (F4)       
-    /plan                    see all steps in the current plan                  
-    /allow [clear]           list or clear session approvals                    
+    /plan [on|off]           show plan or pause and restore execution           
+                             permissions                                        

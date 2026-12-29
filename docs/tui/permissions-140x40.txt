@@ -7,7 +7,7 @@
      Edit                                                 current                                                                           
    ❯ Review                                                             Review                                                              
      Read-only                                                                                                                              
-     YOLO                                                               Review edits before saving. Confirm commands.                       
+     Auto-approve                                                       Review edits. Ask before untrusted commands.                        
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             

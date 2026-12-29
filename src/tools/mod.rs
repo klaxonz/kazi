@@ -117,7 +117,7 @@ pub struct ToolCtx {
 impl ToolCtx {
     /// A child context that may act with a DIFFERENT permission mode without
     /// touching this one. `ToolCtx` is `Clone`, but `permission` is a shared
-    /// atomic cell: cloning and calling `set` on the copy used to rewrite the
+    /// cell: cloning and calling `set` on the copy used to rewrite the
     /// parent session's mode too (a read-only `delegate` sub-task silently
     /// turned the whole session read-only). Every derived context therefore
     /// gets a fresh cell.
@@ -201,50 +201,8 @@ impl PermissionMode {
     }
 }
 
-/// Shared permission state for the TUI and the tools that enforce it.
-#[derive(Clone)]
-pub struct Permission {
-    mode: Arc<std::sync::atomic::AtomicU8>,
-}
-
-impl Default for Permission {
-    fn default() -> Self {
-        Self::new(PermissionMode::Edit)
-    }
-}
-
-impl Permission {
-    pub fn new(mode: PermissionMode) -> Self {
-        Self {
-            mode: Arc::new(std::sync::atomic::AtomicU8::new(mode_code(mode))),
-        }
-    }
-
-    pub fn get(&self) -> PermissionMode {
-        match self.mode.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => PermissionMode::ReadOnly,
-            1 => PermissionMode::Review,
-            3 => PermissionMode::Yolo,
-            4 => PermissionMode::Plan,
-            _ => PermissionMode::Edit,
-        }
-    }
-
-    pub fn set(&self, mode: PermissionMode) {
-        self.mode
-            .store(mode_code(mode), std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-fn mode_code(m: PermissionMode) -> u8 {
-    match m {
-        PermissionMode::ReadOnly => 0,
-        PermissionMode::Review => 1,
-        PermissionMode::Edit => 2,
-        PermissionMode::Yolo => 3,
-        PermissionMode::Plan => 4,
-    }
-}
+mod policy;
+pub use policy::Permission;
 
 impl ToolCtx {
     /// Refusal text for write tools under a no-write mode, or `None` when the
@@ -271,11 +229,13 @@ impl ToolCtx {
 pub enum Decision {
     /// Run it this once.
     Allow,
-    /// Run it and remember the approval for the rest of the session
-    /// (implementations key that on [`approval_key`]).
+    /// Remember only the exact foreground/background command and directory.
     AllowSession,
+    AllowTask,
+    Revise(String),
+    BlockTask,
     /// Refuse; the model gets an error tool-result. A typed reason travels with
-    /// it so the model can correct the command instead of retrying blindly.
+    /// it as a constraint.
     Deny(Option<String>),
 }
 
@@ -311,17 +271,30 @@ pub trait Approver: Send + Sync {
 }
 
 /// One file's verdict in a review-mode changeset.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewedFile {
     pub path: std::path::PathBuf,
     /// The user accepted this file's staged content.
     pub accepted: bool,
+    pub feedback: Option<String>,
+    /// Empty means whole-file review.
+    pub hunks: Vec<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReviewIntent {
+    #[default]
+    Decide,
+    Revise,
+    Block,
+    Reread,
 }
 
 /// The whole changeset's verdict. `note` is shown to the model for the files
 /// it may not write, so a rejection is guidance rather than a dead end.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewOutcome {
+    pub intent: ReviewIntent,
     pub files: Vec<ReviewedFile>,
     pub note: Option<String>,
 }
@@ -335,9 +308,11 @@ impl ReviewOutcome {
                 .map(|c| ReviewedFile {
                     path: c.path.clone(),
                     accepted: false,
+                    ..Default::default()
                 })
                 .collect(),
             note: Some(note.into()),
+            ..Default::default()
         }
     }
 
@@ -348,9 +323,68 @@ impl ReviewOutcome {
                 .map(|c| ReviewedFile {
                     path: c.path.clone(),
                     accepted: true,
+                    ..Default::default()
                 })
                 .collect(),
-            note: None,
+            ..Default::default()
+        }
+    }
+
+    pub fn blocked(&self) -> bool {
+        self.intent == ReviewIntent::Block
+    }
+    pub fn revising(&self) -> bool {
+        self.intent == ReviewIntent::Revise
+    }
+
+    pub fn report(
+        &self,
+        change: &checkpoint::StagedChange,
+        cwd: &std::path::Path,
+        result: Result<(), String>,
+    ) -> String {
+        let path = change.display_path(cwd);
+        let file = self.files.iter().find(|f| f.path == change.path);
+        match result {
+            Ok(()) => {
+                let verb = match change.tool.as_str() {
+                    "move_file" => "moved",
+                    "delete_file" => "deleted",
+                    _ => "written",
+                };
+                let mut message = format!("reviewed + {verb}: {path}");
+                if let Some(f) = file.filter(|f| f.hunks.contains(&false)) {
+                    let count = f.hunks.iter().filter(|&&b| b).count();
+                    message.push_str(&format!(" — partially applied, {count} of {} hunks. Keep the rejected hunks unchanged.",f.hunks.len()));
+                }
+                message
+            }
+            Err(e) => {
+                let why = match self.intent {
+                    ReviewIntent::Block => {
+                        "User prohibited further changes and commands for this task."
+                    }
+                    ReviewIntent::Revise => {
+                        "User requested a revised proposal. Present it for fresh approval."
+                    }
+                    _ if !self.is_accepted(&change.path) => {
+                        "Do not retry this operation without a new user request."
+                    }
+                    _ => "Recheck the current file before proposing further changes.",
+                };
+                let mut text = format!("NOT written: {path} — {e}. {why}");
+                for note in [
+                    self.note.as_deref(),
+                    file.and_then(|f| f.feedback.as_deref()),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    text.push_str("\nUser feedback: ");
+                    text.push_str(note);
+                }
+                text
+            }
         }
     }
 
@@ -416,32 +450,18 @@ pub fn apply_reviewed(
     changes
         .iter()
         .map(|change| {
-            if !outcome.is_accepted(&change.path) {
+            if outcome.intent != ReviewIntent::Decide || !outcome.is_accepted(&change.path) {
                 return Err("rejected by the user".to_string());
             }
             if let Some(reason) = &conflict {
                 return Err(format!("review stopped before writing any files: {reason}"));
             }
-            if let Some(parent) = change.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("cannot create parent dirs: {e}"))?;
-            }
-            change.verify_base()?;
-            if let Some(cp) = checkpointing {
-                cp.snapshot(&change.path);
-            }
-            use std::io::Write;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true);
-            if change.before.is_none() {
-                options.create_new(true);
-            } else {
-                options.truncate(true);
-            }
-            options
-                .open(&change.path)
-                .and_then(|mut f| f.write_all(change.after.as_bytes()))
-                .map_err(|e| format!("cannot write {:?}: {e}", change.path))
+            let selection = outcome
+                .files
+                .iter()
+                .find(|f| f.path == change.path)
+                .expect("selected file");
+            change.apply(checkpointing, &selection.hunks)
         })
         .collect()
 }
@@ -498,7 +518,7 @@ pub fn tool_ctx(
         // always present: switching to `review` at runtime (/permission) must
         // start staging without a rebuild. `reviewing()` gates on the mode.
         staged: Some(Arc::new(checkpoint::Staging::new())),
-        reviewer: Some(Arc::new(AutoReviewer) as Arc<dyn Reviewer>),
+        reviewer: None,
         jobs: Some(jobs::JobTable::new()),
     }
 }

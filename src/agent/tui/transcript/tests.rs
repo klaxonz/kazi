@@ -1095,7 +1095,13 @@ fn denied_commands_show_a_reason_without_instructions_for_the_model() {
             );
         }
         assert!(t.toggle_output(0));
-        assert!(text_of(&t.rendered(Theme::default(), 80).lines).contains("retry"));
+        let expanded = text_of(&t.rendered(Theme::default(), 80).lines);
+        assert_eq!(expanded.contains("retry"), reason.is_none(), "{expanded}");
+        if let Some(reason) = reason {
+            assert!(expanded.contains(reason), "{expanded}");
+            assert!(raw.ends_with(reason));
+            assert!(!raw.contains("retry"));
+        }
         assert_eq!(t.tool_output(1).as_deref(), Some(raw.as_str()));
     }
 }

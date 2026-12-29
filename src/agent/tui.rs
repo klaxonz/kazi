@@ -61,8 +61,7 @@ use theme::{Theme, ThemeName};
 use transcript::{Level, TaskCheck, TaskReceipt, TaskStatus, Transcript};
 
 pub use approval::{
-    next_ask_id, next_task_id, ApprovalAsk, AskOrigin, ChangesetAsk, SessionAllows, TuiApprover,
-    TuiReviewer,
+    next_ask_id, next_task_id, ApprovalAsk, AskOrigin, ChangesetAsk, TuiApprover, TuiReviewer,
 };
 pub use runtime::{chat_loop_tui, chat_loop_with, chat_loop_with_config};
 pub use session::SessionState;
@@ -226,6 +225,7 @@ struct Screen {
     /// overwritten request was denied silently with nothing on screen.
     approvals: VecDeque<PendingApproval>,
     approval_draft_focus: bool,
+    review_seen: bool,
     approval_viewport: std::cell::Cell<overlay::ApprovalViewport>,
     /// Task the newest `launch_task` started (labels prompts `task #N`).
     current_task: u64,
@@ -394,6 +394,7 @@ impl Screen {
             task_check: None,
             approvals: VecDeque::new(),
             approval_draft_focus: false,
+            review_seen: false,
             approval_viewport: std::cell::Cell::default(),
             current_task: 0,
             cache_read: 0,
@@ -716,6 +717,7 @@ impl Screen {
 
     /// Begin a task: transcript user entry, counters, scroll.
     fn begin_task(&mut self, task: &str) {
+        self.review_seen = false;
         self.flush_streaming();
         self.transcript.push_user(task);
         self.last_task = Some(task.to_string());

@@ -81,10 +81,21 @@ pub struct ApprovalViewport {
     pub page: usize,
     pub limit: usize,
     pub(in crate::agent::tui) id: u64,
-    hits: [Option<(Rect, KeyCode)>; 4],
+    hits: [Option<(Rect, KeyCode)>; 7],
 }
 
 impl ApprovalViewport {
+    pub(in crate::agent::tui) fn choices(&self) -> Vec<char> {
+        self.hits
+            .iter()
+            .flatten()
+            .filter_map(|(_, code)| match code {
+                KeyCode::Char(c) => Some(*c),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A grant is valid only for a visible choice on this exact request.
     pub(in crate::agent::tui) fn offers(&self, id: u64, key: char) -> bool {
         self.id == id
@@ -127,14 +138,18 @@ fn command_rows(summary: &str, width: u16) -> impl Iterator<Item = &str> {
 
 fn action_rows(view: &ApprovalView<'_>, available: u16) -> u16 {
     if view.reason_mode || view.draft.is_some() {
-        1
-    } else if available >= 5 {
-        4
-    } else if available >= 3 {
-        2
-    } else {
-        1
+        return 1;
     }
+    let count = if scoped_command(view) { 7u16 } else { 5u16 };
+    if available >= count + 2 {
+        count
+    } else {
+        count.div_ceil(2)
+    }
+}
+
+fn scoped_command(view: &ApprovalView<'_>) -> bool {
+    view.tool == "run_command" && view.origin == "task"
 }
 
 /// Keep the command and decisions together. Consume extra height for long
@@ -174,8 +189,10 @@ pub fn draw_approval(
         return ApprovalViewport::default();
     }
     let risk = risk_note(view.summary);
-    let note = risk
-        .or_else(|| (view.tool == "run_command").then_some("Runs with your local permissions."));
+    let note = risk.or_else(|| {
+        (view.tool == "run_command")
+            .then_some("Runs directly. Some changes may be impossible to undo.")
+    });
     ui::surface(f, rect, theme, ui::Role::Panel);
     let inner = ui::inset(rect, if rect.width >= 28 { 2 } else { 1 });
     let editing = view.reason_mode || view.draft.is_some();
@@ -298,7 +315,7 @@ pub fn draw_approval(
         } else if risk.is_some() {
             format!("{} {note}", theme.glyphs.warn_tri)
         } else {
-            " Local permissions".to_string()
+            " Changes may not be reversible.".to_string()
         };
         f.render_widget(
             Line::styled(
@@ -311,7 +328,9 @@ pub fn draw_approval(
 
     if reason_rows > 0 {
         let (label, value) = match view.draft {
+            Some("") => (" Pending review", ""),
             Some(draft) => (" Draft  ", draft.lines().next_back().unwrap_or_default()),
+            None if view.selection == Some('v') => (" Revise  ", view.reason),
             None => (" Reason  ", view.reason),
         };
         let value = sanitize_terminal(value).replace('\n', " ");
@@ -359,28 +378,44 @@ pub fn draw_approval(
     let choosing = view.draft.is_none() && !view.reason_mode;
     let actions: &[(KeyCode, &str, &str)] = if view.draft.is_some() {
         &[
-            (KeyCode::Tab, "Tab", "Review"),
+            (KeyCode::F(2), "F2", "review"),
             (KeyCode::Esc, "Esc", "Deny"),
+        ]
+    } else if view.reason_mode && view.selection == Some('v') {
+        &[
+            (KeyCode::Enter, "Enter", "Request revision"),
+            (KeyCode::Esc, "Esc", "Back"),
         ]
     } else if view.reason_mode {
         &[
             (KeyCode::Enter, "Enter", "Deny with reason"),
             (KeyCode::Esc, "Esc", "Back"),
         ]
-    } else {
+    } else if scoped_command(&view) {
         &[
             (KeyCode::Char('y'), "y", "Allow once"),
+            (KeyCode::Char('n'), "n", "Deny"),
+            (
+                KeyCode::Char('t'),
+                "t",
+                "Allow this exact command for this task",
+            ),
+            (KeyCode::Char('r'), "r", "Give a reason"),
             (
                 KeyCode::Char('a'),
                 "a",
-                if view.tool == "run_command" {
-                    "Allow this exact command for this session"
-                } else {
-                    "Allow this exact request for this session"
-                },
+                "Allow this exact command for this session",
             ),
+            (KeyCode::Char('v'), "v", "Request revision"),
+            (KeyCode::Char('b'), "b", "Block task writes and commands"),
+        ]
+    } else {
+        &[
+            (KeyCode::Char('y'), "y", "Allow once"),
             (KeyCode::Char('n'), "n", "Deny"),
             (KeyCode::Char('r'), "r", "Give a reason"),
+            (KeyCode::Char('v'), "v", "Request revision"),
+            (KeyCode::Char('b'), "b", "Block task writes and commands"),
         ]
     };
     let keys = Rect {
@@ -388,10 +423,11 @@ pub fn draw_approval(
         height: action_rows,
         ..inner
     };
-    let per_line = actions.len() / usize::from(action_rows);
-    let column = keys.width / per_line as u16;
-    let marker = if choosing && column >= 8 { 3 } else { 1 };
+    let per_line = actions.len().div_ceil(usize::from(action_rows));
     for (i, &(code, key, label)) in actions.iter().enumerate() {
+        let remaining = actions.len() - i + i % per_line;
+        let column = keys.width / per_line.min(remaining) as u16;
+        let marker = if choosing && column >= 20 { 3 } else { 1 };
         let selected = choosing && view.selection.map(KeyCode::Char) == Some(code);
         let room = usize::from(column).saturating_sub(marker + key.width() + 1);
         let label = if label.width() <= room {
@@ -399,18 +435,14 @@ pub fn draw_approval(
         } else {
             match code {
                 KeyCode::Char('y') => "Once",
-                KeyCode::Char('a') if room >= 25 => {
-                    if view.tool == "run_command" {
-                        "Same command this session"
-                    } else {
-                        "Same request this session"
-                    }
-                }
-                KeyCode::Char('a') if room >= 16 && view.tool == "run_command" => {
-                    "Same cmd/session"
-                }
-                KeyCode::Char('a') => "Session",
+                KeyCode::Char('t') if room >= 22 => "Same command this task",
+                KeyCode::Char('t') => "Same cmd/task",
+                KeyCode::Char('a') if room >= 25 => "Same command this session",
+                KeyCode::Char('a') if room >= 16 => "Same cmd/session",
+                KeyCode::Char('a') => "Same cmd/chat",
                 KeyCode::Char('r') => "Reason",
+                KeyCode::Char('v') => "Revise plan",
+                KeyCode::Enter if view.selection == Some('v') => "Revise",
                 KeyCode::Enter => "Deny",
                 _ => label,
             }

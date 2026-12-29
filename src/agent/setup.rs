@@ -8,13 +8,9 @@ use super::{
     DEFAULT_MAX_PARALLEL, DEFAULT_MAX_ROUNDS,
 };
 
-/// Approver selection: terminal prompt by default, blanket yes with `--yolo`.
-fn approver(yolo: bool) -> Arc<dyn crate::tools::Approver> {
-    if yolo {
-        Arc::new(crate::tools::AutoApprover)
-    } else {
-        Arc::new(console::StdinApprover::default())
-    }
+/// Automatic execution is checked by the policy, never inherited by a delegate.
+fn approver() -> Arc<dyn crate::tools::Approver> {
+    Arc::new(console::StdinApprover::default())
 }
 
 /// Context budget precedence: the model's own window
@@ -143,21 +139,16 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
         } else if model.is_some() {
             return Err("No model configuration for this delegate".into());
         }
-        // `derive` gives the sub-agent its OWN permission cell: a read-only
-        // sub-task must not rewrite the parent session's mode (it used to).
-        let mode = if read_only {
-            crate::tools::PermissionMode::ReadOnly
-        } else {
-            self.base_ctx.permission.get()
-        };
-        let mut ctx = self.base_ctx.derive(mode);
-        ctx.subagent = None; // delegation cannot nest
-        ctx.checkpointing = None; // sub-agent edits are not a /undo epoch
+        // A writer reviews its own changes in isolation, using the parent's
+        // reviewer and checkpoint epoch. It never inherits automatic grants.
+        let mut ctx = self.base_ctx.clone();
+        ctx.permission = ctx.permission.child(read_only);
+        ctx.subagent = None;
+        ctx.staged = Some(Arc::new(crate::tools::checkpoint::Staging::new()));
         ctx.todos = None; // its plan is its own
         if read_only {
             ctx.jobs = None; // never let a reader stop the parent's background jobs
         }
-        ctx.reviewer = None;
         ctx.approver = crate::tools::subagent::scope_approver(&ctx.approver);
         let mut sub = Agent::with_parallel(
             provider,
@@ -301,7 +292,7 @@ impl Agent {
         yolo: bool,
     ) -> anyhow::Result<Self> {
         let mode = Self::initial_mode(cfg, yolo);
-        Self::default_cli_with_approver(cfg, provider, model_override, approver(yolo), mode).await
+        Self::default_cli_with_approver(cfg, provider, model_override, approver(), mode).await
     }
 
     /// Startup permission mode: `--yolo` wins, then `agent.permission_mode`,
@@ -325,7 +316,7 @@ impl Agent {
         model_override: Option<&str>,
         mode: crate::tools::PermissionMode,
     ) -> anyhow::Result<Self> {
-        let a = approver(mode == crate::tools::PermissionMode::Yolo);
+        let a = approver();
         Self::default_cli_with_approver(cfg, provider, model_override, a, mode).await
     }
 

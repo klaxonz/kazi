@@ -125,11 +125,23 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
     (
         "Approval and review",
         &[
-            ("y / a / n", "allow once / same command this session / deny"),
-            ("r", "deny with a reason"),
+            ("F2", "enter pending review · keep your draft"),
+            ("y / t / a", "allow once / same command this task / session"),
+            ("n / r / v", "deny / give reason / request revision"),
+            (
+                "b / Ctrl+C",
+                "block commands and edits for task / stop task",
+            ),
             (
                 "Space / a / n",
                 "toggle one file / select all / exclude all",
+            ),
+            ("f / [ ] / h", "file feedback / browse hunks / toggle hunk"),
+            ("Enter / y", "check selected and discarded files / confirm"),
+            ("/allow", "effective rules · history · revoke N · clear"),
+            (
+                "/plan on|off",
+                "pause execution or restore previous permissions",
             ),
         ],
     ),

@@ -1144,10 +1144,12 @@ fn snap_review_changes(screen: &mut Screen) {
         overlay::ChangesetFile {
             path: "src/greeting.py".into(), added: 2, removed: 2, accepted: true,
             diff: "@@ -1,2 +1,2 @@\n def greet(name):\n-    return 'Hello ' + name\n+    return f'Hello, {name}!'\n@@ -22,2 +22,2 @@\n def closing(name):\n-    return 'Bye ' + name\n+    return f'Bye, {name}!'".into(),
+..Default::default()
         },
         overlay::ChangesetFile {
             path: "tests/test_greeting.py".into(), added: 1, removed: 1, accepted: false,
             diff: "@@ -5 +5 @@\n-    assert greet('Ada') == 'Hello Ada'\n+    assert greet('Ada') == 'Hello, Ada!'".into(),
+..Default::default()
         }
     ], Some(3))));
 }
@@ -1156,6 +1158,7 @@ fn snap_conflict(screen: &mut Screen) {
     let mut panel = overlay::Changeset::new(vec![overlay::ChangesetFile {
         path: "src/config.rs".into(), added: 1, removed: 1, accepted: true,
         diff: "--- src/config.rs\n+++ src/config.rs\n@@ -1 +1 @@\n-const LIMIT: usize = 8;\n+const LIMIT: usize = 12;".into(),
+..Default::default()
     }], Some(7));
     panel.conflict = true;
     screen.overlay = Some(Overlay::Changeset(panel));

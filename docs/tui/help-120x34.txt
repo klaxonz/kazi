@@ -18,8 +18,8 @@
     /yolo [on|off]           toggle command auto-approval                                                               
     /permission [plan|read-only|review|edit|yolo]  choose a permission mode (Ctrl+P)                                    
     /agents                  view live sub-agents and retry failures (F4)                                               
-    /plan                    see all steps in the current plan                                                          
-    /allow [clear]           list or clear session approvals                                                            
+    /plan [on|off]           show plan or pause and restore execution permissions                                       
+    /allow [history|add|revoke|clear]  inspect permissions, audit decisions or manage rules                             
     /context                 inspect context usage                                                                      
     /jobs [id|kill <id>]     inspect or stop background jobs                                                            
     /tools                   list tools and MCP servers                                                                 

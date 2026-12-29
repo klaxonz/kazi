@@ -6,7 +6,7 @@
      Edit                                                            current    
    ❯ Review                                                                     
      Read-only                                                                  
-     YOLO                                                                       
+     Auto-approve                                                               
                                                                                 
                                                                                 
                                                                                 
@@ -14,7 +14,7 @@
                                                                                 
                                                                                 
                                                                                 
-    Review edits before saving. Confirm commands.                               
+    Review edits. Ask before untrusted commands.                                
                                                                                 
                                                                                 
                                                                                 

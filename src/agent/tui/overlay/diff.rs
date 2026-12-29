@@ -11,7 +11,7 @@ use super::{Hit, OutputView, ReaderKind};
 
 /// One file in a review-mode changeset: what will be written, and whether the
 /// user has accepted it so far.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ChangesetFile {
     pub path: String,
     pub added: usize,
@@ -19,9 +19,54 @@ pub struct ChangesetFile {
     /// Unified diff of the staged change (same renderer as `/diff`).
     pub diff: String,
     pub accepted: bool,
+    pub kind: &'static str,
+    pub feedback: Option<String>,
+    pub hunks: Vec<bool>,
+    pub focus: Option<usize>,
+    pub seen: std::cell::Cell<bool>,
 }
 
 impl ChangesetFile {
+    fn select(&mut self, yes: bool) {
+        self.accepted = yes;
+        self.hunks.fill(yes);
+        if yes {
+            self.feedback = None;
+        }
+    }
+    fn selection(&self) -> String {
+        if !self.accepted {
+            return "Discard".into();
+        }
+        if self.hunks.contains(&false) {
+            let list = self
+                .hunks
+                .iter()
+                .enumerate()
+                .filter(|(_, yes)| **yes)
+                .map(|(i, _)| (i + 1).to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Apply hunks {list} of {}", self.hunks.len())
+        } else {
+            "Apply".into()
+        }
+    }
+
+    fn current_patch(&self) -> &str {
+        let patch = self.patch();
+        if let Some(idx) = self.focus {
+            let mut headers = patch
+                .match_indices("@@ -")
+                .filter(|(pos, _)| *pos == 0 || patch.as_bytes()[*pos - 1] == b'\n')
+                .map(|(pos, _)| pos);
+            if let Some(start) = headers.nth(idx) {
+                return &patch[start..headers.next().unwrap_or(patch.len())];
+            }
+        }
+        patch
+    }
+
     /// The pane already names the active file. Drop a redundant matching
     /// header only. Preserve renames, creation/deletion and raw hunk lines.
     fn patch(&self) -> &str {
@@ -44,10 +89,21 @@ pub(in crate::agent::tui) enum ReviewAction {
     Reread,
     Apply,
     Overwrite,
+    Block,
+    Revise(String),
+}
+
+const EXTRA_KEYS: &str = "f feedback · v revise · b block task · [/] hunk · h toggle hunk";
+#[derive(Debug, Clone, Default)]
+struct Confirmation {
+    offset: std::cell::Cell<usize>,
+    limit: std::cell::Cell<usize>,
+    height: std::cell::Cell<usize>,
+    ready: std::cell::Cell<bool>,
 }
 
 /// The review-mode modal: every staged file with its diff, one toggle each.
-/// Written files never land until `Enter` submits, so a mis-click is free.
+/// Review is followed by a second confirmation when `Enter` submits, so a mis-click is free.
 #[derive(Debug, Clone, Default)]
 pub struct Changeset {
     pub files: Vec<ChangesetFile>,
@@ -55,61 +111,135 @@ pub struct Changeset {
     preview: std::cell::RefCell<super::output::PatchPreview>,
     task: Option<u64>,
     pub conflict: bool,
+    pub draft_focus: bool,
+    pub draft_preview: String,
+    editor: Option<(bool, String)>,
+    confirm: Option<Confirmation>,
 }
 
 impl Changeset {
-    pub fn new(files: Vec<ChangesetFile>, task: Option<u64>) -> Self {
+    pub fn new(mut files: Vec<ChangesetFile>, task: Option<u64>) -> Self {
+        for file in &mut files {
+            if file.kind.is_empty() {
+                file.kind = if file.removed == 0 {
+                    "Create"
+                } else {
+                    "Modify"
+                };
+            }
+            let count = file.diff.lines().filter(|l| l.starts_with("@@ -")).count();
+            if count > 1 && matches!(file.kind, "Create" | "Modify" | "Overwrite") {
+                file.hunks = vec![file.accepted; count];
+            }
+        }
         Self {
             files,
-            cursor: 0,
-            preview: Default::default(),
             task,
-            conflict: false,
+            ..Default::default()
         }
     }
 
     pub fn toggle(&mut self) {
-        if let Some(f) = self.files.get_mut(self.cursor) {
-            f.accepted = !f.accepted;
+        if let Some(file) = self.files.get_mut(self.cursor) {
+            file.select(!file.accepted);
         }
     }
 
     pub fn accept_all(&mut self) {
-        for f in &mut self.files {
-            f.accepted = true;
+        for file in &mut self.files {
+            file.select(true);
         }
     }
 
     pub fn reject_all(&mut self) {
-        for f in &mut self.files {
-            f.accepted = false;
+        for file in &mut self.files {
+            file.select(false);
+        }
+    }
+
+    pub fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if let Some((_, reason)) = &mut self.editor {
+            reason.push_str(text);
+        } else {
+            self.confirm = None;
         }
     }
 
     pub fn move_cursor(&mut self, delta: isize) {
-        if self.files.is_empty() {
+        if self.confirm.is_some() {
+            self.scroll_rows(delta);
             return;
         }
-        let max = self.files.len() as isize - 1;
-        self.cursor = (self.cursor as isize + delta).clamp(0, max) as usize;
+        if self.editing() || self.draft_focus {
+            return;
+        }
+        self.cursor = self
+            .cursor
+            .saturating_add_signed(delta)
+            .min(self.files.len().saturating_sub(1));
     }
 
     pub(in crate::agent::tui) fn page(&mut self, direction: isize) {
-        self.preview.get_mut().page(direction);
+        if let Some(page) = &mut self.confirm {
+            let height = page.height.get();
+            self.scroll_rows(direction.saturating_mul(height as isize));
+        } else {
+            self.preview.get_mut().page(direction);
+        }
     }
 
     pub(in crate::agent::tui) fn scroll_rows(&mut self, delta: isize) {
-        self.preview.get_mut().scroll_rows(delta);
+        if let Some(page) = &mut self.confirm {
+            page.offset.set(
+                page.offset
+                    .get()
+                    .saturating_add_signed(delta)
+                    .min(page.limit.get()),
+            );
+            page.ready.set(false);
+        } else {
+            self.preview.get_mut().scroll_rows(delta);
+        }
     }
 
-    /// Mouse presses arrive here as the same visible key as a keyboard press.
     pub(in crate::agent::tui) fn key(
         &mut self,
         key: KeyEvent,
         hit: Option<Hit>,
         theme: Theme,
     ) -> Option<ReviewAction> {
-        if key.kind == KeyEventKind::Release || !(key.modifiers - KeyModifiers::SHIFT).is_empty() {
+        if self.draft_focus
+            || key.kind == KeyEventKind::Release
+            || !(key.modifiers - KeyModifiers::SHIFT).is_empty()
+        {
+            return None;
+        }
+        if let Some((revision, reason)) = &mut self.editor {
+            match key.code {
+                KeyCode::Char(c) if !c.is_control() => reason.push(c),
+                KeyCode::Backspace => {
+                    reason.pop();
+                }
+                KeyCode::Esc => self.editor = None,
+                KeyCode::Enter if key.kind == KeyEventKind::Press && !reason.trim().is_empty() => {
+                    let revise = *revision;
+                    let message = std::mem::take(reason);
+                    self.editor = None;
+                    if revise {
+                        self.reject_all();
+                        return Some(ReviewAction::Revise(message));
+                    }
+                    if let Some(file) = self.files.get_mut(self.cursor) {
+                        file.select(false);
+                        file.feedback = Some(message);
+                    }
+                }
+                _ => (),
+            }
             return None;
         }
         match key.code {
@@ -117,58 +247,117 @@ impl Changeset {
             KeyCode::Down => self.move_cursor(1),
             KeyCode::PageUp => self.page(-1),
             KeyCode::PageDown => self.page(1),
-            _ if key.kind != KeyEventKind::Press => return None,
-            KeyCode::Char(' ') => self.toggle(),
-            KeyCode::Char('a' | 'A') => self.accept_all(),
-            KeyCode::Char('n' | 'N') => self.reject_all(),
-            KeyCode::Esc => {
-                self.reject_all();
-                return Some(ReviewAction::Discard);
-            }
-            code if key.modifiers.is_empty() && self.tally().0 > 0 => {
-                let action = match (self.conflict, code) {
-                    (false, KeyCode::Enter) => ReviewAction::Apply,
-                    (true, KeyCode::Char('o')) => ReviewAction::Overwrite,
-                    (true, KeyCode::Char('r')) => ReviewAction::Reread,
-                    _ => return None,
-                };
+            _ if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() => return None,
+            KeyCode::Esc if self.confirm.is_some() => self.confirm = None,
+            KeyCode::Char('y') if self.confirm.as_ref().is_some_and(|p| p.ready.get()) => {
                 let hit = hit?;
-                if hit.shown > 0
-                    && ui::shows_shortcut(hit.footer, theme, &self.actions(hit.footer.width), code)
+                if ui::shows_shortcut(hit.footer, theme, &self.actions(hit.footer.width), key.code)
                 {
-                    return Some(action);
+                    return Some(if self.conflict {
+                        ReviewAction::Overwrite
+                    } else {
+                        ReviewAction::Apply
+                    });
                 }
             }
-            _ => {}
+            _ if self.confirm.is_some() => (),
+            KeyCode::Char(' ') => self.toggle(),
+            KeyCode::Char('a') => self.accept_all(),
+            KeyCode::Char('n') => self.reject_all(),
+            KeyCode::Char('f' | 'v') => {
+                self.editor = Some((key.code == KeyCode::Char('v'), String::new()))
+            }
+            KeyCode::Char(ch @ ('[' | ']' | 'h')) => {
+                let file = self.files.get_mut(self.cursor)?;
+                if file.hunks.is_empty() {
+                    return None;
+                }
+                let idx = file.focus.unwrap_or(0);
+                let next = match ch {
+                    '[' => idx.saturating_sub(1),
+                    ']' => (idx + 1).min(file.hunks.len() - 1),
+                    _ => {
+                        file.hunks[idx] = !file.hunks[idx];
+                        file.accepted = file.hunks.contains(&true);
+                        if file.accepted {
+                            file.feedback = None;
+                        }
+                        idx
+                    }
+                };
+                file.focus = Some(next);
+                *self.preview.get_mut() = Default::default();
+            }
+            KeyCode::Esc | KeyCode::Char('b') => {
+                self.reject_all();
+                return Some(if key.code == KeyCode::Esc {
+                    ReviewAction::Discard
+                } else {
+                    ReviewAction::Block
+                });
+            }
+            code => {
+                let hit = hit?;
+                if hit.shown == 0
+                    || hit.footer.width < 32
+                    || !ui::shows_shortcut(hit.footer, theme, &self.actions(hit.footer.width), code)
+                {
+                    return None;
+                }
+                match (self.conflict, code) {
+                    (true, KeyCode::Char('r')) => return Some(ReviewAction::Reread),
+                    (false, KeyCode::Enter) | (true, KeyCode::Char('o')) => {
+                        self.confirm = Some(Default::default())
+                    }
+                    _ => (),
+                }
+            }
         }
         None
     }
 
     fn actions(&self, width: u16) -> String {
-        let (selected, _) = self.tally();
-        if selected == 0 {
-            "Space select · Esc discard".into()
-        } else if self.conflict && width < 46 {
+        if self.draft_focus {
+            return "F2 review · Ctrl+C stop task".into();
+        }
+        if let Some((revision, _)) = &self.editor {
+            return if *revision {
+                "Enter request revision · Esc back"
+            } else {
+                "Enter reject file · Esc cancel"
+            }
+            .into();
+        }
+        if let Some(page) = &self.confirm {
+            return if page.ready.get() {
+                if self.tally().0 == 0 {
+                    "y discard all · Esc back"
+                } else {
+                    "y apply · Esc back"
+                }
+            } else {
+                "PgDn review rest · Esc back"
+            }
+            .into();
+        }
+        let count = self.tally().0;
+        if self.conflict {
             "r reread · o overwrite · Esc discard".into()
-        } else if self.conflict {
-            "r reread · o overwrite selected · Esc discard".into()
+        } else if width >= 80 {
+            format!("Enter review {count} · Space toggle · f feedback · v revise · Esc discard")
         } else {
-            format!("Enter apply {selected} · Esc discard")
+            format!("Enter review {count} · Esc discard")
         }
     }
 
     fn controls(&self) -> String {
+        if self.draft_focus || self.confirm.is_some() || self.editing() {
+            return String::new();
+        }
         let (first, last, total) = self.preview.borrow().range();
-        let mut text = if self.tally().0 == 0 {
-            "↑↓ file".to_string()
-        } else {
-            "Space toggle · ↑↓ file".to_string()
-        };
+        let mut text = "Space toggle · ↑↓ file · a all · n none".to_owned();
         if first > 1 || last < total {
             text.push_str(&format!(" · PgUp/PgDn {first}-{last}/{total}"));
-        }
-        if self.files.len() > 1 {
-            text.push_str(" · a all · n none");
         }
         text
     }
@@ -179,10 +368,12 @@ impl Changeset {
         position: Position,
         theme: Theme,
     ) -> Option<KeyEvent> {
-        if !hit.footer.contains(position) {
-            return None;
-        }
-        let keys = format!("{}\n{}", self.actions(hit.footer.width), self.controls());
+        let keys = format!(
+            "{}\n{}\n{}",
+            self.actions(hit.footer.width),
+            self.controls(),
+            EXTRA_KEYS
+        );
         ui::shortcut_event(hit.footer, theme, &keys, position)
     }
 
@@ -223,6 +414,92 @@ impl DiffView {
     }
 }
 
+fn plain(text: &str) -> String {
+    super::super::theme::sanitize_terminal(text).replace('\n', " ")
+}
+
+fn draw_confirmation(
+    f: &mut Frame,
+    screen: Rect,
+    theme: Theme,
+    cs: &Changeset,
+    page: &Confirmation,
+) -> Option<Hit> {
+    page.ready.set(false);
+    let (apply, discard) = cs.tally();
+    ui::section(
+        f,
+        ui::row(screen, 0),
+        theme,
+        "Confirm changes",
+        &format!("{apply} apply · {discard} discard"),
+    );
+    if screen.height < 5 || screen.width < 12 {
+        return None;
+    }
+    let mixed = apply > 0 && discard > 0;
+    let top = 1 + u16::from(mixed);
+    if mixed {
+        let hint = if screen.width >= 61 {
+            "Selected files will apply. Discarded files stay unchanged."
+        } else {
+            "Only selected files will apply."
+        };
+        f.render_widget(
+            Line::styled(hint, Style::default().fg(theme.warn)),
+            ui::row(screen, 1),
+        );
+    }
+    let body = ui::band(screen, top, screen.height - top - 1);
+    let foot = ui::bottom(screen, 1);
+    let mut lines = Vec::new();
+    for file in &cs.files {
+        let status = if file.seen.get() { "read" } else { "unread" };
+        let feedback = file
+            .feedback
+            .as_deref()
+            .map(|text| format!(" · Feedback · {}", plain(text)))
+            .unwrap_or_default();
+        let text = format!(
+            "{} · {} · {} · {status}{feedback}",
+            file.selection(),
+            file.kind,
+            plain(&file.path)
+        );
+        let style = if file.accepted {
+            theme.body()
+        } else {
+            Style::default().fg(theme.warn)
+        };
+        for row in super::super::source_rows(&text, body.width as usize) {
+            lines.push(Line::styled(row.to_owned(), style));
+        }
+    }
+    page.height.set(body.height as usize);
+    page.limit
+        .set(lines.len().saturating_sub(page.height.get()));
+    page.offset.set(page.offset.get().min(page.limit.get()));
+    page.ready
+        .set(page.offset.get() == page.limit.get() && body.width >= 32 && !lines.is_empty());
+    for (i, line) in lines
+        .into_iter()
+        .skip(page.offset.get())
+        .take(page.height.get())
+        .enumerate()
+    {
+        f.render_widget(line, ui::row(body, i as u16));
+    }
+    super::draw_shortcuts(f, foot, theme, &cs.actions(foot.width));
+    Some(Hit {
+        area: Rect::default(),
+        step: 1,
+        start: 0,
+        shown: 0,
+        feedback: Some(body),
+        footer: foot,
+    })
+}
+
 /// Reserve a stable, scrollable patch viewport. Switching files never moves the
 /// controls. On narrow terminals the list sits above the patch.
 pub(super) fn draw_changeset(
@@ -234,6 +511,9 @@ pub(super) fn draw_changeset(
 ) -> Option<Hit> {
     let wide = f.area().width >= ui::layout::REVIEW && screen.width >= 94;
     let (selected, _) = cs.tally();
+    if let Some(page) = &cs.confirm {
+        return draw_confirmation(f, screen, theme, cs, page);
+    }
     let title = if cs.conflict {
         format!("Conflict{}files changed on disk", theme.separator())
     } else if let Some(id) = cs.task {
@@ -246,20 +526,38 @@ pub(super) fn draw_changeset(
     if screen.height < 5 || screen.width < 12 {
         return None;
     }
-    let extra = u16::from(cs.conflict && screen.height >= 10);
+    let editing = cs.editing() || cs.draft_focus;
+    let extra = u16::from(editing || (cs.conflict && screen.height >= 10));
     if extra > 0 {
         let warning = ui::row(screen, 1);
         ui::surface(f, warning, theme, ui::Role::WarnBg);
         f.render_widget(
             Line::styled(
-                " Reread before overwriting. Enter will not write.",
+                {
+                    let hint = if cs.draft_focus {
+                        format!(" Draft  {}_", plain(&cs.draft_preview))
+                    } else if let Some((revise, text)) = &cs.editor {
+                        format!(
+                            " {}  {}_",
+                            if *revise {
+                                "Revise proposal"
+                            } else {
+                                "File feedback"
+                            },
+                            plain(text)
+                        )
+                    } else {
+                        " Check files again. Reselect partial changes after rereading.".into()
+                    };
+                    ui::clip_middle(&hint, warning.width as usize, theme.glyphs.ellipsis)
+                },
                 Style::default().fg(theme.warn),
             ),
             warning,
         );
     }
     // Apply, overwrite and discard remain visible even with hints collapsed.
-    let footer_h = 1 + u16::from(keys && screen.height >= 8);
+    let footer_h = 1 + 2 * u16::from(!editing && keys && screen.height >= 10);
     let foot = ui::bottom(screen, footer_h);
     let top = 1 + extra + u16::from(screen.height >= 10);
     let gap = if screen.height >= 20 {
@@ -289,8 +587,21 @@ pub(super) fn draw_changeset(
     };
     let (start, shown) = super::window(cs.cursor, cs.files.len(), usize::from(list.height));
     for (i, file) in cs.files.iter().enumerate().skip(start).take(shown) {
-        let checked = if file.accepted { "[x]" } else { "[ ]" };
-        let added = format!(" +{}", file.added);
+        if i == cs.cursor && !editing {
+            file.seen.set(true);
+        }
+        let checked = if file.accepted && file.hunks.contains(&false) {
+            "[-]"
+        } else if file.accepted {
+            "[x]"
+        } else {
+            "[ ]"
+        };
+        let added = format!(
+            " {} +{}",
+            if file.seen.get() { "read" } else { "unread" },
+            file.added
+        );
         let removed = format!(" {}{} ", theme.glyph("−", "-"), file.removed);
         let room = usize::from(list.width).saturating_sub(added.width() + removed.width() + 5);
         let path = super::super::theme::sanitize_terminal(&file.path).replace('\n', " ");
@@ -323,9 +634,29 @@ pub(super) fn draw_changeset(
         ui::surface(f, pane, theme, ui::Role::Panel);
         let name = super::super::theme::sanitize_terminal(&file.path).replace('\n', " ");
         let inset = ui::inset(pane, 1);
-        let label_rows = u16::from(inset.height >= 5);
+        let label_rows = u16::from(inset.height >= 3);
         if label_rows > 0 {
-            let label = ui::clip_middle(&name, usize::from(inset.width), theme.glyphs.ellipsis);
+            let focus = file
+                .focus
+                .map(|idx| {
+                    format!(
+                        "Hunk {}/{} · {} · ",
+                        idx + 1,
+                        file.hunks.len(),
+                        if file.hunks[idx] { "apply" } else { "skip" }
+                    )
+                })
+                .unwrap_or_default();
+            let feedback = file
+                .feedback
+                .as_deref()
+                .map(|text| format!(" · Feedback · {}", plain(text)))
+                .unwrap_or_default();
+            let label = ui::clip_middle(
+                &format!("{focus}{} · {name}{feedback}", file.kind),
+                usize::from(inset.width),
+                theme.glyphs.ellipsis,
+            );
             f.render_widget(
                 Line::styled(
                     label,
@@ -337,14 +668,19 @@ pub(super) fn draw_changeset(
         let patch = ui::band(inset, label_rows, inset.height);
         cs.preview
             .borrow_mut()
-            .draw(f, patch, theme, cs.cursor, file.patch());
+            .draw(f, patch, theme, cs.cursor, file.current_patch());
     }
     super::draw_shortcuts(f, ui::row(foot, 0), theme, &cs.actions(foot.width));
     if foot.height > 1 {
         super::draw_shortcuts(f, ui::row(foot, 1), theme, &cs.controls());
+        super::draw_shortcuts(f, ui::row(foot, 2), theme, EXTRA_KEYS);
     }
     Some(Hit {
-        area: ui::band(list, 0, shown as u16),
+        area: if editing {
+            Rect::default()
+        } else {
+            ui::band(list, 0, shown as u16)
+        },
         step: 1,
         start,
         shown,
@@ -372,6 +708,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn review_feedback_and_revision_keep_their_scope() {
+        let file = ChangesetFile {
+            accepted: true,
+            ..Default::default()
+        };
+        let mut panel = Changeset::new(vec![file.clone(), file], None);
+        let press =
+            |panel: &mut Changeset, code: KeyCode| panel.key(code.into(), None, Theme::default());
+        press(&mut panel, KeyCode::Char('f'));
+        panel.paste("keep this file");
+        press(&mut panel, KeyCode::Enter);
+        assert_eq!(panel.tally(), (1, 1));
+        assert_eq!(panel.files[0].feedback.as_deref(), Some("keep this file"));
+        assert!(panel.files[1].feedback.is_none());
+        press(&mut panel, KeyCode::Char('v'));
+        panel.paste("use another approach");
+        assert_eq!(
+            press(&mut panel, KeyCode::Enter),
+            Some(ReviewAction::Revise("use another approach".into()))
+        );
+        assert_eq!(panel.tally(), (0, 2));
+    }
+
+    #[test]
     fn only_identical_staged_file_headers_are_replaced_by_the_title() {
         let hunk = "@@ -1 +1 @@\n-旧\n+new\n";
         for (old, new, body, strip) in [
@@ -389,6 +749,7 @@ mod tests {
                 removed: 1,
                 accepted: true,
                 diff: raw.clone(),
+                ..Default::default()
             };
             assert_eq!(file.patch(), if strip { hunk } else { raw.as_str() });
             assert_eq!(file.diff, raw);

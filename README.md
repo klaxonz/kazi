@@ -132,7 +132,7 @@ type = "ollama"                  # local, needs no key
 model = "qwen3:14b"
 
 [tools]
-allow_commands = ["cargo build", "cargo test", "git status"]  # auto-approved
+allow_commands = ["cargo build", "cargo test", "git status"]  # trusted foreground prefixes at project root
 # sandbox_root = "D:/Code"       # file tools stay inside this directory
 ```
 
@@ -304,15 +304,27 @@ in the editor or requests exit on an empty prompt. If unsaved work would
 be lost, `Esc` returns to it. When offered, `Ctrl+S` enables local draft and
 queue saving for this chat and exits.
 
-Approval prompts start with no selection. Use the arrow keys and Enter, click an action, or press `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
-red warning line, and `/allow` shows or clears session approvals. The mouse
+Approval prompts start with no selection. If you are drafting a message or
+another review has already appeared in this task, press `F2` to enter review.
+The draft and cursor stay in place. Use the arrow keys and Enter, click an
+action or press `y` for one use. Main-task commands also offer `t` for this
+task and `a` for this session. These grants cover the same command, arguments,
+working directory and foreground or background choice. They authorize future
+effects even if scripts or files change. Deletion and overwrite prompts are
+single-use. `PgUp` and `PgDn` scroll long commands.
+
+Use `n` or `Esc` to deny this request, `r` to give a constraint, `v` to request
+a revised plan with fresh review, `b` to block commands, writes and writable
+delegation for the rest of this task, or `Ctrl+C` to stop the task. Actions
+already executed may have effects. Read-only work can continue after denial.
+The mouse
 wheel scrolls lists, long approval requests, and the transcript. Clicking a command suggestion has the same effect as pressing `Enter`.
 Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`, `/branch [name]`, `/branch --from`,
 `/resume [prefix]`, `/sessions [prefix]`, `/save`, `/saveas <name>`, `/reload`, `/stay`, `/rename [name]`,
-`/provider [nick|#]`, `/model`, `/permission [mode]`, `/yolo`, `/allow [clear]`, `/status`,
+`/provider [nick|#]`, `/model`, `/permission [mode]`, `/yolo`, `/allow`, `/status`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
@@ -387,25 +399,48 @@ where the token budget goes. `@screenshot.png` (png / jpg / webp / gif, up to
 provider marked `vision = false` refuses it locally with an actionable message
 instead of spending a round on a certain rejection.
 
-**Review mode** holds writes until you finish reviewing the batch. Select a file
-with the arrow keys or click its name. Read the patch with `PgUp` and `PgDn` or
-scroll over the preview. Press `Space` or click a checkbox to toggle one file,
-`a` to select all, or `n` to clear the selection. `Enter` applies the selected
-changes and discards the rest. With no selection, `Enter` leaves the review open.
-At 110 columns the file list sits beside the patch. At 140 columns, a large
-enough preview shows the old and new lines side by side. `Esc` discards the whole batch. The model receives
-an error for each rejected file. Written files are checkpointed for `/undo`.
-If a selected file changed on disk, review pauses and shows the current disk text
-against the proposed result. Press `r` to reread, `o` to explicitly overwrite the
-selected files, or `Esc` to discard the batch. `Enter` cannot approve a conflict.
-There is no automatic merge or Git commit. A final preflight checks all selected
-files, then each file is checked again before writing. Multi-file writes are not atomic.
+**Plan and execution.** `/plan` shows the checklist. `/plan on` pauses writes
+and commands while the model investigates. `/plan off` restores the previous
+permissions. `/yolo on` enables Auto-approve in the active session. `/yolo off`
+restores the base permission, even after repeated toggles. A new, copied,
+branched or reopened chat clears temporary grants. Writable delegates use
+their own review batch and ask for commands. Read-only delegates cannot write.
+Queued requests check the current policy when dispatched.
 
-**Plan mode** is for deciding together before anything lands: the model gathers
-context and proposes (its writes come back as errors that say *plan mode —
-propose, don't edit, build the plan with todo_write*), and when the plan looks
-right, press `Ctrl+P`, select `Edit` and press `Enter`. `/plan` shows the checklist and
-how to enable editing. In the TUI, **`/rewind`** previews the affected paths
+**Effective permissions.** Use `/allow` to see rule numbers, scope, directory
+and matching behavior. `/allow revoke 2 4` revokes individual rules. Configured
+`tools.allow_commands` values are trusted prefixes with additional arguments,
+so use narrow prefixes. They apply to foreground commands in the project root
+and skip shell separators. `/allow add COMMAND` persists an exact foreground
+command for the current project in the local Kazi state directory. Scripts
+and their effects can change between approvals. `/allow clear` turns off
+Auto-approve, removes temporary grants and suspends configured prefixes for
+this session. Project rules remain. Choose `/allow clear task`, `session`,
+`config`, `project` or `all` to limit or expand that scope. Clearing project
+rules deletes them from local storage. Config edits are never required.
+`/allow history` shows decisions by task. Add a filter such as `denied` or
+`#3`. Task details retain decisions alongside the outcome.
+
+**Review mode** stages creations, edits, moves, replacements and deletions.
+Use the arrows to inspect files, `Space` to toggle one, `a` or `n` to select
+all or none, `[` and `]` to visit diff hunks and `h` to include or exclude a
+hunk where available. Press `f` to reject one file with feedback or `v` to
+request a revised batch. `Esc` discards the batch. `Enter` opens the list of
+changes to apply and discard. Read through it and press `y` to confirm, or
+`Esc` to return. If disk contents change, `r` refreshes the comparison and
+`o` opens the overwrite confirmation. Selected files are checked before
+writing. Multiple writes are not atomic. Headless `kazi run` refuses staged
+changes when there is no interactive reviewer.
+
+**Shell effects.** Approving a command allows it to change files directly,
+even in Review. Kazi compares regular project files around foreground commands
+and checkpoints observed changes for `/undo`. The scan covers up to 2,048
+entries, 1 MiB per file and 16 MiB total. It skips links, Git metadata, common
+build and dependency directories. Background activity, external effects,
+concurrent edits and interrupted commands cannot be reliably attributed or
+undone. Review the actual paths before restoring.
+
+In the TUI, **`/rewind`** previews the affected paths
 for a selected question. Only changes recorded by checkpointed tools can be
 restored. Later manual edits to those files may be lost. Multiple file
 writes are not atomic. If a write fails, inspect the workspace before retrying.
@@ -753,7 +788,7 @@ left untouched on save. Review exports before sharing them.
 - `/rename <name>` changes the title while the file stem remains the stable ID. Checkpoints, tasks, favorites, draft and queue stay attached. `/saveas <name>` creates an independent chat copy in the current project. Pending tasks stay with the original.
 - `--resume` and `/resume` accept an exact ID, explicit title or unique prefix. An ambiguous prefix lists candidates. A missing name requires explicit creation. `--continue` and recent conversations sort by chat activity. Viewing a chat, saving unchanged history or changing its title does not move it to the top.
 - When another window changes the chat, tasks or persisted queue, Kazi stops the conflicting save. Review the local draft, use `/saveas <name>` to preserve your local version with its receipts and paused pending work, or confirm `/reload` to discard local changes. Esc cancels the reload.
-- Opening a different project shows both folders. Choose `o` for the saved project, `h` to copy the conversation here, `p` for a read-only preview or Esc to cancel. Noninteractive `run --resume` rejects a different or unknown root. Model, effort and output overrides apply to the window. Session approvals reset on switch, and automatic approval returns to Edit. More restrictive modes remain in effect.
+- Opening a different project shows both folders. Choose `o` for the saved project, `h` to copy the conversation here, `p` for a read-only preview or Esc to cancel. Noninteractive `run --resume` rejects a different or unknown root. Model, effort and output overrides apply to the window. Session approvals reset on switch, and Auto-approve returns to the previous base permission.
 - While busy, Ctrl+R allows preview. On opening another chat, `w` waits for completion, `s` stops the task before switching, and Esc cancels. `/stay` cancels a pending switch.
 - The session list puts the current project first. F5 cycles through project, branches, archive and all projects. Tab filters stars. F6 renames, F7 archives or restores, and F8 exports a new Markdown file in the active project. Insert marks several rows for F7 or F8. F9 returns to the parent at the branch point and F10 shows child branches. F12 lists controls.
 - File recovery copies in `checkpoints/recovery` contain local file data. Keep them private. Multiple file writes are separate operations. On a partial failure, review the completed and outstanding paths and use `/undo restore` for recovery.

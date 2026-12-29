@@ -4,7 +4,7 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
 use super::test_screen;
 use crate::agent::tui::approval::{handle_approval, PendingApproval};
-use crate::agent::tui::{next_ask_id, ApprovalAsk, AskOrigin, SessionAllows, TuiApprover};
+use crate::agent::tui::{next_ask_id, ApprovalAsk, AskOrigin, TuiApprover};
 use crate::tools::{Approver, Decision};
 
 #[test]
@@ -36,6 +36,10 @@ fn approval_shows_and_respects_the_scope_of_escape_and_interrupt() {
                 scroll: 0,
             });
             term.draw(|f| screen.draw(f)).unwrap();
+            if interrupt {
+                handle_approval(&mut screen, &press(KeyCode::F(2)));
+                term.draw(|f| screen.draw(f)).unwrap();
+            }
             let rows = super::frame_rows(&term).join("\n");
             for expected in [
                 "Esc deny this",
@@ -110,13 +114,154 @@ fn approval_cannot_consume_the_rest_of_an_in_progress_draft() {
 
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 20)).unwrap();
     terminal.draw(|frame| screen.draw(frame)).unwrap();
-    handle_approval(&mut screen, &key(KeyCode::Tab));
+    let frame = super::frame_rows(&terminal).join("\n");
+    assert!(
+        frame.contains("F2 review") && !frame.contains("y Allow once"),
+        "{frame}"
+    );
+    handle_approval(&mut screen, &key(KeyCode::F(2)));
     handle_approval(&mut screen, &key(KeyCode::Char('y')));
     assert!(rx.try_recv().is_err(), "the actions are not visible yet");
     terminal.draw(|frame| screen.draw(frame)).unwrap();
     handle_approval(&mut screen, &key(KeyCode::Char('y')));
     assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
     assert_eq!(screen.input.text, "keep my draft");
+}
+
+fn ask(
+    screen: &mut crate::agent::tui::Screen,
+    tool: &str,
+) -> tokio::sync::oneshot::Receiver<Decision> {
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    screen.push_approval(PendingApproval {
+        ask: ApprovalAsk {
+            id: next_ask_id(),
+            task: 8,
+            origin: AskOrigin::Main,
+            tool: tool.into(),
+            summary: "Purpose · inspect the output\n$ cargo test\n  cwd: D:/kazi\nForeground · impact unknown".into(),
+            reply,
+        },
+        selection: None,
+        reason_mode: false,
+        reason: String::new(),
+        scroll: 0,
+    });
+    rx
+}
+
+#[test]
+fn narrow_approval_only_dispatches_visible_grants_and_distinct_denials() {
+    for (choice, outcome) in [
+        ('y', Decision::Allow),
+        ('t', Decision::AllowTask),
+        ('a', Decision::AllowSession),
+        ('n', Decision::Deny(None)),
+        ('b', Decision::BlockTask),
+        ('r', Decision::Deny(Some("只检查文件\n  保留原文  ".into()))),
+        ('v', Decision::Revise("只检查文件\n  保留原文  ".into())),
+    ] {
+        let mut s = test_screen();
+        let mut rx = ask(&mut s, "run_command");
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 16)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let viewport = s.approval_viewport.get();
+        let id = s.front_approval().unwrap().ask.id;
+        let frame = super::frame_rows(&term).join("\n");
+        assert!(viewport.offers(id, choice), "{choice}\n{frame}");
+        let key = ratatui::crossterm::event::KeyEvent::from(KeyCode::Char(choice));
+        let mut held = key;
+        held.kind = ratatui::crossterm::event::KeyEventKind::Repeat;
+        handle_approval(&mut s, &held);
+        assert!(rx.try_recv().is_err() && !s.front_approval().unwrap().reason_mode);
+        handle_approval(&mut s, &key);
+        if matches!(choice, 'r' | 'v') {
+            assert!(s.paste_review("只检查文件\n  保留原文  "));
+            assert!(rx.try_recv().is_err());
+            term.draw(|f| s.draw(f)).unwrap();
+            handle_approval(&mut s, &KeyCode::Enter.into());
+        }
+        assert_eq!(rx.try_recv().unwrap(), outcome, "{choice}\n{frame}");
+    }
+
+    let mut s = test_screen();
+    let mut rx = ask(&mut s, "delete_file");
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    for c in ['a', 't'] {
+        handle_approval(&mut s, &KeyCode::Char(c).into());
+        assert!(
+            rx.try_recv().is_err(),
+            "File requests must remain single-use"
+        );
+    }
+}
+
+#[test]
+fn paste_revokes_approval_focus_and_a_fresh_review_preserves_the_draft() {
+    let mut s = test_screen();
+    let mut rx = ask(&mut s, "run_command");
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 16)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    handle_approval(&mut s, &KeyCode::Down.into());
+    assert!(s.paste_review("y\r\na"));
+    assert!(s.front_approval().unwrap().selection.is_none());
+    term.draw(|f| s.draw(f)).unwrap();
+    handle_approval(&mut s, &KeyCode::Left.into());
+    let caret = s.input.cursor;
+    for code in [KeyCode::Tab, KeyCode::Enter, KeyCode::F(2), KeyCode::Enter] {
+        handle_approval(&mut s, &code.into());
+        assert!(rx.try_recv().is_err());
+    }
+    term.draw(|f| s.draw(f)).unwrap();
+    handle_approval(&mut s, &KeyCode::Char('y').into());
+    assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
+    assert_eq!(s.input.text, "y\na");
+    assert_eq!(s.input.cursor, caret);
+}
+
+#[test]
+fn changeset_approval_preserves_draft_until_deliberate_focus_change() {
+    use crate::agent::tui::overlay::{Changeset, ChangesetFile, Overlay};
+    use ratatui::crossterm::event::{Event, KeyEventKind};
+
+    let mut s = test_screen();
+    s.input.set_text("草稿".into());
+    s.input.left();
+    let caret = s.input.cursor;
+    let mut panel = Changeset::new(
+        vec![ChangesetFile {
+            path: "new.txt".into(),
+            added: 1,
+            diff: "@@ -0,0 +1 @@\n+hello".into(),
+            accepted: true,
+            ..Default::default()
+        }],
+        Some(8),
+    );
+    panel.draft_focus = s.needs_review_focus();
+    panel.draft_preview = s.input.text.clone();
+    s.push_overlay(Overlay::Changeset(panel));
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    let Event::Key(key) = s.shortcut_event(super::screen::click_label(&term, "F2 review")) else {
+        panic!("the visible focus action should be clickable");
+    };
+    assert_eq!(key.code, KeyCode::F(2));
+    let mut held = key;
+    held.kind = KeyEventKind::Repeat;
+    assert!(s.pending_review_key(held));
+    assert!(s.pending_review_key(KeyCode::Enter.into()));
+    assert!(s.pending_review_key(key));
+    assert!(s.overlay_hit.get().is_none());
+    assert_eq!(s.input.cursor, caret);
+    assert!(!s.pending_review_key(KeyCode::Enter.into()));
+    assert!(s.paste_review("y"));
+    assert!(s.pending_review_key(KeyCode::Enter.into()));
+    assert_eq!(s.input.text, "草y稿");
+    assert!(
+        matches!(s.overlay, Some(Overlay::Changeset(panel)) if panel.draft_focus && panel.draft_preview == "草y稿")
+    );
 }
 
 #[test]
@@ -204,6 +349,8 @@ fn approval_keys_answer_the_agent() {
         );
     }
     terminal.draw(|frame| s.draw(frame)).unwrap();
+    handle_approval(&mut s, &key(KeyCode::F(2)));
+    terminal.draw(|frame| s.draw(frame)).unwrap();
     handle_approval(&mut s, &key(KeyCode::Char('y')));
     assert_eq!(rx.try_recv().unwrap(), Decision::Allow);
 }
@@ -252,7 +399,7 @@ fn queued_approvals_are_answered_oldest_first() {
     );
     assert_eq!(viewport.shortcut(id, target), Some(KeyCode::Char('y')));
     assert_eq!(
-        viewport.shortcut(id, ratatui::layout::Position::new(53, y as u16)),
+        viewport.shortcut(id, ratatui::layout::Position::new(58, y as u16)),
         None
     );
     handle_approval(&mut s, &key(KeyCode::Enter));
@@ -285,13 +432,19 @@ fn queued_approvals_are_answered_oldest_first() {
     handle_approval(&mut s, &held);
     handle_approval(&mut s, &key(KeyCode::Enter));
     assert!(rx2.try_recv().is_err());
-    handle_approval(&mut s, &key(KeyCode::Up));
-    handle_approval(&mut s, &key(KeyCode::Enter));
+    handle_approval(&mut s, &key(KeyCode::F(2)));
+    terminal.draw(|frame| s.draw(frame)).unwrap();
+    for c in ['a', 't'] {
+        handle_approval(&mut s, &key(KeyCode::Char(c)));
+        assert!(rx2.try_recv().is_err(), "sub-agents cannot extend grants");
+    }
+    handle_approval(&mut s, &key(KeyCode::Char('r')));
     assert!(s.front_approval().unwrap().reason_mode);
     handle_approval(&mut s, &key(KeyCode::Esc));
     assert_eq!(s.front_approval().unwrap().selection, None);
-    handle_approval(&mut s, &key(KeyCode::Up));
-    handle_approval(&mut s, &key(KeyCode::Up));
+    terminal.draw(|frame| s.draw(frame)).unwrap();
+    handle_approval(&mut s, &key(KeyCode::Down));
+    handle_approval(&mut s, &key(KeyCode::Down));
     handle_approval(&mut s, &key(KeyCode::Enter));
     assert_eq!(rx2.try_recv().unwrap(), Decision::Deny(None));
     assert!(!s.has_approval());
@@ -324,7 +477,7 @@ fn finishing_a_task_answers_its_orphaned_prompts() {
 }
 
 #[tokio::test]
-async fn tui_approver_round_trips_and_remembers() {
+async fn tui_approver_transports_decisions_without_caching_display_text() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
     let approver = Arc::new(TuiApprover::new(tx));
 
@@ -334,31 +487,26 @@ async fn tui_approver_round_trips_and_remembers() {
     assert_eq!(ask.tool, "run_command");
     assert!(ask.summary.contains("git status"));
     ask.reply.send(Decision::AllowSession).expect("ui replies");
-    assert_eq!(task1.await.unwrap(), Decision::Allow);
-    assert_eq!(
-        approver.decide("run_command", "$ git status").await,
-        Decision::Allow
-    );
+    assert_eq!(task1.await.unwrap(), Decision::AllowSession);
     let a2 = approver.clone();
-    let task2 = tokio::spawn(async move { a2.decide("run_command", "$ git log --oneline").await });
-    let ask2 = rx.recv().await.expect("different command asks");
+    let task2 = tokio::spawn(async move { a2.decide("run_command", "$ git status").await });
+    let ask2 = rx.recv().await.expect("same text still asks");
     ask2.reply.send(Decision::Deny(None)).expect("ui replies");
     assert_eq!(task2.await.unwrap(), Decision::Deny(None));
 }
 
 #[tokio::test]
-async fn shared_session_allows_survive_agent_rebuilds() {
+async fn rebuilt_approvers_still_consult_the_ui_even_for_identical_previews() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ApprovalAsk>();
-    let allows = SessionAllows::default();
-    let first = Arc::new(TuiApprover::with_allows(tx.clone(), allows.clone()));
+    let first = Arc::new(TuiApprover::new(tx.clone()));
     let a1 = first.clone();
     let task1 = tokio::spawn(async move { a1.decide("run_command", "$ cargo test").await });
     let ask = rx.recv().await.expect("ask delivered");
-    ask.reply.send(Decision::AllowSession).expect("ui replies");
-    assert_eq!(task1.await.unwrap(), Decision::Allow);
-    let rebuilt = TuiApprover::with_allows(tx, allows);
-    assert_eq!(
-        rebuilt.decide("run_command", "$ cargo test").await,
-        Decision::Allow
-    );
+    ask.reply.send(Decision::AllowTask).expect("ui replies");
+    assert_eq!(task1.await.unwrap(), Decision::AllowTask);
+    let rebuilt = TuiApprover::new(tx);
+    let retry = tokio::spawn(async move { rebuilt.decide("run_command", "$ cargo test").await });
+    let next = rx.recv().await.expect("rebuilt approver asks");
+    next.reply.send(Decision::BlockTask).unwrap();
+    assert_eq!(retry.await.unwrap(), Decision::BlockTask);
 }
