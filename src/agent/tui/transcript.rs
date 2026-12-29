@@ -15,6 +15,8 @@
 
 use std::cell::{Cell, RefCell};
 
+use crate::config::SummaryDisplay;
+
 #[cfg(test)]
 use crate::tools::checkpoint::TaskChanges;
 
@@ -279,9 +281,18 @@ pub(super) enum SummaryState {
 pub(super) struct Summary {
     pub(super) text: String,
     pub(super) state: SummaryState,
-    /// A manual choice persists while the model starts another segment.
+    /// Effective presentation, including while streaming.
     pub(super) expanded: bool,
+    /// Retain the user's per-turn choice independently from a global override.
+    auto_expanded: bool,
     merged: bool,
+}
+
+#[derive(Clone, Copy)]
+enum SummaryChange {
+    Display,
+    Toggle(bool),
+    Merge,
 }
 
 #[derive(Debug)]
@@ -413,6 +424,7 @@ pub struct Transcript {
     round_boundary: bool,
     /// Track the entry itself because notices may arrive between fragments.
     active_summary: Option<usize>,
+    summary_display: SummaryDisplay,
     // Older and resumed receipts are addressable via /task without adding
     // synthetic rows to the replayed conversation.
     archived: std::collections::VecDeque<TaskReceipt>,
@@ -461,6 +473,7 @@ impl Default for Transcript {
             run_starts: Vec::new(),
             round_boundary: false,
             active_summary: None,
+            summary_display: SummaryDisplay::Auto,
             archived: Default::default(),
             stamps: Vec::new(),
             next_stamp: 0,
@@ -627,15 +640,27 @@ impl Transcript {
         } else {
             index
         };
-        if run_start < index {
-            // The previous last branch becomes a fork. On the first automatic
-            // fold the other children also lose their visible rows.
-            let first = if index - run_start == OPEN_GROUP_LIMIT {
-                run_start
+        // A tool can extend a group across a hidden summary even while the
+        // model is still running. Refresh its header count, the old branch,
+        // and all members at the automatic fold threshold.
+        let previous = if run_start < index {
+            Some(index - 1)
+        } else if index > 0 && self.hidden_summary(index - 1) && matches!(entry, Entry::Tool(_)) {
+            (0..index)
+                .rfind(|&i| !self.hidden_summary(i))
+                .filter(|&i| entry.continues(&self.entries[i]))
+        } else {
+            None
+        };
+        if let Some(previous) = previous {
+            let head = self.run_start(previous).unwrap();
+            let first = if self.run_members(head).nth(OPEN_GROUP_LIMIT - 1) == Some(previous) {
+                head
             } else {
-                index - 1
+                previous
             };
             let stamp = self.alloc_stamp();
+            self.stamps[head] = stamp;
             self.stamps[first..].fill(stamp);
         }
         self.entries.push(entry);
@@ -664,16 +689,16 @@ impl Transcript {
             for start in &mut self.run_starts {
                 *start = start.saturating_sub(excess);
             }
+            self.active_summary = self.active_summary.and_then(|i| i.checked_sub(excess));
             if lost_summary {
                 // The retained tail may still contain hidden segments of
                 // this turn. Promote its first survivor to the new owner.
                 if let Some((0, end)) = self.turn_bounds(0) {
                     if self.prompt_at(0).is_none() && (0..end).any(|i| self.hidden_summary(i)) {
-                        self.set_summary_mode(0, end, None, true);
+                        self.set_summary_mode(0, end, SummaryChange::Merge);
                     }
                 }
             }
-            self.active_summary = self.active_summary.and_then(|i| i.checked_sub(excess));
             self.invalidate_layout();
         }
         self.bump();
@@ -1460,7 +1485,22 @@ impl Transcript {
             return index;
         }
         if self.summary_at(index).is_some() {
-            let (start, _) = self.turn_bounds(index).unwrap();
+            let (start, end) = self.turn_bounds(index).unwrap();
+            if self.summary_display == SummaryDisplay::Hidden {
+                // Prefer a neighbouring question, tool or answer. A hidden
+                // segment never redirects a reader into a different turn.
+                let streaming = end == self.entries.len() && !self.streaming.is_empty();
+                return (start..end + usize::from(streaming))
+                    .filter(|&i| i == self.entries.len() || self.entry_visible(i))
+                    .min_by_key(|&i| {
+                        let secondary = matches!(
+                            self.entries.get(i),
+                            Some(Entry::Notice { .. } | Entry::TaskReceipt(_) | Entry::Rule { .. })
+                        );
+                        (secondary, i.abs_diff(index))
+                    })
+                    .unwrap_or(self.entries.len());
+            }
             return (start..index)
                 .find(|&i| self.summary_at(i).is_some() && self.entry_visible(i))
                 .unwrap_or(index);
@@ -1569,6 +1609,23 @@ impl Transcript {
         }
     }
 
+    pub(super) fn summary_display(&self) -> SummaryDisplay {
+        self.summary_display
+    }
+
+    pub(super) fn set_summary_display(&mut self, mode: SummaryDisplay) {
+        if self.summary_display == mode {
+            return;
+        }
+        self.summary_display = mode;
+        let mut start = 0;
+        while start < self.entries.len() {
+            let (_, end) = self.turn_bounds(start).unwrap();
+            self.set_summary_mode(start, end, SummaryChange::Display);
+            start = end;
+        }
+    }
+
     pub(super) fn summary_at(&self, index: usize) -> Option<&Summary> {
         match self.entries.get(index) {
             Some(Entry::Summary(summary)) => Some(summary),
@@ -1595,21 +1652,26 @@ impl Transcript {
         if text.trim().is_empty() {
             return;
         }
-        let expanded = self
+        let (expanded, auto_expanded) = self
             .entries
             .iter()
             .rev()
             .take_while(|e| !matches!(e, Entry::User { .. }))
             .find_map(|e| match e {
-                Entry::Summary(s) => Some(s.expanded),
+                Entry::Summary(s) => Some((s.expanded, s.auto_expanded)),
                 _ => None,
             })
-            .unwrap_or(false);
+            .unwrap_or((self.summary_display == SummaryDisplay::Expanded, false));
         self.active_summary = Some(self.entries.len());
         self.push_entry(Entry::Summary(Summary {
             text: text.to_owned(),
-            state: SummaryState::Live,
+            state: if self.summary_display == SummaryDisplay::Hidden {
+                SummaryState::Hidden
+            } else {
+                SummaryState::Live
+            },
             expanded,
+            auto_expanded,
             merged: false,
         }));
     }
@@ -1619,7 +1681,9 @@ impl Transcript {
             return;
         };
         if let Some(Entry::Summary(summary)) = self.entries.get_mut(index) {
-            summary.state = if summary.expanded {
+            summary.state = if self.summary_display == SummaryDisplay::Hidden {
+                SummaryState::Hidden
+            } else if summary.expanded {
                 SummaryState::Expanded
             } else {
                 SummaryState::Folded
@@ -1632,7 +1696,7 @@ impl Transcript {
     pub(super) fn merge_summaries(&mut self) {
         self.finish_summary();
         if let Some((start, end)) = self.turn_bounds(self.entries.len()) {
-            self.set_summary_mode(start, end, None, true);
+            self.set_summary_mode(start, end, SummaryChange::Merge);
         }
     }
 
@@ -1644,15 +1708,16 @@ impl Transcript {
             return false;
         }
         let (start, end) = self.turn_bounds(index).unwrap();
-        self.set_summary_mode(start, end, Some(!summary.expanded), summary.merged);
+        self.set_summary_mode(start, end, SummaryChange::Toggle(!summary.expanded));
         true
     }
 
-    fn set_summary_mode(&mut self, start: usize, end: usize, expand: Option<bool>, merge: bool) {
+    fn set_summary_mode(&mut self, start: usize, end: usize, change: SummaryChange) {
+        let merge = matches!(change, SummaryChange::Merge);
         let finished = (start..end)
             .filter(|&i| {
-                self.summary_at(i)
-                    .is_some_and(|s| s.state != SummaryState::Live)
+                self.active_summary != Some(i)
+                    && self.summary_at(i).is_some_and(|s| merge || s.merged)
             })
             .count();
         let mut first = true;
@@ -1662,19 +1727,32 @@ impl Transcript {
             let Entry::Summary(s) = &mut self.entries[index] else {
                 continue;
             };
-            let expanded = expand.unwrap_or(s.expanded);
-            let state = if s.state == SummaryState::Live {
+            let expanded = match change {
+                SummaryChange::Display => match self.summary_display {
+                    SummaryDisplay::Auto => s.auto_expanded,
+                    SummaryDisplay::Expanded => true,
+                    SummaryDisplay::Hidden => false,
+                },
+                SummaryChange::Toggle(expand) => {
+                    s.auto_expanded = expand;
+                    expand
+                }
+                SummaryChange::Merge => s.expanded,
+            };
+            s.merged |= merge && self.active_summary != Some(index);
+            let state = if self.summary_display == SummaryDisplay::Hidden {
+                SummaryState::Hidden
+            } else if self.active_summary == Some(index) {
                 SummaryState::Live
             } else if expanded {
                 SummaryState::Expanded
-            } else if !merge {
+            } else if !s.merged {
                 SummaryState::Folded
             } else if std::mem::take(&mut first) {
                 SummaryState::Merged(finished)
             } else {
                 SummaryState::Hidden
             };
-            s.merged = merge;
             if s.state != state || s.expanded != expanded {
                 regroup |= s.state == SummaryState::Hidden || state == SummaryState::Hidden;
                 s.state = state;

@@ -494,10 +494,12 @@ impl Screen {
             || self.cancelling
             || self.has_approval()
             || !self.active_tools.is_empty()
-            || self.transcript.summary_active()
-            // A segment may end one frame before the tool or answer arrives.
-            || self.transcript.entries_len().checked_sub(1)
-                .is_some_and(|i| self.transcript.summary_at(i).is_some())
+            // Hidden summaries use the normal waiting animation. In visible
+            // modes a segment may end one frame before the next tool arrives.
+            || (self.transcript.summary_display() != crate::config::SummaryDisplay::Hidden
+                && (self.transcript.summary_active()
+                    || self.transcript.entries_len().checked_sub(1)
+                        .is_some_and(|i| self.transcript.summary_at(i).is_some())))
             || self.workers.preparing > 0
             || self.compaction.is_some()
             || self.auto_compacting
@@ -806,9 +808,10 @@ impl Screen {
         } else {
             pos.appended - pos.entries + pos.entry
         };
-        let entry = t.visible_owner(id.saturating_sub(base).min(entries));
+        let source = id.saturating_sub(base).min(entries);
+        let entry = t.visible_owner(source);
         let rows = self.block_rows(width, entry, live);
-        let offset = if id < base {
+        let offset = if id < base || (source != entry && t.summary_at(source).is_some()) {
             0
         } else if changed && pos.rows != rows {
             t.assistant_at(entry)

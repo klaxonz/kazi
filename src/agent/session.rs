@@ -979,7 +979,7 @@ mod tests {
 
     #[test]
     fn export_markdown_shape() {
-        let msgs = vec![
+        let mut msgs = vec![
             Message::user("count files"),
             Message::assistant_with_calls(
                 Some("checking".into()),
@@ -991,6 +991,7 @@ mod tests {
             ),
             Message::tool_result("t1", "file.rs\nfile2.rs", false),
         ];
+        msgs[1].summaries.push("local summary".into());
         let f = SessionFile {
             meta: Default::default(),
             version: 1,
@@ -1000,6 +1001,7 @@ mod tests {
             saved_at: 0,
         };
         let md = export_markdown(&f);
+        assert!(!md.contains("local summary"));
         assert!(md.contains("# kazi session `export-test`"));
         assert!(md.contains("> system: sys"));
         assert!(md.contains("## user"));

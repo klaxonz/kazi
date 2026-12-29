@@ -11,6 +11,7 @@ pub(crate) enum Choice<'a> {
     Effort(&'a str, &'a str),
     Output(&'a str, u32),
     ToolDisplay(super::ToolDisplay),
+    SummaryDisplay(super::SummaryDisplay),
     Compaction(Option<&'a str>, Option<&'a super::compaction::Policy>),
 }
 
@@ -32,6 +33,19 @@ fn replace(item: &mut Item, mut value: Value) {
     *item = Item::Value(value);
 }
 
+fn set_ui(doc: &mut DocumentMut, key: &str, value: &str) -> io::Result<()> {
+    if doc.get("ui").is_none() {
+        doc["ui"] = Item::Table(toml_edit::Table::new());
+    } else if !doc["ui"].is_table_like() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected a [ui] table",
+        ));
+    }
+    replace(&mut doc["ui"][key], value.into());
+    Ok(())
+}
+
 pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
     let path = path.canonicalize()?;
     let permissions = fs::metadata(&path)?.permissions();
@@ -41,15 +55,8 @@ pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
     let source = fs::read_to_string(&path)?;
     let mut doc = source.parse::<DocumentMut>().map_err(io::Error::other)?;
     match choice {
-        Choice::ToolDisplay(mode) => {
-            if doc.get("ui").is_some_and(|ui| !ui.is_table_like()) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "Expected a [ui] table",
-                ));
-            }
-            replace(&mut doc["ui"]["tools"], mode.as_str().into());
-        }
+        Choice::ToolDisplay(mode) => set_ui(&mut doc, "tools", mode.as_str())?,
+        Choice::SummaryDisplay(mode) => set_ui(&mut doc, "summaries", mode.as_str())?,
         Choice::Compaction(route, policy) => {
             if let Some(p) = policy {
                 let encoded = toml::to_string(p).map_err(io::Error::other)?;
@@ -154,6 +161,37 @@ mod tests {
         assert_eq!(read().theme.as_deref(), Some("nord"));
         let text = fs::read_to_string(&profile).unwrap();
         assert!(text.contains("tools = \"compact\" # keep\r\n"), "{text}");
+        assert_eq!(fs::read_to_string(&base).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn profile_summary_preference_preserves_tools_and_comments() {
+        use crate::config::{load_profiled, SummaryDisplay, ToolDisplay};
+        let dir =
+            std::env::temp_dir().join(format!("kazi-summaries-profile-{}", std::process::id()));
+        let base = dir.join("config.toml");
+        let profile = profile_path(&base, "work");
+        fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        let original = "[ui]\nsummaries='hidden'\ntools='compact'\n";
+        fs::write(&base, original).unwrap();
+        fs::write(&profile, "# local\r\n").unwrap();
+        let read = || load_profiled(Some(&base), Some("work")).unwrap().0.ui;
+        assert_eq!(read().summaries, SummaryDisplay::Hidden);
+        save(&profile, Choice::SummaryDisplay(SummaryDisplay::Expanded)).unwrap();
+        assert_eq!(read().summaries, SummaryDisplay::Expanded);
+        let text = fs::read_to_string(&profile).unwrap();
+        fs::write(
+            &profile,
+            text.replace("\"expanded\"", "\"expanded\" # note"),
+        )
+        .unwrap();
+        save(&profile, Choice::SummaryDisplay(SummaryDisplay::Auto)).unwrap();
+        assert_eq!(read().summaries, SummaryDisplay::Auto);
+        assert_eq!(read().tools, ToolDisplay::Compact);
+        let text = fs::read_to_string(&profile).unwrap();
+        assert!(text.contains("# local\r\n"));
+        assert!(text.contains("summaries = \"auto\" # note\r\n"), "{text}");
         assert_eq!(fs::read_to_string(&base).unwrap(), original);
         fs::remove_dir_all(dir).unwrap();
     }

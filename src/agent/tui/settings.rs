@@ -16,35 +16,72 @@ use super::overlay::{wrap_identifier, Hit};
 use super::theme::{Theme, ThemeName};
 use super::ui;
 use super::{Overlay, Screen, SessionState};
-use crate::config::{model_settings, ToolDisplay};
+use crate::config::{model_settings, SummaryDisplay, ToolDisplay};
 use crate::tools::PermissionMode;
 
 mod context;
 
 impl Screen {
-    pub(super) fn save_tool_display(&mut self, sess: &mut SessionState, mode: ToolDisplay) {
+    fn save_display(
+        &mut self,
+        sess: &SessionState,
+        choice: model_settings::Choice<'_>,
+        label: &str,
+    ) -> Option<&'static str> {
         if let Some(path) = &sess.config_file {
             let active = model_settings::active_path(path);
-            if let Err(error) =
-                model_settings::save(&active, model_settings::Choice::ToolDisplay(mode))
-            {
+            if let Err(error) = model_settings::save(&active, choice) {
                 if let Some(Overlay::Settings(panel)) = &mut self.overlay {
-                    panel.set_feedback("Not saved. Tool previews unchanged.".into());
+                    panel.set_feedback(format!("Not saved. {label} unchanged."));
                 }
                 self.push_notice(
                     super::Level::Warn,
-                    format!("Could not save tool previews. Mode unchanged. {error}"),
+                    format!(
+                        "Could not save {}. Mode unchanged. {error}",
+                        label.to_ascii_lowercase()
+                    ),
                 );
-                return;
+                return None;
             }
+            Some("saved")
+        } else {
+            Some("for this session")
         }
+    }
+
+    pub(super) fn save_summary_display(&mut self, sess: &mut SessionState, mode: SummaryDisplay) {
+        let Some(status) = self.save_display(
+            sess,
+            model_settings::Choice::SummaryDisplay(mode),
+            "Summaries",
+        ) else {
+            return;
+        };
+        sess.cfg.ui.summaries = mode;
+        self.set_summary_display(mode);
+        let feedback = format!(
+            "Summaries {status}{}{}",
+            self.theme.separator(),
+            mode.label()
+        );
+        if let Some(Overlay::Settings(panel)) = &mut self.overlay {
+            panel.saved_summaries = mode;
+            panel.set_feedback(feedback);
+        } else {
+            self.flash(feedback);
+        }
+    }
+
+    pub(super) fn save_tool_display(&mut self, sess: &mut SessionState, mode: ToolDisplay) {
+        let Some(status) = self.save_display(
+            sess,
+            model_settings::Choice::ToolDisplay(mode),
+            "Tool previews",
+        ) else {
+            return;
+        };
         sess.cfg.ui.tools = mode;
         self.transcript.set_tool_display(mode);
-        let status = if sess.config_file.is_some() {
-            "saved"
-        } else {
-            "for this session"
-        };
         if let Some(Overlay::Settings(panel)) = &mut self.overlay {
             panel.saved_tools = mode;
             panel.set_feedback(format!("Tool previews {status} · {}", mode.label()));
@@ -76,6 +113,7 @@ pub(super) enum SettingsAction {
     Command(String),
     Set(Setting, String),
     SetToolDisplay(ToolDisplay),
+    SetSummaryDisplay(SummaryDisplay),
     ApplyPermission(PermissionMode),
     ApplyTheme(ThemeName),
 }
@@ -84,13 +122,14 @@ pub(super) enum SettingsAction {
 enum Row {
     Context,
     ToolOutput,
+    Summaries,
     Provider,
     Model,
     Effort,
     Edit(Setting),
 }
 
-const ROWS: [Row; 9] = [
+const ROWS: [Row; 10] = [
     Row::Provider,
     Row::Model,
     Row::Effort,
@@ -98,6 +137,7 @@ const ROWS: [Row; 9] = [
     Row::Context,
     Row::Edit(Setting::Theme),
     Row::ToolOutput,
+    Row::Summaries,
     Row::Edit(Setting::Sidebar),
     Row::Edit(Setting::Bell),
 ];
@@ -112,6 +152,7 @@ impl Row {
             Self::Edit(Setting::Approvals) => "Permissions",
             Self::Edit(Setting::Theme) => "Theme",
             Self::ToolOutput => "Tool previews",
+            Self::Summaries => "Summaries",
             Self::Edit(Setting::Sidebar) => "Sidebar",
             Self::Edit(Setting::Bell) => "Task bell",
         }
@@ -126,6 +167,7 @@ impl Row {
             Self::Edit(Setting::Approvals) => "Ctrl+P",
             Self::Edit(Setting::Theme) => "/theme",
             Self::ToolOutput => "Ctrl+O",
+            Self::Summaries => "Alt+S",
             Self::Edit(Setting::Sidebar) => "Ctrl+B",
             Self::Edit(Setting::Bell) => "",
         }
@@ -147,6 +189,7 @@ impl Row {
             Self::Edit(Setting::Approvals) => screen.mode.as_str(),
             Self::Edit(Setting::Theme) => screen.theme.name.as_str(),
             Self::ToolOutput => screen.transcript.tool_display().label(),
+            Self::Summaries => screen.transcript.summary_display().label(),
             Self::Edit(Setting::Sidebar) => toggle(screen.sidebar),
             Self::Edit(Setting::Bell) => toggle(screen.bell),
         }
@@ -201,6 +244,12 @@ impl Row {
                 Some("Hidden") => "Keep approvals, risks and failures. Hide routine calls.",
                 _ => "Enter or t to choose. Ctrl+O in chat is temporary.",
             },
+            Self::Summaries => match choice {
+                Some("Auto") => "Preview summaries, then fold them when the answer starts.",
+                Some("Expanded") => "Keep summaries open in order with tool calls.",
+                Some("Hidden") => "Hide summaries. Keep activity, tool calls and answers.",
+                _ => "s to choose. Alt+S is temporary.",
+            },
             Self::Edit(Setting::Sidebar) => "Needs 116 columns and 15 rows",
             Self::Edit(Setting::Bell) => "Ring when a task finishes",
         }
@@ -224,6 +273,7 @@ impl Row {
             Self::Provider | Self::Model | Self::Context => None,
             Self::Effort => levels.get(i).map(String::as_str),
             Self::ToolOutput => ToolDisplay::ALL.get(i).map(|mode| mode.label()),
+            Self::Summaries => SummaryDisplay::ALL.get(i).map(|mode| mode.label()),
             Self::Edit(Setting::Approvals) => {
                 PermissionMode::ALL.get(i).map(PermissionMode::as_str)
             }
@@ -243,6 +293,7 @@ struct ChoiceMenu {
 pub(super) struct SettingsPanel {
     config_backed: bool,
     saved_tools: ToolDisplay,
+    saved_summaries: SummaryDisplay,
     direct: bool,
     levels: Vec<String>,
     cursor: usize,
@@ -262,6 +313,11 @@ impl Default for SettingsPanel {
 }
 
 impl SettingsPanel {
+    pub(super) fn with_summary_display(mut self, mode: SummaryDisplay) -> Self {
+        self.saved_summaries = mode;
+        self
+    }
+
     pub(super) fn with_tool_display(mut self, mode: ToolDisplay) -> Self {
         self.saved_tools = mode;
         self
@@ -302,6 +358,7 @@ impl SettingsPanel {
         Self {
             config_backed,
             saved_tools: ToolDisplay::default(),
+            saved_summaries: SummaryDisplay::default(),
             direct: false,
             levels,
             cursor: 0,
@@ -457,10 +514,15 @@ impl SettingsPanel {
             return action;
         }
         match key.code {
-            KeyCode::Char('t')
+            KeyCode::Char(shortcut @ ('t' | 's'))
                 if !self.direct && self.menu.is_none() && key.kind == KeyEventKind::Press =>
             {
-                self.focus(ROWS.iter().position(|r| *r == Row::ToolOutput).unwrap());
+                let row = if shortcut == 's' {
+                    Row::Summaries
+                } else {
+                    Row::ToolOutput
+                };
+                self.focus(ROWS.iter().position(|r| *r == row).unwrap());
                 return self.activate();
             }
             KeyCode::Char('c')
@@ -497,9 +559,12 @@ impl SettingsPanel {
         let row = ROWS[self.cursor];
         let current = self.current.get()[self.cursor];
         if let Some(menu) = self.menu.take() {
-            // Selecting a temporary Ctrl+O value explicitly makes it persistent.
+            // Selecting a temporary Ctrl+O or Alt+S value makes it persistent.
             if row == Row::ToolOutput {
                 return SettingsAction::SetToolDisplay(ToolDisplay::ALL[menu.cursor]);
+            }
+            if row == Row::Summaries {
+                return SettingsAction::SetSummaryDisplay(SummaryDisplay::ALL[menu.cursor]);
             }
             if Some(menu.cursor) == current {
                 return if self.direct {
@@ -522,7 +587,7 @@ impl SettingsPanel {
                     SettingsAction::ApplyTheme(ThemeName::ALL[menu.cursor])
                 }
                 Row::Edit(setting) => SettingsAction::Set(setting, value.to_string()),
-                Row::Provider | Row::Model | Row::Context | Row::ToolOutput => {
+                Row::Provider | Row::Model | Row::Context | Row::ToolOutput | Row::Summaries => {
                     unreachable!("no string-valued menu for this row")
                 }
             };
@@ -540,7 +605,7 @@ impl SettingsPanel {
                 };
                 SettingsAction::Set(setting, value.into())
             }
-            Row::Effort | Row::ToolOutput | Row::Edit(_) => {
+            Row::Effort | Row::ToolOutput | Row::Summaries | Row::Edit(_) => {
                 let len = row.choices(&self.levels).count();
                 if len > 0 {
                     self.feedback = None;
@@ -770,9 +835,10 @@ pub(super) fn draw(
     let theme = panel.preview_theme().unwrap_or(screen.theme);
     ui::surface(f, area, theme, ui::Role::Base);
     let row = ROWS[panel.cursor];
+    let display_mode = matches!(row, Row::ToolOutput | Row::Summaries);
     let title = if panel.direct && row == Row::Effort {
         "Reasoning effort".to_owned()
-    } else if panel.direct || (row == Row::ToolOutput && panel.menu.is_some() && area.width < 48) {
+    } else if panel.direct || (display_mode && panel.menu.is_some() && area.width < 48) {
         row.label().into()
     } else if panel.menu.is_some() {
         format!("Settings  /  {}", row.label())
@@ -780,8 +846,13 @@ pub(super) fn draw(
         "Settings".into()
     };
     let saved;
-    let meta = if row == Row::ToolOutput && panel.config_backed {
-        saved = format!("Saved {}", panel.saved_tools.label());
+    let meta = if display_mode && panel.config_backed {
+        let label = if row == Row::Summaries {
+            panel.saved_summaries.label()
+        } else {
+            panel.saved_tools.label()
+        };
+        saved = format!("Saved {label}");
         &saved
     } else {
         row.scope(panel.config_backed)
@@ -802,7 +873,7 @@ pub(super) fn draw(
             footer: u16::from(
                 screen.menu_keys
                     || (panel.menu.is_some()
-                        && matches!(row, Row::Edit(Setting::Approvals) | Row::ToolOutput)),
+                        && (display_mode || row == Row::Edit(Setting::Approvals))),
             ),
         },
     );
@@ -960,7 +1031,7 @@ pub(super) fn draw(
             } else {
                 "No reasoning levels reported. Reopen to retry."
             }
-        } else if row == Row::ToolOutput {
+        } else if display_mode {
             row.hint(choice)
         } else {
             row.hint(Some(value))
@@ -1033,6 +1104,102 @@ mod tests {
 
     fn key(panel: &mut SettingsPanel, code: KeyCode) -> SettingsAction {
         panel.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn summary_menu_shows_current_and_saved_modes_even_at_40_columns() {
+        let mut screen = screen();
+        screen.set_summary_display(SummaryDisplay::Hidden);
+        for (w, h) in [(40, 16), (80, 24), (120, 34)] {
+            let mut panel =
+                SettingsPanel::new(true, vec![]).with_summary_display(SummaryDisplay::Expanded);
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            paint(&mut terminal, &screen, &panel);
+            key(&mut panel, KeyCode::Char('s'));
+            paint(&mut terminal, &screen, &panel);
+            let rows = super::super::tests::frame_rows(&terminal);
+            let frame = rows.join("\n");
+            for label in [
+                "Summaries",
+                "Auto",
+                "Saved Expanded",
+                "Enter apply",
+                "Esc back",
+            ] {
+                assert!(frame.contains(label), "{label} missing in {frame}");
+            }
+            assert!(
+                rows.iter()
+                    .any(|row| row.contains("Hidden") && row.contains("current")),
+                "{frame}"
+            );
+            assert_eq!(panel.menu.as_ref().unwrap().cursor, 2);
+            key(&mut panel, KeyCode::Home);
+            assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::None);
+            paint(&mut terminal, &screen, &panel);
+            let frame = super::super::tests::frame_rows(&terminal).join("\n");
+            assert!(
+                frame.contains("Alt+S") && frame.contains("temporary"),
+                "{frame}"
+            );
+            assert_eq!(panel.saved_summaries, SummaryDisplay::Expanded);
+            assert_eq!(screen.transcript.summary_display(), SummaryDisplay::Hidden);
+            // Confirming today's temporary mode explicitly must still save it.
+            key(&mut panel, KeyCode::Enter);
+            assert_eq!(
+                key(&mut panel, KeyCode::Enter),
+                SettingsAction::SetSummaryDisplay(SummaryDisplay::Hidden)
+            );
+            for (index, mode) in SummaryDisplay::ALL.into_iter().enumerate() {
+                key(&mut panel, KeyCode::Enter);
+                panel.select(index);
+                assert_eq!(
+                    key(&mut panel, KeyCode::Enter),
+                    SettingsAction::SetSummaryDisplay(mode)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn failed_summary_save_preserves_current_mode_and_session_defaults() {
+        let mut screen = screen();
+        let mut sess = SessionState {
+            cfg: Default::default(),
+            provider: None,
+            model: None,
+            session_name: "session".into(),
+            config_file: Some(std::env::temp_dir()),
+            jobs: None,
+        };
+        screen.set_summary_display(SummaryDisplay::Expanded);
+        screen.transcript.set_tool_display(ToolDisplay::Compact);
+        screen.open_settings(&sess);
+        screen.save_summary_display(&mut sess, SummaryDisplay::Hidden);
+        assert_eq!(
+            screen.transcript.summary_display(),
+            SummaryDisplay::Expanded
+        );
+        assert_eq!(sess.cfg.ui.summaries, SummaryDisplay::Auto);
+        let Some(Overlay::Settings(panel)) = &screen.overlay else {
+            panic!("expected settings")
+        };
+        assert_eq!(panel.saved_summaries, SummaryDisplay::Auto);
+        assert!(panel.feedback.as_deref().unwrap().contains("Not saved"));
+        sess.config_file = None;
+        screen.open_settings(&sess);
+        screen.save_summary_display(&mut sess, SummaryDisplay::Hidden);
+        assert_eq!(screen.transcript.summary_display(), SummaryDisplay::Hidden);
+        assert_eq!(sess.cfg.ui.summaries, SummaryDisplay::Hidden);
+        assert_eq!(screen.transcript.tool_display(), ToolDisplay::Compact);
+        let Some(Overlay::Settings(panel)) = &screen.overlay else {
+            panic!("expected settings")
+        };
+        assert!(panel
+            .feedback
+            .as_deref()
+            .unwrap()
+            .contains("for this session"));
     }
 
     #[test]

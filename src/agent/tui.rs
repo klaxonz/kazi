@@ -866,10 +866,25 @@ impl Screen {
         }
     }
 
+    fn set_summary_display(&mut self, mode: crate::config::SummaryDisplay) {
+        self.transcript.set_summary_display(mode);
+        // The viewport uses stable entry IDs. Leave its anchor intact and
+        // remap a focused summary to a visible neighbour in the same turn.
+        if let Some(index) = self.focus.get() {
+            self.focus.set(Some(self.transcript.visible_owner(index)));
+        }
+        self.flash(format!(
+            "Thinking{}{}",
+            self.theme.separator(),
+            mode.label()
+        ));
+    }
+
     fn open_settings(&mut self, sess: &SessionState) {
         self.overlay = Some(Overlay::Settings(
             settings::SettingsPanel::new(sess.config_file.is_some(), self.effort_levels(&sess.cfg))
-                .with_tool_display(sess.cfg.ui.tools),
+                .with_tool_display(sess.cfg.ui.tools)
+                .with_summary_display(sess.cfg.ui.summaries),
         ));
     }
 

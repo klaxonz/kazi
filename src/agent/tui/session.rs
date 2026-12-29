@@ -240,6 +240,7 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
             // manufacture a new question between that receipt and its tools.
             crate::llm::Role::User if m.check_feedback => continue,
             crate::llm::Role::User => {
+                screen.transcript.merge_summaries();
                 screen
                     .transcript
                     .push_user(if m.text() == super::recovery::CONTINUE_PROMPT {
@@ -250,6 +251,10 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
             }
             crate::llm::Role::Assistant => {
                 screen.transcript.start_round();
+                for segment in &m.summaries {
+                    screen.transcript.summary_delta(segment);
+                    screen.transcript.finish_summary();
+                }
                 if !m.text().trim().is_empty() {
                     screen.transcript.push_assistant(m.text());
                 }
@@ -299,6 +304,7 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
             crate::llm::Role::System => {}
         }
     }
+    screen.transcript.merge_summaries();
     screen
         .transcript
         .abandon_running("No result recorded in this session");
@@ -543,6 +549,7 @@ pub(super) async fn open_target(
     screen.enter_project(a, sess);
     screen.sync_context(a);
     screen.transcript.clear();
+    screen.transcript.set_summary_display(sess.cfg.ui.summaries);
     replay_history(screen, a);
     if screen.state.enabled {
         screen.restore_state_locked(a);

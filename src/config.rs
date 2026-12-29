@@ -150,6 +150,40 @@ impl ToolDisplay {
     }
 }
 
+/// Presentation of public model summaries. This has no effect on requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SummaryDisplay {
+    #[default]
+    Auto,
+    Expanded,
+    Hidden,
+}
+
+impl SummaryDisplay {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Expanded, Self::Hidden];
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Expanded => "expanded",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Expanded => "Expanded",
+            Self::Hidden => "Hidden",
+        }
+    }
+}
+
 /// Appearance and default verbosity of the full-screen TUI.
 #[derive(Debug, Deserialize, Default, Clone)]
 #[serde(from = "UiSettings")]
@@ -158,6 +192,8 @@ pub struct UiCfg {
     pub theme: Option<String>,
     /// Initial display mode. Ctrl+O only changes the running session.
     pub tools: ToolDisplay,
+    /// Initial summary visibility. Alt+S only changes the running session.
+    pub summaries: SummaryDisplay,
     /// Legacy value, read only when tools is omitted.
     pub details: Option<bool>,
     /// Ring the terminal bell when a task finishes (default false).
@@ -170,6 +206,8 @@ pub struct UiCfg {
 struct UiSettings {
     theme: Option<String>,
     tools: Option<ToolDisplay>,
+    #[serde(default)]
+    summaries: SummaryDisplay,
     details: Option<bool>,
     bell: Option<bool>,
     sidebar: Option<bool>,
@@ -184,6 +222,7 @@ impl From<UiSettings> for UiCfg {
                 None => ToolDisplay::Smart,
             }),
             theme: raw.theme,
+            summaries: raw.summaries,
             details: raw.details,
             bell: raw.bell,
             sidebar: raw.sidebar,
@@ -883,6 +922,31 @@ model = "m2"
             current = current.next();
         }
         assert_eq!(current, ToolDisplay::Smart);
+    }
+
+    #[test]
+    fn summary_display_is_independent_of_tool_density() {
+        assert_eq!(cfg("").ui.summaries, SummaryDisplay::Auto);
+        assert_eq!(cfg("[ui]\ndetails=true").ui.summaries, SummaryDisplay::Auto);
+        assert!(toml::from_str::<Config>("[ui]\nsummaries='other'").is_err());
+        let mut current = SummaryDisplay::default();
+        for mode in SummaryDisplay::ALL {
+            assert_eq!(current, mode);
+            assert_eq!(mode.label().to_lowercase(), mode.as_str());
+            let ui = cfg(&format!(
+                "[ui]\ntools='compact'\nsummaries='{}'",
+                mode.as_str()
+            ))
+            .ui;
+            assert_eq!(ui.summaries, mode);
+            assert_eq!(ui.tools, ToolDisplay::Compact);
+            assert_eq!(
+                toml::Value::try_from(mode).unwrap().as_str(),
+                Some(mode.as_str())
+            );
+            current = current.next();
+        }
+        assert_eq!(current, SummaryDisplay::Auto);
     }
 
     #[test]

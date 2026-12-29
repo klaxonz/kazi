@@ -368,8 +368,8 @@ impl Agent {
                 self.stop_jobs();
                 return Err(AgentError::Cancelled);
             }
-            let (content, mut calls) = if let Some(call) = retry.take() {
-                (None, vec![call])
+            let (content, mut calls, summaries) = if let Some(call) = retry.take() {
+                (None, vec![call], Vec::new())
             } else {
                 let mut req = self.prepare_request(&output, &mut on_event, true).await?;
                 // Retain exactly the text delivered to the user if the stream
@@ -483,7 +483,7 @@ impl Agent {
                     continue;
                 }
                 if !resp.has_tool_calls() {
-                    output.append(&mut self.history, resp.text_or_empty())?;
+                    output.append(&mut self.history, &resp)?;
                     let text = self.history.msgs.last().unwrap().text().to_owned();
                     // post_task hooks are advisory: they run, get reported, and
                     // never change the answer that already exists
@@ -534,10 +534,11 @@ impl Agent {
                 // 5) Every call ends with exactly one ToolEnd and one tool result,
                 //    even when the task is cancelled mid-round.
                 output = super::output::Output::default();
-                (resp.content, resp.tool_calls)
+                (resp.content, resp.tool_calls, resp.summaries)
             };
-            self.history
-                .push(Message::assistant_with_calls(content, calls.clone()));
+            let mut assistant = Message::assistant_with_calls(content, calls.clone());
+            assistant.summaries = summaries;
+            self.history.push(assistant);
 
             // History keeps the model's original wire input for replay. Only
             // the execution copy reaches hooks, authorization and the ledger.
@@ -994,15 +995,17 @@ impl Agent {
         if self.cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let resp = response?;
+        let mut resp = response?;
         // Some adapters deliver only a full response, others return a replay
         // of already published fragments. Never send that replay twice.
-        if !visible.had_summary {
+        if visible.summaries.is_empty() {
             for summary in resp.summaries.iter().filter(|s| !s.trim().is_empty()) {
                 visible.forward(StreamEvent::SummaryDelta(summary.clone()), on_event);
                 visible.finish_summary(on_event);
             }
         }
+        // Store exactly what the view received, even for a stream-only adapter.
+        resp.summaries = std::mem::take(&mut visible.summaries);
         Ok((
             resp,
             RoundTiming {
@@ -1446,12 +1449,12 @@ impl Agent {
 struct RoundOutput {
     text: String,
     summarizing: bool,
-    had_summary: bool,
+    summaries: Vec<String>,
 }
 
 impl RoundOutput {
     fn is_empty(&self) -> bool {
-        self.text.is_empty() && !self.had_summary
+        self.text.is_empty() && self.summaries.is_empty()
     }
 
     fn finish_summary(&mut self, emit: &mut impl FnMut(AgentEvent)) {
@@ -1468,10 +1471,11 @@ impl RoundOutput {
                     return;
                 }
                 if !self.summarizing {
-                    self.had_summary = true;
+                    self.summaries.push(String::new());
                     self.summarizing = true;
                     emit(AgentEvent::SummaryStart);
                 }
+                self.summaries.last_mut().unwrap().push_str(&text);
                 emit(AgentEvent::SummaryDelta { text });
             }
             StreamEvent::TextDelta(text) if text.is_empty() => {}

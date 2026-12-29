@@ -111,7 +111,12 @@ async fn summaries_surround_a_real_file_read_without_entering_history_or_the_nex
     assert_eq!(result, ANSWER);
     assert_eq!(plain, ANSWER);
     assert_eq!(
-        agent.history.msgs,
+        agent
+            .history
+            .msgs
+            .iter()
+            .map(Message::for_model)
+            .collect::<Vec<_>>(),
         [
             Message::user(QUESTION),
             Message::assistant_with_calls(
@@ -127,6 +132,11 @@ async fn summaries_surround_a_real_file_read_without_entering_history_or_the_nex
         ]
     );
 
+    assert_eq!(
+        agent.history.msgs[1].summaries,
+        ["核对同步配置\n读取配置文件。"]
+    );
+    assert_eq!(agent.history.msgs[3].summaries, ["确认超时值"]);
     let sent = server.await.unwrap();
     assert_eq!(sent.len(), 2);
     assert!(sent.iter().all(|r| r["stream"] == true));

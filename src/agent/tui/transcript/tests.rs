@@ -166,6 +166,138 @@ fn summary_owner_eviction_promotes_the_remaining_segment() {
     assert_eq!(t.summary_at(0).unwrap().text, "second");
 }
 
+#[test]
+fn live_summary_keeps_receiving_while_hidden_and_uses_the_selected_display() {
+    use super::{SummaryDisplay as Mode, SummaryState as State};
+
+    let mut t = Transcript::new();
+    assert_eq!(t.summary_display(), Mode::Auto);
+    t.push_user("inspect");
+    t.summary_delta("progress");
+    let theme = Theme::default();
+    assert!(t.entry_rows(theme, 80, 1) > 0);
+
+    t.set_summary_display(Mode::Hidden);
+    t.summary_delta(" while hidden");
+    assert!(t.summary_active());
+    assert_eq!(t.summary_at(1).unwrap().state, State::Hidden);
+    assert_eq!(t.entry_rows(theme, 80, 1), 0);
+    assert_eq!(t.visible_owner(1), 0);
+    assert!(!t.toggle_summaries(1));
+
+    t.set_summary_display(Mode::Expanded);
+    assert_eq!(t.summary_at(1).unwrap().state, State::Live);
+    assert!(t.summary_at(1).unwrap().expanded);
+    assert!(text_of(&t.viewport(theme, 80, (0, 0), 24).lines).contains("progress while hidden"));
+    t.finish_summary();
+    assert_eq!(t.summary_at(1).unwrap().state, State::Expanded);
+    t.summary_delta("new detail");
+    assert!(t.summary_at(2).unwrap().expanded);
+    t.set_summary_display(Mode::Auto);
+    assert_eq!(t.summary_at(1).unwrap().state, State::Folded);
+    assert_eq!(t.summary_at(2).unwrap().state, State::Live);
+    assert!(!t.summary_at(2).unwrap().expanded);
+    t.set_summary_display(Mode::Hidden);
+    t.merge_summaries();
+    t.push_assistant("actual answer");
+    assert!(!t.summary_active());
+    assert_eq!(t.visible_owner(2), 3);
+    t.set_summary_display(Mode::Auto);
+    assert_eq!(t.summary_at(1).unwrap().state, State::Merged(2));
+    assert_eq!(t.visible_owner(2), 1);
+
+    for mode in Mode::ALL {
+        t.set_summary_display(mode);
+        assert_eq!(t.plain_text(), "inspect\nactual answer");
+        assert_eq!(t.last_assistant(), Some("actual answer"));
+        assert_eq!(t.entry_text(3).as_deref(), Some("actual answer"));
+        assert!(t.search("progress").is_empty());
+    }
+    t.clear();
+    assert_eq!(t.summary_display(), Mode::Hidden);
+    t.push_user("another question");
+    t.summary_delta("another segment");
+    assert!(!t.entry_visible(1));
+    t.clear_view();
+    assert_eq!(t.summary_display(), Mode::Hidden);
+    assert!(!t.summary_active());
+}
+
+#[test]
+fn auto_restores_per_turn_choices_across_global_modes_and_history_folds() {
+    use super::{SummaryDisplay as Mode, SummaryState as State};
+    let mut t = Transcript::new();
+    for n in 0..2 {
+        t.push_user(format!("question {n}"));
+        t.summary_delta("one");
+        t.finish_summary();
+        t.summary_delta("two");
+        t.merge_summaries();
+        t.push_assistant(format!("answer {n}"));
+    }
+    t.push_user("no summary");
+    t.push_assistant("third answer");
+    assert!(t.toggle_summaries(1));
+    assert!(t.fold_turn(4));
+    t.set_summary_display(Mode::Expanded);
+    assert!(t.turn_folded(5));
+    assert_eq!(t.visible_owner(5), 4);
+    assert!(t.reveal_turn(4));
+    assert_eq!(t.summary_at(6).unwrap().state, State::Expanded);
+    assert!(t.toggle_summaries(6));
+    assert_eq!(t.summary_at(5).unwrap().state, State::Merged(2));
+    assert_eq!(t.summary_at(1).unwrap().state, State::Expanded);
+
+    t.set_summary_display(Mode::Hidden);
+    assert_eq!(t.visible_owner(5), 4);
+    assert_eq!(t.visible_owner(6), 7);
+    t.set_summary_display(Mode::Auto);
+    assert_eq!(t.summary_at(2).unwrap().state, State::Expanded);
+    assert_eq!(t.summary_at(5).unwrap().state, State::Merged(2));
+    assert_eq!(t.visible_owner(6), 5);
+    assert_eq!(t.entries_len(), 10);
+    assert_eq!(t.turn_target(9, 0), Some(9));
+    assert_eq!(t.chat_turns().count(), 6);
+}
+
+#[test]
+fn hidden_summary_reroutes_anchors_and_refreshes_adjacent_tool_groups() {
+    use super::SummaryDisplay as Mode;
+    let mut t = Transcript::new();
+    t.set_summary_display(Mode::Hidden);
+    t.push_user("inspect");
+    t.start_tool("a", "read_file", "a.txt");
+    t.finish_tool("a", "read_file", false, "alpha", None, 1);
+    let theme = Theme::default();
+    let _ = t.viewport(theme, 80, (0, 0), 24);
+    t.summary_delta("details");
+    t.finish_summary();
+    t.start_round();
+    t.start_tool("b", "read_file", "b.txt");
+    assert_eq!(t.group_summary(1).unwrap().total, 2);
+    assert_eq!(t.visible_owner(2), 1);
+    assert!(!t.viewport(theme, 80, (0, 0), 24).group_headers.is_empty());
+    t.finish_tool("b", "read_file", false, "beta", None, 1);
+    assert!(t.toggle_group(1));
+    t.summary_delta("part two");
+    t.merge_summaries();
+    t.push_assistant("done");
+    assert_eq!(t.visible_owner(4), 5);
+    assert_eq!(t.visible_owner(3), 1);
+    t.set_summary_display(Mode::Expanded);
+    assert!(!t.is_group_header(1));
+    assert!(t.entry_visible(3));
+    t.set_summary_display(Mode::Hidden);
+    assert_eq!(t.visible_owner(3), 1);
+    assert_eq!(t.group_summary(1).unwrap().done, 2);
+    t.set_tool_display(crate::config::ToolDisplay::Hidden);
+    assert_eq!(t.visible_owner(2), 0);
+    assert_eq!(t.visible_owner(4), 5);
+    t.set_summary_display(Mode::Auto);
+    assert_eq!(t.tool_display(), crate::config::ToolDisplay::Hidden);
+    assert_eq!(t.visible_owner(4), 2);
+}
+
 /// Right-aligned facts and padded verbs may move as the column budget changes.
 /// Keep each assertion on a single physical row.
 fn cells(text: &str) -> String {

@@ -54,6 +54,7 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
             ("Alt+Up", "manage queued tasks"),
             ("Alt+Down", "append to the paused queue"),
             ("Ctrl+O", "cycle tool display for this session"),
+            ("Alt+S", "cycle thinking summaries · session only"),
             ("Ctrl+G", "open the latest tool result"),
             ("Ctrl+B", "show or hide the sidebar on wide screens"),
             ("Ctrl+K", "find commands · Enter choose · Tab insert"),

@@ -20,6 +20,7 @@ pub(super) enum Action {
     Palette,
     Sidebar,
     Details,
+    Summaries,
     Result,
     Queue,
     Recall,
@@ -51,6 +52,7 @@ const CHAT: &[(K, M, Action)] = &[
     (K::Char('k'), M::CONTROL, Palette),
     (K::Char('b'), M::CONTROL, Sidebar),
     (K::Char('o'), M::CONTROL, Details),
+    (K::Char('s'), M::ALT, Summaries),
     (K::Char('g'), M::CONTROL, Result),
     (K::Up, M::ALT, Queue),
 ];
@@ -121,6 +123,7 @@ mod tests {
                 (K::Char(c), M::CONTROL) => format!("Ctrl+{}", c.to_ascii_uppercase()),
                 (K::F(n), M::NONE) => format!("F{n}"),
                 (K::F(n), M::SHIFT) => format!("Shift+F{n}"),
+                (K::Char(c), M::ALT) => format!("Alt+{}", c.to_ascii_uppercase()),
                 (K::Up, M::ALT) => "Alt+Up".into(),
                 _ => panic!("missing shortcut label for {action:?}"),
             };

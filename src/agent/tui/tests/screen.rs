@@ -1492,6 +1492,53 @@ fn summaries_do_not_drag_the_reader_or_repeat_after_cancellation() {
 }
 
 #[test]
+fn changing_summary_visibility_keeps_the_current_turn_draft_and_scroll_position() {
+    use crate::config::SummaryDisplay::*;
+    let mut s = test_screen();
+    s.input.set_text("draft before mode change".into());
+    s.set_summary_display(Expanded);
+    for i in 0..30 {
+        s.transcript.push_user(format!("Question {i}"));
+        s.transcript
+            .summary_delta(&format!("Preview {i}\n{}", "public detail\n".repeat(32)));
+        s.transcript.finish_summary();
+        s.transcript.merge_summaries();
+        s.transcript.push_assistant(format!("Answer {i}"));
+    }
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|frame| s.draw(frame)).unwrap();
+    let summary = 3 * 10 + 1;
+    s.browse.set(true);
+    s.focus.set(Some(summary));
+    s.position_row(summary, 8, 0);
+    term.draw(|frame| s.draw(frame)).unwrap();
+    assert_eq!(s.reading.get().unwrap().entry, summary);
+    s.set_summary_display(Hidden);
+    term.draw(|frame| s.draw(frame)).unwrap();
+    let rows = frame_rows(&term).join("\n");
+    assert!(
+        !rows.contains("public detail") && !rows.contains("Answer 29"),
+        "{rows}"
+    );
+    assert_eq!(
+        s.transcript.turn_number(s.reading.get().unwrap().entry),
+        Some((11, 30))
+    );
+    assert_eq!(
+        s.transcript.turn_number(s.focus.get().unwrap()),
+        Some((11, 30))
+    );
+    s.scroll_to_entry(summary + 1);
+    for mode in [Auto, Expanded, Hidden, Auto] {
+        s.set_summary_display(mode);
+        term.draw(|frame| s.draw(frame)).unwrap();
+        assert_eq!(s.reading.get().unwrap().entry, summary + 1);
+        assert_eq!(s.new_lines.get(), 0);
+        assert_eq!(s.input.text, "draft before mode change");
+    }
+}
+
+#[test]
 fn activity_tracks_parallel_tools_and_the_first_response() {
     let mut screen = test_screen();
     screen.begin_task("read and test");

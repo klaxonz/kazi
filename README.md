@@ -75,6 +75,7 @@ provider = "deepseek"            # default when --provider is omitted
 [ui]
 theme = "dark"                   # dark | light | nord | solarized | mono (preview with /theme)
 # tools = "smart"                # smart | detailed | compact | hidden
+# summaries = "auto"             # auto | expanded | hidden (Alt+S for this session)
 # bell = true                    # ring the terminal when a task finishes
 
 [agent]
@@ -278,6 +279,13 @@ Chat and `run` share the same engine and sessions.
   the answer starts, click `Thinking summary` or press `Enter` on it in
   browse mode to restore the individual segments in order with the tools.
   A segment opened manually stays open while the answer streams.
+  Press `Alt+S` or use `/thinking [auto|expanded|hidden]` to switch the
+  current session. Expanded keeps all segments open. Hidden shows only the
+  waiting indicator before a tool or answer. Save a default with `F2` then
+  `s`. New and reopened sessions use that default. The display setting does
+  not alter `/effort`, provider requests or retention. Public summaries stay
+  with their saved assistant messages and can be reviewed after reopening
+  the session. Answer copies and Markdown exports omit them.
 - **Find the original question.** When the entire viewport belongs to one
   reply and its prompt has scrolled away, click `Back to question` at the
   top or press `Alt+P`. In browse mode the footer counts questions, including
@@ -357,7 +365,7 @@ a running task or switches between writing and browsing when idle.
 | Find | `Ctrl+E` opens the selected hit, `Ctrl+U` clears the query, `Ctrl+R` searches sessions. |
 | Saved sessions | `F2` star, `F3` preview, `F4` branch, `Delete` opens a named confirmation. In the preview, `F3` / `Shift+F3` navigate matches. |
 | Model list | `Enter` selects for this chat. `F6` / `F7` review config changes, `F8` reviews an eligible retry, `F9` sends a test. |
-| Transcript | `PgUp/PgDn` scroll, `Ctrl+Home/End` jump, `Ctrl+O` cycles tool display modes, `Ctrl+B` toggles the sidebar. |
+| Transcript | `PgUp/PgDn` scroll, `Ctrl+Home/End` jump, `Ctrl+O` cycles tool display modes, `Alt+S` cycles summary modes, `Ctrl+B` toggles the sidebar. |
 
 `Ctrl+C` is a global interrupt. It stops a running task, including during
 approval or file review. At idle it requests exit. `Ctrl+D` deletes forward
@@ -389,7 +397,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
+`/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit|continue|queue|skip|check]`,
 `/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] [pattern]`,
 `/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
@@ -413,7 +421,7 @@ Kazi backs up affected files before writing. If backup fails it stops.
 To recover the chat, open the named `-before-rewind` copy in Ctrl+R.
 
 `/init` scans the repo and writes `KAZI.md` conventions. While a task runs, the commands that only read the
-UI/transcript (`/help`, `/theme`, `/details`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
+UI/transcript (`/help`, `/theme`, `/details`, `/thinking`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
 `/plan`, `/agents`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/task`, `/tasks`, `/diff`,
 `/queue`, `/cost`, `/find`) act immediately instead of refusing the keystroke. `/copy` and
 right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,

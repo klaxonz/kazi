@@ -252,6 +252,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Flag,
     },
     CmdSpec {
+        name: "/thinking",
+        args: "[auto|expanded|hidden]",
+        help: "show public summaries in this session (Alt+S)",
+        arg: ArgKind::Toggle,
+    },
+    CmdSpec {
         name: "/details",
         args: "[smart|detailed|compact|hidden]",
         help: "save tool display mode (Ctrl+O for temporary switch)",
@@ -615,6 +621,7 @@ pub fn arg_completions(
             current_model.unwrap_or_default()
         )),
         "/output" => vec!["default".into()],
+        "/thinking" => ["auto", "expanded", "hidden"].map(str::to_string).into(),
         "/details" => ["smart", "detailed", "compact", "hidden"]
             .map(str::to_string)
             .into(),
@@ -685,6 +692,7 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/tasks"
             | "/theme"
             | "/details"
+            | "/thinking"
             | "/sidebar"
             | "/permission"
             | "/yolo"

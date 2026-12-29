@@ -1,6 +1,6 @@
    K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
-  Commands                                           16/98  
+  Commands                                          16/101  
                                                             
     /help [command]          show commands and shortcuts    
     /undo [n|--all [n]|restore]  preview and restore        

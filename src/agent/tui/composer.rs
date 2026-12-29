@@ -1086,6 +1086,7 @@ impl Screen {
                             | "/yolo"
                             | "/theme"
                             | "/details"
+                            | "/thinking"
                             | "/sidebar"
                             | "/queue"
                             | "/find"

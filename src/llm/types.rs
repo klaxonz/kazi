@@ -169,6 +169,10 @@ pub struct Message {
     /// Session replay must keep it inside the task which initiated the check.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check_feedback: bool,
+    /// Display-only segments on assistant messages. Local replay follows
+    /// the same retention and branching rules as the containing message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summaries: Vec<String>,
 }
 
 impl Message {
@@ -182,6 +186,7 @@ impl Message {
             images: self.images.clone(),
             command_record: None,
             check_feedback: false,
+            summaries: Vec::new(),
         }
     }
     pub fn system(content: impl Into<String>) -> Self {
@@ -193,6 +198,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            summaries: Vec::new(),
             images: vec![],
         }
     }
@@ -205,6 +211,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            summaries: Vec::new(),
             images: vec![],
         }
     }
@@ -224,6 +231,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            summaries: Vec::new(),
             images,
         }
     }
@@ -236,6 +244,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            summaries: Vec::new(),
             images: vec![],
         }
     }
@@ -250,6 +259,7 @@ impl Message {
             is_error: false,
             command_record: None,
             check_feedback: false,
+            summaries: Vec::new(),
             images: vec![],
         }
     }
@@ -266,6 +276,7 @@ impl Message {
             is_error,
             command_record: None,
             check_feedback: false,
+            summaries: Vec::new(),
             images: vec![],
         }
     }

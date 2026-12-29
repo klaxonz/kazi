@@ -568,6 +568,20 @@ pub(super) async fn run_command(
                 None => screen.correct_argument(&sess.cfg, "theme", arg),
             }
         }
+        "thinking" => {
+            use crate::config::SummaryDisplay;
+            let mode = match arg.to_ascii_lowercase().as_str() {
+                "" => screen.transcript.summary_display().next(),
+                "auto" => SummaryDisplay::Auto,
+                "expanded" => SummaryDisplay::Expanded,
+                "hidden" => SummaryDisplay::Hidden,
+                _ => {
+                    screen.correct_argument(&sess.cfg, "thinking", arg);
+                    return None;
+                }
+            };
+            screen.set_summary_display(mode);
+        }
         "details" | "verbose" => {
             use crate::config::ToolDisplay;
             let mode = match arg.to_ascii_lowercase().as_str() {
@@ -673,6 +687,7 @@ pub(super) async fn run_command(
             } else {
                 screen.change_session(name);
                 screen.transcript.clear();
+                screen.transcript.set_summary_display(sess.cfg.ui.summaries);
                 super::session::replay_history(screen, a);
                 if screen.state.enabled {
                     screen.restore_state(a);
@@ -727,6 +742,7 @@ pub(super) async fn run_command(
             screen.enter_project(a, sess);
             screen.sync_context(a);
             screen.transcript.clear();
+            screen.transcript.set_summary_display(sess.cfg.ui.summaries);
             if screen.state.enabled {
                 screen.restore_state(a);
             }

@@ -105,7 +105,7 @@ impl Output {
                     "output limit reached without progress",
                 ));
             }
-            self.append(history, resp.text_or_empty())?;
+            self.append(history, resp)?;
             self.repair = Some(Repair::Text);
         }
         if self.attempts >= MAX_REPAIRS || remaining == 0 {
@@ -122,7 +122,8 @@ impl Output {
         }))
     }
 
-    pub fn append(&self, history: &mut History, text: &str) -> Result<(), AgentError> {
+    pub fn append(&self, history: &mut History, resp: &LlmResponse) -> Result<(), AgentError> {
+        let text = resp.text_or_empty();
         if matches!(self.repair, Some(Repair::Text)) {
             let prior = history
                 .msgs
@@ -138,6 +139,12 @@ impl Output {
         } else {
             history.push(Message::assistant(text));
         }
+        history
+            .msgs
+            .last_mut()
+            .unwrap()
+            .summaries
+            .extend_from_slice(&resp.summaries);
         Ok(())
     }
 }

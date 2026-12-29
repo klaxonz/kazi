@@ -549,6 +549,7 @@ async fn run_tui(
         &cwd,
     );
     screen.transcript.set_tool_display(sess.cfg.ui.tools);
+    screen.transcript.set_summary_display(sess.cfg.ui.summaries);
     screen.mode = permission.get();
     screen.load_recent(sess);
     screen.max_output_tokens = sess
@@ -1586,6 +1587,7 @@ async fn tui_inner(
                         if let Some((title, output)) = companion {screen.open_tool_output(title, output);}
                         match setting {
                             SettingsAction::None => {}
+                            SettingsAction::SetSummaryDisplay(mode) => screen.save_summary_display(sess,mode),
                             SettingsAction::SetToolDisplay(mode) => screen.save_tool_display(sess,mode),
                             SettingsAction::EditContext => screen.edit_context(sess),
                             SettingsAction::SaveContext => {
@@ -1794,6 +1796,9 @@ async fn tui_inner(
                                 run_command("model", screen, &shared_agent, sess, permission, bg_tx).await;
                             }
                             Action::Sidebar => screen.set_preference(sess, Preference::Sidebar(!screen.sidebar)),
+                            Action::Summaries => {
+                                screen.set_summary_display(screen.transcript.summary_display().next());
+                            }
                             Action::Details => {
                                 let next = screen.transcript.tool_display().next();
                                 screen.transcript.set_tool_display(next);

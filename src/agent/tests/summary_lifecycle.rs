@@ -154,6 +154,7 @@ async fn streamed_segments_surround_the_read_without_replaying_the_complete_resp
     assert_eq!(trace, ["answer:完成"]);
     let requests = script.requests.lock().unwrap();
     assert_eq!(requests.len(), 3);
+    assert!(requests.iter().flatten().all(|m| m.summaries.is_empty()));
     let messages = &requests[2];
     assert_eq!(messages.last().unwrap().text(), "继续");
     assert_eq!(messages[messages.len() - 2].text(), answer);

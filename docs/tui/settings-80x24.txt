@@ -12,9 +12,9 @@
    Interface                                                                    
      Theme          Dark                                                        
      Tool previews  Smart                                                       
+     Summaries      Auto                                                        
      Sidebar        Off                                                         
      Task bell      Off                                                         
-                                                                                
                                                                                 
                                                                                 
                                                                                 

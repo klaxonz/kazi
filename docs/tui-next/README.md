@@ -84,7 +84,7 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [快捷键回放](tests/shortcuts.py)核对编辑、候选和浏览焦点，检查权限预览、审批、变更审阅和退出保护。模型列表在 40×16 下逐字节比较取消前后的配置，核对重试与测试请求的次数、模型和内容。Windows 独立 ConPTY 已验证上述按键和中文字符输入。测试直接发送字符与转义序列，未覆盖中文输入法组字和选词、终端宿主截获按键，也未验证 macOS、Linux 或 tmux。如果组合键被拦截，可使用命令或点击界面入口。
 
-[摘要回放](tests/thinking.py)检查等待、工具调用前后、回答与追问的[完整画面](tests/thinking/)。兼容接口使用预设的公开演示文字，测试在临时目录读取 `sync.txt`。
+[摘要回放](tests/thinking.py)检查等待、工具调用前后、回答与追问的[完整画面](tests/thinking/)。兼容接口使用预设的公开演示文字，测试在临时目录读取 `sync.txt`。[显示模式回放](tests/thinking_modes.py)检查 `Alt+S`、`F2` → `s`、单轮展开、历史恢复和模型请求隔离。
 
 [轮次导航回放](tests/navigation.py)使用七轮中文对话，检查原问吸顶、跨轮跳转、历史折叠、查找和输出期间的阅读位置。见[终端画面](tests/navigation/)。
 
@@ -131,6 +131,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/m
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/turns.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/navigation.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/thinking.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/thinking_modes.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/permissions.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/recovery.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/discovery.py
