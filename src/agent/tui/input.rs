@@ -149,10 +149,7 @@ impl Input {
     }
 
     pub(super) fn stage_command(&mut self, command: &str) {
-        if self.parked.is_none()
-            && !self.text.is_empty()
-            && !self.text.trim_start().starts_with('/')
-        {
+        if self.parked.is_none() {
             let previous = std::mem::take(self);
             self.parked = Some(Box::new(previous));
         }

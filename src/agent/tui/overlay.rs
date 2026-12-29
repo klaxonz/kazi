@@ -13,6 +13,8 @@ use super::{receipt, settings, Screen};
 
 mod approval;
 mod branch;
+mod edit;
+pub(super) use edit::{Editor, Field};
 pub(super) mod rewind;
 mod undo;
 pub(super) use branch::BranchPoint;
@@ -56,6 +58,7 @@ pub enum Overlay {
     Queue(Queue),
     Sessions(Sessions),
     Branch(BranchPoint),
+    Edit(Editor),
     Undo(UndoReview),
     Rewind(Box<super::rewind::HistoryReview>),
     Search(Search),
@@ -93,7 +96,7 @@ impl Overlay {
     /// search owns the same space while the query is being edited.
     pub(super) fn can_toggle_keys(&self) -> bool {
         match self {
-            Self::Undo(_) => false,
+            Self::Undo(_) | Self::Edit(_) => false,
             Self::Rewind(r) => !r.panel.reviewing(),
             Self::Sessions(s) => {
                 !s.confirming_delete() && !s.expanded.as_ref().is_some_and(|v| v.editing())
@@ -199,6 +202,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
             );
             Some(Hit::footer(footer))
         }
+        Overlay::Edit(panel) => edit::draw(f, screen, ui, panel),
         Overlay::Undo(panel) => undo::draw(f, screen, theme, panel),
         Overlay::Rewind(review) => rewind::draw(f, screen, theme, &review.panel, keys),
         Overlay::Branch(panel) => branch::draw(f, screen, theme, panel, keys),

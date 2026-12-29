@@ -677,7 +677,14 @@ impl Screen {
             bar.shortcut("i", "edit", key('i'), false);
         } else if !completing && self.input.has_parked_draft() {
             bar.place(
-                Line::styled("Restore draft", theme.key_style()),
+                Line::styled(
+                    if self.input.saved_draft().0.is_empty() {
+                        "Cancel"
+                    } else {
+                        "Restore draft"
+                    },
+                    theme.key_style(),
+                ),
                 Some(Action::key(KeyCode::Esc)),
                 true,
             );
@@ -862,15 +869,15 @@ impl Screen {
                 if cmd == "/branch" || cmd.starts_with("/branch ") {
                     bar.shortcut(
                         "Enter",
-                        if cmd.trim() == "/branch --from" {
-                            "choose question"
+                        if matches!(cmd.trim(), "/branch" | "/branch --from") {
+                            "choose start"
                         } else {
                             "branch"
                         },
                         enter,
                         false,
                     );
-                    if cmd.trim() != "/branch --from" {
+                    if !matches!(cmd.trim(), "/branch" | "/branch --from") {
                         bar.place(
                             Line::styled("/branch --from to revise an earlier question", dim),
                             None,
@@ -886,7 +893,9 @@ impl Screen {
                         "/model"
                             | "/provider"
                             | "/usage"
+                            | "/output"
                             | "/resume"
+                            | "/sessions"
                             | "/permission"
                             | "/effort"
                             | "/yolo"

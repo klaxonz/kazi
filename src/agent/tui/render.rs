@@ -608,13 +608,21 @@ impl Screen {
         } else {
             "Command"
         };
-        ui::section(
-            f,
-            ui::inset(menu.query, 1),
-            theme,
-            label,
-            &format!("{} / {}", sel + 1, hints.len()),
-        );
+        let count = format!("{} / {}", sel + 1, hints.len());
+        let meta = if file_list || self.argument_menu().is_some() || width < 44 {
+            count
+        } else {
+            let verb = hints[sel].0.split_whitespace().next().unwrap_or_default();
+            let action = if self.busy && !crate::agent::console::works_while_busy(verb) {
+                "Idle only"
+            } else if super::commands::runs_on_selection(verb) {
+                "Enter run"
+            } else {
+                "Enter insert"
+            };
+            format!("{action} · Tab complete · {count}")
+        };
+        ui::section(f, ui::inset(menu.query, 1), theme, label, &meta);
         if !file_list {
             overlay::compact_commands(&mut hints, width);
         }

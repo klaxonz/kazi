@@ -543,10 +543,18 @@ impl Palette {
     fn footer(&self, empty: bool) -> &'static str {
         if empty {
             "Ctrl+U clear · Esc close"
-        } else if self.query.is_empty() {
-            "Enter insert · Esc close"
+        } else if self
+            .selected_command()
+            .as_deref()
+            .is_some_and(super::super::commands::runs_on_selection)
+        {
+            if self.query.is_empty() {
+                "Enter run · Tab insert · Esc close"
+            } else {
+                "Enter run · Tab insert · Ctrl+U clear · Esc close"
+            }
         } else {
-            "Enter insert · Ctrl+U clear · Esc close"
+            "Enter/Tab insert · Ctrl+U clear · Esc close"
         }
     }
 

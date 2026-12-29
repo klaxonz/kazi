@@ -15,6 +15,7 @@ use crate::llm::{Message, Role};
 #[derive(Debug, Clone)]
 pub struct BranchPoint {
     pub source: String,
+    pub live: bool,
     pub messages: Vec<Message>,
     prompts: Vec<usize>,
     cursor: usize,
@@ -31,6 +32,7 @@ impl BranchPoint {
         let cursor = prompts.len();
         Self {
             source,
+            live: false,
             messages,
             prompts,
             cursor,
@@ -52,7 +54,9 @@ impl BranchPoint {
     }
 
     fn keys(&self, width: u16) -> &'static str {
-        if width < 49 {
+        if self.live {
+            "Enter name branch · Esc cancel"
+        } else if width < 49 {
             "Enter branch · Esc back"
         } else {
             "Up previous · Down next · Enter branch · Esc back"
@@ -89,7 +93,11 @@ pub(super) fn draw(
         theme,
         ui::ListSpec {
             title: &title,
-            meta: "Choose a question",
+            meta: if panel.live {
+                "Choose a starting point"
+            } else {
+                "Choose a question"
+            },
             filter: false,
             preview: 6,
             footer: u16::from(keys),

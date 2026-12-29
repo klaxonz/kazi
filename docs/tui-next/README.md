@@ -80,11 +80,12 @@ python docs/tui-next/tests/studio.py docs/tui-next/target/kazi-single.html
 - [契约测试](tests/contracts.rs)检查消息的起始列、实际空行、回看覆盖、文字边界、命中区域、对比度、焦点与键位，并覆盖 126 组断点附近的窗口尺寸。
 - [浏览器测试](tests/studio.py)使用 Python Playwright 和 Chromium。已有浏览器可用 `KAZI_PREVIEW_CHROMIUM` 指定路径。设置 `KAZI_PROTOTYPE_IMAGES=docs/tui-next` 刷新三张设计图，设置 `KAZI_PREVIEW_IMAGES=docs/tui` 刷新程序图。
 
-Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi.exe`。它在临时 Git 项目中启动独立的 Windows ConPTY，设置 `KAZI_CONFIG` 和 `KAZI_STATE_DIR`，使用本机回环地址提供固定的流式回复。实际操作中文多行草稿、搜索、审批、单文件写入、队列编辑和缩放，向终端发送鼠标事件点击模型、权限、上下文与用量。还会切换临时分支、重开会话核对用量，并用 `/retry edit` 恢复失败的输入。无需模型密钥。
+Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi.exe`。它在临时 Git 项目中启动独立的 Windows ConPTY，设置 `KAZI_CONFIG` 和 `KAZI_STATE_DIR`，使用本机回环地址提供固定的流式回复。实际操作中文多行草稿、搜索、审批、单文件写入、队列编辑和缩放，向终端发送鼠标事件点击模型、权限、上下文与用量。还会切换临时分支、重开会话核对用量，并用 `/retry edit` 恢复失败的输入。无需模型密钥。[命令回放](tests/commands.py)另外验证候选执行、草稿和光标恢复、权限与主题预览、输出上限、改名和历史分支。
 
 ```sh
 cargo build --locked --bin kazi
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/application.py
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/commands.py
 ```
 
 另有[原生原型回放](tests/conpty.py)。它在独立的 ConPTY 中操作原型，检查多轮回看、非预设窗口、审阅、审批、输出、缩放、队列和退出。运行需要 Python 的 pywinpty 和 pyte。

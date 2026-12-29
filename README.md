@@ -174,10 +174,13 @@ Chat and `run` share the same engine and sessions.
   answer keeps a compact receipt with elapsed time and reported usage. Open
   it or use `/tasks` for exact counts, including past turns. Costs appear
   only when pricing is available.
-- **Use the hints for the current action.** Click a hint or use its
-  keyboard shortcut. When you type a partial command such as `/c`, select a
-  suggestion with `↑` or `↓` and press `Enter` to fill the draft. Press `Enter`
-  again to run it. Fully typed commands run on the first `Enter`.
+- **Choose a command.** Type `/` or press `Ctrl+K`, then move with `↑` or `↓`.
+  Click a suggestion or press `Enter` to open a view or read a report.
+  For example, `/res` opens the session list. Press `Enter` again to resume
+  the selected chat. Actions such as `/clear`, `/exit`, `/yolo`, `/retry` and
+  project commands are inserted for review. Fully typed commands run on
+  the first `Enter`. `Tab` only inserts the choice so you can add arguments.
+  `Esc` cancels the selection. `Ctrl+K` preserves your draft and caret.
 - **Answers are rendered.** Markdown is formatted, fenced code is syntax
   highlighted (Rust, Python, JS/TS, JSON, TOML, YAML, shell, C/C++, Go, Java,
   SQL, HTML, CSS). The conversation uses the full terminal width with a
@@ -277,19 +280,19 @@ word motion · `PgUp/PgDn` or the mouse wheel scroll (`Ctrl+Home/End` jump) ·
 `Ctrl+P` switches to the next permission mode · `Shift+Tab` switches to the next reasoning setting while idle · `Esc` closes an overlay or interrupts a
 running task. At idle it switches focus between the composer and the transcript. `Ctrl+C` stops the running task. At idle, `Ctrl+C` or `Ctrl+D` on an empty prompt requests exit. With text in the editor, `Ctrl+D` deletes the next character. If unsaved work would be lost, `Esc` returns to it. When offered, `Ctrl+S` turns on local draft and queue saving for this chat and exits. Approval prompts start with no selection. Use the arrow keys and Enter, click an action, or press `y` (once), `a` (this exact command, for the session), `n`/`Esc` (deny), or `r` to deny with a reason the model can act on. `PgUp`/`PgDn` scroll a long command. Destructive shapes get a
 red warning line, and `/allow` shows or clears session approvals. The mouse
-wheel scrolls lists, long approval requests, and the transcript. Clicking a slash suggestion fills the composer. Press `Enter` to run it.
+wheel scrolls lists, long approval requests, and the transcript. Clicking a command suggestion has the same effect as pressing `Enter`.
 Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`, `/branch [name]`, `/branch --from`,
-`/resume` (bare opens the session browser), `/sessions`, `/save`, `/rename <name>`,
-`/provider`, `/model`, `/permission`, `/yolo`, `/allow [clear]`, `/status`,
+`/resume [prefix]`, `/sessions [prefix]`, `/save`, `/rename [name]`,
+`/provider [nick|#]`, `/model`, `/permission [mode]`, `/yolo`, `/allow [clear]`, `/status`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/auth`, `/settings`, `/theme`, `/details`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit]`,
-`/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] <pattern>`,
+`/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] [pattern]`,
 `/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
 `/exit`.
 Chat saves after each task. If writing fails, click `Unsaved` or use `/save` to retry. `/export notes.md` saves a readable copy before you leave.
@@ -323,9 +326,9 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 - **Recover automatically.** `/model auto` shows the policy. `/model auto on` allows chat and `kazi run` to resend the conversation, attachments and tool definitions to the backup. After normal retries, a connection error, HTTP 404, 408, 429 or 5xx can trigger one switch on the first round, before any text or tool execution. The backup stays active in chat. `/model back` switches back. `/model auto off` restores manual recovery. Choosing a new backup also resets automatic recovery. `/model backup off` clears both settings.
 - **Compare models.** `/usage models` reports success counts and rates, mean first-round time to first text, output tokens per second of model time, token counts and configured costs by provider/model for this run. It includes delegated tasks and counts each fallback attempt separately. Tests and cancelled tasks are excluded. Missing timings appear as `—`. `/usage reset` clears the totals.
 - **Browse conversations.** `Ctrl+R`, `/sessions` and `/find <text>` open the same browser. Search names, folders and saved user and assistant messages. `/find --regex timeout|retry` searches with a case-insensitive regular expression. `F2` toggles a favorite, `Tab` filters favorites, `F3` opens a scrollable preview and `Enter` resumes the selection. Favorites survive restarts.
-- Slash commands complete as you type: the dropdown highlights the matching
-  rows and `Tab`/`Enter` accept them (also `@path` for file attachments, and
-  an ambiguous prefix such as `/co` lists its candidates).
+- **Preview a theme.** Open `/theme` and move through the list. `Enter` applies
+  the preview and `Esc` restores the current colours. Use `/theme nord` to
+  select a theme directly or `Ctrl+T` to cycle.
 - The full model catalog combines configured models, live gateway results, and built-in suggestions. A model listed by a gateway may require an upstream subscription. First run walks you through choosing a provider and model before asking for a key when required.
 
 Enter `/settings` to see the provider, model, effort, permissions,
@@ -346,7 +349,8 @@ stages every write as a changeset you accept file by file, `plan` refuses
 writes and commands with a "propose, don't edit" instruction (the model reads,
 plans via `todo_write`, and answers; read tools keep working), `read-only`
 refuses anything that writes without the planning guidance, and `yolo` runs
-unattended. In the TUI, `Ctrl+P` and `/permission` advance one step in the cycle.
+unattended. In the TUI, `/permission` shows the current mode and explains
+each choice. Press `Enter` to apply, `Esc` to cancel or `Ctrl+P` in chat to cycle.
 Use `/permission <mode>` to set a specific mode. The composer border shows the
 current mode. `--permission-mode` picks the startup one. `@file` in a task attaches a file's contents (the TUI
 echoes `attaching @a.rs, @b.rs` when the task starts), and `/context` shows
@@ -395,7 +399,8 @@ Use `/effort <level>` to select one or `/effort default` to omit the field.
 An advertised `none` sends that exact value. While idle, `Shift+Tab` and
 `Shift+↑` advance through the choices and `Shift+↓` goes back.
 
-`/output` shows the per-response token limit and any advertised maximum.
+`/output` opens an editor with the current limit and any advertised maximum.
+Type a positive token count or press `Tab` for the default, then `Enter` to apply.
 `/output 12000` sets a limit and `/output default` clears it. OpenAI-compatible
 requests omit the limit by default. Anthropic Messages requires a token
 limit and defaults to 4096 in Kazi. The CLI leaves temperature unset.
@@ -697,7 +702,9 @@ changes can have metadata only. After a restart, archived patches remain
 viewable and exportable. Undo from a task record requires its original live
 session and launch.
 
-`/branch [name]` saves the current conversation and opens an independent copy.
+`/branch` lets you choose the end of the chat or an earlier question.
+Press `Enter` to name the branch, then `Enter` to create it or `Esc` to go back.
+`/branch <name>` immediately copies the current conversation.
 The session browser shows its source and branch time. The new session starts
 without the source's draft, queue, approvals, favorites or task archive.
 

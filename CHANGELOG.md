@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Enter or click opens a command view directly from slash suggestions or Ctrl+K. Tab inserts the command. Actions that can change state still require an explicit command (#7).
+- Bare `/permission`, `/theme`, `/rename`, `/branch` and `/output` now show choices or editable fields. Preview a theme or review a branch point before committing the change (#8).
+
 ## [0.32.0] - Unreleased candidate
 
 ### Added

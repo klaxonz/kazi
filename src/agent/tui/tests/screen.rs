@@ -1607,7 +1607,7 @@ fn command_dropdown_renders_above_the_input() {
 }
 
 #[test]
-fn clicking_a_slash_suggestion_fills_the_draft() {
+fn clicking_a_slash_suggestion_selects_and_dispatches_the_row() {
     let mut s = test_screen();
     s.input.insert_str("/c");
     let mut term = Terminal::new(TestBackend::new(120, 24)).unwrap();
@@ -1618,8 +1618,12 @@ fn clicking_a_slash_suggestion_fills_the_draft() {
         .position(|row| row.contains("/context"))
         .unwrap() as u16;
     let panel = s.command_hit.get().unwrap();
-    assert!(!s.click_command_hint(Position::new(panel.area.right(), y)));
-    assert!(s.click_command_hint(position_of(&term, "/context")));
+    assert!(!s.select_command_hint(Position::new(panel.area.right(), y)));
+    assert_eq!(
+        s.command_click(click_label(&term, "/context")),
+        Event::Key(KeyCode::Enter.into())
+    );
+    assert!(!s.accept_suggestion());
     assert_eq!(s.input.text, "/context");
     assert!(s.overlay.is_none());
 }
@@ -2336,6 +2340,8 @@ fn draw_never_panics_at_small_or_odd_sizes() {
         term.draw(|f| s.draw(f)).unwrap();
         for overlay in [
             Overlay::Palette(Palette::default()),
+            Overlay::Edit(overlay::Editor::new(overlay::Field::Rename)),
+            Overlay::Edit(overlay::Editor::new(overlay::Field::Output)),
             Overlay::Help(Help::default()),
             Overlay::Picker(Picker::models(
                 1,
@@ -2986,7 +2992,7 @@ fn docked_search_and_palette_keep_the_draft_and_route_shortcuts_to_the_panel() {
         assert_eq!(
             s.shortcut_event(click_label(
                 &term,
-                if search { "Enter jump" } else { "Enter insert" }
+                if search { "Enter jump" } else { "Enter run" }
             )),
             Event::Key(KeyCode::Enter.into())
         );

@@ -34,7 +34,7 @@ enum ArgKind {
 /// One row of the command table.
 struct CmdSpec {
     name: &'static str,
-    /// Argument picture as shown in help/usage, e.g. `<prefix>`.
+    /// Argument picture as shown in help/usage, e.g. `[prefix]`.
     args: &'static str,
     help: &'static str,
     arg: ArgKind,
@@ -43,9 +43,9 @@ struct CmdSpec {
 const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/help",
-        args: "",
+        args: "[command]",
         help: "show commands and shortcuts",
-        arg: ArgKind::No,
+        arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/undo",
@@ -97,13 +97,13 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/resume",
-        args: "<prefix>",
+        args: "[prefix]",
         help: "browse or resume a saved session",
         arg: ArgKind::Session,
     },
     CmdSpec {
         name: "/provider",
-        args: "<nick|#>",
+        args: "[nick|#]",
         help: "choose a provider",
         arg: ArgKind::Provider,
     },
@@ -122,7 +122,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/permission",
         args: "[plan|read-only|review|edit|yolo]",
-        help: "cycle or set the permission mode",
+        help: "choose a permission mode (Ctrl+P cycles)",
         arg: ArgKind::Permission,
     },
     CmdSpec {
@@ -242,7 +242,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/theme",
         args: "[name]",
-        help: "change the colour theme (Ctrl+T)",
+        help: "preview a colour theme (Ctrl+T cycles)",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -259,9 +259,9 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/sessions",
-        args: "",
+        args: "[prefix]",
         help: "browse saved sessions (Ctrl+R)",
-        arg: ArgKind::No,
+        arg: ArgKind::Session,
     },
     CmdSpec {
         name: "/save",
@@ -283,14 +283,14 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/rename",
-        args: "<name>",
+        args: "[name]",
         help: "keep the old session and save under a new name",
         arg: ArgKind::Topic,
     },
     CmdSpec {
         name: "/branch",
-        args: "[name]",
-        help: "fork this session with its history",
+        args: "[name|--from]",
+        help: "fork this session at a question or the end",
         arg: ArgKind::Topic,
     },
     CmdSpec {
@@ -308,7 +308,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/output",
         args: "[tokens|default]",
-        help: "show or set the model output limit",
+        help: "edit or reset the model output limit",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -325,7 +325,7 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/find",
-        args: "[--regex] <text>",
+        args: "[--regex] [text]",
         help: "search saved sessions by text or pattern",
         arg: ArgKind::Topic,
     },
@@ -391,7 +391,7 @@ fn usage_line(spec: &CmdSpec) -> String {
     }
 }
 
-/// Usage hint for a command name (`/resume <prefix>` style), for the TUI.
+/// Usage hint for a command name (`/resume [prefix]` style), for the TUI.
 pub fn usage_for(verb: &str) -> String {
     match spec_of(verb) {
         Some(spec) => usage_line(spec),
@@ -580,7 +580,7 @@ pub fn arg_completions(
             models
         }
         "/usage" => vec!["models".into(), "reset".into()],
-        "/resume" => session::list(),
+        "/resume" | "/sessions" => session::list(),
         "/permission" => crate::tools::PermissionMode::ALL
             .iter()
             .map(|m| m.as_str().to_string())
@@ -593,6 +593,7 @@ pub fn arg_completions(
         "/output" => vec!["default".into()],
         "/yolo" | "/details" => ["on", "off"].map(str::to_string).into(),
         "/sidebar" => ["on", "off", "show", "hide"].map(str::to_string).into(),
+        "/branch" => vec!["--from".into()],
         "/find" => vec!["--regex".into()],
         "/compact" => vec!["force".to_string()],
         "/retry" => vec!["edit".to_string()],
@@ -756,16 +757,16 @@ mod tests {
         let theme = help_for("theme").expect("known command");
         assert!(theme.contains("/theme"), "{theme}");
         assert!(theme.contains("colour theme"), "{theme}");
-        assert!(help_for("/resume").unwrap().contains("/resume <prefix>"));
+        assert!(help_for("/resume").unwrap().contains("/resume [prefix]"));
         assert!(help_for("/definitely-not-a-command").is_none());
     }
 
     #[test]
     fn usage_lines_match_args_hints() {
-        assert!(usage_line(spec_of("/resume").unwrap()).contains("<prefix>"));
+        assert!(usage_line(spec_of("/resume").unwrap()).contains("[prefix]"));
         assert!(usage_line(spec_of("/clear").unwrap()).contains("no argument"));
         let branch = help_for("/branch").expect("known command");
-        assert!(branch.contains("/branch [name]"), "{branch}");
+        assert!(branch.contains("/branch [name|--from]"), "{branch}");
         assert!(branch.contains("fork this session"), "{branch}");
     }
 
@@ -788,7 +789,7 @@ mod tests {
         // rows for `/` cover the whole table and carry help text
         let all = command_rows("/");
         assert!(all.len() >= 10, "got {} rows", all.len());
-        assert!(all.iter().any(|(n, _)| n == "/resume <prefix>"), "{all:?}");
+        assert!(all.iter().any(|(n, _)| n == "/resume [prefix]"), "{all:?}");
         assert!(all.iter().any(|(_, help)| help.contains("restore files")));
 
         // unique prefix completes all the way

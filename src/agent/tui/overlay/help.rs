@@ -43,7 +43,7 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
             ("Ctrl+O", "expand or collapse tool output"),
             ("Ctrl+E", "open a search hit or the latest tool result"),
             ("Ctrl+B", "show or hide the sidebar on wide screens"),
-            ("Ctrl+K", "find a command without losing your draft"),
+            ("Ctrl+K", "find commands · Enter choose · Tab insert"),
             (
                 "F4 /agents",
                 "switch agents · r retries a failed read-only task",
@@ -65,7 +65,10 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
             ("Ctrl+Z / Ctrl+Y", "undo / redo"),
             ("Ctrl+← / Ctrl+→", "move by word"),
             ("Shift+↑/↓", "next / previous reasoning level while idle"),
-            ("Enter on /...", "complete a suggestion before running it"),
+            (
+                "Enter on /...",
+                "open a view or insert an action for review",
+            ),
             ("Tab on welcome", "cycle through examples"),
             ("F2 / F3 / Tab", "sessions · star / preview / favourites"),
             ("F4 in sessions", "branch at a question or the end"),

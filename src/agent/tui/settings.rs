@@ -35,6 +35,7 @@ pub(super) enum SettingsAction {
     Command(String),
     Set(Setting, String),
     ApplyPermission(PermissionMode),
+    ApplyTheme(ThemeName),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,7 +139,7 @@ impl Row {
                 Some(PermissionMode::Yolo) => "No prompts for edits or commands.",
                 None => "Choose what needs approval",
             },
-            Self::Edit(Setting::Theme) => "Change the color scheme",
+            Self::Edit(Setting::Theme) => "Preview with ↑/↓. Enter applies. Esc cancels.",
             Self::Edit(Setting::ToolOutput) => "Show more or less tool output",
             Self::Edit(Setting::Sidebar) => "Needs 116 columns and 15 rows",
             Self::Edit(Setting::Bell) => "Ring when a task finishes",
@@ -273,6 +274,29 @@ impl SettingsPanel {
         panel
     }
 
+    pub(super) fn themes(current: ThemeName, config_backed: bool) -> Self {
+        let mut panel = Self::new(config_backed, Vec::new());
+        panel.direct = true;
+        panel.cursor = ROWS
+            .iter()
+            .position(|r| *r == Row::Edit(Setting::Theme))
+            .expect("theme row");
+        let mut values = panel.current.get();
+        values[panel.cursor] = ThemeName::ALL.iter().position(|&name| name == current);
+        panel.current.set(values);
+        panel.activate();
+        panel
+    }
+
+    fn preview_theme(&self) -> Option<Theme> {
+        if ROWS[self.cursor] != Row::Edit(Setting::Theme) {
+            return None;
+        }
+        Some(super::theme_named(
+            ThemeName::ALL[self.menu.as_ref()?.cursor],
+        ))
+    }
+
     pub(super) fn set_feedback(&mut self, feedback: String) {
         self.feedback = Some(feedback);
     }
@@ -385,6 +409,9 @@ impl SettingsPanel {
                 Row::Effort => SettingsAction::Command(format!("/effort {value}")),
                 Row::Edit(Setting::Approvals) if self.direct => {
                     SettingsAction::ApplyPermission(PermissionMode::ALL[menu.cursor])
+                }
+                Row::Edit(Setting::Theme) if self.direct => {
+                    SettingsAction::ApplyTheme(ThemeName::ALL[menu.cursor])
                 }
                 Row::Edit(setting) => SettingsAction::Set(setting, value.to_string()),
                 Row::Provider | Row::Model => unreachable!("picker rows have no choice menu"),
@@ -624,12 +651,15 @@ pub(super) fn draw(
     if area.width < 3 || area.height < 3 {
         return None;
     }
-    let theme = screen.theme;
+    // Paint the whole settings page in the candidate palette. The active
+    // theme and the "current" marker remain unchanged until confirmation.
+    let theme = panel.preview_theme().unwrap_or(screen.theme);
+    ui::surface(f, area, theme, ui::Role::Base);
     let row = ROWS[panel.cursor];
     let title = if panel.direct && row == Row::Effort {
         "Reasoning effort".to_owned()
     } else if panel.direct {
-        "Permissions".into()
+        row.label().into()
     } else if panel.menu.is_some() {
         format!("Settings  /  {}", row.label())
     } else {

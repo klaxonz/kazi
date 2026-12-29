@@ -673,41 +673,55 @@ pub(super) async fn set_effort(
     set_request_option(screen, slot, sess, RequestOption::Effort(name)).await;
 }
 
+impl Screen {
+    pub(super) fn output_maximum(&self, sess: &SessionState) -> Option<u32> {
+        sess.cfg
+            .capabilities
+            .get(&self.active_model_id()?)?
+            .max_output_tokens
+    }
+}
+
+pub(super) fn parse_output(arg: &str, limit: Option<u32>) -> Result<u32, String> {
+    if arg == "default" {
+        return Ok(0);
+    }
+    let n = arg
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or_else(|| "Enter a positive token count or use default".to_string())?;
+    if let Some(max) = limit.filter(|max| n > *max) {
+        return Err(format!("Model output limit is {max} tokens"));
+    }
+    Ok(n)
+}
+
 pub(super) async fn set_output(
     screen: &mut Screen,
     slot: &Mutex<Option<Agent>>,
     sess: &mut SessionState,
     arg: &str,
 ) {
-    let route = screen.active_model_id().unwrap_or_default();
-    let limit = sess
-        .cfg
-        .capabilities
-        .get(&route)
-        .and_then(|m| m.max_output_tokens);
+    let limit = screen.output_maximum(sess);
     if arg.is_empty() {
-        let current = screen.output_label();
-        let info = limit
-            .map(|n| format!(" · model maximum {n}"))
-            .unwrap_or_default();
-        screen.push_notice(
-            Level::Info,
-            format!("Output limit · {current}{info} · /output <tokens|default>"),
-        );
+        let mut panel = super::overlay::Editor::new(super::overlay::Field::Output);
+        panel.maximum = limit;
+        screen.push_overlay(Overlay::Edit(panel));
         return;
     }
-    let n = match arg.parse::<u32>() {
-        _ if arg == "default" => 0,
-        Ok(n) if n > 0 => n,
-        _ => {
-            screen.flash("Use /output <positive tokens|default>");
-            return;
-        }
-    };
-    if let Some(max) = limit.filter(|max| n > *max) {
-        screen.flash(format!("Model output limit is {max} tokens"));
-        return;
+    match parse_output(arg, limit) {
+        Ok(n) => apply_output(screen, slot, sess, n).await,
+        Err(error) => screen.flash(error),
     }
+}
+
+pub(super) async fn apply_output(
+    screen: &mut Screen,
+    slot: &Mutex<Option<Agent>>,
+    sess: &mut SessionState,
+    n: u32,
+) {
     set_request_option(screen, slot, sess, RequestOption::Output(n)).await;
 }
 

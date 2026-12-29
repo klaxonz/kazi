@@ -1074,21 +1074,19 @@ impl Screen {
         }
     }
 
-    fn click_command_hint(&mut self, position: Position) -> bool {
+    fn select_command_hint(&self, position: Position) -> bool {
         let Some(hit) = self
             .command_hit
             .get()
-            .filter(|hit| hit.area.contains(position))
+            .filter(|hit| hit.list.contains(position))
         else {
             return false;
         };
-        if hit.list.contains(position) {
-            let index = hit.first + usize::from(position.y - hit.list.y);
-            let hints = self.command_hints();
-            if let Some((row, _)) = hints.get(index) {
-                self.fill_command(row);
-            }
+        let index = hit.first + usize::from(position.y - hit.list.y);
+        if index >= self.command_hints().len() {
+            return false;
         }
+        self.cmd_sel.set(index);
         true
     }
 
@@ -1125,22 +1123,15 @@ impl Screen {
             .set((cur + delta).rem_euclid(len as isize) as usize);
     }
 
-    /// TAB in command position: complete a unique prefix, extend a shared
-    /// prefix, or move through the ambiguous candidates.
+    /// Tab inserts the highlighted command, including a space for arguments.
     fn complete_command_input(&mut self) -> bool {
         self.hints_hidden = false;
-        if super::console::pending_command(&self.input.text).is_none() {
+        let Some(token) = super::console::pending_command(&self.input.text) else {
             return false;
-        }
-        let hints = self.command_hints();
-        if hints.len() == 1 {
-            self.fill_command(&hints[0].0);
-        } else if let Some(done) =
-            super::console::command_completion_with(&self.input.text, &self.customs)
-        {
-            self.input.set_text(done);
-        } else if hints.len() > 1 {
-            self.move_command_sel(1);
+        };
+        let rows = overlay::command_rows(token, &self.customs);
+        if let Some((row, _)) = rows.get(self.cmd_sel.get().min(rows.len().saturating_sub(1))) {
+            self.fill_command(row);
         }
         true
     }
@@ -1163,12 +1154,19 @@ impl Screen {
         (row.split_whitespace().next()? != token).then(|| row.clone())
     }
 
+    /// Return true only if insertion consumes Enter. A view command falls
+    /// through to the normal submit path with its full name in the editor.
     fn accept_suggestion(&mut self) -> bool {
         let Some(row) = self.selected_suggestion() else {
             return false;
         };
+        let run = super::console::pending_command(&self.input.text).is_some()
+            && row
+                .split_whitespace()
+                .next()
+                .is_some_and(commands::runs_on_selection);
         self.fill_command(&row);
-        true
+        !run
     }
 
     fn argument_menu(&self) -> Option<&ArgumentMenu> {
@@ -1292,9 +1290,11 @@ impl Screen {
             Overlay::Receipt(panel) => panel.cursor = idx,
             Overlay::Tasks(panel) => panel.select(idx),
             Overlay::Work(panel) => panel.select(idx),
-            Overlay::Help(_) | Overlay::Diff(_) | Overlay::Output(_) | Overlay::Undo(_) => {
-                return false
-            }
+            Overlay::Edit(_)
+            | Overlay::Help(_)
+            | Overlay::Diff(_)
+            | Overlay::Output(_)
+            | Overlay::Undo(_) => return false,
         }
         true
     }
@@ -1311,6 +1311,7 @@ impl Screen {
             Overlay::Tasks(panel) => panel.step(delta),
             Overlay::Work(panel) => panel.step(delta),
             Overlay::Branch(panel) => panel.step(delta),
+            Overlay::Edit(_) => {}
             Overlay::Undo(panel) => panel.step(delta),
             Overlay::Rewind(review) => review.panel.step(delta),
             Overlay::Picker(p) => {

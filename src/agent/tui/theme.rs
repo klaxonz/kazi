@@ -51,7 +51,7 @@ impl ThemeName {
         Self::ALL.iter().map(|t| t.as_str()).collect()
     }
 
-    /// Next theme in the `Ctrl+T` / `/theme` cycle.
+    /// Next theme in the `Ctrl+T` cycle.
     pub fn cycle(self) -> Self {
         let idx = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
         Self::ALL[(idx + 1) % Self::ALL.len()]

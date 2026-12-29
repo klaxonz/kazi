@@ -840,6 +840,10 @@ async fn tui_inner(
                             if let Some(rows) = rows {
                                 sess.cfg.record_model_info(&nick, rows);
                             }
+                            let maximum = screen.output_maximum(sess);
+                            if let Some(Overlay::Edit(panel)) = &mut screen.overlay {
+                                panel.maximum = maximum;
+                            }
                             let names = screen.effort_levels(&sess.cfg);
                             let selected = screen.effort_label().to_owned();
                             for overlay in screen.overlay.iter_mut().chain(&mut screen.overlay_parents) {
@@ -986,7 +990,7 @@ async fn tui_inner(
                 None => { screen.busy = false; runner = None; current_cancel = None; }
             },
 
-            maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| screen.shortcut_event(event))) {
+            maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| screen.command_click(event))) {
                 Some(Ok(CtEvent::Key(key))) if key.kind != KeyEventKind::Release => {
                     screen.link_pointer=None;
                     screen.scrollbar.set(None);
@@ -1015,6 +1019,24 @@ async fn tui_inner(
                         continue;
                     }
 
+                    // A palette choice borrows the composer until submit or Esc.
+                    // Fall through to the same Enter handler as a typed command.
+                    if let Some(Overlay::Palette(p)) = &screen.overlay {
+                        if matches!(key.code, KeyCode::Enter | KeyCode::Tab)
+                            && screen.overlay_hit.get().is_some() && key.modifiers.is_empty() && key.kind == KeyEventKind::Press {
+                            let Some(cmd) = p.selected_command() else {continue};
+                            screen.close_overlay();
+                            screen.input.stage_command(&cmd);
+                            screen.focus_input();
+                            screen.hints_hidden = false;
+                            screen.arguments = None;
+                            screen.cmd_sel.set(0);
+                            if key.code == KeyCode::Tab || !super::commands::runs_on_selection(&cmd) {
+                                continue;
+                            }
+                        }
+                    }
+
                     // 2) an open overlay owns the keyboard
                     if let Some(panel) = screen.overlay.as_ref() {
                         if !panel.accepts_key(screen.overlay_hit.get(), key, screen.theme) {continue;}
@@ -1039,6 +1061,7 @@ async fn tui_inner(
                         let mut resume = None;
                         let mut branch_source = None;
                         let mut branch_commit = false;
+                        let mut submit_edit = false;
                         let mut companion = None;
                         let mut undo_epoch = None;
                         let mut apply_restore = false;
@@ -1109,14 +1132,6 @@ async fn tui_inner(
                                     KeyCode::Home => p.cursor = 0,
                                     KeyCode::End => p.move_cursor(10_000),
                                     KeyCode::Esc => close = true,
-                                    KeyCode::Enter => {
-                                        if let Some(cmd) = p.selected_command() {
-                                            screen.input.stage_command(&cmd);
-                                            screen.hints_hidden = false;
-                                            screen.cmd_sel.set(0);
-                                            close = true;
-                                        }
-                                    }
                                     KeyCode::Char('u') if key.modifiers == KeyModifiers::CONTROL => {
                                         p.query.clear();
                                         p.cursor = 0;
@@ -1207,6 +1222,11 @@ async fn tui_inner(
                                     KeyCode::Char('y') if key.kind==KeyEventKind::Press && key.modifiers.is_empty() && panel.can_apply() => apply_restore = true,
                                     _ => {}
                                 },
+                                Overlay::Edit(panel) => match key.code {
+                                    KeyCode::Esc => close = true,
+                                    KeyCode::Enter if key.modifiers.is_empty() && key.kind == KeyEventKind::Press => submit_edit = true,
+                                    _ => panel.edit(key),
+                                },
                                 Overlay::Branch(panel) => match key.code {
                                     KeyCode::Esc => close = true,
                                     KeyCode::Up => panel.step(-1),
@@ -1278,8 +1298,20 @@ async fn tui_inner(
                             screen.choose_branch_point(&source);
                             continue;
                         }
+                        if submit_edit {
+                            if let Err(error) = screen.submit_edit(&shared_agent, sess, session_allows).await {
+                                if let Some(Overlay::Edit(panel)) = &mut screen.overlay {
+                                    panel.error = Some(error);
+                                }
+                            }
+                            continue;
+                        }
                         if branch_commit {
-                            if let Err(error)=screen.create_history_branch(&shared_agent,sess,session_allows).await {
+                            if matches!(&screen.overlay, Some(Overlay::Branch(panel)) if panel.live) {
+                                screen.push_overlay(Overlay::Edit(overlay::Editor::new(overlay::Field::Branch)));
+                                continue;
+                            }
+                            if let Err(error)=screen.create_history_branch(&shared_agent,sess,session_allows, None).await {
                                 if let Some(Overlay::Branch(panel))=&mut screen.overlay {
                                     panel.error=Some(theme::sanitize_terminal(&error));
                                 }
@@ -1297,6 +1329,10 @@ async fn tui_inner(
                             SettingsAction::ApplyEffort(value)=>{
                                 if !screen.busy {set_effort(screen,&shared_agent,sess,EffortChoice::Named(&value)).await;}
                                 close=true;
+                            }
+                            SettingsAction::ApplyTheme(name) => {
+                                screen.set_preference(sess, Preference::Theme(name));
+                                close = true;
                             }
                             SettingsAction::ApplyPermission(mode) => {
                                 screen.set_permission(permission, mode);
@@ -1826,7 +1862,7 @@ async fn tui_inner(
                             }
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
-                            if screen.click_command_hint(position) || screen.click_input(position) {
+                            if screen.command_hit.get().is_some_and(|hit| hit.area.contains(position)) || screen.click_input(position) {
                                 continue;
                             }
                             let action = screen.composer_hits.borrow().at(position);
@@ -1918,6 +1954,7 @@ async fn tui_inner(
                                 p.query.push_str(&theme::sanitize_terminal(&text).replace('\n', " "));
                                 p.cursor = 0;
                             }
+                            Some(Overlay::Edit(panel)) => panel.paste(&text),
                             Some(Overlay::Picker(p)) => p.paste_filter(&text),
                             Some(Overlay::Sessions(browser)) => browser.paste(&text),
                             Some(Overlay::Tasks(panel)) => panel.paste(&text, &screen.transcript),
@@ -2042,6 +2079,25 @@ impl Screen {
         true
     }
 
+    /// A click on a rendered candidate selects that exact row and produces
+    /// one Enter. Never forward it to the panel the command opens.
+    pub(super) fn command_click(&mut self, event: CtEvent) -> CtEvent {
+        if let CtEvent::Mouse(mouse) = &event {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                && !self.has_approval()
+                && !self.exit_pending()
+            {
+                let pos = Position::new(mouse.column, mouse.row);
+                if (matches!(self.overlay, Some(Overlay::Palette(_))) && self.overlay_click(pos))
+                    || (self.overlay.is_none() && self.select_command_hint(pos))
+                {
+                    return CtEvent::Key(KeyCode::Enter.into());
+                }
+            }
+        }
+        self.shortcut_event(event)
+    }
+
     pub(super) fn shortcut_event(&self, event: CtEvent) -> CtEvent {
         if self.exit_pending() {
             return self.exit_event(event);
@@ -2095,6 +2151,7 @@ impl Screen {
                         ),
                         Some(Overlay::Undo(panel)) => panel.shortcut(hit, position, self.theme),
                         Some(Overlay::Rewind(r)) => r.panel.shortcut(hit, position, self.theme),
+                        Some(Overlay::Edit(panel)) => panel.shortcut(hit, position, self.theme),
                         Some(Overlay::Branch(panel)) => panel.shortcut(hit, position, self.theme),
                         Some(Overlay::Sessions(browser)) => {
                             browser.shortcut(hit, position, self.theme)

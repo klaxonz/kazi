@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::clipboard::copy_text;
 use super::model_switch::{set_effort, split_model_choice, switch_agent, EffortChoice};
-use super::overlay::{self, Overlay, Picker};
+use super::overlay::{self, Editor, Field, Overlay, Picker};
 use super::preferences::Preference;
 use super::runtime::{BackgroundEvent, Compaction};
 use super::session::{export_session, export_task, resume_session};
@@ -74,6 +74,49 @@ fn mcp_report(screen: &Screen, sess: &SessionState) -> String {
         out.push_str(&format!("  {nick}\n    {transport}\n    {detail}\n"));
     }
     out.trim_end().to_string()
+}
+
+/// Only commands whose bare form opens a view or reports information may
+/// run from a partial match. New and project commands default to insertion.
+pub(super) fn runs_on_selection(verb: &str) -> bool {
+    matches!(
+        verb,
+        "/help"
+            | "/undo"
+            | "/rewind"
+            | "/resume"
+            | "/provider"
+            | "/model"
+            | "/permission"
+            | "/agents"
+            | "/plan"
+            | "/allow"
+            | "/context"
+            | "/jobs"
+            | "/tools"
+            | "/mcp"
+            | "/instructions"
+            | "/skills"
+            | "/hooks"
+            | "/status"
+            | "/usage"
+            | "/last"
+            | "/diff"
+            | "/task"
+            | "/tasks"
+            | "/queue"
+            | "/auth"
+            | "/settings"
+            | "/theme"
+            | "/sessions"
+            | "/rename"
+            | "/branch"
+            | "/effort"
+            | "/output"
+            | "/cost"
+            | "/pin"
+            | "/find"
+    )
 }
 
 impl Screen {
@@ -149,6 +192,105 @@ impl Screen {
         }
     }
 
+    fn available_name(&self, arg: &str) -> Result<String, String> {
+        let name = crate::agent::console::slugify(arg);
+        if name.is_empty() {
+            Err("Use a name with letters or numbers".into())
+        } else if name == self.session_name {
+            Err("Already using this name · choose another".into())
+        } else if self.parked.contains_key(&name) || super::session::name_taken(&name) {
+            Err("Name in use · choose a different name".into())
+        } else {
+            Ok(name)
+        }
+    }
+
+    fn rename_session(
+        &mut self,
+        agent: &Agent,
+        sess: &mut SessionState,
+        name: String,
+    ) -> Result<(), String> {
+        self.save_state()?;
+        let old = sess.session_name.clone();
+        let kept = super::session::name_taken(&old);
+        if kept
+            || agent.history.msgs_len() > 0
+            || self.state.persist_queue
+            || self.transcript.last_task_receipt().is_some()
+        {
+            if let Err(e) = crate::agent::session::save_as_new(
+                &old,
+                &name,
+                agent.history.system.as_deref(),
+                &agent.history.msgs,
+            ) {
+                return Err(format!("Still saving as {old} · {e}"));
+            }
+        }
+        if let Some(cp) = agent.ctx.checkpointing.as_ref() {
+            cp.identify(&name);
+        }
+        sess.session_name.clone_from(&name);
+        self.transcript.rename_heading(&old, &name);
+        if kept {
+            self.previous_session = Some(old.clone());
+        }
+        self.session_name.clone_from(&name);
+        self.rewind_conflict = false;
+        let persist_queue = self.state.persist_queue;
+        self.state.reset_for_switch();
+        self.state.persist_queue = persist_queue;
+        self.state.dirty = true;
+        self.queue_changed();
+        self.save_failed = false;
+        if let Err(error) = self.save_state() {
+            self.saved(Err(error));
+            return Ok(());
+        }
+        self.flash(if kept {
+            format!("Saving as {name} · kept {old}")
+        } else {
+            format!("Saving as {name}")
+        });
+        Ok(())
+    }
+
+    pub(super) async fn submit_edit(
+        &mut self,
+        slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
+        sess: &mut SessionState,
+        session_allows: &SessionAllows,
+    ) -> Result<(), String> {
+        if self.busy {
+            return Err(BUSY_TEXT.into());
+        }
+        let Some(Overlay::Edit(panel)) = &self.overlay else {
+            return Ok(());
+        };
+        let value = panel.input.text.trim();
+        if panel.field == Field::Output {
+            let n = super::model_switch::parse_output(value, self.output_maximum(sess))?;
+            self.close_overlay();
+            super::model_switch::apply_output(self, slot, sess, n).await;
+            return Ok(());
+        }
+        let name = self.available_name(value)?;
+        if value.replace(' ', "-") != name {
+            return Err("Use up to 32 characters without filename punctuation".into());
+        }
+        if panel.field == Field::Branch {
+            return self
+                .create_history_branch(slot, sess, session_allows, Some(&name))
+                .await;
+        }
+        let guard = slot.lock().await;
+        let agent = guard.as_ref().ok_or_else(|| BUSY_TEXT.to_owned())?;
+        self.rename_session(agent, sess, name)?;
+        self.close_overlay();
+        Ok(())
+    }
+
     pub(super) fn choose_branch_point(&mut self, source: &str) {
         let snapshot = if self.busy {
             Err(BUSY_TEXT.to_string())
@@ -176,15 +318,32 @@ impl Screen {
         slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
         sess: &mut SessionState,
         session_allows: &SessionAllows,
+        requested: Option<&str>,
     ) -> Result<(), String> {
         if self.busy {
             return Err(BUSY_TEXT.into());
         }
         {
             let guard = slot.lock().await;
-            self.ensure_saved(guard.as_ref().ok_or_else(|| BUSY_TEXT.to_string())?)?;
+            let agent = guard.as_ref().ok_or_else(|| BUSY_TEXT.to_string())?;
+            if requested.is_some() {
+                // Only publish the live snapshot after confirming the name.
+                let Some(Overlay::Branch(panel)) = self.overlay_parents.last() else {
+                    return Ok(());
+                };
+                if panel.source != self.session_name || agent.history.msgs != panel.messages {
+                    return Err("Conversation changed · reopen the branch picker".into());
+                }
+                self.save_now(agent)?;
+            }
+            self.ensure_saved(agent)?;
         }
-        let Some(Overlay::Branch(panel)) = self.overlay.as_ref() else {
+        let source = if requested.is_some() {
+            self.overlay_parents.last()
+        } else {
+            self.overlay.as_ref()
+        };
+        let Some(Overlay::Branch(panel)) = source else {
             return Ok(());
         };
         let mut reserved: Vec<_> = self.parked.keys().cloned().collect();
@@ -194,7 +353,7 @@ impl Screen {
         let branch = crate::agent::session::branch_snapshot(
             &panel.source,
             selection.map(|(index, _)| index),
-            None,
+            requested,
             &reserved,
             &panel.messages,
         );
@@ -235,7 +394,7 @@ pub(super) async fn run_command(
     if screen.busy
         && matches!(
             verb_key.as_str(),
-            "model" | "provider" | "retry" | "compact"
+            "model" | "provider" | "retry" | "compact" | "output" | "rename" | "branch"
         )
     {
         screen.push_notice(Level::Warn, BUSY_TEXT);
@@ -375,13 +534,14 @@ pub(super) async fn run_command(
             super::model_switch::set_output(screen, slot, sess, arg).await;
         }
         "theme" => {
-            let next = if arg.is_empty() {
-                let name = screen.theme.name.cycle();
-                Some(name)
-            } else {
-                ThemeName::parse(arg)
-            };
-            match next {
+            if arg.is_empty() {
+                screen.push_overlay(Overlay::Settings(super::settings::SettingsPanel::themes(
+                    screen.theme.name,
+                    sess.config_file.is_some(),
+                )));
+                return None;
+            }
+            match ThemeName::parse(arg) {
                 Some(name) => screen.set_preference(sess, Preference::Theme(name)),
                 None => screen.correct_argument(&sess.cfg, "theme", arg),
             }
@@ -479,79 +639,27 @@ pub(super) async fn run_command(
         }
         "rename" => {
             if arg.is_empty() {
-                screen.input.stage_command("/rename");
-                screen.focus_input();
+                screen.push_overlay(Overlay::Edit(Editor::new(Field::Rename)));
                 return None;
             }
-            let name = console::slugify(arg);
-            let error = if name.is_empty() {
-                Some("Use a name with letters or numbers")
-            } else if name == sess.session_name {
-                Some("Already using this name")
-            } else if screen.parked.contains_key(&name) || super::session::name_taken(&name) {
-                Some("Name in use · choose a different name")
-            } else {
-                None
-            };
-            if let Some(error) = error {
-                if screen.input.text.is_empty() {
-                    screen.input.set_text(format!("/rename {arg}"));
+            let name = match screen.available_name(arg) {
+                Ok(name) => name,
+                Err(error) => {
+                    if screen.input.text.is_empty() {
+                        screen.input.set_text(format!("/rename {arg}"));
+                    }
+                    screen.flash(error);
+                    return None;
                 }
-                screen.flash(error);
-                return None;
-            }
+            };
             let guard = slot.lock().await;
             let Some(agent) = guard.as_ref() else {
                 screen.flash(BUSY_TEXT);
                 return None;
             };
-            if let Err(error) = screen.save_state() {
+            if let Err(error) = screen.rename_session(agent, sess, name) {
                 screen.push_notice(Level::Error, error);
-                return None;
             }
-            let old = sess.session_name.clone();
-            let kept = super::session::name_taken(&old);
-            if kept
-                || agent.history.msgs_len() > 0
-                || screen.state.persist_queue
-                || screen.transcript.last_task_receipt().is_some()
-            {
-                if let Err(e) = crate::agent::session::save_as_new(
-                    &old,
-                    &name,
-                    agent.history.system.as_deref(),
-                    &agent.history.msgs,
-                ) {
-                    screen.push_notice(Level::Error, format!("Still saving as {old} · {e}"));
-                    return None;
-                }
-            }
-            if let Some(cp) = agent.ctx.checkpointing.as_ref() {
-                cp.identify(&name);
-            }
-            drop(guard);
-            sess.session_name.clone_from(&name);
-            screen.transcript.rename_heading(&old, &name);
-            if kept {
-                screen.previous_session = Some(old.clone());
-            }
-            screen.session_name.clone_from(&name);
-            screen.rewind_conflict = false;
-            let persist_queue = screen.state.persist_queue;
-            screen.state.reset_for_switch();
-            screen.state.persist_queue = persist_queue;
-            screen.state.dirty = true;
-            screen.queue_changed();
-            screen.save_failed = false;
-            if let Err(error) = screen.save_state() {
-                screen.saved(Err(error));
-                return None;
-            }
-            screen.flash(if kept {
-                format!("Saving as {name} · kept {old}")
-            } else {
-                format!("Saving as {name}")
-            });
             return None;
         }
         "branch" => {
@@ -559,16 +667,25 @@ pub(super) async fn run_command(
                 screen.choose_branch_point(&sess.session_name);
                 return None;
             }
-            let requested = if arg.is_empty() {
-                None
-            } else {
-                let name = console::slugify(arg);
-                if name.is_empty() {
-                    screen.show_text("that name has no usable characters — try letters or digits");
+            if arg.is_empty() {
+                let guard = slot.lock().await;
+                let Some(agent) = guard.as_ref() else {
+                    screen.flash(BUSY_TEXT);
                     return None;
-                }
-                Some(name)
-            };
+                };
+                let mut panel = overlay::BranchPoint::new(
+                    sess.session_name.clone(),
+                    agent.history.msgs.clone(),
+                );
+                panel.live = true;
+                screen.push_overlay(Overlay::Branch(panel));
+                return None;
+            }
+            let requested = console::slugify(arg);
+            if requested.is_empty() {
+                screen.show_text("that name has no usable characters — try letters or digits");
+                return None;
+            }
             let source = {
                 let mut guard = slot.lock().await;
                 let Some(a) = guard.as_mut() else {
@@ -588,7 +705,7 @@ pub(super) async fn run_command(
             let reserved: Vec<String> = screen.parked.keys().cloned().collect();
             let info = match crate::agent::session::branch_avoiding(
                 &source,
-                requested.as_deref(),
+                Some(&requested),
                 &reserved,
             ) {
                 Ok(info) => info,
@@ -755,12 +872,11 @@ pub(super) async fn run_command(
             screen.set_permission(permission, next);
         }
         "permission" => {
-            let next = if arg.is_empty() {
-                Some(permission.get().cycle())
-            } else {
-                PermissionMode::parse(arg)
-            };
-            if let Some(mode) = next {
+            if arg.is_empty() {
+                screen.push_overlay(Overlay::Settings(
+                    super::settings::SettingsPanel::permissions(permission.get()),
+                ));
+            } else if let Some(mode) = PermissionMode::parse(arg) {
                 screen.set_permission(permission, mode);
             } else {
                 screen.correct_argument(&sess.cfg, "permission", arg);

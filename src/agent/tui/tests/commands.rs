@@ -15,7 +15,7 @@ fn command_tab_completes_unique_prefix_to_the_real_name() {
     let mut s = test_screen();
     s.input.set_text("/he".into());
     assert!(s.complete_command_input());
-    assert_eq!(s.input.text, "/help", "must not leave a half command");
+    assert_eq!(s.input.text, "/help ", "ready for a command name");
 
     s.input.set_text("/pro".into());
     assert!(s.complete_command_input());
@@ -23,11 +23,47 @@ fn command_tab_completes_unique_prefix_to_the_real_name() {
 
     s.input.set_text("/co".into());
     assert!(s.complete_command_input());
-    assert_eq!(s.input.text, "/co", "ambiguous prefix stays put");
-    assert!(s.cmd_sel.get() > 0, "Tab cycles the candidate list");
+    assert_eq!(s.input.text, "/compact ", "Tab inserts the highlighted row");
 
     s.input.set_text("plain task".into());
     assert!(!s.complete_command_input());
+}
+
+#[test]
+fn command_selection_only_submits_views() {
+    let mut s = test_screen();
+    for (prefix, verb) in [
+        ("/res", "/resume"),
+        ("/mo", "/model"),
+        ("/sta", "/status"),
+        ("/per", "/permission"),
+        ("/br", "/branch"),
+        ("/out", "/output"),
+        ("/th", "/theme"),
+        ("/ren", "/rename"),
+    ] {
+        s.input.set_text(prefix.into());
+        assert!(!s.accept_suggestion(), "{prefix}");
+        assert_eq!(s.input.submit().as_deref(), Some(verb));
+    }
+    for prefix in [
+        "/cl", "/exi", "/qu", "/ret", "/yo", "/ne", "/ini", "/com", "/cop", "/exp", "/sa", "/det",
+        "/si",
+    ] {
+        s.input.set_text(prefix.into());
+        assert!(s.accept_suggestion(), "{prefix} must only insert");
+        assert!(
+            !s.accept_suggestion(),
+            "a second Enter submits the full verb"
+        );
+    }
+    assert!(!crate::agent::tui::commands::runs_on_selection(
+        "/project-action"
+    ));
+    s.input.set_text("/re".into());
+    s.move_command_sel(1);
+    assert!(s.complete_command_input());
+    assert_eq!(s.input.text, "/resume ");
 }
 
 #[test]
@@ -448,7 +484,11 @@ async fn tui_commands_cover_the_shared_command_set() {
             assert_eq!(screen_text(&screen), before);
         }
         let mode = match cmd {
-            "permission" => Some(PermissionMode::Review),
+            "permission" => {
+                assert!(matches!(screen.overlay.take(), Some(Overlay::Settings(_))));
+                assert_eq!(perm.get(), PermissionMode::Edit);
+                None
+            }
             "permission read-only" => Some(PermissionMode::ReadOnly),
             "yolo" => Some(PermissionMode::Yolo),
             _ => None,
@@ -628,7 +668,14 @@ fn branch_command_switches_to_a_copy_and_clears_session_approvals() {
             &bg_tx,
         )
         .await;
-
+        assert!(matches!(screen.overlay, Some(Overlay::Branch(_))));
+        assert_eq!(sess.session_name, source);
+        assert!(!allows.lock().unwrap().is_empty());
+        let mut editor =
+            crate::agent::tui::overlay::Editor::new(crate::agent::tui::overlay::Field::Branch);
+        editor.paste(&format!("{source}-copy"));
+        screen.push_overlay(Overlay::Edit(editor));
+        screen.submit_edit(&slot, &mut sess, &allows).await.unwrap();
         assert_ne!(sess.session_name, source);
         assert_eq!(screen.session_name, sess.session_name);
         assert!(
@@ -681,7 +728,7 @@ fn history_branch_moves_first_question_to_draft_and_keeps_source() {
         assert_eq!(panel.before(), None);
         panel.step(-1);
         screen
-            .create_history_branch(&slot, &mut sess, &allows)
+            .create_history_branch(&slot, &mut sess, &allows, None)
             .await
             .unwrap();
         assert!(screen.overlay.is_none());
@@ -761,7 +808,8 @@ fn rename_repoints_autosave_and_keeps_the_old_file() {
             &bg_tx,
         )
         .await;
-        assert_eq!(screen.input.text, "/rename ");
+        assert!(matches!(screen.overlay, Some(Overlay::Edit(_))));
+        assert!(screen.input.text.is_empty());
         assert_eq!(screen.session_name, new_name);
     });
 }
