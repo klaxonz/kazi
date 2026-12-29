@@ -178,7 +178,7 @@ impl Screen {
         let Some(reader) = self.overlay.as_mut().and_then(Overlay::reader_mut) else {
             return false;
         };
-        let action = reader.key(key);
+        let action = reader.key_in_theme(key, self.theme);
         self.apply_reader_action(action)
     }
 

@@ -143,10 +143,10 @@ fn render_document(
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut i = 0usize;
     let mut block = 0;
-    let mut last_item = None;
+    let mut last_item = false;
 
     while i < src.len() {
-        let previous_item = last_item.take();
+        let previous_item = std::mem::take(&mut last_item);
         let raw = src[i];
         let trimmed = raw.trim_end();
         let t = trimmed.trim_start();
@@ -207,11 +207,15 @@ fn render_document(
             if !last_is_blank(&out) {
                 out.push(Line::default());
             }
+            // Navigation should land on the heading, not the gap above it.
+            if let Some((_, row)) = starts.as_mut().and_then(|index| index.last_mut()) {
+                *row = out.len();
+            }
             let heading = theme.heading_style();
             let (mark, style) = match level {
                 1 => ("", heading.add_modifier(Modifier::UNDERLINED)),
                 2 => ("", heading),
-                3 => (theme.glyphs.open, theme.body().add_modifier(Modifier::BOLD)),
+                3 => (theme.glyphs.open, theme.markdown_marker()),
                 _ => (
                     theme.glyphs.open,
                     Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
@@ -228,26 +232,33 @@ fn render_document(
             out.extend(wrap_inline(
                 title, theme, width, style, first, rest, &mut links,
             ));
-            if level == 1 {
+            if level <= 2 {
                 out.push(Line::default());
-            } else if src.get(i + 1).is_some_and(|line| line.trim().is_empty()) {
-                // A single Markdown separator should not detach a subheading
-                // from the list or paragraph it introduces.
-                i += 1;
+            } else {
+                while src.get(i + 1).is_some_and(|line| line.trim().is_empty()) {
+                    i += 1;
+                }
             }
             i += 1;
             continue;
         }
         // ---- table -------------------------------------------------------
         if starts_table(&src[i..]) {
+            if !last_is_blank(&out) {
+                out.push(Line::default());
+                if let Some((_, row)) = starts.as_mut().and_then(|index| index.last_mut()) {
+                    *row = out.len();
+                }
+            }
             let (rendered, consumed) = render_table(&src[i..], theme, width, &mut links);
             out.extend(rendered);
+            out.push(Line::default());
             i += consumed;
             continue;
         }
         // ---- blockquote --------------------------------------------------
         if t.starts_with('>') {
-            if previous_item.is_some() {
+            if previous_item {
                 out.push(Line::default());
             }
             i += render_quote(&src[i..], &mut out, theme, width, &mut links);
@@ -274,7 +285,7 @@ fn render_document(
                 append_line(&mut body, src[i - 1], src[i].trim());
                 i += 1;
             }
-            let indent = "  ".repeat(depth + 1);
+            let indent = "  ".repeat(depth);
             let bullet = match item.marker {
                 Marker::Bullet => {
                     let mark = if depth == 0 {
@@ -282,9 +293,11 @@ fn render_document(
                     } else {
                         theme.glyphs.open_circle
                     };
-                    Span::styled(format!("{indent}{mark} "), Style::default().fg(theme.dim))
+                    Span::styled(format!("{indent}{mark} "), theme.markdown_marker())
                 }
-                Marker::Number(n) => Span::styled(format!("{indent}{n}. "), theme.heading_style()),
+                Marker::Number(n) => {
+                    Span::styled(format!("{indent}{n}. "), theme.markdown_marker())
+                }
                 Marker::Todo(done) => {
                     let mark = match (theme.glyphs.prompt == ">", done) {
                         (true, true) => "[x]",
@@ -312,11 +325,7 @@ fn render_document(
                 cont_prefix,
                 &mut links,
             );
-            let wrapped = lines.len() > 1;
-            if previous_item.is_some_and(|(level, long)| level == depth && (long || wrapped)) {
-                out.push(Line::default());
-            }
-            last_item = Some((depth, wrapped));
+            last_item = true;
             out.extend(lines);
             continue;
         }
@@ -504,13 +513,10 @@ fn render_quote(
         _ => None,
     };
     let color = alert.map_or(theme.accent_alt, |(_, color)| color);
-    let rail = vec![
-        Span::raw("  "),
-        Span::styled(
-            format!("{} ", theme.glyphs.user_bar),
-            Style::default().fg(color),
-        ),
-    ];
+    let rail = vec![Span::styled(
+        format!("{} ", theme.glyphs.user_bar),
+        Style::default().fg(color),
+    )];
     let mut i = 0;
     let style = if let Some((label, _)) = alert {
         let title = Style::default().fg(color).add_modifier(Modifier::BOLD);
@@ -526,9 +532,7 @@ fn render_quote(
         i += 1;
         theme.body()
     } else {
-        Style::default()
-            .fg(theme.quote)
-            .add_modifier(Modifier::ITALIC)
+        Style::default().fg(theme.quote)
     };
     let mut body = String::new();
     let mut gap = false;
@@ -998,7 +1002,8 @@ fn table_widths(
     numeric: &[bool],
     width: usize,
 ) -> Option<Vec<usize>> {
-    let budget = width.checked_sub(2 * header.len().saturating_sub(1))?;
+    // Two padding cells per column and one divider between neighbours.
+    let budget = width.checked_sub((3 * header.len()).saturating_sub(1))?;
     let mut widths = Vec::with_capacity(header.len());
     let mut minimums = Vec::with_capacity(header.len());
     for (c, label) in header.iter().enumerate() {
@@ -1137,11 +1142,11 @@ fn render_table(
     let cols = header
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0));
-    if cols.saturating_mul(3).saturating_sub(2) > width {
+    if cols.saturating_mul(4).saturating_sub(1) > width {
         return (stacked_table(&header, &rows, theme, width, links), i);
     }
     // Measure the displayed title of each link, not its Markdown target.
-    let head_style = theme.body().add_modifier(Modifier::BOLD);
+    let head_style = theme.markdown_header();
     let header_spans: Vec<CellSpans> = (0..cols)
         .map(|c| {
             let cell = header.get(c).map(String::as_str).unwrap_or("");
@@ -1206,14 +1211,24 @@ fn render_table(
         head_style,
         links,
     );
-    let rule: String = widths
-        .iter()
-        .map(|w| theme.glyphs.hbar.repeat(*w))
-        .collect::<Vec<_>>()
-        .join("  ");
-    out.push(Line::styled(rule, Style::default().fg(theme.border)));
-    let mut previous_wrapped = false;
+    let rule = |bar: &str, joint: &str, color| {
+        let text = widths
+            .iter()
+            .map(|w| bar.repeat(*w + 2))
+            .collect::<Vec<_>>()
+            .join(joint);
+        Line::styled(text, Style::default().fg(color))
+    };
+    out.push(rule(
+        theme.glyph("═", "="),
+        theme.glyph("╪", "+"),
+        theme.dim,
+    ));
+    let divider = rule(theme.glyphs.hbar, theme.glyph("┼", "+"), theme.border);
     for (index, (mut cells, source)) in body_spans.into_iter().zip(&rows).enumerate() {
+        if index > 0 {
+            out.push(divider.clone());
+        }
         // Keep repeated indices and measurements subordinate to the text.
         for (cell, is_number) in cells.iter_mut().zip(&numeric) {
             if *is_number {
@@ -1222,7 +1237,7 @@ fn render_table(
                 }
             }
         }
-        let record = grid_row(
+        out.extend(grid_row(
             cells,
             source,
             &widths,
@@ -1230,12 +1245,7 @@ fn render_table(
             theme,
             theme.body(),
             links,
-        );
-        if index > 0 && cols >= 4 && (previous_wrapped || record.len() > 1) {
-            out.push(Line::default());
-        }
-        previous_wrapped = record.len() > 1;
-        out.extend(record);
+        ));
     }
     (out, i)
 }
@@ -1249,36 +1259,41 @@ fn grid_row(
     base: Style,
     links: &mut LinkTargets,
 ) -> Vec<Line<'static>> {
-    let mut lines = vec![Line::default()];
-    let mut column = 0usize;
+    // All continuations carry every column divider, including the columns
+    // whose contents ended on a previous visual line.
+    let mut height = 1;
+    let mut columns = Vec::with_capacity(cells.len());
     for (c, cell) in cells.into_iter().enumerate() {
         let parts = if spans_width(&cell) <= widths[c] {
             vec![Line::from(cell)]
         } else {
             wrap_inline(&source[c], theme, widths[c], base, vec![], vec![], links)
         };
-        for (index, part) in parts.into_iter().enumerate() {
-            if index == lines.len() {
-                lines.push(Line::default());
+        height = height.max(parts.len());
+        columns.push(parts.into_iter());
+    }
+    let mut lines = Vec::with_capacity(height);
+    for _ in 0..height {
+        let mut line = Line::default();
+        for (c, parts) in columns.iter_mut().enumerate() {
+            if c > 0 {
+                line.push_span(Span::styled(
+                    theme.glyphs.vbar,
+                    Style::default().fg(theme.border),
+                ));
             }
-            let used = part.width();
-            if used == 0 {
-                continue;
-            }
-            let line = &mut lines[index];
-            let spare = widths[c].saturating_sub(used);
+            let part = parts.next().unwrap_or_default();
+            let spare = widths[c].saturating_sub(part.width());
             let inset = match alignments[c] {
                 Alignment::Right => spare,
                 Alignment::Center => spare / 2,
                 Alignment::Left => 0,
             };
-            let padding = (column + inset).saturating_sub(line.width());
-            if padding > 0 {
-                line.push_span(" ".repeat(padding));
-            }
+            line.push_span(" ".repeat(1 + inset));
             line.spans.extend(part.spans);
+            line.push_span(" ".repeat(1 + spare - inset));
         }
-        column += widths[c] + 2;
+        lines.push(line);
     }
     lines
 }
@@ -1293,7 +1308,7 @@ fn stacked_table(
     width: usize,
     links: &mut LinkTargets,
 ) -> Vec<Line<'static>> {
-    let label_style = theme.heading_style();
+    let label_style = theme.markdown_header();
     let value_style = theme.body();
     let mut out: Vec<Line<'static>> = Vec::new();
 
@@ -1500,7 +1515,12 @@ fn inline_spans(
             if let Some(len) = find_closing(&chars, i, '`') {
                 flush!();
                 let code: String = chars[i + 1..len].iter().collect();
-                out.push(Span::styled(code, base.fg(theme.code).bg(theme.code_bg)));
+                let style = if theme.name == ThemeName::Mono {
+                    base.add_modifier(Modifier::UNDERLINED)
+                } else {
+                    base.fg(theme.code).bg(theme.code_bg)
+                };
+                out.push(Span::styled(code, style));
                 i = len + 1;
                 continue;
             }
@@ -1544,7 +1564,12 @@ fn inline_spans(
                 if let Some(end) = find_marker(&chars, i + marker.len(), marker) {
                     flush!();
                     let inner: String = chars[i + marker.len()..end].iter().collect();
-                    let bold = base.add_modifier(Modifier::BOLD);
+                    // Headings and table headers already carry their own ink.
+                    let bold = if base.add_modifier.contains(Modifier::BOLD) {
+                        base
+                    } else {
+                        base.patch(theme.markdown_header())
+                    };
                     let mut sub = inline_spans(&inner, bold, theme, links);
                     out.append(&mut sub);
                     i = end + marker.len();
@@ -1658,28 +1683,82 @@ fn parse_link(chars: &[char], start: usize) -> Option<(String, String, usize)> {
     Some((label, url, end + 1))
 }
 
-/// Return a UTF-8 boundary. Keep Latin words intact and leave room for
-/// closing punctuation, even when the preceding word ends a styled span.
+fn closing(ch: char) -> bool {
+    "，。！？、；：）】》〉」』〕］”’…,.!?;:)]}%％".contains(ch)
+}
+
+// Widths are terminal cells. These lengths are bytes, so a unit remains
+// attached across style changes without altering the text or its spaces.
+fn unit_len(rest: &str) -> usize {
+    let unit = rest.strip_prefix(' ').unwrap_or(rest);
+    let space = rest.len() - unit.len();
+    let Some(first) = unit.chars().next() else {
+        return 0;
+    };
+    if first.is_ascii_alphabetic() {
+        let len = unit
+            .bytes()
+            .take(6)
+            .take_while(u8::is_ascii_alphabetic)
+            .count();
+        return match &unit[..len] {
+            "B" | "KB" | "kB" | "MB" | "GB" | "TB" | "KiB" | "MiB" | "GiB" | "TiB" | "bit"
+            | "bits" | "bps" | "Kbps" | "Mbps" | "Gbps" | "Hz" | "kHz" | "MHz" | "GHz" | "px"
+            | "pt" | "ns" | "us" | "ms" | "s" | "min" | "h" | "fps" | "kg" | "g" | "mg" | "m"
+            | "km" | "cm" | "mm" | "W" | "kW" | "V" | "A" => space + len,
+            _ => 0,
+        };
+    }
+    if let Some(name) = [
+        "毫秒", "微秒", "纳秒", "分钟", "小时", "字节", "像素", "公里", "千米", "厘米", "毫米",
+        "公斤", "千克", "万元", "亿元", "万次", "万个", "°C", "°F", "µs", "μs",
+    ]
+    .into_iter()
+    .find(|s| unit.starts_with(s))
+    {
+        return space + name.len();
+    }
+    if "年个月日天周时分秒位行列项条次页字台元万亿米克度倍％%℃".contains(first)
+    {
+        return space + first.len_utf8();
+    }
+    0
+}
+
 fn line_end(text: &str, room: usize) -> usize {
+    prose_end(text, room, 0, &[])
+}
+
+/// Return a UTF-8 boundary, respecting words, short styled phrases and
+/// punctuation even when the source spans end at different positions.
+fn prose_end(text: &str, room: usize, offset: usize, emphasis: &[std::ops::Range<usize>]) -> usize {
     let mut used = 0;
     let mut boundary = 0;
     let mut prior = 0;
     let mut prev = ' ';
+    let mut unit_end = 0;
+    let mut runs = emphasis.iter().peekable();
     for (i, ch) in text.char_indices() {
         let cols = ch.width().unwrap_or(0);
-        if prev == ' '
-            || ch == ' '
-            || ((east_asian(prev) || east_asian(ch))
-                && cols != 0
-                && !"（【《〈「『〔［“‘([{".contains(prev)
-                && !"，。！？、；：）】》〉」』〕］”’…,.!?;:)]}%".contains(ch))
+        if prev.is_ascii_digit() && (ch == ' ' || east_asian(ch)) {
+            unit_end = i + unit_len(&text[i..]);
+        }
+        while runs.peek().is_some_and(|run| run.end <= offset + i) {
+            runs.next();
+        }
+        if (ch == ' ' || east_asian(prev) || east_asian(ch))
+            && cols != 0
+            && i >= unit_end
+            && !"（【《〈「『〔［“‘([{".contains(prev)
+            && !closing(ch)
+            && !(ch == ' ' && text[i + 1..].starts_with(closing))
+            && !runs.peek().is_some_and(|run| run.start < offset + i)
         {
             prior = boundary;
             boundary = i;
         }
         if used + cols > room {
-            if boundary == 0 && "，。！？、；：）】》〉」』〕］”’…,.!?;:)]}%".contains(ch)
-            {
+            if boundary == 0 && closing(ch) {
                 // A token as wide as the entire row leaves punctuation alone.
                 if let Some((last, _)) = text[..i]
                     .char_indices()
@@ -1690,18 +1769,20 @@ fn line_end(text: &str, room: usize) -> usize {
                 }
             }
             if boundary != 0 {
-                // Keep a final Chinese character with its neighbour.
+                // A tail such as "关。" is still a single character of prose.
+                // Keep its neighbour, but don't move a whole long phrase.
+                let mut tail = text[boundary..].chars();
                 if prior > 0
-                    && east_asian(ch)
-                    && text[boundary..].chars().nth(1).is_none()
+                    && tail.next().is_some_and(east_asian)
+                    && tail.all(closing)
+                    && text[prior..boundary].width() <= (room / 4).max(2)
                     && text[prior..].width() <= room
                 {
                     return prior;
                 }
                 return boundary;
             }
-            // An unbroken URL may fill the entire row. Always consume one
-            // scalar even in a gutter with only one column remaining.
+            // Unbroken URLs and oversized tokens must still make progress.
             return if i == 0 { ch.len_utf8() } else { i };
         }
         used += cols;
@@ -1766,12 +1847,34 @@ pub(super) fn wrap_spans(
     let mut lines = Vec::new();
     let mut row = first_prefix;
     let mut start = 0;
+    // A short emphasis may move to the next line, but never reserve
+    // more than a quarter of a row for it. Headings and questions can be
+    // bold throughout, so a single run never needs special handling.
+    let mut emphasis = Vec::new();
+    if spans.len() > 1 {
+        let max_phrase =
+            (first_room.min(width.saturating_sub(spans_width(&cont_prefix))) / 4).min(24);
+        let mut pos = 0;
+        for run in &spans {
+            let end = pos + run.content.len();
+            if run
+                .style
+                .add_modifier
+                .intersects(Modifier::BOLD | Modifier::ITALIC)
+                && run.width() <= max_phrase
+            {
+                emphasis.push(pos..end);
+            }
+            pos = end;
+        }
+    }
     let mut source = spans.iter();
     let mut span = source.next();
     let mut span_start = 0;
     loop {
         let room = width.saturating_sub(spans_width(&row)).max(1);
-        let end = start + line_end(&plain[start..], room);
+        let first = emphasis.partition_point(|run| run.end <= start);
+        let end = start + prose_end(&plain[start..], room, start, &emphasis[first..]);
         let visible = start + plain[start..end].trim_end_matches(' ').len();
         while let Some(run) = span {
             let span_end = span_start + run.content.len();
@@ -1864,17 +1967,17 @@ mod tests {
         for width in [60, 80, 120, 160] {
             let table = render(rows, theme, width);
             assert_eq!(plain(&table), plain(&render(&framed, theme, width)));
-            assert_eq!(table.len(), 4);
-            assert_eq!(table[2].width(), table[3].width());
+            assert_eq!(table.len(), 5);
+            assert!(table.iter().all(|line| line.width() == table[0].width()));
             let (out, hits) = super::render(mixed, theme, width, |_| {});
-            assert_eq!(out.len(), 4);
+            assert_eq!(out.len(), 5);
             assert_eq!(hits.len(), 1);
             assert!(plain(&out)[2].contains("a|b"));
             assert_eq!(all_text(&out).matches("x|y").count(), 2);
         }
         let response = format!("intro\n~~~md\n{rows}\n~~~\n{rows}\r\n\n{mixed}\n");
         assert_eq!(table_blocks(&response), [rows, mixed]);
-        assert_eq!(render_wide_table(rows, theme).len(), 4);
+        assert_eq!(render_wide_table(rows, theme).len(), 5);
         for text in [
             "甲 | 乙\n丙 | 丁",
             "a | b\n--- | something\n1 | 2",
@@ -1929,6 +2032,67 @@ mod tests {
             let chinese = plain(&render(&"甲".repeat(width / 2 + 1), theme, width));
             assert!(chinese.iter().all(|line| line.chars().count() > 1));
         }
+    }
+
+    #[test]
+    fn semantic_ink_and_spacing_agree_in_chat_and_reader() {
+        let source = "## **章节**\n\n\n正文 **重点** `变量`\n- 选项\n\n> 普通 *强调*";
+        for name in ThemeName::ALL {
+            let theme = Theme::for_name(name);
+            let chat = render(source, theme, 80);
+            let (reader, starts) = render_full(source, theme, 80);
+            assert_eq!(chat, reader);
+            assert_eq!(starts, preview_index(source, theme, 80));
+            assert_eq!(plain(&chat)[..3], ["章节", "", "正文 重点 变量"]);
+            let style = |text: &str| {
+                chat.iter()
+                    .flat_map(|line| &line.spans)
+                    .find(|span| span.content.trim() == text)
+                    .unwrap()
+                    .style
+            };
+            assert_eq!(style("章节"), theme.heading_style());
+            assert_eq!(style("重点"), theme.markdown_header());
+            assert_eq!(style(theme.glyphs.bullet), theme.markdown_marker());
+            assert_eq!(style("普通").fg, Some(theme.quote));
+            assert!(!style("普通").add_modifier.contains(Modifier::ITALIC));
+            assert!(style("强调").add_modifier.contains(Modifier::ITALIC));
+            if name == ThemeName::Mono {
+                assert!(style("变量").add_modifier.contains(Modifier::UNDERLINED));
+            } else {
+                assert_eq!(style("变量").fg, Some(theme.warn));
+                assert_ne!(style("重点").fg, style("正文").fg);
+            }
+        }
+    }
+
+    #[test]
+    fn major_headings_leave_one_gap_and_land_on_text() {
+        let theme = Theme::default();
+        let (rows, starts) = render_full(
+            "前言\n## 章节\n# 标题\n\n\n### 细节\n\n内容\n\n## 末章\n",
+            theme,
+            80,
+        );
+        assert_eq!(
+            plain(&rows),
+            [
+                "前言",
+                "",
+                "章节",
+                "",
+                "标题",
+                "",
+                "› 细节",
+                "内容",
+                "",
+                "末章"
+            ]
+        );
+        for (_, row) in starts {
+            assert!(!rows[row].to_string().trim().is_empty());
+        }
+        assert_eq!(plain(&render("## 极短", theme, 80)), ["极短"]);
     }
 
     #[test]
@@ -2042,6 +2206,93 @@ mod tests {
     }
 
     #[test]
+    fn short_emphasis_and_chinese_tails_survive_sidebar_reflow() {
+        let paragraph = "ReBIOS、32Silicon、NetBSD、以及 Morris 蠕虫源码找回等内容同时上榜，看似分散，其实都与**旧技术的延续、理解和保存**有关。";
+        let plain_text = paragraph.replace("**", "");
+        let phrase = "旧技术的延续、理解和保存";
+        for name in ThemeName::ALL {
+            let theme = Theme::for_name(name);
+            for width in [72, 96, 104, 108, 109, 110, 111, 112, 113, 114, 120, 204] {
+                let rows = render(paragraph, theme, width);
+                assert!(rows.iter().all(|row| row.width() <= width));
+                let lines = plain(&rows);
+                assert_eq!(lines.concat().replace(' ', ""), plain_text.replace(' ', ""));
+                assert!(
+                    lines.last().unwrap().ends_with("有关。"),
+                    "{width} {lines:?}"
+                );
+                assert!(
+                    rows.iter()
+                        .flat_map(|row| &row.spans)
+                        .any(|s| s.content == phrase
+                            && s.style.add_modifier.contains(Modifier::BOLD)),
+                    "{width} {lines:?}"
+                );
+                assert_eq!(lines, plain(&render_full(paragraph, theme, width).0));
+                if width == 112 {
+                    assert_eq!(lines[1], "有关。");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quantities_keep_their_units_across_style_and_script_boundaries() {
+        let theme = Theme::default();
+        for quantity in [
+            "254 KB",
+            "32 位",
+            "2.5 秒",
+            "12 毫秒",
+            "123公里",
+            "4.5 GHz",
+            "25 %",
+            "64 MiB",
+        ] {
+            let text = format!("{}{}，再测。", "值".repeat(12), quantity);
+            for width in 25..24 + quantity.width() + 2 {
+                let rows = plain(&render(&text, theme, width));
+                assert!(
+                    rows.iter().any(|s| s.contains(quantity)),
+                    "{width} {rows:?}"
+                );
+                assert!(
+                    rows.iter()
+                        .all(|s| s.width() <= width && !s.starts_with(closing)),
+                    "{width} {rows:?}"
+                );
+            }
+        }
+        let rows = plain(&render("同一文件占用约 **254** KB，已压缩。", theme, 19));
+        assert!(rows.iter().any(|s| s.contains("254 KB")), "{rows:?}");
+        assert_eq!(
+            plain(&render("There are 12 errors", theme, 12)),
+            ["There are 12", "errors"]
+        );
+    }
+
+    #[test]
+    fn emphasis_never_sets_a_fixed_margin_or_overrides_a_hard_break() {
+        let theme = Theme::default();
+        let long = format!("前文**{}**后文", "中".repeat(250));
+        for width in [72, 112, 204] {
+            let lines = render(&long, theme, width);
+            assert_eq!(lines[0].width(), width);
+            assert_eq!(plain(&lines).concat(), long.replace("**", ""));
+        }
+        let short = format!("{}**重点词组**。  \n接下来", "文".repeat(34));
+        let rows = plain(&render(&short, theme, 72));
+        assert_eq!(
+            rows,
+            [
+                "文".repeat(34),
+                "重点词组。".to_string(),
+                "接下来".to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn mixed_prose_fills_the_line_and_keeps_punctuation_with_its_word() {
         let theme = Theme::default();
         let text = "Rust 中文排版示例继续测试";
@@ -2069,7 +2320,7 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_list_items_have_separation_and_short_siblings_stay_compact() {
+    fn wrapped_list_items_use_hanging_indents_and_stay_compact() {
         let rows = plain(&render(
             "- 短句\n- 第二句\n- 较长的内容应当换行显示\n- 结尾",
             Theme::default(),
@@ -2078,13 +2329,11 @@ mod tests {
         assert_eq!(
             rows,
             [
-                "  • 短句",
-                "  • 第二句",
-                "",
-                "  • 较长的内容应当",
-                "    换行显示",
-                "",
-                "  • 结尾"
+                "• 短句",
+                "• 第二句",
+                "• 较长的内容应当换",
+                "  行显示",
+                "• 结尾"
             ]
         );
     }
@@ -2138,7 +2387,7 @@ mod tests {
             Theme::for_name(ThemeName::Mono),
             40,
         );
-        assert_eq!(plain(&mono), ["  [ ] alpha", "  [x] beta"]);
+        assert_eq!(plain(&mono), ["[ ] alpha", "[x] beta"]);
     }
 
     #[test]
@@ -2157,9 +2406,17 @@ mod tests {
         let out = render(md, theme, 40);
         assert_eq!(
             plain(&out),
-            ["name  value", "────  ─────", "a         1", "bb       22"]
+            [
+                " name │ value ",
+                "══════╪═══════",
+                " a    │     1 ",
+                "──────┼───────",
+                " bb   │    22 ",
+            ]
         );
-        assert!(out[0].spans[0].style.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(out[0].spans[1].style, theme.markdown_header());
+        assert_eq!(out[1].style.fg, Some(theme.dim));
+        assert_eq!(out[3].style.fg, Some(theme.border));
         assert!(out
             .iter()
             .flat_map(|row| &row.spans)
@@ -2167,17 +2424,48 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_table_keeps_record_boundaries_and_spacing_in_both_views() {
+        let description = "内存占用和实际延迟".repeat(9);
+        let md = format!(
+            "前文\n名称 | 说明 | 耗时\n---|---|---:\n核心 | {description} | 12.5s\n界面 | 成功 | 1s\n后文"
+        );
+        for name in ThemeName::ALL {
+            let theme = Theme::for_name(name);
+            let bar = theme.glyphs.vbar;
+            for width in [80, 120, 212] {
+                let lines = render(&md, theme, width);
+                assert_eq!(lines, render_full(&md, theme, width).0);
+                let text = plain(&lines);
+                assert_eq!(text[0..2], ["前文", ""]);
+                assert_eq!(text[text.len() - 2..], ["", "后文"]);
+                let grid = &text[2..text.len() - 2];
+                assert!(grid
+                    .iter()
+                    .all(|line| line.width() == grid[0].width() && line.width() <= width));
+                let cut = grid.len() - 2;
+                let mut joined = String::new();
+                for row in &grid[2..cut] {
+                    let cells = row.split(bar).collect::<Vec<_>>();
+                    assert_eq!(cells.len(), 3);
+                    joined.push_str(cells[1].trim());
+                }
+                assert_eq!(joined, description);
+                assert_eq!(grid[cut].matches(theme.glyph("┼", "+")).count(), 2);
+                assert!(grid[cut + 1].contains("界面"));
+            }
+        }
+    }
+
+    #[test]
     fn table_scores_align_right_and_markdown_alignment_wins() {
         let md = "| # | Name | Score | Rate |\n|---|:---:|---|:---|\n| **1** | AA | 8 / 2 | 5% |\n| 25 | ABCD | 104 / 47 | 12.5% |";
         let rows = plain(&render(md, Theme::default(), 80));
-        assert_eq!(rows.len(), 4);
-        assert!(rows[2].starts_with(" 1  ")); // numeric rank
-        assert!(rows[3].starts_with("25  "));
-        assert_eq!(rows[2].find("AA"), Some(5)); // explicitly centred
-        assert_eq!(rows[3].find("ABCD"), Some(4));
-        assert_eq!(rows[2].find("8 / 2"), Some(13));
-        assert_eq!(rows[3].find("104 / 47"), Some(10));
-        assert_eq!(rows[2].find("5%"), rows[3].find("12.5%")); // explicitly left
+        assert_eq!(rows.len(), 5);
+        let first = rows[2].split('│').collect::<Vec<_>>();
+        let last = rows[4].split('│').collect::<Vec<_>>();
+        // Numeric rank and score align right. Explicit centre and left win.
+        assert_eq!(first, ["  1 ", "  AA  ", "    8 / 2 ", " 5%    "]);
+        assert_eq!(last, [" 25 ", " ABCD ", " 104 / 47 ", " 12.5% "]);
     }
 
     #[test]
@@ -2200,22 +2488,28 @@ mod tests {
             assert!(!text.contains("https://"), "{text}");
             assert_eq!(text.matches("Title").count(), 1, "{text}");
             assert_eq!(text.matches("104 / 47").count(), 25, "{text}");
-            assert!(out.len() <= 32, "{text}");
+            let dividers = text.lines().filter(|line| line.contains('┼')).count();
+            assert_eq!(dividers, 24);
+            assert!(out.len() - dividers <= 32, "{text}");
             assert!(out.iter().all(|row| row.width() <= width.min(80)));
             let rows = plain(&out);
             let mut wrapped = String::new();
             for hit in &links {
-                assert_eq!(hit.col, 4);
-                let title = &rows[hit.row][hit.col..hit.col + hit.width];
+                assert_eq!(hit.col, 6);
+                let title: String = rows[hit.row]
+                    .chars()
+                    .skip(hit.col)
+                    .take(hit.width)
+                    .collect();
                 if hit.url.ends_with("/12") {
-                    wrapped.push_str(title);
+                    wrapped.push_str(&title);
                 } else {
                     let id = title.strip_prefix("Compiler notes ").unwrap();
                     assert_eq!(&*hit.url, format!("https://example.org/story/{id}"));
                 }
             }
             assert_eq!(wrapped, outlier);
-            assert_eq!(links.len(), out.len() - 2);
+            assert_eq!(links.len(), out.len() - 2 - dividers);
         }
     }
 
@@ -2295,12 +2589,13 @@ mod tests {
         let md = "| 名称 | 说明 |\n|---|---|\n| alpha | 这是一段很长很长需要折行的说明文字 |\n| beta | 短 |";
         let grid = render(md, theme, 30);
         let rows = plain(&grid);
-        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert_eq!(rows.len(), 6, "{rows:?}");
         assert!(grid.iter().all(|line| line.width() <= 30));
-        assert!(rows[2].starts_with("alpha  "));
-        assert!(rows[3].starts_with("       "));
+        assert!(rows[2].starts_with(" alpha │ "));
+        assert!(rows[3].starts_with("       │ "));
+        assert!(rows[4].starts_with("───────┼"));
         assert_eq!(
-            rows[2..].concat().replace(' ', ""),
+            rows[2..].concat().replace([' ', '│', '─', '┼'], ""),
             "alpha这是一段很长很长需要折行的说明文字beta短"
         );
         let out = render(md, theme, 12);
@@ -2330,9 +2625,9 @@ mod tests {
         let md = "- top\n  - nested item with enough words to wrap around the column limit";
         let out = render(md, theme, 30);
         let lines = plain(&out);
-        assert_eq!(lines[0], "  • top");
-        assert!(lines[1].starts_with("    ○ nested"), "{lines:?}");
-        let text_col = UnicodeWidthStr::width("    ○ ");
+        assert_eq!(lines[0], "• top");
+        assert!(lines[1].starts_with("  ○ nested"), "{lines:?}");
+        let text_col = UnicodeWidthStr::width("  ○ ");
         assert!(lines.len() > 2, "{lines:?}");
         for line in &lines[2..] {
             assert!(
@@ -2371,7 +2666,7 @@ mod tests {
     #[test]
     fn wrapped_title_hits_exclude_the_list_marker_and_continuation_indent() {
         let (out, hits) = super::render(
-            "- [文档文档文档文档文档](https://example.org/中文)",
+            "- [文档文档文档文档文档文档文](https://example.org/中文)",
             Theme::default(),
             12,
             |_| {},
@@ -2379,7 +2674,7 @@ mod tests {
         assert_eq!(out.len(), 3);
         assert_eq!(hits.len(), 3);
         for (row, hit) in hits.iter().enumerate() {
-            assert_eq!((hit.row, hit.col, hit.width), (row, 4, [8, 8, 4][row]));
+            assert_eq!((hit.row, hit.col, hit.width), (row, 2, [10, 10, 6][row]));
             assert_eq!(hit.url.as_ref(), "https://example.org/中文");
             assert!(Arc::ptr_eq(&hit.url, &hits[0].url));
         }
@@ -2474,7 +2769,7 @@ mod tests {
             !text.contains(['│', '─', '┼']),
             "mono leaked unicode frames: {text}"
         );
-        assert!(text.contains("a  b\n-  -\n1  2"), "{text}");
+        assert!(text.contains(" a | b \n===+===\n 1 | 2 "), "{text}");
         assert!(text.contains("rust"), "{text}");
         assert!(text.contains('+'), "{text}");
     }
@@ -2575,14 +2870,14 @@ mod tests {
         let md = "| ID | item | count |\n|---|:---:|---:|\n|| a\\|b | 1 |\n| 2 | 长标签 | 1024 |";
         let lines = render(md, theme, 40);
         let text = plain(&lines);
-        assert!(text[2].starts_with("     a|b"), "{text:?}");
-        assert!(text[2].ends_with('1') && text[3].ends_with("1024"));
-        assert_eq!(text[2].width(), text[3].width());
-        assert!(lines[3]
+        assert!(text[2].starts_with("    │  a|b"), "{text:?}");
+        assert!(text[2].ends_with("1 ") && text[4].ends_with("1024 "));
+        assert_eq!(text[2].width(), text[4].width());
+        assert!(lines[4]
             .spans
             .iter()
             .any(|s| s.content == "1024" && s.style.bg.is_none()));
-        assert_eq!(plain(&render(md, theme, 20)), text);
+        assert_eq!(plain(&render(md, theme, 21)), text);
         let narrow = plain(&render(md, theme, 14));
         let col = |value: &str| {
             let row = narrow.iter().find(|row| row.contains(value)).unwrap();
@@ -2602,12 +2897,12 @@ mod tests {
         assert_eq!(
             plain(&lines),
             [
-                "  ▎ Warning",
-                "  ▎ first",
-                "  ▎ ",
-                "  ▎ second",
+                "▎ Warning",
+                "▎ first",
+                "▎ ",
+                "▎ second",
                 "",
-                "  ▎ [!OTHER] keep"
+                "▎ [!OTHER] keep"
             ]
         );
         assert!(lines[0]

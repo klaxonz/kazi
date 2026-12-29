@@ -7,6 +7,29 @@ fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
     std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1))
 }
 
+#[test]
+fn full_table_keeps_theme_and_search_ranges_separate_from_copy() {
+    let raw = "类型 | 时长\r\n---|---:\r\n甲 | 12s\r\n乙 | 3s";
+    for name in ThemeName::ALL {
+        let theme = Theme::for_name(name);
+        let mut answer = OutputView::document("Answer".into(), raw.into(), Kind::Answer);
+        let Action::Code(mut view) = answer.key_in_theme(KeyCode::Char('t').into(), theme) else {
+            panic!("expected a table");
+        };
+        assert_eq!(view.raw(), raw);
+        assert!(view.text().contains(theme.glyph("╪", "+")));
+        assert!(view.table_styles.iter().any(|(range, style)| {
+            &view.text()[range.clone()] == "类型" && *style == theme.markdown_header()
+        }));
+        view.search("12s").unwrap();
+        assert_eq!(&view.text()[view.find.hits[0].clone()], "12s");
+        let Action::Copy(copied) = view.key(KeyCode::Char('c').into()) else {
+            panic!("expected original Markdown");
+        };
+        assert_eq!(copied, raw);
+    }
+}
+
 pub(super) fn headings(text: &str) -> Vec<usize> {
     let mut offsets = Vec::new();
     let mut fence = None;
@@ -169,7 +192,7 @@ impl OutputView {
         view
     }
 
-    fn open_table(&self) -> Action {
+    fn open_table(&self, theme: Theme) -> Action {
         let tables = markdown::table_blocks(&self.raw);
         if tables.is_empty() {
             return Action::Feedback("No tables in this answer".into());
@@ -182,25 +205,35 @@ impl OutputView {
             .saturating_sub(1)
             .min(tables.len() - 1);
         let raw = tables[index];
-        let rendered = markdown::render_wide_table(raw, Theme::default())
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
         let mut view = Self::document("Table".into(), raw.to_owned(), Kind::Table)
             .subtitle(&format!("{}/{}", index + 1, tables.len()));
-        view.columns = rendered
-            .lines()
-            .map(UnicodeWidthStr::width)
-            .max()
-            .unwrap_or(0);
-        view.display = Some(sanitize_terminal(&rendered));
+        // render_wide_table sanitizes its input. Keep one display string for
+        // horizontal scrolling and search, and leave raw Markdown for copy.
+        let mut rendered = String::new();
+        for (index, row) in markdown::render_wide_table(raw, theme)
+            .into_iter()
+            .enumerate()
+        {
+            if index > 0 {
+                rendered.push('\n');
+            }
+            view.columns = view.columns.max(row.width());
+            for span in row.spans {
+                let start = rendered.len();
+                rendered.push_str(&span.content);
+                if rendered.len() > start {
+                    view.table_styles
+                        .push((start..rendered.len(), row.style.patch(span.style)));
+                }
+            }
+        }
+        view.display = Some(rendered);
         view.column = Some(0);
         let _ = view.search(&self.find.query);
         Action::Code(Box::new(view))
     }
 
-    pub(super) fn answer_key(&mut self, ch: char) -> Action {
+    pub(super) fn answer_key(&mut self, ch: char, theme: Theme) -> Action {
         match ch {
             'm' => {
                 self.source_mode = !self.source_mode;
@@ -216,7 +249,7 @@ impl OutputView {
                         .saturating_sub(1),
                 )
             }
-            't' => return self.open_table(),
+            't' => return self.open_table(theme),
             'p' | 'j' | 'k' => {
                 let text = self.text();
                 let mut fallback = Layout::default();

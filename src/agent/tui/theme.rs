@@ -206,7 +206,7 @@ impl Theme {
             warn: ink(Warn),
             add: ink(Good),
             del: ink(Bad),
-            code: ink(Info),
+            code: ink(Warn),
             code_bg: ink(Panel),
             heading: ink(Focus),
             link: ink(Info),
@@ -259,6 +259,19 @@ impl Theme {
     /// Main body text style.
     pub fn body(self) -> Style {
         Style::default().fg(self.text)
+    }
+
+    /// Shared by inline emphasis and table headings in both answer views.
+    pub fn markdown_header(self) -> Style {
+        Style::default()
+            .fg(self.color(Role::Info))
+            .add_modifier(Modifier::BOLD)
+    }
+
+    pub fn markdown_marker(self) -> Style {
+        Style::default()
+            .fg(self.color(Role::Good))
+            .add_modifier(Modifier::BOLD)
     }
 
     pub fn heading_style(self) -> Style {

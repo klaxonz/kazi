@@ -198,7 +198,10 @@ Chat and `run` share the same engine and sessions.
   and source files can use the full width.
   Hover over a linked title to preview the URL or click to copy it. On narrow
   screens, wide tables stack values under their column names. Tables respect
-  Markdown column alignment. Quoted notes, tips and warnings have distinct labels.
+  Markdown column alignment. Major headings have a blank line on each side.
+  Both chat and the answer reader distinguish emphasis, inline code, list
+  markers and quotes. Table rules separate wrapped records. Copying a block
+  or answer preserves its source. Quoted notes, tips and warnings have distinct labels.
 - **Work with a code block.** Click `Open` to read the block full screen or `Copy`
   to copy its contents with the original indentation and no line numbers. The
   controls appear when the closing fence arrives and there is room for both.

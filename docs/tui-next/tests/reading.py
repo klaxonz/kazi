@@ -287,9 +287,9 @@ class Reading(unittest.TestCase):
             rows = self.resize(size, "检查完毕。", "审阅意见", MODELS[0], "60k", "╰─")
             question = self.wrapped(rows, width, QUESTION, "   › ")
             paragraph = self.wrapped(rows, width, PASSAGE)
-            self.wrapped(rows, width, ITEM, "       • ")
-            self.wrapped(rows, width, NESTED, "         ○ ")
-            self.wrapped(rows, width, QUOTE, "       ▎ ", quote=True)
+            self.wrapped(rows, width, ITEM, "     • ")
+            self.wrapped(rows, width, NESTED, "       ○ ")
+            self.wrapped(rows, width, QUOTE, "     ▎ ", quote=True)
             self.wrapped(rows, width, URL)
             self.assertEqual(max(map(wcswidth, paragraph)), width - 8)
             print(

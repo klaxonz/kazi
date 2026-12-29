@@ -1,7 +1,7 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
      Plan  2/4 done · patch the assertion                                       
-       • patch the assertion                                                    
+     • patch the assertion                                                      
                                                                                 
      ✓ Read src/agent/context.rs                                                
                                                                                 

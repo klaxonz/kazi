@@ -660,6 +660,8 @@ pub(in crate::agent::tui) struct OutputView {
     language: Lang,
     raw: String,
     display: Option<String>,
+    /// Styled ranges in the horizontally scrollable table, in display bytes.
+    table_styles: Vec<(Range<usize>, Style)>,
     command: Option<Box<CommandBands>>,
     offset: usize,
     /// Horizontal scroll position in logs, source files or full tables.
@@ -819,6 +821,7 @@ impl OutputView {
             kind,
             raw,
             display,
+            table_styles: Vec::new(),
             command: None,
             offset: 0,
             column: None,
@@ -1047,6 +1050,10 @@ impl OutputView {
     }
 
     pub(in crate::agent::tui) fn key(&mut self, key: KeyEvent) -> Action {
+        self.key_in_theme(key, Theme::default())
+    }
+
+    pub(in crate::agent::tui) fn key_in_theme(&mut self, key: KeyEvent, theme: Theme) -> Action {
         use KeyCode as K;
         if self.toc.is_some() {
             return self.index_key(key.code);
@@ -1110,7 +1117,7 @@ impl OutputView {
                 return self.open_code()
             }
             K::Char(ch @ ('m' | 'p' | 'i' | 't' | 'j' | 'k')) if self.kind == Kind::Answer => {
-                return self.answer_key(ch);
+                return self.answer_key(ch, theme);
             }
             K::Char(ch @ ('[' | ']' | '{' | '}')) => {
                 let starts = if matches!(ch, '[' | ']') {
@@ -1244,7 +1251,18 @@ impl OutputView {
         }
         // A token and a search hit can each straddle the other. Slice both
         // by the same display byte offsets, leaving the clipboard untouched.
-        if self.language == Lang::Plain {
+        if self.kind == Kind::Table {
+            let first = self
+                .table_styles
+                .partition_point(|(r, _)| r.end <= range.start);
+            for (bytes, ink) in &self.table_styles[first..] {
+                if bytes.start >= range.end {
+                    break;
+                }
+                let visible = bytes.start.max(range.start)..bytes.end.min(range.end);
+                self.append_text(&mut line, visible, *ink, theme);
+            }
+        } else if self.language == Lang::Plain {
             self.append_text(&mut line, range, style, theme);
         } else {
             let mut start = range.start;

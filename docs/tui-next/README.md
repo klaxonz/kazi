@@ -84,6 +84,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [快捷键回放](tests/shortcuts.py)核对编辑、候选和浏览焦点，检查权限预览、审批、变更审阅和退出保护。模型列表在 40×16 下逐字节比较取消前后的配置，核对重试与测试请求的次数、模型和内容。Windows 独立 ConPTY 已验证上述按键和中文字符输入。测试直接发送字符与转义序列，未覆盖中文输入法组字和选词、终端宿主截获按键，也未验证 macOS、Linux 或 tmux。如果组合键被拦截，可使用命令或点击界面入口。
 
+[Markdown 回放](tests/markdown.py)用同一篇中英混排回答核对主对话和阅读器。可查看 [80 列](tests/markdown/80x42-dark.txt)、[120 列](tests/markdown/120x42-dark.txt) 和 [212 列](tests/markdown/212x42-dark.txt)，每份末尾记录终端样式。另测浅色、单色、ASCII、窄屏、侧栏切换和分段流式输出。复制回答、表格和代码时与原文逐字比对。
+
 [阅读回放](tests/reading.py)覆盖流式 Markdown、复制、工具归组、四档窗口、不同主题和 200 轮历史。`--compare` 对照[终端文本快照](tests/reading/)，`--record` 更新快照。脚本只在隔离的 ConPTY 里捕获 OSC 52，不接触桌面剪贴板。
 
 [宽度样例](tests/reading/widths.txt)在 80、120、160、200 列终端里展示相同的提问、段落、嵌套列表、引用和长链接。收起侧栏后，示例回答每行最多分别占 72、112、152、192 列。另有流式回放在生成中调整窗口并切换侧栏，逐行对照完成后的排版。
@@ -119,6 +121,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/c
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/shortcuts.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/composer.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/reading.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/markdown.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/permissions.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/recovery.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/discovery.py
