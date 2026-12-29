@@ -29,6 +29,181 @@ fn cells(text: &str) -> String {
 }
 
 #[test]
+fn folding_history_keeps_independent_tools_questions_and_failure_evidence() {
+    use super::super::theme::ThemeName;
+    let mut t = Transcript::new();
+    let prompt = "diagnose cache\n\n> log\nrow3\nrow4\nrow5\nrow6";
+    t.push_user(prompt);
+    for i in 1..=6 {
+        let id = i.to_string();
+        t.start_tool(&id, "read_file", format!("source{i}"));
+        t.finish_tool(&id, "read_file", i == 5, format!("output{i}"), None, 3);
+    }
+    t.push_assistant("answer one");
+    t.push_user("cancelled turn");
+    t.push_task_receipt(TaskReceipt {
+        audit: Default::default(),
+        id: 2,
+        goal: "cancelled turn".into(),
+        elapsed: Duration::from_secs(1),
+        status: TaskStatus::Cancelled,
+        check: None,
+        changes: None,
+        undone: false,
+    });
+    t.push_user("active");
+    t.append_delta("live delta");
+    assert_eq!(t.turn_bounds(4), Some((0, 8)));
+    assert_eq!(t.turn_bounds(t.entries_len()), Some((10, 11)));
+    assert!(!t.fold_turn(10));
+    assert!(t.toggle_question(0));
+    assert!(t.toggle_group(1));
+    assert!(t.toggle_output(3));
+    let theme = Theme::default();
+    let before = text_of(&t.rendered(theme, 80).lines);
+    assert!(
+        before.contains("output3") && before.contains("> log"),
+        "{before}"
+    );
+    assert!(t.fold_turn(4));
+    assert!(t.fold_turn(9));
+    assert_eq!(t.step_focus(Some(0), 1), Some(8));
+    assert_eq!(t.entry_text(0).as_deref(), Some(prompt));
+    assert_eq!(t.search("output3")[0].entry, 3);
+    assert_eq!(t.streaming(), "live delta");
+    for i in 1..8 {
+        assert_eq!(t.visible_owner(i), 0);
+        assert!(!t.is_interactable_at(i));
+        assert_eq!(t.entry_rows(theme, 80, i), 0);
+    }
+    for width in [80, 120, 40] {
+        for theme in [theme, Theme::for_name(ThemeName::Mono)] {
+            let view = t.viewport(theme, width, (0, 0), 20);
+            assert_eq!(view.owner.iter().filter(|&&i| i == 0).count(), 1);
+            assert!(view
+                .lines
+                .iter()
+                .all(|row| row.width() <= usize::from(width)));
+            let text = text_of(&view.lines);
+            assert_eq!(text.matches("Expand").count(), 2, "{text}");
+            assert!(
+                text.contains("1 failed") && text.contains("incomplete"),
+                "{text}"
+            );
+            assert!(!text.contains("source") && !text.contains("answer one"));
+            assert!(text.contains("active"));
+        }
+    }
+    assert!(t.reveal_turn(3));
+    assert!(t.turn_folded(8));
+    assert_eq!(t.question_fold(0), Some((false, 7)));
+    assert!(t.reveal_turn(8));
+    assert_eq!(before, text_of(&t.rendered(theme, 80).lines));
+}
+
+#[test]
+fn folded_turn_keeps_a_probe_exit_distinct_from_a_failure_or_refusal() {
+    let record = crate::llm::CommandRecord {
+        command: "probe".into(),
+        code: Some(1),
+        ..Default::default()
+    };
+    for with_receipt in [true, false] {
+        let mut t = Transcript::new();
+        t.push_user("check availability");
+        t.start_tool("probe", "run_command", "probe");
+        t.finish_tool_with_preview(
+            "probe",
+            "run_command",
+            super::ToolReport {
+                command_record: Some(Box::new(record.clone())),
+                is_error: true,
+                output: String::new(),
+                preview: String::new(),
+                elapsed_ms: 1,
+                diff: None,
+            },
+        );
+        t.start_tool("denied", "run_command", "declined");
+        t.finish_tool(
+            "denied",
+            "run_command",
+            true,
+            "User denied run_command",
+            None,
+            1,
+        );
+        t.push_assistant("probe complete");
+        if with_receipt {
+            let mut audit = super::TaskAudit::default();
+            audit.tool_started(1, "probe", "run_command", "probe");
+            audit.tool_ended("probe", "", true);
+            audit.record_command("probe", &record);
+            t.push_task_receipt(TaskReceipt {
+                audit,
+                id: 1,
+                goal: "check availability".into(),
+                elapsed: Duration::from_secs(1),
+                status: TaskStatus::Completed,
+                check: None,
+                changes: None,
+                undone: false,
+            });
+        }
+        t.push_user("later");
+        assert!(t.fold_turn(0));
+        let text = text_of(&t.rendered(Theme::default(), 80).lines);
+        assert!(
+            text.contains("exit 1") && text.contains("incomplete"),
+            "{text}"
+        );
+        assert!(!text.contains("failed"), "{text}");
+    }
+}
+
+#[test]
+fn turn_fold_moves_with_eviction_and_ends_when_its_question_is_evicted() {
+    let mut t = Transcript::new();
+    t.push_notice(Level::Info, "preface");
+    t.push_user("question");
+    t.push_assistant("answer");
+    t.push_user("new turn");
+    assert!(t.fold_turn(2));
+    for _ in 4..=MAX_ENTRIES {
+        t.push_assistant("more");
+    }
+    assert_eq!(t.prompt_at(0), Some("question"));
+    assert_eq!(t.visible_owner(1), 0);
+    assert!(!t.entry_visible(1));
+    t.push_assistant("latest");
+    assert_eq!(t.assistant_at(0), Some("answer"));
+    assert!(!t.turn_folded(0));
+    assert!(t.entry_visible(0));
+    assert!(t.entry_visible(1));
+}
+
+#[test]
+fn outstanding_approval_or_running_tool_prevents_turn_folding() {
+    let mut t = Transcript::new();
+    t.push_user("pending");
+    t.start_tool("work", "run_command", "echo test");
+    t.mark_approval("work", true);
+    t.push_user("later");
+    assert!(!t.can_fold_turn(0));
+    assert!(!t.fold_turn(1));
+    t.mark_approval("work", false);
+    assert!(!t.fold_turn(0));
+    assert!(t.entry_visible(1));
+    t.abandon_running("interrupted");
+    assert!(t.fold_turn(0));
+    t.clear_view();
+    t.push_user("after clear");
+    t.push_assistant("still visible");
+    assert!(!t.turn_folded(0));
+    assert!(t.entry_visible(1));
+}
+
+#[test]
 fn user_and_assistant_render_markdown() {
     let theme = Theme::default();
     let mut t = Transcript::new();
@@ -2153,7 +2328,7 @@ fn a_new_model_round_separates_reads_even_without_assistant_prose() {
     assert_eq!(t.turn_target(20, -1), Some(0));
     assert_eq!(t.turn_target(0, 1), Some(18));
     assert_eq!(t.turn_target(18, 0), Some(20));
-    assert_eq!(t.turn_label(20).as_deref(), Some("Turn 2"));
+    assert_eq!(t.turn_label(20).as_deref(), Some("Turn 2/2"));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
+   K   Turn 1  fix the flaky test in src/agent/co…  Alt+P Back to question  F1  
                                                                                 
      Plan  2/4 done · patch the assertion                                       
      • patch the assertion                                                      

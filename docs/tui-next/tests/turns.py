@@ -107,9 +107,9 @@ class Turns(unittest.TestCase):
         self.surface(y + len(text.splitlines()), p.base)
         return y
 
-    def reply(self, rows, text, *, heading=False):
+    def reply(self, rows, text, *, heading=False, background=None):
         y = line(rows, text)
-        self.surface(y, self.palette.base)
+        self.surface(y, background or self.palette.base)
         self.assertEqual(rows[y], " " * 5 + text)
         char = self.chat.screen.buffer[y][5]
         self.assertEqual(char.fg, self.palette.focus if heading else self.palette.text)
@@ -209,7 +209,7 @@ class Turns(unittest.TestCase):
             for i in range(top, bottom + 1):
                 self.surface(i, background)
             self.surface(bottom + 1, self.palette.base)
-            self.reply(rows, DIAGNOSIS)
+            self.reply(rows, DIAGNOSIS, background="191d1a" if selected else None)
             return self.r.frame(LARGE, "dark", label, rows) + (
                 f"Background {chat.screen.buffer[top][3].bg}  rows {top + 1}-{bottom + 1}"
                 f"  columns 4-{LARGE[0] - 3}\n"

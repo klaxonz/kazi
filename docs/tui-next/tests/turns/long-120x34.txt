@@ -102,7 +102,7 @@ Background 181b1e  rows 3-16  columns 4-117
 
 
 
-     i edit    Enter collapse    e full    y copy    Task #1    a answer    [ prev    ] next
+     Turn 1/1    i edit    Enter collapse    e full    y copy    a answer    [ prev    ] next
   ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.2% ━───────────┃─── 60k ─╮
   ╰─                                                                                                                ─╯
 Background 2a3426  rows 3-16  columns 4-117

@@ -27,6 +27,7 @@ pub(super) enum ComposerAction {
     Effort,
     Command(&'static str),
     Follow,
+    OriginalQuestion(usize),
     Stop,
     Result(usize),
     SearchFile(usize, usize),
@@ -736,6 +737,12 @@ impl Screen {
             bar.shortcut("Esc", "restore draft", Action::key(KeyCode::Esc), true);
         }
         if browsing {
+            if let Some(label) = self
+                .browse_index()
+                .and_then(|index| self.transcript.turn_label(index))
+            {
+                bar.place(Line::styled(label, dim), None, false);
+            }
             bar.shortcut("i", "edit", key('i'), false);
         } else if !completing && self.input.has_parked_draft() {
             bar.place(
@@ -854,10 +861,25 @@ impl Screen {
             }
         }
         if browsing {
-            if let Some(index) = self.focus.get() {
+            if let Some(index) = self.browse_index() {
+                let collapsed = self.transcript.turn_folded(index);
+                if self.transcript.can_fold_turn(index) {
+                    bar.shortcut(
+                        "z",
+                        if collapsed {
+                            "expand turn"
+                        } else {
+                            "fold turn"
+                        },
+                        key('z'),
+                        false,
+                    );
+                }
                 let live = self.transcript.live_at(index);
                 let question = self.transcript.question_fold(index);
-                let label = if let Some((folded, _)) = question {
+                let label = if collapsed {
+                    "expand"
+                } else if let Some((folded, _)) = question {
                     if folded {
                         "expand"
                     } else {
@@ -903,20 +925,6 @@ impl Screen {
                 }
             } else {
                 bar.shortcut("PgUp", "scroll", Action::key(KeyCode::PageUp), false);
-            }
-            let here = self
-                .focus
-                .get()
-                .filter(|i| self.hit_owner.borrow().contains(i))
-                .or_else(|| {
-                    self.hit_owner
-                        .borrow()
-                        .iter()
-                        .copied()
-                        .find(|&i| i < self.transcript.entries_len())
-                });
-            if let Some(label) = here.and_then(|index| self.transcript.turn_label(index)) {
-                bar.place(Line::styled(label, dim), None, false);
             }
             bar.shortcut("a", "answer", key('a'), false);
             bar.shortcut("[", "prev", key('['), false);

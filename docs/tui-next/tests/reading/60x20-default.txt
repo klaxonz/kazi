@@ -83,7 +83,7 @@ Table · 1/1 · c copy · Left/Right
 
 
 === 60x20 · default · Prose ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   Turn 4  审阅结果         Alt+P Back to question  F1
 
      阅读器应当根据窗口宽度排列中文和 English，避免标点停
      在新行的开头。阅读器应当根据窗口宽度排列中文和

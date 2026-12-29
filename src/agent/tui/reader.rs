@@ -16,6 +16,9 @@ impl Screen {
             Some(Overlay::Diff(diff)) => diff.reader.query(),
             Some(Overlay::Receipt(panel)) => panel.reader.query(),
             Some(Overlay::Output(view)) => view.query(),
+            // F3 retains the last search, but explicitly navigating to a
+            // turn or its answer should open that entry from the beginning.
+            _ if self.browse.get() && self.selected_hit().is_none() => "",
             _ => &self.search.query,
         }
     }
@@ -43,6 +46,29 @@ impl Screen {
             }
         }
         self.push_overlay(overlay);
+    }
+
+    pub(super) fn toggle_turn(&mut self, index: usize) {
+        let Some((start, _)) = self.transcript.turn_bounds(index) else {
+            return;
+        };
+        let row = self
+            .hit_owner
+            .borrow()
+            .iter()
+            .position(|&i| i == start)
+            .unwrap_or(0);
+        if !self.transcript.reveal_turn(start) && !self.transcript.fold_turn(start) {
+            self.flash("Only past turns can be folded");
+            return;
+        }
+        self.highlight.set(None);
+        self.match_query = None;
+        if self.browse.get() {
+            self.focus.set(Some(start));
+        }
+        let height = usize::from(self.body_area.get().height);
+        self.position_entry(start, row.min(height.saturating_sub(2)));
     }
 
     pub(super) fn toggle_tools(&mut self, index: usize) {
@@ -75,6 +101,10 @@ impl Screen {
     }
 
     pub(super) fn activate_result(&mut self, index: usize) {
+        if self.transcript.turn_folded(index) {
+            self.toggle_turn(index);
+            return;
+        }
         if self.transcript.toggle_question(index) {
             self.highlight.set(None);
             if self.browse.get() {
@@ -320,6 +350,7 @@ impl Screen {
     fn jump_to_hit(&mut self, index: usize) {
         // Commit navigation only on Enter/F3. Merely previewing a match
         // leaves the user's folds and viewport intact.
+        self.transcript.reveal_turn(index);
         if self.transcript.tool_display() != crate::config::ToolDisplay::Hidden
             && matches!(
                 self.transcript.tool_view(index),

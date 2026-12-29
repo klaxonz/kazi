@@ -15,6 +15,6 @@
      Answer 8.                                            │ 
                                                             
      The compact() helper drops the pinned tail when the    
-     i edit  Enter preview  y copy  Turn 8     ↓ 42 new     
+     Turn 8/10  i edit  z fold turn  y copy    ↓ 42 new     
   ╭─ ◎ deepseek-chat  Edit        ~96.6% ━━━━━━━┃━━ 60k ─╮  
   ╰─                                                    ─╯  

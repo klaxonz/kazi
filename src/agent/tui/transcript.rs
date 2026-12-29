@@ -381,6 +381,9 @@ fn edited_path(card: &ToolCard) -> Option<&str> {
 
 pub struct Transcript {
     entries: Vec<Entry>,
+    /// Non-overlapping, half-open ranges of historical turns. A turn fold
+    /// never changes the independent question or tool folds inside it.
+    folded_turns: std::collections::BTreeMap<usize, usize>,
     command_summary: CommandSummary,
     /// For each tool entry, the index where its consecutive run starts. Every
     /// member carries the same value, so a run is found without scanning the
@@ -430,6 +433,7 @@ impl Default for Transcript {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            folded_turns: Default::default(),
             command_summary: Default::default(),
             run_starts: Vec::new(),
             round_boundary: false,
@@ -709,6 +713,13 @@ impl Transcript {
     }
 
     fn archive_entries(&mut self, count: usize) {
+        // If the question is evicted, its remaining entries must be visible.
+        self.folded_turns = self
+            .folded_turns
+            .split_off(&count)
+            .into_iter()
+            .map(|(start, end)| (start - count, end - count))
+            .collect();
         for entry in self.entries.drain(..count) {
             if let Entry::TaskReceipt(receipt) = entry {
                 self.archived.push_back(receipt);
@@ -1039,12 +1050,18 @@ impl Transcript {
         self.command_streams(id, seconds, tail, "");
     }
 
-    pub(super) fn command_streams(&mut self, id: &str, seconds: u64, stdout: &str, stderr: &str) {
+    pub(super) fn command_streams(
+        &mut self,
+        id: &str,
+        seconds: u64,
+        stdout: &str,
+        stderr: &str,
+    ) -> usize {
         let Some(index) = self.tool_index(id) else {
-            return;
+            return 0;
         };
         let Entry::Tool(card) = &mut self.entries[index] else {
-            return;
+            return 0;
         };
         let ms = seconds.saturating_mul(1000);
         if !card.state.pending()
@@ -1056,15 +1073,29 @@ impl Transcript {
                     .as_ref()
                     .is_some_and(|(o, e)| o == stdout && e == stderr))
         {
-            return;
+            return 0;
         }
         card.state = ToolState::Running;
         card.elapsed_ms = ms;
         let (out, err) = card.live_tail.get_or_insert_with(Default::default);
+        // A bounded tail can rotate without growing. Count changed output,
+        // never the timer-only refresh or a repeated snapshot.
+        let added = |old: &str, new: &str| {
+            if new.is_empty() || old == new {
+                0
+            } else {
+                new.lines()
+                    .count()
+                    .saturating_sub(old.lines().count())
+                    .max(1)
+            }
+        };
+        let unread = added(out, stdout) + added(err, stderr);
         stdout.clone_into(out);
         stderr.clone_into(err);
         self.touch_tool_run(index);
         self.bump();
+        unread
     }
 
     /// A tool call finished: fill in its card (match by id, else by the most
@@ -1318,6 +1349,9 @@ impl Transcript {
         let Some(entry) = self.entries.get(index) else {
             return false;
         };
+        if self.folded_owner(index).is_some_and(|start| start != index) {
+            return false;
+        }
         if !entry.is_visible(self.latest_index() == Some(index)) {
             return false;
         }
@@ -1354,6 +1388,9 @@ impl Transcript {
     /// Where a row for `index` actually appears: a card folded behind its
     /// group reports that group's header; everything else reports itself.
     pub fn visible_owner(&self, index: usize) -> usize {
+        if let Some(start) = self.folded_owner(index) {
+            return start;
+        }
         if index >= self.entries.len() || self.entry_visible(index) {
             return index;
         }
@@ -1416,6 +1453,9 @@ impl Transcript {
     }
 
     pub(super) fn is_interactable_at(&self, index: usize) -> bool {
+        if let Some(start) = self.folded_owner(index) {
+            return start == index;
+        }
         match self.entries.get(index) {
             Some(Entry::Tool(card)) => match self.tool_view(index) {
                 ToolView::Card => card.has_result() || card.live_tail.is_some(),
@@ -1484,6 +1524,7 @@ impl Transcript {
     pub fn clear(&mut self) {
         self.live.get_mut().take();
         self.entries.clear();
+        self.folded_turns.clear();
         self.command_summary = Default::default();
         self.archived.clear();
         self.stamps.clear();
@@ -1493,8 +1534,62 @@ impl Transcript {
         self.bump();
     }
 
+    fn folded_owner(&self, index: usize) -> Option<usize> {
+        let (&start, &end) = self.folded_turns.range(..=index).next_back()?;
+        (index < end).then_some(start)
+    }
+
+    pub(super) fn turn_folded(&self, index: usize) -> bool {
+        self.folded_owner(index).is_some()
+    }
+
+    /// Only a subsequent question closes a historical turn. A receipt
+    /// alone is insufficient: the latest task can still acquire notices.
+    fn foldable_turn(&self, index: usize) -> Option<(usize, usize)> {
+        let (start, end) = self.turn_bounds(index)?;
+        self.prompt_at(start)?;
+        if end == self.entries.len()
+            || self.entries[start..end].iter().any(|entry| {
+                matches!(entry, Entry::Tool(card)
+                if card.state.pending() || card.awaiting_approval || card.in_review())
+            })
+        {
+            return None;
+        }
+        Some((start, end))
+    }
+
+    pub(super) fn can_fold_turn(&self, index: usize) -> bool {
+        self.foldable_turn(index).is_some()
+    }
+
+    pub(super) fn fold_turn(&mut self, index: usize) -> bool {
+        let Some((start, end)) = self.foldable_turn(index) else {
+            return false;
+        };
+        if self.turn_folded(index) {
+            return false;
+        }
+        self.folded_turns.insert(start, end);
+        // Child entries keep their original cached rows. Only the question
+        // changes from rich content to a single disclosure row and back.
+        self.stamps[start] = self.alloc_stamp();
+        self.bump();
+        true
+    }
+
+    pub(super) fn reveal_turn(&mut self, index: usize) -> bool {
+        let Some(start) = self.folded_owner(index) else {
+            return false;
+        };
+        self.folded_turns.remove(&start);
+        self.stamps[start] = self.alloc_stamp();
+        self.bump();
+        true
+    }
+
     /// Tools and notices stay in the turn opened by the preceding question.
-    fn turn_bounds(&self, index: usize) -> Option<(usize, usize)> {
+    pub(super) fn turn_bounds(&self, index: usize) -> Option<(usize, usize)> {
         let entry = index.min(self.entries.len().checked_sub(1)?);
         let start = self.entries[..=entry]
             .iter()
@@ -1518,19 +1613,22 @@ impl Transcript {
         }
     }
 
+    pub(super) fn turn_number(&self, index: usize) -> Option<(usize, usize)> {
+        let (start, _) = self.turn_bounds(index)?;
+        self.prompt_at(start)?;
+        let questions = |entries: &[Entry]| {
+            entries
+                .iter()
+                .filter(|e| matches!(e, Entry::User { .. }))
+                .count()
+        };
+        let number = questions(&self.entries[..=start]);
+        Some((number, number + questions(&self.entries[start + 1..])))
+    }
+
     pub(super) fn turn_label(&self, index: usize) -> Option<String> {
-        let (start, end) = self.turn_bounds(index)?;
-        if let Some(task) = self.entries[start..end]
-            .iter()
-            .find_map(Entry::task_receipt)
-        {
-            return Some(format!("Task #{}", task.id));
-        }
-        let number = self.entries[..=start]
-            .iter()
-            .filter(|e| matches!(e, Entry::User { .. }))
-            .count();
-        (number > 0).then(|| format!("Turn {number}"))
+        self.turn_number(index)
+            .map(|(number, total)| format!("Turn {number}/{total}"))
     }
 
     /// Text of the newest assistant answer (for `/copy`).

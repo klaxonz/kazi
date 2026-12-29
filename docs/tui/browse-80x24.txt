@@ -19,6 +19,6 @@
    › question 8: why does the test fail?                                        
                                                                                 
      Answer 8.                                                                  
-     i edit  Enter preview  y copy  Turn 8  a answer  [ prev       ↓ 42 new     
+     Turn 8/10  i edit  z fold turn  Enter preview  y copy         ↓ 42 new     
   ╭─ ◎ deepseek-chat  Edit                        ~96.6% ━━━━━━━━━━┃━━━ 60k ─╮  
   ╰─                                                                        ─╯  

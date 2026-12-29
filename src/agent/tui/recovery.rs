@@ -207,6 +207,28 @@ impl Turn {
 }
 
 impl TaskReceipt {
+    /// A collapsed turn should not describe a probe's nonzero exit as a
+    /// failure or count an error already resolved by a successful retry.
+    pub(super) fn turn_command_outcomes(&self) -> Option<(usize, Option<i32>)> {
+        let mut commands = self
+            .audit
+            .tools
+            .iter()
+            .filter_map(|t| t.command.as_ref())
+            .peekable();
+        commands.peek()?;
+        let mut failed = 0;
+        let mut exit = None;
+        for fact in commands.filter(|fact| fact.unresolved()) {
+            if fact.failed {
+                failed += 1;
+            } else {
+                exit = exit.or(fact.code);
+            }
+        }
+        Some((failed, exit))
+    }
+
     pub(super) fn command_warning(&self) -> bool {
         self.audit
             .tools

@@ -356,6 +356,7 @@ impl Transcript {
                             slot.stamp == self.stamps[i] && slot.latest == (latest == Some(i))
                         })
                         .unwrap_or_else(|| match &self.entries[i] {
+                            Entry::User { .. } if self.turn_folded(i) => 1,
                             Entry::User { .. }
                                 if matches!(self.question_fold(i), Some((true, _))) =>
                             {
@@ -835,6 +836,103 @@ fn answer_lines(
     (rows, actions)
 }
 
+/// A collapsed turn is a single question row. Keep failures and the
+/// disclosure visible even when the original prompt is thousands of cells.
+fn turn_summary(text: &str, entries: &[Entry], theme: Theme, width: usize) -> Line<'static> {
+    let commands = entries
+        .iter()
+        .filter_map(Entry::task_receipt)
+        .find_map(|r| r.turn_command_outcomes());
+    let (mut failed, mut exit) = commands.unwrap_or_default();
+    let mut incomplete = false;
+    let mut answered = false;
+    let mut error = false;
+    let mut warning = false;
+    for entry in entries {
+        match entry {
+            Entry::Assistant { text } => answered |= !text.trim().is_empty(),
+            Entry::Tool(card) => {
+                answered = false;
+                match (ToolOutcome::of(card), card.command_record.as_deref()) {
+                    (ToolOutcome::Failed | ToolOutcome::Done, Some(record))
+                        if card.name == "run_command" =>
+                    {
+                        // Replays may have only the original command, with no
+                        // receipt. Apply the same diagnostic test as the audit.
+                        if commands.is_none() {
+                            if super::first_diagnostic(record)
+                                .is_some_and(super::is_error_diagnostic)
+                                || (record.code.is_none() && card.state == super::ToolState::Error)
+                            {
+                                failed += 1;
+                            } else {
+                                exit = exit.or(record.code.filter(|&n| n != 0));
+                            }
+                        }
+                    }
+                    (ToolOutcome::Failed, _) => failed += 1,
+                    (ToolOutcome::Done, _) => {}
+                    _ => incomplete = true,
+                }
+            }
+            Entry::TaskReceipt(receipt) => {
+                answered |= receipt.status == super::TaskStatus::Completed;
+                error |= receipt.status.failure().is_some() || receipt.check_failed();
+                incomplete |= receipt.status != super::TaskStatus::Completed;
+            }
+            Entry::Notice {
+                level: Level::Error,
+                ..
+            } => error = true,
+            Entry::Notice {
+                level: Level::Warn, ..
+            } => warning = true,
+            _ => {}
+        }
+    }
+    let mut facts = Vec::new();
+    if failed != 0 {
+        facts.push(format!("{failed} failed"));
+    } else if error {
+        facts.push("failed".into());
+    } else if warning && exit.is_none() {
+        facts.push("warning".into());
+    }
+    if let Some(code) = exit {
+        facts.push(format!("exit {code}"));
+    }
+    if incomplete || !answered {
+        facts.push("incomplete".into());
+    }
+    let mark = theme.glyph("▸ ", "> ");
+    let expand = "Expand";
+    let status = if facts.is_empty() {
+        String::new()
+    } else {
+        format!("{}{}", facts.join(theme.separator()), theme.separator())
+    };
+    let room = width.saturating_sub(mark.width() + expand.width() + 2);
+    let status = theme.clip(&status, room.saturating_sub(4));
+    let prompt = super::super::render::prompt_summary(
+        text,
+        room.saturating_sub(status.width()),
+        theme.glyphs.ellipsis,
+    );
+    let ink = if failed > 0 || error {
+        theme.err
+    } else {
+        theme.warn
+    };
+    let spans = vec![
+        Span::styled(mark, Style::default().fg(theme.user)),
+        Span::styled(prompt, theme.body()),
+        Span::raw("  "),
+        Span::styled(status, Style::default().fg(ink)),
+        Span::styled(expand, theme.key_style()),
+    ];
+    Line::from(clip_spans(spans, width)).style(Style::default().bg(theme.panel_bg))
+}
+
 /// A single leading mark distinguishes the question even in monochrome.
 /// Continuations, answers and the editor share the same text column.
 fn question(
@@ -915,7 +1013,16 @@ impl Transcript {
         let inner = width.saturating_sub(indent);
         match entry {
             Entry::User { text, .. } => {
-                out.extend(question(text, theme, width, self.question_fold(index)))
+                if let Some(&end) = self.folded_turns.get(&index) {
+                    out.push(turn_summary(
+                        text,
+                        &self.entries[index + 1..end],
+                        theme,
+                        width,
+                    ));
+                } else {
+                    out.extend(question(text, theme, width, self.question_fold(index)));
+                }
             }
             Entry::Assistant { text } => {
                 let id = self.appended - self.entries.len() + index;

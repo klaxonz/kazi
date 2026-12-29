@@ -938,7 +938,7 @@ async fn tui_inner(
                 if let Some((id, tail, started)) = &live_command {
                     let elapsed = started.elapsed().as_secs();
                     let bytes = tail.borrow();
-                    screen.transcript.command_streams(id, elapsed, &String::from_utf8_lossy(&bytes.stdout), &String::from_utf8_lossy(&bytes.stderr));
+                    screen.update_command_output(id, elapsed, &String::from_utf8_lossy(&bytes.stdout), &String::from_utf8_lossy(&bytes.stderr));
                 }
             }
 
@@ -1821,6 +1821,12 @@ async fn tui_inner(
                             continue;
                         }
                     }
+                    if key.code == KeyCode::Char('p') && key.modifiers == KeyModifiers::ALT {
+                        if let Some(index) = screen.pinned_question() {
+                            screen.back_to_question(index);
+                            continue;
+                        }
+                    }
                     if key.code == KeyCode::Esc && screen.busy {
                         handle_work_area_escape(screen, current_cancel.as_deref());
                         continue;
@@ -1835,7 +1841,9 @@ async fn tui_inner(
                         }
                         continue;
                     }
-                    screen.highlight.set(None);
+                    if key.code != KeyCode::Esc {
+                        screen.highlight.set(None);
+                    }
                     if !matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                         screen.hints_hidden = false;
                     }
@@ -2002,7 +2010,8 @@ async fn tui_inner(
                                     ComposerAction::Permissions => {
                                         screen.open_permissions();
                                     }
-                                    ComposerAction::Follow => screen.scroll_to_bottom(),
+                                    ComposerAction::Follow => screen.follow_latest(),
+                                    ComposerAction::OriginalQuestion(index) => screen.back_to_question(index),
                                     ComposerAction::QueueItem(cursor) => {
                                         if cursor < screen.queued.len() {
                                             screen.overlay = Some(Overlay::Queue(overlay::Queue {cursor, ..Default::default()}));
@@ -2184,6 +2193,10 @@ impl Screen {
         let Some(index) = owner.filter(|&i| i != usize::MAX) else {
             return;
         };
+        if self.browse.get() && index < self.transcript.entries_len() {
+            self.focus.set(Some(index));
+            self.highlight.set(None);
+        }
         if self.group_headers.borrow().contains(&row) {
             self.toggle_tools(index);
         } else if modifiers.contains(KeyModifiers::CONTROL) {
@@ -2402,15 +2415,34 @@ pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&Atomi
         }
     } else if !screen.transcript.is_empty() {
         screen.browse.set(true);
-        let focus = if screen.reading.get().is_some() {
-            screen
-                .hit_owner
-                .borrow()
+        let visible = screen.hit_owner.borrow();
+        let focus = if let Some(hit) = screen
+            .selected_hit()
+            .map(|i| screen.transcript.visible_owner(i))
+            .filter(|i| visible.contains(i))
+        {
+            Some(hit)
+        } else if screen.reading.get().is_some() {
+            visible
                 .iter()
                 .copied()
                 .find(|&i| screen.transcript.is_interactable_at(i))
+                .or_else(|| {
+                    visible
+                        .iter()
+                        .copied()
+                        .find(|&i| i < screen.transcript.entries_len())
+                })
         } else {
-            screen.transcript.last_interactable()
+            // A previous task's receipt can remain in view while the newest
+            // exchange consists only of prose. Start in the newest turn.
+            let latest = screen
+                .transcript
+                .turn_bounds(screen.transcript.entries_len());
+            screen
+                .transcript
+                .last_interactable()
+                .filter(|&i| latest.is_some_and(|(start, _)| i >= start))
         };
         screen.focus.set(focus.or_else(|| {
             screen
@@ -2424,9 +2456,53 @@ pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&Atomi
     }
 }
 
+impl Screen {
+    pub(super) fn update_command_output(
+        &mut self,
+        id: &str,
+        seconds: u64,
+        stdout: &str,
+        stderr: &str,
+    ) {
+        let added = self.transcript.command_streams(id, seconds, stdout, stderr);
+        if self.reading.get().is_some() {
+            self.new_lines
+                .set(self.new_lines.get().saturating_add(added));
+        }
+    }
+
+    /// Fall back to the first real row after paging past the old focus.
+    pub(super) fn browse_index(&self) -> Option<usize> {
+        let visible = self.hit_owner.borrow();
+        self.focus
+            .get()
+            .filter(|i| visible.is_empty() || visible.contains(i))
+            .or_else(|| {
+                visible
+                    .iter()
+                    .copied()
+                    .find(|&i| i < self.transcript.entries_len())
+            })
+    }
+
+    fn follow_latest(&self) {
+        self.scroll_to_bottom();
+        self.highlight.set(None);
+        if self.browse.get() {
+            self.focus.set(
+                (0..self.transcript.entries_len()).rfind(|&i| self.transcript.entry_visible(i)),
+            );
+        }
+    }
+}
+
 /// Browse mode: the transcript owns the keyboard.
 pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event::KeyEvent) {
     use ratatui::crossterm::event::KeyCode as K;
+    if key.modifiers == KeyModifiers::CONTROL && key.code == K::End {
+        screen.follow_latest();
+        return;
+    }
     if !key.modifiers.is_empty()
         && !(key.modifiers == KeyModifiers::SHIFT && key.code == K::Char('G'))
     {
@@ -2469,17 +2545,24 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
                 }
             }
         }
+        K::Char('z') => {
+            if let Some(index) = screen.browse_index() {
+                screen.toggle_turn(index);
+            }
+        }
+        K::Char('p') => {
+            if let Some(index) = screen.pinned_question().or_else(|| {
+                screen
+                    .browse_index()
+                    .and_then(|i| screen.transcript.turn_bounds(i))
+                    .map(|(start, _)| start)
+            }) {
+                screen.back_to_question(index);
+            }
+        }
         K::Char(ch @ ('[' | ']' | 'a')) => {
-            let current = focus
-                .filter(|i| screen.hit_owner.borrow().contains(i))
-                .or_else(|| {
-                    screen
-                        .hit_owner
-                        .borrow()
-                        .iter()
-                        .copied()
-                        .find(|&i| i < screen.transcript.entries_len())
-                })
+            let current = screen
+                .browse_index()
                 .unwrap_or_else(|| screen.transcript.entries_len().saturating_sub(1));
             let direction = match ch {
                 '[' => -1,
@@ -2487,6 +2570,9 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
                 _ => 0,
             };
             if let Some(index) = screen.transcript.turn_target(current, direction) {
+                if direction == 0 {
+                    screen.transcript.reveal_turn(index);
+                }
                 screen.highlight.set(None);
                 screen.focus.set(Some(index));
                 screen.scroll_to_entry(index);
@@ -2539,7 +2625,7 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
         K::PageUp => screen.scroll_up(screen.page_rows()),
         K::PageDown => screen.scroll_down(screen.page_rows()),
         K::Home => screen.scroll_to_top(),
-        K::End => screen.scroll_to_bottom(),
+        K::End => screen.follow_latest(),
         _ => {}
     }
 }

@@ -2127,6 +2127,63 @@ fn escape_returns_from_receipt_to_draft_without_changing_it() {
 }
 
 #[test]
+fn browse_turn_follows_tools_answers_and_pointer_without_counting_calls() {
+    use ratatui::crossterm::event::KeyEvent;
+    let mut s = test_screen();
+    s.transcript.push_user("first");
+    s.transcript.push_assistant("answer-one");
+    s.transcript.push_user("second");
+    s.transcript.push_assistant("intermediate");
+    s.transcript.start_tool("read", "read_file", "src/foo.rs");
+    s.transcript
+        .finish_tool("read", "read_file", false, "read data", None, 10);
+    s.transcript.push_assistant("answer-two");
+    s.transcript.push_user("third");
+    s.transcript.push_assistant("answer-three");
+    let mut term = Terminal::new(TestBackend::new(120, 34)).unwrap();
+    let draw = |s: &mut crate::agent::tui::Screen, t: &mut Terminal<TestBackend>| {
+        t.draw(|f| s.draw(f)).unwrap();
+        frame_rows(t).join("\n")
+    };
+    let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+    draw(&mut s, &mut term);
+    handle_work_area_escape(&mut s, None);
+    assert!(draw(&mut s, &mut term).contains("Turn 3/3"));
+    handle_browse(&mut s, &key('['));
+    let text = draw(&mut s, &mut term);
+    assert!(
+        text.contains("Turn 2/3") && text.contains("fold turn"),
+        "{text}"
+    );
+    assert_eq!(s.focus.get(), Some(2));
+    let bg = |text: &str| term.backend().buffer()[position_of(&term, text)].bg;
+    assert_eq!(bg("second"), s.theme.sel_bg);
+    assert_ne!(bg("answer-two"), s.theme.canvas());
+    assert_ne!(bg("answer-two"), s.theme.sel_bg);
+    assert_eq!(bg("answer-two"), bg("src/foo.rs"));
+    assert_eq!(bg("answer-one"), s.theme.canvas());
+    let pos = position_of(&term, "answer-one");
+    s.click_transcript(pos, KeyModifiers::NONE);
+    assert!(draw(&mut s, &mut term).contains("Turn 1/3"));
+    handle_browse(&mut s, &key(']'));
+    draw(&mut s, &mut term);
+    handle_browse(&mut s, &key('z'));
+    let folded = draw(&mut s, &mut term);
+    assert!(
+        !folded.contains("answer-two") && folded.contains("expand turn"),
+        "{folded}"
+    );
+    handle_browse(&mut s, &key('a'));
+    assert!(draw(&mut s, &mut term).contains("answer-two"));
+    assert_eq!(s.focus.get(), Some(5));
+    handle_browse(&mut s, &key('p'));
+    assert_eq!(s.focus.get(), Some(2));
+    handle_browse(&mut s, &KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL));
+    assert!(draw(&mut s, &mut term).contains("Turn 3/3"));
+    assert!(s.reading.get().is_none());
+}
+
+#[test]
 fn browse_mode_walks_cards_and_returns_to_typing() {
     let mut s = test_screen();
     for i in 0..3 {

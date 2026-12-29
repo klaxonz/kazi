@@ -17,7 +17,127 @@ pub(super) use sidebar::{SidebarFolds, SidebarSection};
 
 pub(super) const QUEUE_DOCK_MIN_HEIGHT: u16 = 9;
 
+/// A literal first sentence shared by the pinned header and folded turns.
+/// Keep file names and version numbers intact when looking for a full stop.
+pub(super) fn prompt_summary(text: &str, width: usize, ellipsis: &str) -> String {
+    let text = text.trim_start();
+    let (line, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let clean = super::theme::sanitize_terminal(line);
+    let line = clean.trim();
+    let mut sentence = line;
+    let mut more = !rest.trim().is_empty();
+    for (i, mark) in line.char_indices() {
+        let tail = &line[i + mark.len_utf8()..];
+        if matches!(mark, '。' | '！' | '？')
+            || (matches!(mark, '.' | '!' | '?') && tail.starts_with(char::is_whitespace))
+        {
+            more |= !tail.trim().is_empty();
+            if more {
+                sentence = line[..i].trim_end();
+            }
+            break;
+        }
+    }
+    if more && ellipsis.width() <= width {
+        let prefix = ui::fit(sentence, width - ellipsis.width(), "");
+        format!("{prefix}{ellipsis}")
+    } else {
+        ui::fit(sentence, width, ellipsis)
+    }
+}
+
 impl Screen {
+    /// hit_owner includes inert spacing (MAX) and the live stream (entries_len).
+    /// A question, even just its last line, or two visible turns disqualify
+    /// the header. Never infer the viewport's owner from keyboard focus.
+    pub(super) fn pinned_question(&self) -> Option<usize> {
+        if self.overlay.is_some() || self.has_approval() || self.exit_pending() {
+            return None;
+        }
+        let transcript = &self.transcript;
+        let live = transcript.entries_len();
+        let owners = self.hit_owner.borrow();
+        let mut visible = owners.iter().copied().filter(|&i| i <= live).peekable();
+        let (start, end) = transcript.turn_bounds(*visible.peek()?)?;
+        transcript.prompt_at(start)?;
+        let mut has_content = false;
+        for i in visible {
+            if i <= start || (i >= end && !(i == live && end == live)) {
+                return None;
+            }
+            has_content |= if i == live {
+                !transcript.streaming().is_empty()
+            } else {
+                transcript.assistant_at(i).is_some() || transcript.tool_at(i).is_some()
+            };
+        }
+        has_content.then_some(start)
+    }
+
+    pub(super) fn back_to_question(&mut self, index: usize) {
+        let Some((start, _)) = self.transcript.turn_bounds(index) else {
+            return;
+        };
+        if self.transcript.prompt_at(start).is_none() {
+            return;
+        }
+        self.transcript.reveal_turn(start);
+        self.highlight.set(None);
+        // Returning while generating must leave the draft and Stop in place.
+        if !self.busy || self.browse.get() {
+            self.browse.set(true);
+            self.focus.set(Some(start));
+        }
+        self.scroll_to_entry(start);
+    }
+
+    fn draw_pinned_heading(&self, f: &mut Frame, area: Rect) -> bool {
+        if area.is_empty() {
+            return false;
+        }
+        let Some(index) = self.pinned_question() else {
+            return false;
+        };
+        let Some((number, _)) = self.transcript.turn_number(index) else {
+            return false;
+        };
+        let theme = self.theme;
+        let sub = Style::default().fg(theme.dim);
+        let mut hits = self.composer_hits.borrow_mut();
+        let mut bar = ui::ActionRow::new(f, area, theme, &mut hits);
+        bar.gap(2);
+        if area.width >= 32 {
+            bar.place(
+                Line::styled("F1", sub),
+                Some(Action::key(ratatui::crossterm::event::KeyCode::F(1))),
+                true,
+            );
+        }
+        let turn = format!("Turn {number}");
+        let key = if self.browse.get() { "p" } else { "Alt+P" };
+        let mut action = format!("{key} Back to question");
+        if action.width() + turn.width() + 2 > bar.room(true) {
+            action = format!("{key} Back");
+        }
+        bar.place(
+            Line::styled(action, theme.key_style().add_modifier(Modifier::BOLD)),
+            Some(Action::OriginalQuestion(index)),
+            true,
+        );
+        if area.width >= 40 && bar.room(false) >= turn.width() + 10 {
+            bar.place(Line::from(ui::tag(theme, "K", theme.accent)), None, false);
+        }
+        bar.place(Line::styled(turn, sub), None, false);
+        let width = bar.room(false);
+        if width >= 6 {
+            if let Some(text) = self.transcript.prompt_at(index) {
+                let summary = prompt_summary(text, width, theme.glyphs.ellipsis);
+                bar.place(Line::styled(summary, sub), None, false);
+            }
+        }
+        true
+    }
+
     /// The dim remainder of a unique slash command, drawn after the caret so
     /// the command is discoverable before `Tab` is pressed.
     pub(super) fn ghost_completion(&self) -> Option<String> {
@@ -256,7 +376,9 @@ impl Screen {
         let location_in_editor = draft
             .filter(|_| self.overlay.is_none() || dock)
             .is_some_and(|draft| self.draw_input(f, input, draft));
-        self.draw_session_heading(f, header.nav, home, location_in_editor);
+        if !self.draw_pinned_heading(f, header.nav) {
+            self.draw_session_heading(f, header.nav, home, location_in_editor);
+        }
         if let Some(view) = approval {
             input.width = approval_width;
             if queue_rows == 0 && self.reading.get().is_none() && area.height >= 24 {
@@ -502,10 +624,21 @@ impl Screen {
 
         let highlight = self.highlight.get();
         let focus = if self.browse.get() {
-            self.focus.get()
+            // Reconcile paging and mouse-wheel motion before drawing the
+            // selection and the footer. Keep focus while its row is visible.
+            let current = self
+                .focus
+                .get()
+                .filter(|i| window.owner.contains(i))
+                .or_else(|| window.owner.iter().copied().find(|&i| i < entries));
+            self.focus.set(current);
+            current
         } else {
             None
         };
+        let turn = focus
+            .and_then(|i| self.transcript.turn_bounds(i))
+            .filter(|&(start, _)| self.transcript.prompt_at(start).is_some());
         let mut highlights = Vec::new();
         let mut whole_row = |line: &Line<'_>, owner: usize, index: usize| {
             if highlight != Some(owner) {
@@ -526,6 +659,17 @@ impl Screen {
             if self.busy {
                 self.transcript
                     .animate_tool(owner, line, theme, self.spinner.get());
+            }
+            if let Some((start, end)) = turn {
+                let selected = (start..end).contains(&owner);
+                if theme.name == ThemeName::Mono {
+                    if !selected && owner < entries {
+                        line.style = line.style.add_modifier(Modifier::DIM);
+                    }
+                } else if selected && focus != Some(owner) {
+                    let strength = if owner == start { 65 } else { 35 };
+                    line.style = line.style.bg(theme.surface(theme.sel_bg, strength));
+                }
             }
             if whole_row(line, owner, index) {
                 // Explicit span backgrounds (questions, code, diffs) otherwise
@@ -584,7 +728,13 @@ impl Screen {
             }
         }
         for area in highlights {
-            f.buffer_mut().set_style(area, theme.selection());
+            // A match inside the focused question still needs its own mark.
+            let style = if focus.is_some() {
+                theme.selection().add_modifier(Modifier::UNDERLINED)
+            } else {
+                theme.selection()
+            };
+            f.buffer_mut().set_style(area, style);
         }
         let mut thumb = pinned.map_or(0, |p| p.thumb);
         if self.overlay.is_none() && !self.has_approval() && !self.exit_pending() {
@@ -830,6 +980,124 @@ mod tests {
                 "mixed 中文 and english words that wrap. ".repeat(6)
             ));
         }
+    }
+
+    #[test]
+    fn pinned_summary_is_literal_sanitized_and_cell_bounded() {
+        use super::prompt_summary;
+        assert_eq!(
+            prompt_summary("  v2.7 fixes x.rs. Next", 40, "…"),
+            "v2.7 fixes x.rs…"
+        );
+        assert_eq!(prompt_summary("\n> 原文\n日志", 20, "…"), "> 原文…");
+        assert_eq!(prompt_summary("\x1b[31m甲乙丙丁\x1b[0m", 7, "…"), "甲乙丙…");
+        assert_eq!(prompt_summary("What changed?", 20, "…"), "What changed?");
+        assert_eq!(prompt_summary("abcd. Next", 4, "…"), "abc…");
+        assert_eq!(prompt_summary("中文标点。下一句", 7, "..."), "中文...");
+    }
+
+    #[test]
+    fn pinned_header_tracks_the_visible_turn_and_releases_its_hit_on_return() {
+        use ratatui::layout::Position;
+        use unicode_width::UnicodeWidthStr;
+
+        for (width, height) in [(80, 24), (120, 34)] {
+            let mut s = test_screen();
+            for n in 1..=4 {
+                s.transcript.push_user(format!("Question {n}"));
+                s.transcript.push_assistant(format!("Answer {n}"));
+            }
+            let question = s.transcript.entries_len();
+            s.transcript.push_user("整理同步方案。请解释断网风险。");
+            seed_paragraphs(&mut s, 40);
+            let rows = frame_rows(&draw(&s, width, height));
+            let header = &rows[0];
+            assert!(header.contains("Turn 5  整理同步方案…"), "{header}");
+            assert!(header.contains("Alt+P Back to question") && header.contains("F1"));
+            assert_eq!(s.pinned_question(), Some(question));
+            let body = s.body_area.get();
+            let x = header.split_once("Back").unwrap().0.width() as u16;
+            let hit = s.composer_hits.borrow().at(Position::new(x, 0));
+            assert_eq!(hit, Some(super::Action::OriginalQuestion(question)));
+            s.back_to_question(question);
+            let rows = frame_rows(&draw(&s, width, height));
+            assert!(s.browse.get() && s.focus.get() == Some(question));
+            assert!(rows[0].contains("sess"), "{rows:?}");
+            assert!(rows.iter().any(|row| row.contains("请解释断网风险。")));
+            assert!(s.pinned_question().is_none());
+            assert_ne!(s.composer_hits.borrow().at(Position::new(x, 0)), hit);
+            assert_eq!(s.body_area.get().y, body.y);
+
+            s.transcript.push_user("第三点呢？");
+            s.transcript.push_assistant("A short follow-up");
+            s.scroll_to_bottom();
+            let rows = frame_rows(&draw(&s, width, height));
+            assert!(rows.iter().any(|line| line.contains("Paragraph 39")));
+            assert!(rows.iter().any(|line| line.contains("第三点呢？")));
+            assert!(rows[0].contains("sess") && s.pinned_question().is_none());
+        }
+    }
+
+    #[test]
+    fn streaming_and_tools_share_the_pinned_turn_without_taking_the_draft() {
+        let mut s = test_screen();
+        s.theme = super::Theme::for_name(super::ThemeName::Mono);
+        s.transcript
+            .push_user("Inspect config.py\nCheck this first");
+        s.busy = true;
+        s.transcript
+            .append_delta(&"Incremental response.\n\n".repeat(60));
+        let rows = frame_rows(&draw(&s, 80, 24));
+        assert!(rows[0].contains("Turn 1  Inspect config.py..."), "{rows:?}");
+        assert_eq!(s.pinned_question(), Some(0));
+        s.back_to_question(0);
+        assert!(!s.browse.get());
+        let rows = frame_rows(&draw(&s, 80, 24));
+        assert!(rows.iter().any(|row| row.contains("Check this first")));
+        assert!(s.pinned_question().is_none());
+        s.transcript.flush_streaming();
+        for i in 0..32 {
+            let id = i.to_string();
+            s.transcript
+                .start_tool(&id, "write_file", format!("file-{i}"));
+            s.transcript
+                .finish_tool(&id, "write_file", false, "written", None, 2);
+        }
+        s.scroll_to_bottom();
+        for width in [32, 40, 80] {
+            let rows = frame_rows(&draw(&s, width, 18));
+            assert_eq!(s.pinned_question(), Some(0));
+            assert!(
+                rows[0].contains("Turn 1") && rows[0].contains("Alt+P Back"),
+                "{rows:?}"
+            );
+        }
+
+        use crate::agent::tui::{next_ask_id, ApprovalAsk, AskOrigin, PendingApproval};
+        use ratatui::layout::Position;
+        let (reply, _rx) = tokio::sync::oneshot::channel();
+        s.push_approval(PendingApproval {
+            ask: ApprovalAsk {
+                id: next_ask_id(),
+                task: 1,
+                origin: AskOrigin::Main,
+                tool: "run_command".into(),
+                summary: "$ cargo test".into(),
+                reply,
+            },
+            selection: None,
+            reason_mode: false,
+            reason: String::new(),
+            scroll: 0,
+        });
+        let rows = frame_rows(&draw(&s, 80, 24));
+        assert!(s.pinned_question().is_none() && !rows[0].contains("Back"));
+        assert!(!rows[0].contains("Alt+P"));
+        let hits = s.composer_hits.borrow();
+        assert!((0..80).all(|x| !matches!(
+            hits.at(Position::new(x, 0)),
+            Some(super::Action::OriginalQuestion(_))
+        )));
     }
 
     fn viewport(s: &super::Screen, term: &Terminal<TestBackend>) -> Vec<String> {
@@ -1087,6 +1355,28 @@ mod tests {
                 .at(Position::new(x as u16, i as u16)),
             Some(super::Action::ctrl('b'))
         );
+    }
+
+    #[test]
+    fn live_tool_output_counts_while_reading_without_moving_the_anchor() {
+        let mut s = test_screen();
+        seed_paragraphs(&mut s, 30);
+        s.transcript.start_tool("a", "run_command", "check");
+        s.update_command_output("a", 1, "first", "");
+        let mut term = draw(&s, 80, 24);
+        s.scroll_up(12);
+        term.draw(|frame| s.draw(frame)).unwrap();
+        let anchor = s.reading.get().unwrap().entry;
+        s.update_command_output("a", 2, "first", "");
+        assert_eq!(s.new_lines.get(), 0);
+        s.update_command_output("a", 2, "first\nsecond", "error");
+        s.update_command_output("a", 3, "first\nsecond", "error");
+        term.draw(|frame| s.draw(frame)).unwrap();
+        assert_eq!(s.reading.get().unwrap().entry, anchor);
+        assert_eq!(s.new_lines.get(), 2);
+        s.scroll_to_bottom();
+        s.update_command_output("a", 4, "third", "error");
+        assert_eq!(s.new_lines.get(), 0);
     }
 
     #[test]

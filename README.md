@@ -270,6 +270,14 @@ Chat and `run` share the same engine and sessions.
   search in browse mode to inspect its matches. Press `e` for the full result.
   Change cards retain their line counts after the answer. Click a patch or
   press `Enter` to inspect it. Review and undo status stay with the change.
+- **Find the original question.** When the entire viewport belongs to one
+  reply and its prompt has scrolled away, click `Back to question` at the
+  top or press `Alt+P`. In browse mode the footer counts questions, including
+  rounds with several tools. Use `p` to return to the question, `[` and `]`
+  to switch turns, and `a` to see the last answer in the turn. Press `z` to
+  fold a past turn or reopen it. Folded summaries flag unfinished work and
+  problems. Jumping to a search match opens just the folds containing it.
+  `Ctrl+End` resumes following the latest output.
 - **Find a passage.** Press `Ctrl+F` to browse recent prompts or type to search
   the transcript. On a question, press `Tab` to insert it at the current caret without sending. Press `Ctrl+R` in Find to search saved sessions for the same text. Clear the query with `Ctrl+U` to return to the prompt list.
   Matches are underlined, including inside long paths. Press `Enter` to jump to

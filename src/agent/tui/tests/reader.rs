@@ -879,6 +879,62 @@ fn empty_find_browses_prompts_and_only_enter_moves_the_transcript() {
 }
 
 #[test]
+fn folded_turn_expands_only_on_click_enter_or_committed_search() {
+    use crate::agent::tui::runtime::handle_browse;
+    use ratatui::layout::Position;
+    let mut s = test_screen();
+    let raw = format!(
+        "{}\n\nsearch-token\n\n{}",
+        "intro ".repeat(350),
+        "end ".repeat(250)
+    );
+    s.transcript.push_user("first question");
+    s.transcript.push_assistant(&raw);
+    s.transcript.push_user("second question");
+    s.transcript.push_assistant("answer two");
+    s.browse.set(true);
+    s.focus.set(Some(1));
+    s.toggle_turn(1);
+    let folded = draw(&s, 80);
+    assert_eq!(s.focus.get(), Some(0));
+    let y = folded
+        .lines()
+        .position(|r| r.contains("first question") && r.contains("Expand"))
+        .unwrap();
+    s.click_transcript(Position::new(s.body_area.get().x + 3, y as u16), M::NONE);
+    assert!(draw(&s, 80).contains("intro"));
+    s.toggle_turn(0);
+    handle_browse(&mut s, &key(K::Enter));
+    assert!(draw(&s, 80).contains("intro"));
+    s.toggle_turn(0);
+    s.open_search();
+    for ch in "search-token".chars() {
+        s.search_key(key(K::Char(ch)));
+    }
+    assert!(s.transcript.turn_folded(1));
+    s.search_key(ctrl('e'));
+    assert_eq!(copy_payload(&mut s), raw);
+    s.reader_key(key(K::Esc));
+    assert!(s.transcript.turn_folded(1));
+    s.search_key(key(K::Enter));
+    assert_eq!(s.selected_hit(), Some(1));
+    assert_eq!(s.focus.get(), Some(1));
+    assert!(!s.transcript.turn_folded(1));
+    assert!(draw(&s, 80).contains("search-token"));
+    handle_browse(&mut s, &key(K::Char('a')));
+    draw(&s, 80);
+    handle_browse(&mut s, &key(K::Char('e')));
+    let answer = draw(&s, 80);
+    assert!(
+        answer.contains("intro") && !answer.contains("search-token"),
+        "{answer}"
+    );
+    s.reader_key(key(K::Esc));
+    s.repeat_search(false);
+    assert!(draw(&s, 80).contains("search-token"));
+}
+
+#[test]
 fn long_questions_fold_per_entry_without_changing_replay_or_copy() {
     let mut s = test_screen();
     let short = "这段日志是什么意思？\n\n> Sync failed\nretry_count=3\nlast_error=timeout";
