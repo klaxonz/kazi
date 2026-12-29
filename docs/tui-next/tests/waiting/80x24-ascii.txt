@@ -1,0 +1,100 @@
+=== 80x24 · ascii · Waiting ===
+   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+
+   > 帮我检查一下这个项目
+
+     | Thinking...  2s
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  +- default deepseek-chat  Edit                   ~3.4% #---------|--- 60k -+
+  +-                                                                    [x] -+
+=== 80x24 · ascii · First text ===
+   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+
+   > 帮我检查一下这个项目
+
+     项目中有三个模块。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  +- default deepseek-chat  Edit                   ~3.4% #---------|--- 60k -+
+  +-                                                                    [x] -+
+=== 80x24 · ascii · Streaming ===
+   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+
+   > 帮我检查一下这个项目
+
+     项目中有三个模块。
+
+     编译成功，正在检查测试结果。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  +- default deepseek-chat  Edit                   ~3.4% #---------|--- 60k -+
+  +-                                                                    [x] -+
+=== 80x24 · ascii · Completed ===
+   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+
+   > 帮我检查一下这个项目
+
+     项目中有三个模块。
+
+     编译成功，正在检查测试结果。
+
+     全部测试通过。
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+  +- default deepseek-chat  Edit                   ~3.6% #---------|--- 60k -+
+  +-                                                                        -+

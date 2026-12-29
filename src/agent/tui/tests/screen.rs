@@ -742,7 +742,7 @@ fn composer_status_links_match_their_drawn_fields() {
     );
     s.input.insert_str("fix the test");
     s.busy = true;
-    assert_eq!(action_at(&s, "■"), Some(ComposerAction::key(KeyCode::Esc)));
+    assert_eq!(action_at(&s, "■"), Some(ComposerAction::Stop));
     assert_eq!(
         action_at(&s, "Queue"),
         Some(ComposerAction::key(KeyCode::Enter))
@@ -753,10 +753,10 @@ fn composer_status_links_match_their_drawn_fields() {
     assert!(!footer.contains("stub-provider") && !footer.contains('◎'));
     assert!(footer.trim().is_empty());
     assert!(frame_rows(&busy)[11].contains("Queue  ■"));
-    assert_eq!(
-        s.shortcut_event(click_label(&busy, "■")),
-        Event::Key(KeyCode::Esc.into())
-    );
+    // A stop click must reach the mouse handler, even when the editor
+    // would consume Escape to dismiss a suggestion or restore a draft.
+    let click = click_label(&busy, "■");
+    assert_eq!(s.shortcut_event(click.clone()), click);
     assert_eq!(
         s.shortcut_event(click_label(&busy, "Queue")),
         Event::Key(KeyCode::Enter.into())
@@ -780,7 +780,7 @@ fn composer_status_links_match_their_drawn_fields() {
 }
 
 #[test]
-fn the_stop_control_breathes_only_while_waiting_and_leaves_the_cursor_alone() {
+fn the_waiting_highlight_moves_at_the_reply_origin_without_moving_stop_or_caret() {
     let mut s = test_screen();
     s.begin_task("check");
     let mut term = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -794,17 +794,23 @@ fn the_stop_control_breathes_only_while_waiting_and_leaves_the_cursor_alone() {
         rows[23].split_whitespace().collect::<Vec<_>>(),
         ["╰─", "■", "─╯"]
     );
+    let wait = position_of(&term, "✳ Thinking");
     let before = term.backend().buffer().clone();
-    s.spinner.set(16);
+    s.spinner.set(5);
     term.draw(|f| s.draw(f)).unwrap();
-    assert_eq!(frame_rows(&term), rows);
+    let animated = frame_rows(&term);
+    assert_eq!(
+        animated[wait.y as usize].replace('✴', "✳"),
+        rows[wait.y as usize]
+    );
+    assert_eq!(position_of(&term, "✴ Thinking"), wait);
     assert_eq!(term.backend_mut().get_cursor_position().unwrap(), cursor);
-    assert_eq!(before[stop].fg, s.theme.accent);
-    assert_eq!(term.backend().buffer()[stop].fg, s.theme.faint);
+    assert_ne!(
+        before[(wait.x + 5, wait.y)].fg,
+        term.backend().buffer()[(wait.x + 5, wait.y)].fg
+    );
     for x in 0..100 {
-        if x != stop.x {
-            assert_eq!(before[(x, 23)], term.backend().buffer()[(x, 23)]);
-        }
+        assert_eq!(before[(x, 23)], term.backend().buffer()[(x, 23)]);
     }
     s.consume(AgentEvent::TextDelta {
         text: "checking".into(),
@@ -813,7 +819,9 @@ fn the_stop_control_breathes_only_while_waiting_and_leaves_the_cursor_alone() {
         s.spinner.set(tick);
         term.draw(|f| s.draw(f)).unwrap();
         assert_eq!(position_of(&term, "■"), stop);
-        assert_eq!(term.backend().buffer()[stop].fg, s.theme.dim);
+        assert_eq!(position_of(&term, "checking"), wait);
+        assert!(!frame_rows(&term).join("\n").contains("Thinking"));
+        assert_eq!(term.backend().buffer()[stop], before[stop]);
         assert!(frame_rows(&term)[21].trim().is_empty());
         assert_eq!(term.backend_mut().get_cursor_position().unwrap(), cursor);
     }
@@ -850,12 +858,14 @@ fn the_stop_target_and_queue_action_never_cover_the_caret_or_a_wide_draft() {
                 assert_eq!(s.input.text, text);
                 assert_eq!(term.backend().buffer()[cursor].symbol(), " ");
                 assert!(s.composer_hits.borrow().at(cursor).is_none());
-                for (target, key) in [(mark, KeyCode::Esc), ("Queue", KeyCode::Enter)] {
-                    assert_eq!(
-                        s.shortcut_event(click_label(&term, target)),
-                        Event::Key(key.into())
-                    );
-                }
+                assert_eq!(
+                    s.shortcut_event(click_label(&term, "Queue")),
+                    Event::Key(KeyCode::Enter.into())
+                );
+                assert_eq!(
+                    s.composer_hits.borrow().at(position_of(&term, mark)),
+                    Some(ComposerAction::Stop)
+                );
                 let stop = position_of(&term, mark);
                 assert_ne!(cursor, stop);
                 let gap = Position::new(stop.x - 1, stop.y);
@@ -865,7 +875,7 @@ fn the_stop_target_and_queue_action_never_cover_the_caret_or_a_wide_draft() {
                 assert_eq!(term.backend_mut().get_cursor_position().unwrap(), cursor);
                 assert_ne!(
                     s.composer_hits.borrow().at(stop),
-                    Some(ComposerAction::key(KeyCode::Esc))
+                    Some(ComposerAction::Stop)
                 );
                 s.busy = true;
             }
@@ -1328,6 +1338,59 @@ async fn retry_countdown_tracks_the_wait_and_clears_on_resume() {
 }
 
 #[test]
+fn waiting_is_transient_and_offscreen_activity_does_not_move_the_reader() {
+    let mut screen = test_screen();
+    screen.begin_task("请检查这个项目");
+    let mut terminal = Terminal::new(TestBackend::new(160, 27)).unwrap();
+    screen.started.set(Some(
+        std::time::Instant::now() - std::time::Duration::from_secs(3),
+    ));
+    terminal.draw(|f| screen.draw(f)).unwrap();
+    let here = position_of(&terminal, "✳ Thinking");
+    assert_eq!(here, Position::new(5, 4));
+    assert!(frame_rows(&terminal)[4].contains("Thinking…  3s"));
+    assert_eq!(screen.transcript.entries_len(), 1);
+    assert_eq!(screen.hit_owner.borrow().as_slice(), &[0]);
+    assert!(screen.transcript.streaming().is_empty());
+    screen.consume(AgentEvent::TextDelta {
+        text: "结论".into(),
+    });
+    terminal.draw(|f| screen.draw(f)).unwrap();
+    assert_eq!(position_of(&terminal, "结论"), here);
+    for i in 0..50 {
+        screen.transcript.push_user(format!("Question {i}"));
+    }
+    screen.begin_task("next");
+    terminal.draw(|f| screen.draw(f)).unwrap();
+    screen.scroll_up(12);
+    terminal.draw(|f| screen.draw(f)).unwrap();
+    let anchor = screen.reading.get().unwrap().entry;
+    for tick in [1, 9, 21] {
+        screen.spinner.set(tick);
+        terminal.draw(|f| screen.draw(f)).unwrap();
+        let frame = frame_rows(&terminal).join("\n");
+        assert!(
+            frame.contains("Running") && frame.contains("■") && !frame.contains("Thinking"),
+            "{frame}"
+        );
+        assert_eq!(screen.reading.get().unwrap().entry, anchor);
+        assert_eq!(screen.new_lines.get(), 0);
+    }
+    screen.scroll_to_bottom();
+    terminal.draw(|f| screen.draw(f)).unwrap();
+    let rows = frame_rows(&terminal);
+    assert!(
+        rows[23].contains("Thinking") && !rows[24].contains("Running"),
+        "{rows:?}"
+    );
+    screen.consume(AgentEvent::TextDelta {
+        text: "next answer".into(),
+    });
+    terminal.draw(|f| screen.draw(f)).unwrap();
+    assert!(frame_rows(&terminal)[23].contains("next answer"));
+}
+
+#[test]
 fn activity_tracks_parallel_tools_and_the_first_response() {
     let mut screen = test_screen();
     screen.begin_task("read and test");
@@ -1338,13 +1401,15 @@ fn activity_tracks_parallel_tools_and_the_first_response() {
         assert!(rows[21].trim().is_empty());
         assert!(rows[23].contains("■"));
         assert!(!rows.join("\n").contains("Working"));
-        terminal.backend().buffer()[position_of(&terminal, "■")].fg
+        let body = rows.join("\n");
+        assert!(!body.contains("Receiving response") && !body.contains("Waiting for model"));
+        body.matches("Thinking").count()
     };
-    assert_eq!(check(&screen), screen.theme.accent);
+    assert_eq!(check(&screen), 1);
     screen.consume(AgentEvent::TextDelta {
         text: "Checking".into(),
     });
-    assert_eq!(check(&screen), screen.theme.dim);
+    assert_eq!(check(&screen), 0);
     screen.consume(AgentEvent::RoundDone {
         round: 1,
         usage: Default::default(),
@@ -1361,11 +1426,8 @@ fn activity_tracks_parallel_tools_and_the_first_response() {
             summary: "testing".into(),
         });
     }
-    assert_eq!(check(&screen), screen.theme.dim);
-    for (name, next) in [
-        ("read_file", screen.theme.dim),
-        ("run_command", screen.theme.accent),
-    ] {
+    assert_eq!(check(&screen), 0);
+    for (name, next) in [("read_file", 0), ("run_command", 1)] {
         screen.consume(AgentEvent::ToolEnd {
             id: name.into(),
             name: name.into(),

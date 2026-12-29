@@ -163,8 +163,10 @@ class Reading(unittest.TestCase):
             mode="edit",
         )
 
-    def start(self, size=SIZES[2], resume=False, ascii_only=False):
+    def start(self, size=SIZES[2], resume=False, ascii_only=False, *, truecolor=False):
         extra = {"NO_PROXY": "127.0.0.1", "KAZI_OSC52": "only"}
+        if truecolor:
+            extra.update(NO_COLOR="", TERM="xterm-256color", COLORTERM="truecolor")
         if ascii_only:
             extra["KAZI_ASCII"] = "1"
         chat = self.chat = Chat(

@@ -139,7 +139,7 @@ fn scenarios() -> Vec<(&'static str, Snapshot, &'static str)> {
         (
             "working",
             snap_working,
-            "plan compass, compact tool rows and live activity on the composer border",
+            "plan compass, compact tool rows and a streaming answer above the editor",
         ),
         (
             "long",
@@ -957,17 +957,26 @@ fn snap_settings(s: &mut Screen) {
     )));
 }
 
-pub(super) fn snap_completed(s: &mut Screen) {
+// Rendering the gallery and exercising resizes can request the same
+// scene concurrently within a single Windows clock tick.
+fn snapshot_directory() -> std::path::PathBuf {
     use std::sync::atomic::{AtomicU64, Ordering};
-
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("kazi-tui-snapshot-{}-{id}", std::process::id()));
+        match std::fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("creating {}: {e}", path.display()),
+        }
+    }
+}
+
+pub(super) fn snap_completed(s: &mut Screen) {
     let goal = "Keep pinned messages when compacting context";
-    let root = std::env::temp_dir().join(format!(
-        "kazi-tui-completed-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir(&root).unwrap();
+    let root = snapshot_directory();
     let checkpoints = crate::tools::checkpoint::Checkpointing::new(root.join("store"));
     let epoch = checkpoints.open_task_epoch(goal, 0, 0);
     for (name, before, after) in [
@@ -1579,12 +1588,7 @@ fn snap_scope(s: &mut Screen) {
 fn snap_undo(s: &mut Screen) {
     // Use a real two-file checkpoint in a private temporary directory. Only
     // replace the display paths to make the frame independent of the machine.
-    let uid = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!("kazi-snapshot-{}-{uid}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = snapshot_directory();
     let checkpoints = crate::tools::checkpoint::Checkpointing::new(dir.join("history"));
     checkpoints.identify(&s.session_name);
     checkpoints.open_task_epoch("Give each test a private fixture", 1, 0);

@@ -365,6 +365,61 @@ impl Screen {
         }
     }
 
+    /// Only the live edge borrows these rows. They have no entry id, copy
+    /// action, search hit or serialized representation.
+    fn waiting_rows(&self, width: u16) -> Option<Vec<Line<'static>>> {
+        if !self.busy
+            || self.cancelling
+            || self.has_approval()
+            || !self.active_tools.is_empty()
+            || self.workers.preparing > 0
+            || self.compaction.is_some()
+            || self.auto_compacting
+            || self
+                .retry_wait
+                .as_ref()
+                .is_some_and(|s| s.borrow().is_some())
+        {
+            return None;
+        }
+        let t = self.theme;
+        let tick = self.spinner.get();
+        let started = self.started.get()?;
+        let secs = self.activity_since.unwrap_or(started).elapsed().as_secs();
+        let mut spans = vec![
+            Span::raw("  "),
+            Span::styled(
+                if t.ascii() {
+                    t.spinner(tick / 2)
+                } else {
+                    ["✳", "✴", "✳", "✶"][(tick / 4) % 4]
+                },
+                Style::default().fg(t.accent),
+            ),
+            Span::raw(" "),
+        ];
+        // Sweep a narrow highlight across a fixed label, then let it rest.
+        // Plain terminals use a rotating mark so motion survives colour loss.
+        for (i, ch) in "Thinking".chars().enumerate() {
+            let distance = (tick % 22).abs_diff(i + 2).min(4) as u16;
+            let color = Theme::blend(t.accent, t.dim, distance * 25);
+            spans.push(Span::styled(ch.to_string(), Style::default().fg(color)));
+        }
+        spans.push(Span::styled(t.glyphs.ellipsis, Style::default().fg(t.dim)));
+        if secs > 0 {
+            let elapsed = format!("  {secs}s");
+            if spans_width(&spans) + elapsed.len() <= usize::from(width) {
+                spans.push(Span::styled(elapsed, Style::default().fg(t.faint)));
+            }
+        }
+        let mut rows = Vec::with_capacity(2);
+        if self.transcript.reply_gap(self.transcript.entries_len()) {
+            rows.push(Line::default());
+        }
+        rows.push(Line::from(spans));
+        Some(rows)
+    }
+
     fn draw_body(&self, f: &mut Frame, main: Rect, previous: Option<Scrollbar>) {
         let theme = self.theme;
         let width = main.width.max(10);
@@ -384,7 +439,12 @@ impl Screen {
             return;
         }
         let live = self.transcript.live_rows(theme, width);
-        let stream = &live.rows;
+        let waiting = if live.rows.is_empty() {
+            self.waiting_rows(width)
+        } else {
+            None
+        };
+        let stream = waiting.as_ref().unwrap_or(&live.rows);
         let entries = self.transcript.entries_len();
         let tail = if stream.len() >= height {
             (entries, stream.len() - height)
@@ -393,7 +453,9 @@ impl Screen {
                 .anchor_from_bottom(theme, width, height - stream.len())
         };
         let prior = self.reading.get();
-        let anchor = prior.map_or(tail, |pos| self.restore_position(pos, width, stream.len()));
+        let anchor = prior.map_or(tail, |pos| {
+            self.restore_position(pos, width, live.rows.len())
+        });
         let delta = self.pending_scroll.replace(0);
         // Clamp both before and after movement. A shorter block (e.g. a
         // finished tool or a folded run) must not leave a partially empty page.
@@ -493,6 +555,9 @@ impl Screen {
                 ..main
             };
             f.render_widget(line, row);
+            if waiting.is_some() {
+                continue;
+            }
             if whole_row(line, entries, frozen + i) {
                 f.buffer_mut().set_style(row, theme.selection());
             }
@@ -528,7 +593,7 @@ impl Screen {
                 ascii: theme.glyphs.prompt == ">",
                 details: self.transcript.details(),
                 streaming: top.0 == entries,
-                stream_rows: stream.len(),
+                stream_rows: live.rows.len(),
                 stream_bytes: self.transcript.streaming().len(),
                 entries,
                 appended: self.transcript.appended(),

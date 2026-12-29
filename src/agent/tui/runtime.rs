@@ -1964,12 +1964,16 @@ async fn tui_inner(
                             }
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
-                            if screen.command_hit.get().is_some_and(|hit| hit.area.contains(position)) || screen.click_input(position) {
+                            let action = screen.composer_hits.borrow().at(position);
+                            // Stop belongs to the task even when Esc belongs to
+                            // a completion list, history preview or parked draft.
+                            if action != Some(ComposerAction::Stop)
+                                && (screen.command_hit.get().is_some_and(|hit| hit.area.contains(position)) || screen.click_input(position)) {
                                 continue;
                             }
-                            let action = screen.composer_hits.borrow().at(position);
                             if let Some(action) = action {
                                 match action {
+                                    ComposerAction::Stop => handle_work_area_escape(screen, current_cancel.as_deref()),
                                     ComposerAction::Example(index) => screen.insert_example(index),
                                     ComposerAction::RecentSession(name) => {
                                         screen.open_sessions(bg_tx, "");

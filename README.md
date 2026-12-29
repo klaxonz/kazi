@@ -275,12 +275,15 @@ Chat and `run` share the same engine and sessions.
 - **Review the result.** The latest change summary previews up to three files with available line counts and the configured check result. Click `View diff`, `Details` or `Undo` to review the patch, inspect the task or open a confirmation. Older results collapse to one line.
 - **Find a finished task.** `/tasks [filter]` searches this session, including archived records. Use `/` to filter by goal or `#number`, `Ctrl+U` to clear, and `Esc` to finish filtering. Use the arrow keys to select, `Enter` for details and `d` for a recorded diff. With an empty draft while idle, `e` prepares an export command. Add an optional path and press `Enter` to write the file.
 - **Task details are available on demand.** `/task [id]` opens a finished task with its outcome, elapsed time, recorded changes, and the last configured check. Click a task result to open the same panel. From there you can inspect the patch, confirm undo for checkpointed files, or run the original task again. `/diff task [epoch]` opens a patch by checkpoint number.
-- **Follow the conversation.** `❯` marks your message on a tinted background.
-  Replies start in the same text column and keep their layout as they stream.
+- **Follow the conversation.** `›` marks your question, aligned with the answer below it.
+  A live `Thinking…` marker appears where the reply will begin. The first
+  visible text replaces it. Tools show their own activity, then the marker
+  returns if the model needs more time. Scroll up to read earlier messages
+  while a short status above the editor tracks the running task.
 - **Browse mode.** At idle, `Esc` moves focus to the transcript and preserves the draft. `j`/`k` move between tools and finished tasks. `g`/`G` jump to the first or newest item. `Enter` expands a folded group, toggles a tool preview or opens a patch or task. `Space` toggles a group and `e` opens the full result. `i` or `Esc` returns to typing. While scrolled up, click `↓ N new` or press `Ctrl+End` to follow the tail.
-- **Stop or follow up.** While Kazi waits for the model, a small square at
-  the right of the editor gently pulses. Click `■` (`[x]` in ASCII) or press
-  `Esc` to stop. Suggestions close first. Your draft stays in place. Type
+- **Stop or follow up.** Click `■` (`[x]` in ASCII) at the right of the editor
+  to stop immediately. Pressing `Esc` dismisses any suggestions first.
+  Your draft stays in place. Type
   a follow-up and click `Queue` or press `Enter` to run it after this task.
 - **The input stays yours.** Click in the composer to focus it and place the caret.
   `Ctrl+Z`/`Ctrl+Y` undo and redo an editing run, `Ctrl+←/→` move by

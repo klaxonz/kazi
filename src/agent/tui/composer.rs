@@ -11,24 +11,9 @@ use super::ui;
 use super::Screen;
 use crate::tools::PermissionMode;
 
-/// A single stop control also indicates that we are waiting for the model.
-/// Fade its ink, never the shape or the surrounding text. Once another part
-/// of the screen is updating, this stays still.
-fn stop_mark(theme: super::Theme, tick: usize, waiting: bool) -> Line<'static> {
-    if theme.ascii() {
-        return Line::styled("[x]", Style::default().add_modifier(Modifier::BOLD));
-    }
-    let ink = match (theme.faint, theme.accent) {
-        (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) if waiting => {
-            // A smooth 2.4 second cycle, visible even at its dimmest.
-            let phase = (tick % 32) as f32 * std::f32::consts::TAU / 32.;
-            let weight = 0.5 + 0.5 * phase.cos();
-            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * weight).round() as u8;
-            Color::Rgb(mix(r, x), mix(g, y), mix(b, z))
-        }
-        _ => theme.dim,
-    };
-    Line::styled("■", Style::default().fg(ink))
+/// Keep the stop target still while the answer or tool animates.
+fn stop_mark(theme: super::Theme) -> Line<'static> {
+    Line::styled(theme.glyph("■", "[x]"), theme.key_style())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +27,7 @@ pub(super) enum ComposerAction {
     Effort,
     Command(&'static str),
     Follow,
+    Stop,
     Result(usize),
     Code {
         entry: usize,
@@ -653,29 +639,19 @@ impl Screen {
         completing: bool,
     ) {
         use ComposerAction as Action;
-        if self.browse.get() || completing {
-            return;
-        }
         let Some(hit) = self.input_hit.get() else {
             return;
         };
         let text = self.input.text.trim();
         let ready = !text.is_empty() && !self.input.is_command();
-        let parked = self.input.has_parked_draft() || self.input.previewing();
-        let stop = (self.busy && !self.cancelling && !parked).then(|| {
-            let waiting = self.active_tools.is_empty()
-                && self.transcript.streaming().is_empty()
-                && self.compaction.is_none()
-                && !self.auto_compacting
-                && !self
-                    .retry_wait
-                    .as_ref()
-                    .is_some_and(|wait| wait.borrow().is_some());
-            stop_mark(self.theme, self.spinner.get(), waiting)
-        });
+        let stop = (self.busy && !self.cancelling).then(|| stop_mark(self.theme));
+        let editing = !self.browse.get() && !completing;
+        if !editing && stop.is_none() {
+            return;
+        }
         let long =
             hit.first + hit.below > 0 || self.input.expanded || self.input.folded().is_some();
-        let send = if !ready {
+        let send = if !editing || !ready {
             None
         } else if self.busy {
             Some(if long && bar.area.width >= 40 {
@@ -699,7 +675,7 @@ impl Screen {
             };
         let place = |row: &mut ui::ActionRow<'_, '_, Action>| {
             if let Some(mark) = stop {
-                row.place(mark, Some(Action::key(KeyCode::Esc)), true);
+                row.place(mark, Some(Action::Stop), true);
             }
             if let Some(label) = send {
                 row.place(
@@ -1125,16 +1101,11 @@ impl Screen {
                 );
             } else if self.cancelling
                 || self.workers.preparing > 0
-                || (self.active_tools.is_empty()
-                    && self
-                        .started
-                        .get()
-                        .is_some_and(|s| s.elapsed().as_secs() >= 1))
+                || self.reading.get().is_some()
                 || waiting
                 || self.compaction.is_some()
                 || self.auto_compacting
                 || self.active_tools.values().any(|name| name == "delegate")
-                || (!self.active_tools.is_empty() && self.reading.get().is_some())
             {
                 let label = format!(
                     "{} {}",
@@ -1278,10 +1249,8 @@ impl Screen {
                 "fetch_url" => "Fetching",
                 _ => "Running tool",
             }
-        } else if self.busy && self.transcript.streaming().is_empty() {
-            "Waiting for model"
         } else if self.busy {
-            "Receiving response"
+            "Running"
         } else {
             return String::new();
         };

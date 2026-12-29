@@ -442,8 +442,8 @@ def work(chat):
 
 def stop(chat):
     chat.wait("60k", "⑂ ui-check", predicate=empty_editor, missing=TUTORIAL)
-    chat.step("cancel-test-key" + ENTER, "■", missing=TUTORIAL)
-    chat.step("/mo", "/model", missing=["■", *TUTORIAL])
+    chat.step("cancel-test-key" + ENTER, "Thinking", "■", missing=TUTORIAL)
+    chat.step("/mo", "/model", "■", missing=TUTORIAL)
     chat.step(ESC, "/mo", "■", missing=["/model", "Task cancelled", *TUTORIAL])
     chat.step("\x15", "■", missing=["/mo", *TUTORIAL])
     chat.step(ESC, "Task cancelled", missing=["■", *TUTORIAL], predicate=empty_editor)

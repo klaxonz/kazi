@@ -364,15 +364,20 @@ impl Theme {
         }
         let ratio = u128::from(used) * 100 / u128::from(trigger);
         let weight = ratio.saturating_sub(75).min(20) as u16;
-        match (self.accent, self.warn) {
+        Self::blend(self.accent, self.warn, weight * 5)
+    }
+
+    pub(super) fn blend(from: Color, to: Color, percent: u16) -> Color {
+        let weight = percent.min(100);
+        match (from, to) {
             (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) => {
-                let blend = |a: u8, b: u8| {
-                    ((u16::from(a) * (20 - weight) + u16::from(b) * weight) / 20) as u8
+                let mix = |a: u8, b: u8| {
+                    ((u16::from(a) * (100 - weight) + u16::from(b) * weight) / 100) as u8
                 };
-                Color::Rgb(blend(r, x), blend(g, y), blend(b, z))
+                Color::Rgb(mix(r, x), mix(g, y), mix(b, z))
             }
-            _ if weight >= 10 => self.warn,
-            _ => self.accent,
+            _ if weight >= 50 => to,
+            _ => from,
         }
     }
 

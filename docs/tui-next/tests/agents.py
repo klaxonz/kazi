@@ -75,12 +75,13 @@ def run(exe):
         try:
             chat.wait("sample")
             chat.step("\x02", "sample")
-            chat.step("study-project" + ENTER, "Waiting for model", missing=["Preparing agents"])
+            chat.step("study-project" + ENTER, "Thinking", "■", missing=["Preparing agents", "Waiting for model"])
             BEGIN.set()
             chat.wait("Preparing agents", "Workspace")
             chat.step(F4, "Preparing agent requests", "Agents")
             assert CALLS == ["study-project"]
             DISPATCH.set()
+            # This is the selected worker's progress event inside the agent panel.
             chat.wait("Check docs", "Review tests", "Running", "Failed", "Waiting for model")
             chat.step("\x1b[B", "Worker rejected", "Retry after task finishes")
             chat.step("r", "Wait for the current task to finish")

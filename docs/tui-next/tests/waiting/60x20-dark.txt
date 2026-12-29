@@ -1,0 +1,84 @@
+=== 60x20 · dark · Waiting ===
+   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+
+   › 帮我检查一下这个项目
+
+     ✳ Thinking…  2s
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat  Edit         ~3.4% ━──────┃── 60k ─╮
+  ╰─                                                  ■ ─╯
+=== 60x20 · dark · First text ===
+   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+
+   › 帮我检查一下这个项目
+
+     项目中有三个模块。
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat  Edit         ~3.4% ━──────┃── 60k ─╮
+  ╰─                                                  ■ ─╯
+=== 60x20 · dark · Streaming ===
+   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+
+   › 帮我检查一下这个项目
+
+     项目中有三个模块。
+
+     编译成功，正在检查测试结果。
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat  Edit         ~3.4% ━──────┃── 60k ─╮
+  ╰─                                                  ■ ─╯
+=== 60x20 · dark · Completed ===
+   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+
+   › 帮我检查一下这个项目
+
+     项目中有三个模块。
+
+     编译成功，正在检查测试结果。
+
+     全部测试通过。
+
+     x.xs
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat  Edit         ~3.6% ━──────┃── 60k ─╮
+  ╰─                                                    ─╯

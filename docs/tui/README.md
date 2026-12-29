@@ -43,7 +43,7 @@ sets of reference files untouched.
 | `retrying` | a rate limit and countdown before the next attempt |
 | `diagnostic` | the original response in the error reader |
 | `recovered` | a previous error after a successful reply |
-| `working` | plan compass, compact tool rows and live activity on the composer border |
+| `working` | plan compass, compact tool rows and a streaming answer above the editor |
 | `long` | nine turns in the default conversation column |
 | `shell` | a sequence of commands and compact results |
 | `help` | the help overlay, hanging-indented wrap |

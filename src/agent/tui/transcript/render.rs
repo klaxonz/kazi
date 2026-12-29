@@ -690,7 +690,7 @@ impl Transcript {
         }
     }
 
-    fn reply_gap(&self, index: usize) -> bool {
+    pub(in crate::agent::tui) fn reply_gap(&self, index: usize) -> bool {
         self.previous_visible(index).is_some_and(|previous| {
             matches!(
                 self.entries[previous],

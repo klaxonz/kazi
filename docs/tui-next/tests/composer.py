@@ -128,7 +128,7 @@ def exercise(chat, posts):
     matrix(chat, posts, "busy")
     chat.step("abc" + LEFT + UP, "restore draft")
     chat.step(DOWN, "abc")
-    chat.step(UP, "restore draft")
+    chat.step(UP, "restore draft", "■")
     chat.step(ESC, "abc", "■", missing=["restore draft"])
     chat.step("X", "abXc")
     chat.step("\x05" + CLEAR + "B" + ENTER, "1 waiting")
