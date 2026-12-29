@@ -374,6 +374,8 @@ right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,
 `KAZI_OSC52=1`), so a remote session can copy without extra tooling.
 
 - **Switch models with `/model`.** `Tab` switches between recent models and the full catalog. Typing searches the entire catalog. Press `Enter` to select a model or use `/model <provider>/<model>` directly. `/model back` restores the previous model. `/provider` opens a provider-only picker.
+- **Refresh the catalog.** Chat loads the last complete list for each provider, endpoint and account from `models-v1` in the state directory. Missing and expired lists refresh independently at startup. Opening `/model` checks the configuration and cache again. Press `F5` for the highlighted provider or `Shift+F5` for all providers. Outside the picker, `F5` still opens task history.
+- **Read the source labels.** `Live` and `Cached` distinguish provider results from `Config` and `Built-in` suggestions. Complete lists, including empty ones, are fresh for two hours. A timeout, authentication problem or incomplete response keeps the previous rows as `Stale`. Reopen after a minute to retry, or refresh manually. A missing current model stays selected until you change it. After editing a provider endpoint, explicitly select a model to switch the conversation to the new endpoint.
 - **Test before switching.** `F9` in the picker sends `ping` to the highlighted model with no history or tools. `/model test` checks the active model. Tests have a five-second deadline and may incur provider charges. `F2` expands diagnostics for a failed test. `Ready` means a request or test succeeded during this run. Catalog discovery alone leaves models `Unchecked`.
 - **Save a model.** Press `F6` for the launch default or `F7` for the manual backup. Review the model and config scope, then press `y` to save or `Esc` to cancel. Both leave the current conversation on its active model. `/model default` and `/model backup` save the active model and also accept a full `provider/model` argument. With `--profile`, these settings go into the selected profile. Flags and environment variables still take precedence. The six most recent selections and successful requests or tests are saved locally per config and profile. Health checks start fresh on each launch.
 - **Recover automatically.** `/model auto` shows the policy. `/model auto on` allows chat and `kazi run` to resend the conversation, attachments and tool definitions to the backup. After normal retries, a connection error, HTTP 404, 408, 429 or 5xx can trigger one switch on the first round, before any text or tool execution. The backup stays active in chat. `/model back` switches back. `/model auto off` restores manual recovery. Choosing a new backup also resets automatic recovery. `/model backup off` clears both settings.
@@ -727,7 +729,7 @@ made while an HTTP server was idle.
 ## Reliability & bookkeeping
 
 - To keep test sessions separate, set `KAZI_STATE_DIR` to an absolute directory.
-  It holds sessions, checkpoints, recent models and input history. Relative
+  It holds sessions, checkpoints, model catalogs, recent models and input history. Relative
   paths are ignored. `KAZI_CONFIG` selects a separate configuration file.
   Credentials and global instructions still use their usual locations.
 - Provider calls retry rate limits, server 5xx and network errors
@@ -741,8 +743,11 @@ made while an HTTP server was idle.
 - Token usage of the current task shows in `/status` and in the
   `--output json` report; every `RoundDone` event carries the round's wall
   time and time-to-first-token.
-- The context budget honors `[models."<model>"] context_tokens` over the
-  global default: a 200k-window model is not trimmed to 60k. `/compact` acts
+- The context budget checks `[models."provider/full-id"] context_tokens`,
+  the configured model name, the short name, and `agent.max_context_tokens`
+  in order. Without overrides, chat uses the smaller of the reported context
+  window and input limit when available, falling back to 60k. `/context`
+  shows which limit applies. `/compact` acts
   when the context is over budget. `/compact force` summarizes all eligible
   older turns. Both replace those turns only after receiving a summary. A
   failed request or cancellation with `Esc` preserves the conversation.

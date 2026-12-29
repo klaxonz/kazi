@@ -80,7 +80,7 @@ pub(super) enum BackgroundEvent {
     SessionsReady(u64, Box<Sessions>),
     RecentReady(u64, Vec<super::welcome::Recent>),
     BranchReady(Option<String>),
-    ModelCapabilities(u64, String, Option<Vec<crate::llm::ModelInfo>>),
+    Catalog(super::discovery::Delivery),
     ModelTested {
         test: u64,
         picker_id: Option<u64>,
@@ -96,11 +96,6 @@ pub(super) enum BackgroundEvent {
     McpRefresh(Option<String>),
     /// One transcript line after an explicit `/mcp` action finished.
     McpReport(String),
-    /// Live model candidates for the open picker (rows are `nick/model`).
-    Choices {
-        picker_id: u64,
-        rows: Vec<String>,
-    },
 }
 
 pub(super) enum McpStatus {
@@ -784,29 +779,15 @@ async fn tui_inner(
     jobs_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     let mut next_branch_check = Some(tokio::time::Instant::now());
-    let mut queried_route = None;
-    let mut query_id = 0;
-    let mut was_choosing = false;
+    let mut discovery = super::discovery::Discovery::default();
+    let mut refresh_agent = false;
     while !screen.quit {
-        let route = screen.active_model_id();
-        let choosing = matches!(&screen.overlay, Some(Overlay::Settings(p)) if p.choosing_effort());
-        let retry = choosing
-            && !was_choosing
-            && !screen.loading_levels
-            && screen.effort_levels(&sess.cfg).len() == 1;
-        was_choosing = choosing;
-        if route != queried_route || retry {
-            queried_route = route;
-            query_id += 1;
-            let id = query_id;
-            screen.loading_levels = screen.model_provider.is_some();
-            if let Some(nick) = screen.model_provider.clone() {
-                let tx = bg_tx.clone();
-                let cfg = sess.cfg.clone();
-                tokio::spawn(async move {
-                    let rows = super::model_switch::fetch_model_info(&cfg, &nick).await;
-                    let _ = tx.send(BackgroundEvent::ModelCapabilities(id, nick, rows));
-                });
+        refresh_agent |= discovery.sync(screen, sess, bg_tx);
+        if refresh_agent && !screen.busy {
+            if let Some(agent) = shared_agent.lock().await.as_mut() {
+                agent.refresh_capabilities(&sess.cfg);
+                screen.max_context = agent.max_context_tokens();
+                refresh_agent = false;
             }
         }
         // A slow repository must never stall typing or force a redraw on
@@ -965,33 +946,7 @@ async fn tui_inner(
                         }
                     }
                     BackgroundEvent::McpReport(text) => screen.flash(text),
-                    BackgroundEvent::ModelCapabilities(id, nick, rows) => {
-                        if id == query_id && screen.model_provider.as_deref() == Some(nick.as_str()) {
-                            screen.loading_levels = false;
-                            if let Some(rows) = rows {
-                                sess.cfg.record_model_info(&nick, rows);
-                            }
-                            let maximum = screen.output_maximum(sess);
-                            if let Some(Overlay::Edit(panel)) = &mut screen.overlay {
-                                panel.maximum = maximum;
-                            }
-                            let names = screen.effort_levels(&sess.cfg);
-                            let selected = screen.effort_label().to_owned();
-                            for overlay in screen.overlay.iter_mut().chain(&mut screen.overlay_parents) {
-                                if let Overlay::Settings(panel) = overlay {
-                                    panel.update_levels(names.clone(), &selected);
-                                }
-                            }
-                        }
-                    }
-                    BackgroundEvent::Choices { picker_id, rows } => {
-                        // Ctrl+R may have temporarily covered the picker.
-                        if let Some(Overlay::Picker(picker)) = screen.overlay.iter_mut()
-                            .chain(&mut screen.overlay_parents)
-                            .find(|view| matches!(view, Overlay::Picker(p) if p.model_id() == Some(picker_id))) {
-                            picker.merge_models(picker_id, rows);
-                        }
-                    }
+                    BackgroundEvent::Catalog(result) => discovery.accept(result),
                 }
             }
 
@@ -1353,6 +1308,13 @@ async fn tui_inner(
                                     KeyCode::Home => p.move_cursor(isize::MIN),
                                     KeyCode::End => p.move_cursor(isize::MAX),
                                     KeyCode::Tab => p.toggle_catalog(),
+                                    KeyCode::F(5) if key.kind==KeyEventKind::Press && p.model_id().is_some() => {
+                                        if key.modifiers==KeyModifiers::SHIFT {
+                                            discovery.refresh(None);
+                                        } else if key.modifiers.is_empty() {
+                                            if let Some(nick)=p.refresh_provider(){discovery.refresh(Some(nick));}
+                                        }
+                                    }
                                     KeyCode::F(2) => {
                                         p.toggle_details();
                                     }

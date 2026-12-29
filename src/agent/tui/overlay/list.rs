@@ -65,9 +65,17 @@ pub(super) struct ListModal<'a> {
     pub(super) badge: String,
     pub(super) footer: String,
     pub(super) description: Option<&'a str>,
+    pub(super) catalog: Option<CatalogDetails>,
+    pub(super) first: Option<&'a Cell<usize>>,
     /// Reserve a stable starting row while a picker is filtered.
     pub(super) unfiltered_rows: usize,
     pub(super) failure: Option<ListFeedback<'a>>,
+}
+
+pub(super) struct CatalogDetails {
+    pub(super) warning: Option<String>,
+    /// Selected provider first, even when it has no matching models.
+    pub(super) statuses: Vec<String>,
 }
 
 pub(super) struct ListFeedback<'a> {
@@ -111,11 +119,27 @@ pub(super) fn draw_list(
             title: modal.title,
             meta: &modal.badge,
             filter: modal.filter_label.is_some(),
-            preview: if feedback { 8 } else { 5 },
+            preview: if feedback || modal.catalog.is_some() {
+                8
+            } else {
+                5
+            },
             footer: modal.footer.lines().count() as u16,
         },
         requested,
     );
+    if let Some(warning) = modal
+        .catalog
+        .as_ref()
+        .and_then(|catalog| catalog.warning.as_ref())
+        .filter(|_| screen.height >= 7)
+    {
+        let warning = theme.clip(warning, screen.width as usize);
+        f.render_widget(
+            Line::styled(warning, theme.key_style().fg(theme.warn)),
+            ui::row(screen, 1),
+        );
+    }
     if let Some(label) = modal.filter_label {
         draw_field(
             f,
@@ -131,7 +155,12 @@ pub(super) fn draw_list(
     if detail.is_empty() && feedback && list.height >= 2 {
         (list, detail) = ui::layout::split(list, 1);
     }
-    let choices = ui::Choices::new(list, modal.cursor, modal.rows.len(), modal.unfiltered_rows);
+    let mut choices = ui::Choices::new(list, modal.cursor, modal.rows.len(), modal.unfiltered_rows);
+    if let Some(first) = modal.first.filter(|_| choices.shown > 0) {
+        let last = modal.rows.len() - choices.shown;
+        choices.first = first.get().min(modal.cursor).max(choices.first).min(last);
+        first.set(choices.first);
+    }
     let width = usize::from(list.width);
     let name_w = name_column(modal.rows, width);
     for (i, (name, status)) in modal
@@ -179,6 +208,59 @@ pub(super) fn draw_list(
                 rest,
             );
         }
+    } else if let Some(catalog) = &modal.catalog {
+        let width = usize::from(detail.width);
+        let height = usize::from(detail.height);
+        let mut lines = Vec::new();
+        let dim = Style::default().fg(theme.dim);
+        let selected = modal.rows.get(modal.cursor);
+        let status_lines = |text: &str| {
+            let style = if text.contains("Failed") || text.contains("Stale") {
+                Style::default().fg(theme.warn)
+            } else {
+                theme.body()
+            };
+            wrap_identifier(text, width, 3)
+                .into_iter()
+                .map(|s| Line::styled(s, style))
+                .collect::<Vec<_>>()
+        };
+        let primary = catalog
+            .statuses
+            .first()
+            .map(|s| status_lines(s))
+            .unwrap_or_default();
+        if let Some((name, status)) = selected {
+            let room = height.saturating_sub(primary.len());
+            if room > 0 {
+                let limit = room.saturating_sub(1).clamp(1, 4);
+                for part in wrap_identifier(name, width, limit) {
+                    lines.push(Line::styled(part, theme.heading_style()));
+                }
+                if !status.is_empty() && lines.len() < room {
+                    lines.push(Line::styled(status.as_str(), dim));
+                }
+            }
+        }
+        if page.split && !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.extend(primary);
+        for status in catalog.statuses.iter().skip(1) {
+            let other = status_lines(status);
+            if lines.len() + other.len() > height {
+                break;
+            }
+            lines.extend(other);
+        }
+        if let Some(description) = modal.description.filter(|_| lines.len() < height) {
+            lines.push(Line::styled(description, dim));
+        }
+        if lines.len() < height && modal.footer.is_empty() {
+            let hint = format!("F5 refresh{}Shift+F5 all", theme.separator());
+            lines.push(Line::styled(hint, theme.key_style()));
+        }
+        f.render_widget(Paragraph::new(lines), detail);
     } else if let Some((name, status)) = modal.rows.get(modal.cursor) {
         let mut lines = Vec::new();
         let width = usize::from(detail.width);

@@ -11,18 +11,6 @@ use crate::config::Config;
 
 const RECENT_LIMIT: usize = 6;
 
-pub(super) async fn fetch_model_info(
-    cfg: &Config,
-    nick: &str,
-) -> Option<Vec<crate::llm::ModelInfo>> {
-    let settings = cfg.settings_for_nick(nick).ok()?;
-    let provider = crate::llm::build_provider(&settings).ok()?;
-    tokio::time::timeout(std::time::Duration::from_secs(3), provider.model_info())
-        .await
-        .ok()?
-        .ok()
-}
-
 pub(super) fn valid_id<'a>(cfg: &Config, id: &'a str) -> Option<(&'a str, &'a str)> {
     id.split_once('/').filter(|(nick, model)| {
         cfg.providers.contains_key(*nick)
@@ -31,7 +19,7 @@ pub(super) fn valid_id<'a>(cfg: &Config, id: &'a str) -> Option<(&'a str, &'a st
     })
 }
 
-fn configured_default(cfg: &Config) -> Option<String> {
+pub(super) fn configured_default(cfg: &Config) -> Option<String> {
     let nick = cfg
         .provider
         .as_ref()

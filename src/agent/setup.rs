@@ -13,26 +13,45 @@ fn approver() -> Arc<dyn crate::tools::Approver> {
     Arc::new(console::StdinApprover::default())
 }
 
-/// Context budget precedence: the model's own window
-/// (`[models."<model>"] context_tokens`), then the global
-/// `agent.max_context_tokens`, then the built-in default. A 200k-window
-/// model must not have its memory trimmed by the 60k global default.
-fn context_budget(cfg: &crate::config::Config, model: &str) -> u64 {
-    context_budget_source(cfg, model).0
+/// Explicit model and global budgets precede discovery. Only user-maintained
+/// entries allow the historical short-name match: two gateways can expose a
+/// model with the same suffix but very different limits.
+fn context_budget_source(cfg: &crate::config::Config, nick: &str, model: &str) -> (u64, String) {
+    let route = format!("{nick}/{model}");
+    for key in [
+        route.as_str(),
+        model,
+        model.rsplit('/').next().unwrap_or(model),
+    ] {
+        if let Some(tokens) = cfg.models.get(key).and_then(|m| m.context_tokens) {
+            return (tokens, format!("models.\"{key}\".context_tokens"));
+        }
+    }
+    if let Some(tokens) = cfg.agent.max_context_tokens {
+        return (tokens, "agent.max_context_tokens".into());
+    }
+    if let Some(info) = cfg.capabilities.get(&route) {
+        // The prompt has to fit both the context window and any stricter
+        // input cap. Do not turn the maximum possible output into a reserve.
+        if let Some((tokens, field)) = [
+            (info.context_tokens, "context_tokens"),
+            (info.max_input_tokens, "max_input_tokens"),
+        ]
+        .into_iter()
+        .filter_map(|(n, label)| Some((n.filter(|n| *n > 0)?, label)))
+        .min_by_key(|(n, _)| *n)
+        {
+            return (tokens, format!("discovered {route} · {field}"));
+        }
+    }
+    (DEFAULT_MAX_CONTEXT_TOKENS, "built-in default".into())
 }
 
-/// Same precedence, plus where the number came from: `/context` prints the
-/// source so two models never look like they share one implicit budget.
-pub(super) fn context_budget_source(cfg: &crate::config::Config, model: &str) -> (u64, String) {
-    if let Some(tokens) = cfg.model_cfg_for(model).and_then(|m| m.context_tokens) {
-        // gateway ids match on their last segment (see `model_cfg_for`)
-        let key = model.rsplit('/').next().unwrap_or(model);
-        return (tokens, format!("models.\"{key}\".context_tokens"));
-    }
-    match cfg.agent.max_context_tokens {
-        Some(tokens) => (tokens, "agent.max_context_tokens".to_string()),
-        None => (DEFAULT_MAX_CONTEXT_TOKENS, "built-in default".to_string()),
-    }
+fn model_vision(cfg: &crate::config::Config, nick: &str, model: &str) -> Option<bool> {
+    cfg.providers
+        .get(nick)
+        .and_then(|entry| entry.vision)
+        .or_else(|| cfg.capabilities.get(&format!("{nick}/{model}"))?.vision)
 }
 
 pub struct SubAgentRunnerImpl {
@@ -104,7 +123,8 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
         model: Option<&str>,
     ) -> Result<String, String> {
         let mut provider = self.provider.clone();
-        let mut window = self.max_context_tokens;
+        let mut budget_source = (self.max_context_tokens, "explicit budget".to_owned());
+        let mut vision = None;
         let mut id = provider.model_hint();
         let mut price = None;
         let mut budget = None;
@@ -132,7 +152,8 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
                 selected.tuning = cfg.tuning_for(target_nick, target_model);
                 provider = Agent::provider_arc(cfg, selected).map_err(|error| error.to_string())?;
             }
-            window = context_budget(cfg, target_model);
+            budget_source = context_budget_source(cfg, target_nick, target_model);
+            vision = model_vision(cfg, target_nick, target_model);
             id = target.to_owned();
             price = cfg.price_for(target_model).cloned();
             budget = cfg.agent.max_usd_per_task;
@@ -156,12 +177,14 @@ impl crate::tools::subagent::SubAgentRunner for SubAgentRunnerImpl {
             ctx,
             Some(self.system.clone()),
             self.max_rounds.clamp(1, 12),
-            window,
+            budget_source.0,
             self.config
                 .as_ref()
                 .and_then(|(cfg, _)| cfg.agent.max_parallel_tools)
                 .unwrap_or(DEFAULT_MAX_PARALLEL),
         );
+        sub.budget_source = budget_source.1;
+        sub.vision = vision;
         sub.set_price(price);
         sub.max_usd_per_task = budget;
         let call_id = SUB_EVENTS
@@ -364,7 +387,6 @@ impl Agent {
         auth_hint: Option<String>,
     ) -> Self {
         let max_rounds = cfg.agent.max_rounds.unwrap_or(DEFAULT_MAX_ROUNDS);
-        let (max_context_tokens, budget_source) = context_budget_source(cfg, &wrapped.model_hint());
         // Project instructions ride in the system prompt (and therefore reach
         // sub-agents too). `[agent] instructions = false` opts out.
         let instructions = if cfg.agent.instructions.unwrap_or(true) {
@@ -387,7 +409,7 @@ impl Agent {
             ctx,
             Some(system),
             max_rounds,
-            max_context_tokens,
+            DEFAULT_MAX_CONTEXT_TOKENS,
             cfg.agent.max_parallel_tools.unwrap_or(DEFAULT_MAX_PARALLEL),
         )
         .with_feedback(cfg.agent.feedback_command.clone());
@@ -398,14 +420,12 @@ impl Agent {
             .max(1);
         agent.max_usd_per_task = cfg.agent.max_usd_per_task;
         agent.price = cfg.price_for(&agent.provider_model()).cloned();
-        agent.vision = cfg.providers.get(&nick).and_then(|e| e.vision);
         agent.instructions = instructions;
         agent.skills = skills;
         agent.hooks = hooks::Hooks::from_cfg(cfg);
         agent.nick = nick;
         agent.auth_hint = auth_hint;
-        agent.budget_source = budget_source;
-        agent.configure_routing(cfg);
+        agent.refresh_capabilities(cfg);
         agent
     }
 
@@ -418,8 +438,18 @@ impl Agent {
         let (nick, model) = to
             .split_once('/')
             .filter(|(_, model)| !model.trim().is_empty())?;
-        let (tokens, source) = context_budget_source(cfg, model);
+        let (tokens, source) = context_budget_source(cfg, nick, model);
         Some((format!("{nick}/{model}"), tokens, source))
+    }
+
+    /// Refresh all model-dependent routing snapshots between tasks without
+    /// rebuilding the transport, transcript, MCP registry or approval state.
+    pub(super) fn refresh_capabilities(&mut self, cfg: &crate::config::Config) {
+        let model = self.provider_model();
+        (self.max_context_tokens, self.budget_source) =
+            context_budget_source(cfg, &self.nick, &model);
+        self.vision = model_vision(cfg, &self.nick, &model);
+        self.configure_routing(cfg);
     }
 
     pub(super) fn configure_routing(&mut self, cfg: &crate::config::Config) {
@@ -565,7 +595,116 @@ impl Agent {
 
 #[cfg(test)]
 mod tests {
-    use super::{context_budget, DEFAULT_MAX_CONTEXT_TOKENS};
+    use super::{context_budget_source, Agent, DEFAULT_MAX_CONTEXT_TOKENS};
+
+    #[test]
+    fn discovered_limits_use_only_the_full_route_and_respect_manual_overrides() {
+        let mut cfg: crate::config::Config = toml::from_str(
+            r#"
+[models."a/vendor/model"]
+context_tokens=16000
+[models."vendor/model"]
+context_tokens=32000
+[models."model"]
+context_tokens=48000
+[agent]
+max_context_tokens=64000
+"#,
+        )
+        .unwrap();
+        let info = crate::llm::ModelInfo {
+            id: "vendor/model".into(),
+            context_tokens: Some(128000),
+            max_input_tokens: Some(100000),
+            ..Default::default()
+        };
+        cfg.capabilities.insert("a/vendor/model".into(), info);
+        assert_eq!(context_budget_source(&cfg, "a", "vendor/model").0, 16000);
+        assert_eq!(context_budget_source(&cfg, "b", "vendor/model").0, 32000);
+        assert_eq!(context_budget_source(&cfg, "a", "other/model").0, 48000);
+        cfg.models.clear();
+        assert_eq!(context_budget_source(&cfg, "a", "vendor/model").0, 64000);
+        cfg.agent.max_context_tokens = None;
+        let (tokens, source) = context_budget_source(&cfg, "a", "vendor/model");
+        assert_eq!(tokens, 100000);
+        assert!(source.contains("a/vendor/model") && source.contains("max_input_tokens"));
+        for (nick, model) in [("b", "vendor/model"), ("a", "model"), ("a", "other/model")] {
+            assert_eq!(
+                context_budget_source(&cfg, nick, model).0,
+                DEFAULT_MAX_CONTEXT_TOKENS
+            );
+        }
+    }
+
+    #[test]
+    fn refreshed_catalog_updates_current_and_backup_without_changing_provider() {
+        let mut cfg: crate::config::Config = toml::from_str(
+            r#"
+[agent]
+instructions=false
+auto_fallback=true
+fallback="backup/b/m"
+[providers.main]
+type="openai"
+model="a/m"
+no_auth=true
+[providers.backup]
+type="openai"
+model="b/m"
+no_auth=true
+vision=true
+"#,
+        )
+        .unwrap();
+        let row = |id: &str, tokens: u64| crate::llm::ModelInfo {
+            id: id.into(),
+            context_tokens: Some(tokens),
+            vision: Some(false),
+            ..Default::default()
+        };
+        cfg.capabilities
+            .insert("main/a/m".into(), row("a/m", 128000));
+        cfg.capabilities
+            .insert("backup/b/m".into(), row("b/m", 64000));
+        let mut agent = Agent::local_cli_with_approver(
+            &cfg,
+            Some("main"),
+            Some("a/m"),
+            super::approver(),
+            crate::tools::PermissionMode::ReadOnly,
+        )
+        .unwrap();
+        let original = agent.provider.clone();
+        assert_eq!(agent.max_context_tokens(), 128000);
+        assert_eq!(agent.vision, Some(false));
+        assert_eq!(agent.fallback_budget().unwrap().1, 64000);
+        cfg.capabilities.insert(
+            "main/a/m".into(),
+            crate::llm::ModelInfo {
+                id: "a/m".into(),
+                max_input_tokens: Some(81920),
+                vision: Some(true),
+                ..Default::default()
+            },
+        );
+        cfg.capabilities
+            .insert("backup/b/m".into(), row("b/m", 96000));
+        agent.refresh_capabilities(&cfg);
+        assert!(std::sync::Arc::ptr_eq(&agent.provider, &original));
+        assert_eq!(agent.max_context_tokens(), 81920);
+        assert_eq!(agent.vision, Some(true));
+        assert_eq!(agent.fallback_budget().unwrap().1, 96000);
+        let backup = agent
+            .rebuilt_with(&cfg, Some("backup"), Some("b/m"))
+            .unwrap();
+        assert_eq!(backup.max_context_tokens(), 96000);
+        assert_eq!(backup.vision, Some(true));
+        cfg.capabilities.clear();
+        agent.refresh_capabilities(&cfg);
+        assert_eq!(agent.provider_model(), "a/m");
+        assert_eq!(agent.max_context_tokens(), DEFAULT_MAX_CONTEXT_TOKENS);
+        assert_eq!(agent.vision, None);
+    }
 
     #[test]
     fn context_budget_model_beats_agent_beats_default() {
@@ -576,14 +715,17 @@ context_tokens = 200_000
 max_context_tokens = 32_000"#,
         )
         .unwrap();
-        assert_eq!(context_budget(&cfg, "m1"), 200_000);
+        assert_eq!(context_budget_source(&cfg, "nick", "m1").0, 200_000);
         assert_eq!(
-            context_budget(&cfg, "gateway/m1"),
+            context_budget_source(&cfg, "nick", "gateway/m1").0,
             200_000,
             "a gateway id matches on its last segment"
         );
-        assert_eq!(context_budget(&cfg, "other"), 32_000);
+        assert_eq!(context_budget_source(&cfg, "nick", "other").0, 32_000);
         let bare: crate::config::Config = toml::from_str("").unwrap();
-        assert_eq!(context_budget(&bare, "m1"), DEFAULT_MAX_CONTEXT_TOKENS);
+        assert_eq!(
+            context_budget_source(&bare, "nick", "m1").0,
+            DEFAULT_MAX_CONTEXT_TOKENS
+        );
     }
 }

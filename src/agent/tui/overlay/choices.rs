@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashSet};
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
@@ -8,14 +11,13 @@ use super::super::model_switch::ModelState;
 use super::super::theme::Theme;
 use super::super::transcript::SearchHit;
 use super::super::{ui, Screen, SwitchError};
-use super::list::{draw_dock, draw_list, Dock, ListFeedback, ListModal};
+use super::list::{draw_dock, draw_list, CatalogDetails, Dock, ListFeedback, ListModal};
 use super::Hit;
 use crate::agent::console;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickerRow {
-    // Indices into the append-only candidate list identify exact choices even
-    // when filtered rows get reranked by live discovery.
+    // Indices belong to one catalog snapshot. A refresh reselects by full ID.
     Choice(usize),
     BrowseAll,
     BackToRecent,
@@ -86,9 +88,14 @@ impl ModelAction {
 #[derive(Debug, Clone)]
 struct ModelPicker {
     id: u64,
+    recent: Vec<String>,
     recent_count: usize,
+    first: Cell<usize>,
     browsing: bool,
     loading: bool,
+    sources: BTreeMap<String, String>,
+    statuses: BTreeMap<String, String>,
+    current_missing: bool,
     fallback: Option<String>,
     default_id: Option<String>,
     recovery: Option<u64>,
@@ -148,9 +155,14 @@ impl Picker {
         let mut picker = Self::new("select model", all, current);
         picker.model = Some(Box::new(ModelPicker {
             id,
+            recent: picker.all[..recent_count].to_vec(),
             recent_count,
+            first: Cell::default(),
             browsing: false,
             loading: true,
+            sources: BTreeMap::new(),
+            statuses: BTreeMap::new(),
+            current_missing: false,
             fallback: None,
             default_id: None,
             recovery: None,
@@ -294,18 +306,24 @@ impl Picker {
             hints.push("Ctrl+U clear");
         }
         let exit = if width < 68 { "Esc" } else { "Esc close" };
-        if selected.is_some() {
-            let tools = "F9 test · F6 default · F7 backup";
-            // Measure the actual shortcuts, including the left inset and both
-            // separators. Keep save actions together when they need a row.
-            if hints.join(" · ").width() + tools.width() + exit.width() + 7 > usize::from(width) {
-                hints.push(exit);
-                return format!("{}\n{tools}", hints.join(" · "));
-            }
-            hints.push(tools);
-        }
         hints.push(exit);
-        hints.join(" · ")
+        let mut footer = hints.join(" · ");
+        if self.model.is_some() {
+            let mut groups = vec!["F5 refresh · Shift+F5 all"];
+            if selected.is_some() {
+                groups.push("F9 test · F6 default · F7 backup");
+            }
+            for group in groups {
+                let last = footer.lines().next_back().unwrap_or_default();
+                footer.push_str(if last.width() + group.width() + 4 > usize::from(width) {
+                    "\n"
+                } else {
+                    " · "
+                });
+                footer.push_str(group);
+            }
+        }
+        footer
     }
 
     fn legend(&self, width: u16, expanded: bool) -> String {
@@ -476,21 +494,80 @@ impl Picker {
         }
     }
 
-    /// Ignore discovery from another opening of the modal.
-    pub(in super::super) fn merge_models(&mut self, id: u64, rows: Vec<String>) {
-        let Some(model) = self.model.as_mut().filter(|model| model.id == id) else {
+    /// An empty provider can still be targeted by typing its name into Find.
+    pub(in super::super) fn refresh_provider(&self) -> Option<String> {
+        let model = self.model.as_ref()?;
+        let provider = |id: &str| id.split_once('/').map(|(nick, _)| nick.to_owned());
+        self.selected_model()
+            .and_then(provider)
+            .or_else(|| {
+                let filter = self.filter.trim().split('/').next()?;
+                model
+                    .statuses
+                    .keys()
+                    .find(|nick| nick.eq_ignore_ascii_case(filter))
+                    .cloned()
+            })
+            .or_else(|| self.current.as_deref().and_then(provider))
+            .or_else(|| model.statuses.keys().next().cloned())
+    }
+
+    /// Replace the combined snapshot after each provider completes. Keep
+    /// recent ordering only for candidates that are still in this snapshot.
+    pub(in super::super) fn update_catalog(
+        &mut self,
+        rows: Vec<String>,
+        sources: BTreeMap<String, String>,
+        statuses: BTreeMap<String, String>,
+        refreshing: bool,
+        current_missing: bool,
+    ) {
+        let chosen = self.rows().get(self.cursor).copied();
+        let Some(model) = self.model.as_mut() else {
             return;
         };
-        model.loading = false;
-        let chosen = self.rows().get(self.cursor).copied();
-        for row in rows {
-            if !self.all.contains(&row) {
-                self.all.push(row);
-            }
+        let relative = self.cursor.saturating_sub(model.first.get());
+        let available: HashSet<&String> = rows.iter().collect();
+        let mut all: Vec<_> = model
+            .recent
+            .iter()
+            .filter(|id| self.current.as_ref() == Some(*id) || available.contains(*id))
+            .cloned()
+            .collect();
+        model.recent_count = all.len();
+        all.extend(rows);
+        let mut seen = HashSet::new();
+        all.retain(|id| seen.insert(id.clone()));
+        let target = match chosen {
+            Some(PickerRow::Choice(i)) => all
+                .iter()
+                .position(|id| id == &self.all[i])
+                .map(PickerRow::Choice),
+            other => other,
+        };
+        if matches!(target,Some(PickerRow::Choice(i)) if i>=model.recent_count)
+            && self.filter.is_empty()
+        {
+            model.browsing = true;
         }
-        self.cursor = chosen
-            .and_then(|row| self.rows().iter().position(|candidate| *candidate == row))
-            .unwrap_or(0);
+        if matches!(chosen, Some(PickerRow::Choice(_))) && target.is_none() {
+            // A request to save or retry an absent model cannot carry over
+            // to whichever model now occupies its row.
+            model.pending = None;
+            self.failure = None;
+        }
+        self.all = all;
+        model.loading = refreshing;
+        model.sources = sources;
+        model.statuses = statuses;
+        model.current_missing = current_missing;
+        let visible = self.rows();
+        self.cursor = target
+            .and_then(|row| visible.iter().position(|&candidate| candidate == row))
+            .unwrap_or_else(|| self.cursor.min(visible.len().saturating_sub(1)));
+        if let Some(model) = &self.model {
+            model.first.set(self.cursor.saturating_sub(relative));
+        }
     }
 }
 
@@ -783,7 +860,11 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
                 let status = if let Some(model) = model {
                     let state = ui.model_state(id);
                     let mut labels = Vec::new();
-                    if current {
+                    let source = model.sources.get(id).map(String::as_str);
+                    if let Some(source) = source {
+                        labels.push(source);
+                    }
+                    if current && source != Some("Current") {
                         labels.push("current");
                     }
                     if !current && model.default_id.as_ref() == Some(id) {
@@ -805,7 +886,10 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
                 } else {
                     String::new()
                 };
-                (id.clone(), status)
+                (
+                    super::super::theme::sanitize_terminal(id).replace('\n', " "),
+                    status,
+                )
             }
             PickerRow::BrowseAll => ("Browse all models".into(), String::new()),
             PickerRow::BackToRecent => ("Back to recent models".into(), String::new()),
@@ -825,7 +909,11 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
             if let Some(id) = model.recovery {
                 format!("Failed task #{id}")
             } else if model.loading {
-                format!("Loading models{}", theme.glyphs.ellipsis)
+                format!(
+                    "{count} models{}Refreshing{}",
+                    theme.separator(),
+                    theme.glyphs.ellipsis
+                )
             } else if count > 1 {
                 format!("{count} models")
             } else {
@@ -844,6 +932,35 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
         )
     };
     let failure = p.failure.as_ref();
+    let catalog = model
+        .filter(|model| !model.statuses.is_empty() || model.current_missing)
+        .map(|model| {
+            let provider = p.refresh_provider();
+            let mut statuses = Vec::new();
+            for (nick, status) in &model.statuses {
+                let text = super::super::theme::sanitize_terminal(&format!(
+                    "{nick}{}{status}",
+                    theme.separator()
+                ))
+                .replace('\n', " ");
+                if Some(nick) == provider.as_ref() {
+                    statuses.insert(0, text);
+                } else {
+                    statuses.push(text);
+                }
+            }
+            CatalogDetails {
+                warning: p
+                    .current
+                    .as_ref()
+                    .filter(|_| model.current_missing)
+                    .map(|id| {
+                        let id = super::super::theme::sanitize_terminal(id).replace('\n', " ");
+                        format!("Current model not listed{}{}", theme.separator(), id)
+                    }),
+                statuses,
+            }
+        });
     let description = if p.selected_model().is_some() {
         if p.recovery().is_some() {
             Some("Enter switches for this chat only.")
@@ -867,6 +984,8 @@ pub(super) fn draw_picker(f: &mut Frame, screen: Rect, ui: &Screen, p: &Picker) 
             badge,
             footer: p.legend(screen.width, ui.menu_keys),
             description,
+            catalog,
+            first: model.map(|m| &m.first),
             unfiltered_rows: p.all.len().max(1),
             failure: failure.map(|failure| ListFeedback {
                 summary: &failure.error.summary,
@@ -907,6 +1026,16 @@ pub(super) fn draw_search(f: &mut Frame, screen: Rect, ui: &Screen, s: &Search) 
 mod tests {
     use super::{Picker, PickerRow};
 
+    fn replace(picker: &mut Picker, ids: &[&str]) {
+        picker.update_catalog(
+            ids.iter().map(|id| id.to_string()).collect(),
+            Default::default(),
+            Default::default(),
+            false,
+            false,
+        );
+    }
+
     #[test]
     fn picker_filters_sorts_and_clamps() {
         let mut p = Picker::new(
@@ -945,18 +1074,20 @@ mod tests {
             assert_eq!(picker.selected_model(), Some("p/b"));
             let footer = picker.footer(56);
             assert!(
-                !footer.contains("Tab") && !footer.contains('\n'),
+                !footer.contains("Tab") && footer.lines().count() <= 2,
                 "{footer}"
             );
-            for key in ["F9", "F6", "F7"] {
+            for key in ["F5 refresh", "Shift+F5 all", "F9", "F6", "F7"] {
                 assert!(footer.contains(key));
             }
         }
         let mut empty = Picker::models(1, vec![], None, &[]);
         empty.toggle_catalog();
         assert!(empty.rows().is_empty());
-        assert_eq!(empty.footer(76), "Esc close");
-        empty.merge_models(1, vec!["p/a".into()]);
+        assert!(
+            empty.footer(76).contains("Esc close") && empty.footer(76).contains("Shift+F5 all")
+        );
+        replace(&mut empty, &["p/a"]);
         assert_eq!(empty.selected_model(), Some("p/a"));
     }
 
@@ -966,7 +1097,7 @@ mod tests {
         picker.configure_models(None, Some(7), None);
         picker.move_cursor(1);
         assert_eq!(picker.selected_model(), Some("p/b"));
-        picker.merge_models(1, vec!["p/c".into()]);
+        replace(&mut picker, &["p/a", "p/b", "p/c"]);
         assert_eq!(picker.selected_model(), Some("p/b"));
         assert_eq!(picker.rows()[0], PickerRow::BackToRecent);
         picker.toggle_catalog();
@@ -1005,16 +1136,121 @@ mod tests {
         p.paste_filter("model");
         assert_eq!(p.activate().as_deref(), Some("long-gateway/model"));
 
-        p.merge_models(1, vec!["model/stale".into()]);
+        assert_eq!(p.model_id(), Some(2));
         assert!(p.model.as_ref().unwrap().loading);
         assert_eq!(p.rows().len(), 1);
-        p.merge_models(
-            2,
-            vec!["model/better-match".into(), "long-gateway/model".into()],
-        );
+        replace(&mut p, &["model/better-match", "long-gateway/model"]);
         assert_eq!(p.rows().len(), 2);
         assert_eq!(p.activate().as_deref(), Some("long-gateway/model"));
         p.move_cursor(-1);
         assert_eq!(p.activate().as_deref(), Some("model/better-match"));
+    }
+
+    #[test]
+    fn model_picker_replaces_dynamic_recents_and_cancels_stale_confirmation() {
+        let mut picker = Picker::models(1, vec![], Some("p/active"), &["p/old".into()]);
+        replace(&mut picker, &["p/old", "p/new", "q/old"]);
+        picker.move_cursor(1);
+        assert_eq!(picker.selected_model(), Some("p/old"));
+        picker.request(6);
+        assert!(picker.confirming());
+        replace(&mut picker, &["p/new", "q/old", "p/new"]);
+        assert!(!picker.confirming());
+        assert_eq!(picker.all, ["p/active", "p/new", "q/old"]);
+        picker.paste_filter("q/old");
+        assert_eq!(picker.refresh_provider().as_deref(), Some("q"));
+        picker.clear_filter();
+        picker.paste_filter("empty/");
+        picker.update_catalog(
+            vec![],
+            Default::default(),
+            [("empty".into(), "Live · empty · now".into())].into(),
+            false,
+            true,
+        );
+        assert!(picker.rows().is_empty());
+        assert_eq!(picker.refresh_provider().as_deref(), Some("empty"));
+    }
+
+    #[test]
+    fn model_picker_preserves_search_viewport_and_refresh_keys_at_each_width() {
+        use crate::agent::tui::{
+            overlay::Overlay,
+            tests::{frame_rows, test_screen},
+        };
+        use ratatui::{
+            backend::TestBackend,
+            crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+            layout::Position,
+            Terminal,
+        };
+        use unicode_width::UnicodeWidthStr;
+        for (w, h) in [(40, 16), (60, 20), (80, 24), (120, 28), (160, 29)] {
+            let mut screen = test_screen();
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut picker = Picker::models(1, vec![], Some("p/missing"), &[]);
+            let ids: Vec<_> = (0..100).map(|i| format!("p/code/{i:02}")).collect();
+            let sources: std::collections::BTreeMap<_, _> =
+                ids.iter().map(|id| (id.clone(), "Cached".into())).collect();
+            let statuses: std::collections::BTreeMap<_, _> = [
+                ("p".into(), "Stale · 12m ago · timeout · retry".into()),
+                ("q".into(), "Live · empty · now".into()),
+            ]
+            .into();
+            picker.update_catalog(ids.clone(), sources.clone(), statuses.clone(), true, true);
+            picker.paste_filter("code");
+            picker.move_cursor(30);
+            screen.overlay = Some(Overlay::Picker(picker));
+            term.draw(|f| screen.draw(f)).unwrap();
+            let frame = frame_rows(&term).join("\n");
+            assert!(
+                frame.contains("Current model not listed")
+                    && frame.contains("Cached")
+                    && frame.contains("timeout")
+                    && frame.contains("retry"),
+                "{w}x{h}\n{frame}"
+            );
+            let before = screen.overlay_hit.get().unwrap();
+            let Some(Overlay::Picker(picker)) = &mut screen.overlay else {
+                panic!()
+            };
+            let mut next = vec!["code/new".to_string()];
+            next.extend(ids);
+            picker.update_catalog(next, sources, statuses, false, true);
+            assert_eq!(picker.selected_model(), Some("p/code/30"));
+            assert_eq!(picker.filter, "code");
+            term.draw(|f| screen.draw(f)).unwrap();
+            assert_eq!(screen.overlay_hit.get().unwrap().start, before.start + 1);
+            assert!(screen.menu_key(KeyCode::F(1).into()));
+            term.draw(|f| screen.draw(f)).unwrap();
+            for (label, mods) in [
+                ("F5 refresh", KeyModifiers::NONE),
+                ("Shift+F5 all", KeyModifiers::SHIFT),
+            ] {
+                let key = KeyEvent::new(KeyCode::F(5), mods);
+                let frame = frame_rows(&term);
+                let (y, x) = frame
+                    .iter()
+                    .enumerate()
+                    .find_map(|(y, row)| row.split_once(label).map(|(left, _)| (y, left.width())))
+                    .unwrap_or_else(|| panic!("missing {label} in {}", frame.join("\n")));
+                let Some(Overlay::Picker(picker)) = &screen.overlay else {
+                    panic!()
+                };
+                assert_eq!(
+                    picker.shortcut(
+                        screen.overlay_hit.get().unwrap(),
+                        Position::new(x as u16, y as u16),
+                        &screen
+                    ),
+                    Some(key)
+                );
+                assert!(screen.overlay.as_ref().unwrap().accepts_key(
+                    screen.overlay_hit.get(),
+                    key,
+                    screen.theme
+                ));
+            }
+        }
     }
 }

@@ -6,12 +6,12 @@
    Find ▏ Provider or model                                                                         
                                                                                                     
      magpie/cli…deepseek-v4.1-flash  current · Unavailable      magpie/auto/deepseek-v4.1-flash     
-                                                                                                    
-   ❯ magpie/aut…deepseek-v4.1-flash  backup · Ready             backup · Ready                      
-                                                                Enter switches for this chat        
-     local/qwen3                     Ready                      only.                               
-                                                                                                    
-     Browse all models                                                                              
+                                                                Live · backup · Ready               
+   ❯ magpie/aut…deepseek-v4.1-flash  Live · backup · Ready                                          
+                                                                magpie · Live · 3 models · now      
+     local/qwen3                     Cached · Ready             local · Cached · 1 model · 18m      
+                                                                ago                                 
+     Browse all models                                          Enter switches for this chat onl    
                                                                                                     
                                                                                                     
                                                                                                     

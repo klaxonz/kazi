@@ -63,6 +63,7 @@ dirs = "6"
 ratatui = "0.29.0"
 crossterm = { version = "0.28.1", features = ["event-stream"] }
 fs2 = "0.4.3"
+ring = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 crossterm_winapi = "0.9.1"

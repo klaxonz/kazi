@@ -863,17 +863,6 @@ pub(super) async fn run_command(
                 screen.overlay = Some(Overlay::Picker(
                     screen.model_picker(picker_id, &sess.cfg, rows),
                 ));
-                let cfg = sess.cfg.clone();
-                let tx = bg_tx.clone();
-                tokio::spawn(async move {
-                    let rows = console::all_model_choices(
-                        &cfg,
-                        current_nick.as_deref(),
-                        Some(&current_model),
-                    )
-                    .await;
-                    let _ = tx.send(BackgroundEvent::Choices { picker_id, rows });
-                });
             } else if arg == "test" {
                 let model = screen
                     .active_model_id()

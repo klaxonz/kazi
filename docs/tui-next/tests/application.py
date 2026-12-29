@@ -322,7 +322,7 @@ def conversation(chat):
     a, b, c, d, e, receipt = positions
     assert sum("2.5k" in r for r in rows) == 1
     assert (
-        b == a + 2 and c == b + 3 and d == c + 1 and e == d + 2 and receipt == e + 2
+        b == a + 2 and c == b + 2 and d == c + 1 and e == d + 2 and receipt == e + 2
     ), (positions, rows)
     assert (
         rows[a].index("起点")

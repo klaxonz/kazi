@@ -861,6 +861,7 @@ dependencies = [
  "regex-automata",
  "regex-syntax",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "thiserror",

@@ -353,19 +353,12 @@ impl Provider for OpenAiProvider {
     }
 
     async fn model_info(&self) -> Result<Vec<super::ModelInfo>, LlmError> {
-        let mut rb = self.http.get(format!("{}/models", self.base));
-        if let Some(k) = &self.api_key {
-            rb = rb.bearer_auth(k);
-        }
-        let resp = rb.send().await?;
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let retry_after = super::retry_after_ms(&resp);
-            let body = resp.text().await.unwrap_or_default();
-            return Err(LlmError::http_with(status, &body, retry_after));
-        }
-        let v: Value = resp.json().await?;
-        Ok(super::ModelInfo::parse_list(&v))
+        super::catalog::fetch(
+            &self.base,
+            self.api_key.as_deref(),
+            super::ProviderKind::OpenAiCompat,
+        )
+        .await
     }
 }
 

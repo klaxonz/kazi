@@ -1242,7 +1242,27 @@ pub(super) fn snap_models(screen: &mut Screen) {
         screen.model_states.insert(model.clone(), ModelState::Ready);
     }
     let mut picker = screen.model_picker(1, &cfg, vec!["magpie/auto/other".into()]);
-    picker.merge_models(1, vec![]);
+    let mut rows = screen.recent_models.clone();
+    rows.push("magpie/auto/other".into());
+    let sources = rows
+        .iter()
+        .map(|id| {
+            (
+                id.clone(),
+                if id.starts_with("local/") {
+                    "Cached".into()
+                } else {
+                    "Live".into()
+                },
+            )
+        })
+        .collect();
+    let statuses = [
+        ("magpie".into(), "Live · 3 models · now".into()),
+        ("local".into(), "Cached · 1 model · 18m ago".into()),
+    ]
+    .into();
+    picker.update_catalog(rows, sources, statuses, false, false);
     screen.overlay = Some(Overlay::Picker(picker));
 }
 

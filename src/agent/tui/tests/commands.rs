@@ -95,7 +95,7 @@ fn command_argument_tab_completion() {
         vec![crate::llm::ModelInfo {
             id: "deepseek-chat".into(),
             levels: vec!["none".into(), "max".into()],
-            max_output_tokens: None,
+            ..Default::default()
         }],
     );
     s.model_provider = Some("deepseek".into());

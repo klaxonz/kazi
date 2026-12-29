@@ -83,7 +83,7 @@ pub struct Config {
 }
 
 /// `[models."<model>"]` — per-model facts kazi cannot guess.
-#[derive(Debug, Deserialize, Default, Clone)]
+#[derive(Debug, Deserialize, Default, Clone, PartialEq, Eq)]
 #[serde(default)]
 pub struct ModelCfg {
     /// The model's real context window in tokens. Without this the global

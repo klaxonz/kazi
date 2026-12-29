@@ -5,18 +5,18 @@
    Find ▏ Provider or model                                                     
                                                                                 
      magpie/clinepass/cline-pass/deepseek-v4.1-flash  current · Unavailable     
-   ❯ magpie/auto/deepseek-v4.1-flash                  backup · Ready            
-     local/qwen3                                      Ready                     
+   ❯ magpie/auto/deepseek-v4.1-flash                  Live · backup · Ready     
+     local/qwen3                                      Cached · Ready            
      Browse all models                                                          
                                                                                 
                                                                                 
                                                                                 
-                                                                                
-                                                                                
-                                                                                
     magpie/auto/deepseek-v4.1-flash                                             
-    backup · Ready                                                              
+    Live · backup · Ready                                                       
+    magpie · Live · 3 models · now                                              
+    local · Cached · 1 model · 18m ago                                          
     Enter switches for this chat only.                                          
+                                                                                
                                                                                 
                                                                                 
   ────────────────────────────────────────────────────────────────────────────  

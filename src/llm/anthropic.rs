@@ -461,21 +461,12 @@ impl Provider for AnthropicProvider {
     /// `GET /v1/models` — Anthropic lists models on the same `data[].id`
     /// envelope as OpenAI, so the parser is shared with [`super::openai`].
     async fn model_info(&self) -> Result<Vec<super::ModelInfo>, LlmError> {
-        let resp = self
-            .http
-            .get(format!("{}/v1/models", self.base))
-            .header("x-api-key", &self.api_key)
-            .header("anthropic-version", API_VERSION)
-            .send()
-            .await?;
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let retry_after = super::retry_after_ms(&resp);
-            let body = resp.text().await.unwrap_or_default();
-            return Err(LlmError::http_with(status, &body, retry_after));
-        }
-        let v: Value = resp.json().await?;
-        Ok(super::ModelInfo::parse_list(&v))
+        super::catalog::fetch(
+            &self.base,
+            Some(&self.api_key),
+            super::ProviderKind::Anthropic,
+        )
+        .await
     }
 }
 

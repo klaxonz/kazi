@@ -16,6 +16,7 @@ mod approval;
 mod clipboard;
 mod commands;
 mod composer;
+mod discovery;
 mod exit;
 mod failure;
 mod highlight;

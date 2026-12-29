@@ -84,6 +84,9 @@ impl Overlay {
         }
         if matches!(key.code, KeyCode::F(_))
             && !key.modifiers.is_empty()
+            && !(key.code == KeyCode::F(5)
+                && key.modifiers == KeyModifiers::SHIFT
+                && matches!(self, Self::Picker(p) if p.model_id().is_some() && !p.confirming()))
             && !(key.code == KeyCode::F(3)
                 && key.modifiers == KeyModifiers::SHIFT
                 && matches!(

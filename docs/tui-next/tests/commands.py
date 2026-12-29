@@ -151,7 +151,7 @@ def sessions(chat):
     source = folder / "other.json"
     original = source.read_bytes()
     names = set(folder.iterdir())
-    chat.step("/ren" + ENTER, "Rename session", "Current name · other")
+    chat.step("/ren" + ENTER, "Rename session", "Session ID · other")
     chat.step("??" + ENTER, "❯ ??", "letters or numbers")
     chat.step(CLEAR + "original" + ENTER, "❯ original", "Name in use")
     chat.step(ESC, "other", "FIRST-DONE", missing=["Rename session"])
@@ -162,10 +162,13 @@ def sessions(chat):
     chat.step(ESC, "other", "FIRST-DONE", missing=["Branch from"])
     assert names == set(folder.iterdir()) and source.read_bytes() == original
 
-    chat.step("/rename" + ENTER + "renamed" + ENTER, "Saving as renamed", "kept other")
-    assert source.read_bytes() == original
-    chat.step("/rename final-chat" + ENTER, "Saving as final-chat")
-    chat.step("/branch --from" + ENTER, "Branch from final-chat", "Choose a question")
+    chat.step("/rename" + ENTER + "renamed" + ENTER, "Renamed to renamed")
+    renamed = json.loads(source.read_bytes())
+    assert renamed["messages"] == json.loads(original)["messages"]
+    assert renamed["meta"]["title"] == "renamed" and names == set(folder.iterdir())
+    chat.step("/rename final-chat" + ENTER, "Renamed to final-chat")
+    assert json.loads(source.read_bytes())["meta"]["title"] == "final-chat"
+    chat.step("/branch --from" + ENTER, "Branch from other", "Choose a starting point")
     chat.step(ESC, "FIRST-DONE", missing=["Branch from"])
     chat.step("/branch" + ENTER + UP + ENTER, "Before question 2", "hold-output")
     chat.step("original" + ENTER, "Name in use", "❯ original")
@@ -180,10 +183,12 @@ def sessions(chat):
     assert branch["messages"] == json.loads(original)["messages"][:2]
     assert (
         json.loads((folder / "new-fork.branch").read_text(encoding="utf8"))["parent"]
-        == "final-chat"
+        == "other"
     )
     chat.step(CLEAR, "new-fork", predicate=empty_editor)
-    chat.step("/branch named" + ENTER, "Branched from new-fork", "named")
+    chat.step("/branch named" + ENTER, "New branch", "named")
+    assert not (folder / "named.json").exists()
+    chat.step(ENTER, "Branched from new-fork", "named")
     assert (folder / "named.json").exists()
     print(
         "PASS rename, branch cancellation, explicit commands, selected history and unsent prompt",
