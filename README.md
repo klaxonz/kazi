@@ -84,8 +84,8 @@ theme = "dark"                   # dark | light | nord | solarized | mono (previ
 # delegate_models = ["deepseek/deepseek-chat"]
 # max_usd_per_task = 1.00        # stop between rounds once the task costs more
 
-# Per-model facts kazi cannot guess. The window overrides the 60k global
-# default, so a 128k model keeps its memory.
+# Optional input budget. Provider limits still apply.
+# Omit this to use the discovered window and input limit.
 [models."deepseek-chat"]
 context_tokens = 128_000
 
@@ -745,10 +745,22 @@ made while an HTTP server was idle.
   time and time-to-first-token.
 - The context budget checks `[models."provider/full-id"] context_tokens`,
   the configured model name, the short name, and `agent.max_context_tokens`
-  in order. Without overrides, chat uses the smaller of the reported context
-  window and input limit when available, falling back to 60k. `/context`
-  shows which limit applies. `/compact` acts
-  when the context is over budget. `/compact force` summarizes all eligible
+  in order. Kazi caps the result at the reported input limit and the total
+  window minus this reply's output reservation. With no configured budget,
+  it uses the tightest known input bound, falling back to 60k. `kazi run`
+  can reuse fresh cached limits without an extra network request.
+- In a 1,000,000-token window, an OpenAI-compatible model advertising up to
+  384,000 output tokens still has a 1,000,000 input budget by default if
+  its input limit allows it. `/output 64000` reduces that budget to 936,000.
+  Anthropic reserves its required output parameter, normally 4,096.
+  `!` marks a limit conflict. `/context` explains the adjustment.
+- Before each request, including the first request after a switch, Kazi
+  checks the estimated prompt size against 80% of the effective budget.
+  At that point it tries to summarize older turns toward 60%. A failed
+  automatic summary can trim unpinned older turns that exceed the budget.
+  If a known input limit still cannot be met, the prompt stays in history
+  for recovery. A catalog refresh by itself never compacts a conversation.
+  `/compact` acts when the context is over budget. `/compact force` summarizes all eligible
   older turns. Both replace those turns only after receiving a summary. A
   failed request or cancellation with `Esc` preserves the conversation.
   `/context` shows the budget source, remaining tokens, estimate, measured

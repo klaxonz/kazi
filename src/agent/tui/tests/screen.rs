@@ -446,7 +446,10 @@ fn a_sixty_column_draft_uses_padding_before_clipping_the_model() {
     s.mode = PermissionMode::ReadOnly;
     s.input.insert_str("保留草稿\n确认第二行");
     let mut term = Terminal::new(TestBackend::new(60, 20)).unwrap();
-    for (max, used, pct, limit) in [(60_000, 540, "0.9%", "60k"), (128_000, 20, "<0.1%", "128k")] {
+    for (max, used, pct, limit) in [
+        (60_000, 540, "~0.9%", "60k"),
+        (128_000, 20, "~<0.1%", "128k"),
+    ] {
         s.max_context = max;
         s.est_tokens = used;
         term.draw(|f| s.draw(f)).unwrap();
@@ -470,6 +473,33 @@ fn a_sixty_column_draft_uses_padding_before_clipping_the_model() {
             );
         }
         assert!(rows[18].contains("保留草稿") && rows[19].contains("确认第二行"));
+    }
+}
+
+#[test]
+fn context_meter_keeps_the_effective_budget_and_marks_capped_estimates() {
+    let mut s = test_screen();
+    s.budget_warning = true;
+    s.max_context = 60_000;
+    s.est_tokens = 48_000;
+    for width in [40, 60, 80, 120, 160] {
+        let mut term = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let frame = frame_rows(&term).join("\n");
+        assert!(frame.contains("!~80%") && frame.contains("60k"), "{frame}");
+        assert_eq!(
+            s.composer_hits.borrow().at(position_of(&term, "!~80%")),
+            Some(ComposerAction::Command("context"))
+        );
+        if width >= 120 {
+            assert!(
+                frame.contains("~48k/60k") && frame.contains("~12k left"),
+                "{frame}"
+            );
+        }
+        if width == 160 {
+            assert!(frame.contains("compact due"), "{frame}");
+        }
     }
 }
 

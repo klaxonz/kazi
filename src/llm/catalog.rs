@@ -36,7 +36,7 @@ impl ModelInfo {
         let limit = |keys: &[&str]| {
             keys.iter()
                 .filter_map(|key| row.pointer(key))
-                .find(|v| !v.is_null())
+                .find(|v| !v.is_null() && v.as_u64() != Some(0))
                 .map(|value| {
                     value
                         .as_u64()

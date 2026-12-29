@@ -517,7 +517,13 @@ class Discovery(unittest.TestCase):
             missing=["Refreshing"],
         )
         chat.step(ESC, ACTIVE)
-        chat.step("/context" + ENTER, "82000", missing=["98000", "124000"])
+        chat.step(
+            "/context" + ENTER,
+            "/ 82000 tokens",
+            f'models."{ACTIVE}".context_tokens',
+            "Window        98000 tokens",
+            missing=["/ 98000 tokens", "124000"],
+        )
         chat.step(ESC, ACTIVE)
         chat.step("/output" + ENTER, "Model maximum 11000")
         self.counts(2)

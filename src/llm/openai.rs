@@ -33,6 +33,7 @@ pub struct OpenAiProvider {
     model: String,
     api_key: Option<String>,
     tuning: super::Tuning,
+    max_tokens: std::sync::atomic::AtomicU32,
 }
 
 impl OpenAiProvider {
@@ -48,6 +49,7 @@ impl OpenAiProvider {
             model: settings.model.clone(),
             api_key: settings.api_key.clone(),
             tuning: settings.tuning.clone(),
+            max_tokens: std::sync::atomic::AtomicU32::new(settings.tuning.max_tokens.unwrap_or(0)),
         }
     }
 
@@ -127,6 +129,9 @@ impl OpenAiProvider {
 
     fn wire_request(&self, req: &LlmRequest, stream: bool) -> Value {
         let tuning = &self.tuning;
+        let limit =
+            std::num::NonZeroU32::new(self.max_tokens.load(std::sync::atomic::Ordering::Relaxed))
+                .map(|n| n.get());
         let mut body = json!({
             "model": self.model,
             "stream": stream,
@@ -135,7 +140,7 @@ impl OpenAiProvider {
         if let Some(t) = tuning.temperature {
             body["temperature"] = json!(t);
         }
-        if let Some(n) = tuning.max_tokens {
+        if let Some(n) = limit {
             body["max_tokens"] = json!(n);
         }
         if let Some(effort) = &tuning.reasoning_effort {
@@ -214,6 +219,11 @@ impl Provider for OpenAiProvider {
 
     fn model_hint(&self) -> String {
         self.model.clone()
+    }
+
+    fn set_max_tokens(&self, limit: Option<u32>) {
+        self.max_tokens
+            .store(limit.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     }
 
     fn reasoning_effort(&self) -> Option<&str> {

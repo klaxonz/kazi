@@ -2,6 +2,7 @@
 //! implementations. No agent framework, no SDK — just HTTP and JSON.
 
 pub mod anthropic;
+pub(crate) use anthropic::MAX_TOKENS as ANTHROPIC_DEFAULT_OUTPUT;
 mod catalog;
 pub mod mock;
 pub mod ollama;
@@ -181,6 +182,10 @@ pub trait Provider: Send + Sync {
     fn reasoning_effort(&self) -> Option<&str> {
         None
     }
+
+    /// Apply new output limits at a round boundary without replacing the
+    /// active endpoint, credential, retry state or reasoning selection.
+    fn set_max_tokens(&self, _limit: Option<u32>) {}
 
     /// Complete a round without streaming.
     async fn complete(&self, req: LlmRequest) -> Result<LlmResponse, LlmError>;

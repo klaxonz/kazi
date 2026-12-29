@@ -142,6 +142,28 @@ impl Cached {
     }
 }
 
+/// Headless runs reuse the same verified, fresh route metadata without
+/// introducing a blocking catalog request into scripted invocations.
+pub(crate) fn hydrate(cfg: &mut crate::config::Config) {
+    let Some(dir) = crate::config::state_dir() else {
+        return;
+    };
+    let now = timestamp() / 1_000_000_000;
+    for nick in cfg.nicks() {
+        let Ok(settings) = cfg.settings_for_nick(&nick) else {
+            continue;
+        };
+        let path = dir
+            .join("models-v1")
+            .join(format!("{}.json", key(&nick, &settings)));
+        if let Some(entry) = Cached::load(&path).filter(|c| !c.stale(now)) {
+            cfg.record_model_info(&nick, entry.rows.clone());
+            cfg.cached_routes
+                .extend(entry.rows.into_iter().map(|m| format!("{nick}/{}", m.id)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

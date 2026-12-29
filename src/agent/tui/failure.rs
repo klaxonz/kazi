@@ -73,6 +73,12 @@ impl Failure {
                 "Review the partial result before continuing or increasing the output budget.",
                 None,
             ),
+            AgentError::ContextFull { used, budget } => Self::new(
+                "Context full",
+                format!("Estimated input {used} tokens exceeds the {budget} token budget."),
+                "Shorten the request or switch to a larger model.",
+                Some(Remedy::Model),
+            ),
             AgentError::RoundsExceeded(limit) => Self::new(
                 "Round limit reached",
                 format!("The task used all {limit} rounds."),

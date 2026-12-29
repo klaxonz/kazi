@@ -1,7 +1,7 @@
 //! One independent discovery stream per provider. The picker and settings
 //! consume the same full snapshot, even if no overlay was open at delivery.
-mod cache;
 use super::{overlay::Overlay, runtime::BackgroundEvent, Screen, SessionState};
+use crate::agent::model_cache as cache;
 use crate::{
     config::Config,
     llm::{self, ProviderSettings},
@@ -246,9 +246,19 @@ impl Discovery {
             return false;
         }
         sess.cfg.capabilities.clear();
+        sess.cfg.cached_routes.clear();
         for (nick, source) in &self.sources {
             sess.cfg
                 .record_model_info(nick, source.snapshot.rows.clone());
+            if !source.live {
+                sess.cfg.cached_routes.extend(
+                    source
+                        .snapshot
+                        .rows
+                        .iter()
+                        .map(|m| format!("{nick}/{}", m.id)),
+                );
+            }
         }
         screen.loading_levels = screen
             .model_provider

@@ -721,7 +721,7 @@ pub(super) async fn run_command(
             sess.session_name = name.clone();
             screen.change_session(name);
             screen.enter_project(a, sess);
-            screen.est_tokens = a.history.estimate_tokens();
+            screen.sync_context(a);
             screen.transcript.clear();
             if screen.state.enabled {
                 screen.restore_state(a);

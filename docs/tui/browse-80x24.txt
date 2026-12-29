@@ -20,5 +20,5 @@
      the model loses the instructions it got at the start.                      
                                                                                 
      i edit  Enter preview  y copy  Turn 8  a answer  [ prev       ↓ 42 new     
-  ╭─ ◎ deepseek-chat  Edit                         96.6% ━━━━━━━━━━━━━─ 60k ─╮  
+  ╭─ ◎ deepseek-chat  Edit        ~96.6% ━━━━━━━━━━━━━─ ~58k/60k · ~2k left ─╮  
   ╰─                                                                        ─╯  

@@ -145,24 +145,53 @@ fn render_context(agent: &Agent, panel: bool) -> String {
     }
 
     let h = &agent.history;
-    let budget = agent.max_context_tokens().max(1);
+    let limits = agent.context_budget();
+    let budget = limits.effective;
     let sys = h
         .system
         .as_deref()
-        .map(|s| s.chars().count() as u64 / 4)
+        .map(|s| (s.chars().count() as u64 / 4).max(1))
         .unwrap_or(0);
     // messages only: `estimate_tokens()` would fold the system prompt in again
     let hist = h.estimate_msgs_tokens();
-    let specs = agent.registry().specs();
-    let tools: u64 = specs
-        .iter()
-        .map(|t| (t.name.len() + t.description.len() + t.parameters.to_string().len()) as u64 / 4)
-        .sum();
+    let specs = agent.request_tools();
+    let tools = Agent::tool_weight(&specs);
     let calib = agent.token_calib();
     // the same calibrated number the footer bar and the compaction trigger use
     let calibrated = agent.calibrated_est_tokens();
-    let percent = calibrated.saturating_mul(100) / budget;
+    let percent = context_percent(calibrated, budget);
     let left = budget.saturating_sub(calibrated);
+    let threshold = crate::agent::compact_threshold(budget);
+    let current = format!("{}/{}", agent.nick(), agent.provider_model());
+    let mut capabilities = String::new();
+    if let Some(warning) = &limits.warning {
+        capabilities.push_str(&format!("Warning       {warning}\n"));
+    }
+    capabilities.push_str(&format!("Route         {current}\n"));
+    if let Some(origin) = &limits.origin {
+        capabilities.push_str(&format!("Limits via    {origin}\n"));
+    }
+    if limits.window.is_none() && limits.max_input.is_none() && limits.max_output.is_none() {
+        capabilities.push_str("Window        unknown · input/output limits unknown\n");
+    } else {
+        let value =
+            |v: Option<u64>| v.map_or_else(|| "unknown".to_owned(), |n| format!("{n} tokens"));
+        let after_reserve = limits
+            .window
+            .filter(|_| limits.reserve > 0)
+            .map(|n| format!(" · {} after reserve", n.saturating_sub(limits.reserve)))
+            .unwrap_or_default();
+        capabilities.push_str(&format!(
+            "Window        {}{after_reserve}\nMax input     {}\nMax output    {}\n",
+            value(limits.window),
+            value(limits.max_input),
+            value(limits.max_output.map(u64::from))
+        ));
+    }
+    capabilities.push_str(&format!(
+        "Reserved      {} for this reply\n",
+        limits.reserve
+    ));
 
     let summary_blocks = h
         .system
@@ -209,7 +238,6 @@ fn render_context(agent: &Agent, panel: bool) -> String {
     let stats = agent.context_stats();
     let mut out = if panel {
         let count = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
-        let used = context_percent(calibrated, budget);
         let measured = match agent.measured_prompt_tokens() {
             Some(n) => format!("{} measured · scale ×{calib:.2}", count(n, "token")),
             None => "Not measured yet · ~4 chars per token".into(),
@@ -223,24 +251,27 @@ fn render_context(agent: &Agent, panel: bool) -> String {
             )
         };
         format!(
-            "~{calibrated} / {budget} tokens   {used}   ~{left} left\n\
+            "~{calibrated} / {budget} tokens   {percent}   ~{left} left\n\
              Limit from    {}\n\
-             Last prompt   {measured}\n\n\
-             System        ~{sys} tokens{summary_note}\n\
+             Last prompt   {measured}\n\
+             Auto-compact at {}% · {threshold} tokens · target {}% · /compact\n\
+             {capabilities}System        ~{sys} tokens{summary_note}\n\
              History       ~{hist} tokens · {}\n\
-             Tools         ~{tools} tokens · {} available\n\n\
+             Tools         ~{tools} tokens · {} definitions\n\
              Latest turn   ~{newest_tokens} tokens · kept\n\
              Trim first    ~{droppable_tokens} tokens · {}\n\
              Pinned        {pins}\n",
-            agent.context_budget_source(),
+            limits.source,
+            Agent::compact_threshold_percent(),
+            Agent::compact_target_percent(),
             count(h.msgs_len() as u64, "message"),
             specs.len(),
             count(droppable_msgs as u64, "message")
         )
     } else {
         let mut text = format!(
-            "context\n  budget     {budget} tokens — {}\n  estimate   ~{calibrated} / {budget} ({percent}%) · ~{left} left{}\n    system   ~{sys} tokens{summary_note}\n    history  ~{hist} tokens ({} messages)\n    tools    ~{tools} tokens ({} in catalog)\n",
-            agent.context_budget_source(),
+            "context\n  budget     {budget} tokens — {}\n  estimate   ~{calibrated} / {budget} ({percent}) · ~{left} left{}\n{capabilities}    system   ~{sys} tokens{summary_note}\n    history  ~{hist} tokens ({} messages)\n    tools    ~{tools} tokens ({} definitions)\n",
+            limits.source,
             if (calib - 1.0).abs() > f64::EPSILON {
                 format!(" · estimate ×{calib:.2}")
             } else {
@@ -329,16 +360,10 @@ fn render_context(agent: &Agent, panel: bool) -> String {
     }
 
     // --- estimate vs. reality ------------------------------------------
-    if panel {
-        out.push_str(&format!(
-            "\nAuto-compact at {}% · target {}% · /compact\n",
-            Agent::compact_threshold_percent(),
-            Agent::compact_target_percent(),
-        ));
-    } else {
+    if !panel {
         if let Some(measured) = agent.measured_prompt_tokens() {
             out.push_str(&format!(
-                "\n  measured   last round billed {measured} prompt tokens; estimate ×{calib:.2} → ~{calibrated} / {budget} ({percent}%, ~{left} left)\n"
+                "\n  measured   last round billed {measured} prompt tokens · estimate ×{calib:.2} → ~{calibrated} / {budget} ({percent}, ~{left} left)\n"
             ));
         } else {
             out.push_str(
@@ -346,12 +371,11 @@ fn render_context(agent: &Agent, panel: bool) -> String {
             );
         }
         out.push_str(&format!(
-            "  policy     auto-compact at {}% of the budget (down to {}%); over-budget rounds plain-trim oldest-first, /compact summarizes instead\n",
+            "  policy     auto-compact at {}% of the budget ({threshold} tokens, target {}%) · /compact to summarize manually\n",
             Agent::compact_threshold_percent(),
             Agent::compact_target_percent()
         ));
     }
-    let current = format!("{}/{}", agent.nick(), agent.provider_model());
     if let Some((id, tokens, source)) = agent.fallback_budget().filter(|(id, _, _)| id != &current)
     {
         out.push_str(&format!(
@@ -522,7 +546,7 @@ mod tests {
     fn context_report_answers_remaining_and_where_the_budget_came_from() {
         use crate::llm::Message;
         let mut agent = report_agent(1_000);
-        agent.budget_source = "agent.max_context_tokens".into();
+        agent.context_budget.source = "agent.max_context_tokens".into();
         agent.history.push(Message::user("filler ".repeat(200)));
         agent.history.push(Message::assistant("answer"));
 
@@ -568,6 +592,47 @@ mod tests {
         assert_eq!(
             context_percent(u64::MAX, 1),
             format!("{}%", u128::from(u64::MAX) * 100)
+        );
+    }
+
+    #[test]
+    fn context_views_share_provider_limits_output_reserve_and_compaction_boundary() {
+        let mut agent = report_agent(976_000);
+        let limits = &mut agent.context_budget;
+        limits.source = "discovered demo/route · context_tokens".into();
+        limits.window = Some(1_000_000);
+        limits.max_input = Some(1_000_000);
+        limits.max_output = Some(384_000);
+        limits.reserve = 24_000;
+        limits.origin = Some("live".into());
+        agent.measured_prompt = Some(3_200);
+        agent.token_calib = 1.25;
+        let used = agent.calibrated_est_tokens();
+        let percent = context_percent(used, 976_000);
+        let left = 976_000u64.saturating_sub(used);
+        for report in [context_panel(&agent), context_report(&agent)] {
+            for needle in [
+                "discovered demo/route · context_tokens",
+                "Limits via    live",
+                "Window        1000000 tokens · 976000 after reserve",
+                "Max input     1000000 tokens",
+                "Max output    384000 tokens",
+                "Reserved      24000 for this reply",
+                "780800 tokens",
+                &format!("~{used} / 976000"),
+                &percent,
+                &format!("~{left} left"),
+            ] {
+                assert!(report.contains(needle), "missing {needle} in {report}");
+            }
+        }
+        agent.context_budget.warning = Some("Configured input 2000000 limited to 976000".into());
+        agent.context_budget.origin = Some("cache".into());
+        let panel = context_panel(&agent);
+        assert!(
+            panel.contains("Warning       Configured input 2000000 limited to 976000")
+                && panel.contains("Limits via    cache"),
+            "{panel}"
         );
     }
 
@@ -737,7 +802,7 @@ context_tokens = 24000
             .filter_map(|size| size.trim().parse::<usize>().ok())
         {
             let mut agent = report_agent(200_000);
-            agent.budget_source = "models.\"bench\".context_tokens".into();
+            agent.context_budget.source = "models.\"bench\".context_tokens".into();
             for i in 0..size {
                 match i % 3 {
                     0 => agent

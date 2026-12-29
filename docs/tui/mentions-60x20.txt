@@ -16,5 +16,5 @@
     ❯ src/agent/context.rs                                  
       src/agent/context/                                    
                                                             
-  ╭─ ◕ deepseek-v4.1-flash  Edit     6.4% ━───────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash  Edit    ~6.4% ━───────── 1M ─╮  
   ╰─ Review @src/agent/co before running the tests      ─╯  

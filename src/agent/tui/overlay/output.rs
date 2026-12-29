@@ -615,6 +615,19 @@ impl OutputView {
         self
     }
 
+    pub(in crate::agent::tui) fn refresh_context(&mut self, agent: &crate::agent::Agent) {
+        if matches!(self.kind, Kind::Context) {
+            let raw = crate::agent::console::context_panel(agent);
+            if self.raw != raw {
+                let mut next = Self::document("Context".into(), raw, Kind::Context);
+                let _ = next.search(&self.find.query);
+                next.offset = self.offset;
+                next.find.editing = self.find.editing.clone();
+                *self = next;
+            }
+        }
+    }
+
     pub(in crate::agent::tui) fn document(title: String, raw: String, kind: Kind) -> Self {
         let display = raw
             .chars()

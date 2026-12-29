@@ -525,7 +525,7 @@ impl Screen {
             44..100 => 2,
             _ => 3,
         };
-        let min_left = mode.width() + gap + model.width().min(6);
+        let min_left = mode.width() + gap + model.width().min(if width < 30 { 3 } else { 6 });
         let full_left = model.width() + 1 + effort.width() + gap + mode.width();
         // Keep the project in place as the percentage gains a digit. Even
         // with a long path, leave a visible break before the context meter.
@@ -541,16 +541,56 @@ impl Screen {
         let project_width = location.as_ref().map_or(0, |p| p.width() + gap);
         if self.max_context > 0 && width >= min_left + 4 {
             let pct = crate::agent::console::context_percent(self.est_tokens, self.max_context);
-            let color = if u128::from(self.est_tokens) * 5 < u128::from(self.max_context) * 3 {
+            let due = self.est_tokens >= crate::agent::compact_threshold(self.max_context);
+            let color = if due {
+                t.err
+            } else if u128::from(self.est_tokens) * 5 < u128::from(self.max_context) * 3 {
                 t.accent
             } else {
                 t.usage_color(self.est_tokens, self.max_context)
             };
             let space = width.saturating_sub(min_left + 2);
-            let mut meter = Line::styled(pct, Style::default().fg(color));
+            // The next prompt is always estimated. Its previous measured
+            // size, calibration and any configured cap are in /context.
+            let mut meter = Line::default();
+            if self.budget_warning && pct.width() + 2 <= space {
+                meter.push_span(Span::styled(
+                    "!",
+                    Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
+                ));
+            }
+            meter.push_span(Span::styled(format!("~{pct}"), Style::default().fg(color)));
             if meter.width() + limit.width() < space {
                 let reserve = full_left + project_width + if location.is_some() { 6 } else { 4 };
-                let spare = width.saturating_sub(reserve + meter.width() + limit.width() + 2);
+                let mut spare = width.saturating_sub(reserve + meter.width() + limit.width() + 2);
+                let mut counts = limit;
+                let mut detail = String::new();
+                if spare >= 12 {
+                    let used = format!("~{}/", compact_count(self.est_tokens));
+                    if used.width() + 6 <= spare {
+                        spare -= used.width();
+                        counts.insert_str(0, &used);
+                        let left = compact_count(self.max_context.saturating_sub(self.est_tokens));
+                        let remaining = format!("{}~{left} left", t.separator());
+                        if remaining.width() + 6 <= spare {
+                            spare -= remaining.width();
+                            detail.push_str(&remaining);
+                            let trigger = if due {
+                                "compact due".to_owned()
+                            } else {
+                                format!(
+                                    "compact at {}%",
+                                    crate::agent::Agent::compact_threshold_percent()
+                                )
+                            };
+                            if trigger.width() + t.separator().width() + 6 <= spare {
+                                spare -= trigger.width() + t.separator().width();
+                                detail.push_str(t.separator());
+                                detail.push_str(&trigger);
+                            }
+                        }
+                    }
+                }
                 if spare >= 6 {
                     meter.push_span(" ");
                     let length = spare.min((width / 5).clamp(6, 24)) as u16;
@@ -559,7 +599,8 @@ impl Screen {
                     );
                 }
                 meter.push_span(" ");
-                meter.push_span(Span::styled(limit, Style::default().fg(t.accent)));
+                meter.push_span(Span::styled(counts, Style::default().fg(t.accent)));
+                meter.push_span(Span::styled(detail, Style::default().fg(t.dim)));
             }
             if meter.width() <= space {
                 bar.place(meter, Some(Action::Command("context")), true);

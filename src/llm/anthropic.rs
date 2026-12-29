@@ -40,6 +40,7 @@ pub struct AnthropicProvider {
     model: String,
     api_key: String,
     tuning: super::Tuning,
+    max_tokens: std::sync::atomic::AtomicU32,
 }
 
 impl AnthropicProvider {
@@ -55,6 +56,7 @@ impl AnthropicProvider {
             model: settings.model.clone(),
             api_key: settings.api_key.clone().unwrap_or_default(),
             tuning: settings.tuning.clone(),
+            max_tokens: std::sync::atomic::AtomicU32::new(settings.tuning.max_tokens.unwrap_or(0)),
         }
     }
 
@@ -196,11 +198,14 @@ impl AnthropicProvider {
 
     fn wire_request(&self, req: &LlmRequest, stream: bool) -> Value {
         let tuning = &self.tuning;
+        let limit =
+            std::num::NonZeroU32::new(self.max_tokens.load(std::sync::atomic::Ordering::Relaxed))
+                .map(|n| n.get());
         let (system, messages) = Self::wire(&req.messages);
         let mut body = json!({
             "model": self.model,
             // Messages requires a positive budget even without a user limit.
-            "max_tokens": tuning.max_tokens.unwrap_or(MAX_TOKENS),
+            "max_tokens": limit.unwrap_or(MAX_TOKENS),
             "stream": stream,
             "messages": messages,
         });
@@ -286,6 +291,11 @@ impl Provider for AnthropicProvider {
 
     fn model_hint(&self) -> String {
         self.model.clone()
+    }
+
+    fn set_max_tokens(&self, limit: Option<u32>) {
+        self.max_tokens
+            .store(limit.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     }
 
     fn reasoning_effort(&self) -> Option<&str> {
@@ -502,6 +512,7 @@ mod tests {
             base: DEFAULT_BASE_URL.into(),
             model: "m".into(),
             api_key: "k".into(),
+            max_tokens: std::sync::atomic::AtomicU32::new(tuning.max_tokens.unwrap_or(0)),
             tuning,
         }
     }

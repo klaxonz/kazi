@@ -336,7 +336,11 @@ async fn fallback_starts_the_backup_with_its_own_calibration_and_budget() {
     assert_eq!(agent.run_task("second", |_| {}).await.unwrap(), "ok");
     // the ratio described the primary's tokenizer; the backup starts clean
     assert_eq!(agent.token_calib(), 1.0);
-    assert_eq!(agent.measured_prompt_tokens(), None);
+    assert_eq!(
+        agent.measured_prompt_tokens(),
+        Some(10),
+        "only the backup prompt was measured"
+    );
     assert_eq!(agent.max_context_tokens(), 24_000);
     assert!(
         agent.context_budget_source().contains("\"backup\""),

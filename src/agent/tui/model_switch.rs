@@ -586,8 +586,7 @@ pub(super) async fn switch_agent(
     std::mem::swap(&mut agent.history, &mut active.history);
     agent.context_stats = std::mem::take(&mut active.context_stats);
     screen.max_rounds = agent.max_rounds();
-    screen.max_context = agent.max_context_tokens();
-    screen.est_tokens = agent.calibrated_est_tokens();
+    screen.sync_context(&agent);
     if model_changed {
         screen.remember_recent(format!("{}/{}", agent.nick(), screen.provider_model));
         // The status line temporarily replaces the shortened model with its full route.

@@ -53,5 +53,5 @@
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
-  ╭─ ◎ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                                                                               0% ──────────────────────── 60k ─╮  
+  ╭─ ◎ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                                              ~0% ──────────────────────── ~0/60k · ~60k left · compact at 80% ─╮  
   ╰─                                                                                                                                                                                                          ─╯  

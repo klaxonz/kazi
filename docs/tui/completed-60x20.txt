@@ -16,5 +16,5 @@
                                                             
                                                             
                                                             
-  ╭─ ◎ deepseek-chat  Edit            0% ────────── 60k ─╮  
+  ╭─ ◎ deepseek-chat  Edit        ~0% ────────── ~0/60k ─╮  
   ╰─                                                    ─╯  

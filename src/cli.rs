@@ -1105,7 +1105,8 @@ async fn run_once(
     fmt: OutputFmt,
     cfg_path: Option<&Path>,
 ) -> anyhow::Result<u8> {
-    let (cfg, _) = config::load(cfg_path)?;
+    let (mut cfg, _) = config::load(cfg_path)?;
+    crate::agent::model_cache::hydrate(&mut cfg);
     let mode = startup_mode(&cfg, args);
     // `run` is the scripting/CI path: fail fast with an actionable message
     // instead of agent-construction warnings + a mid-stream 401.

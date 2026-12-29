@@ -76,6 +76,8 @@ pub struct Config {
     /// Live provider metadata, indexed by exact provider/model route.
     #[serde(skip)]
     pub capabilities: BTreeMap<String, crate::llm::ModelInfo>,
+    #[serde(skip)]
+    pub cached_routes: std::collections::BTreeSet<String>,
     /// nickname → entry; BTreeMap keeps stable ordering for errors and `first`.
     pub providers: BTreeMap<String, ProviderEntry>,
     /// `[[hooks]]`: project commands around tool calls and tasks.
@@ -255,7 +257,8 @@ impl Config {
             reasoning_effort: row
                 .and_then(|r| r.reasoning_effort.clone())
                 .filter(|s| !s.is_empty() && s != "default"),
-            max_tokens: row.and_then(|r| r.max_output_tokens).filter(|n| *n > 0),
+            max_tokens: crate::agent::ContextBudget::resolve(self, nick, model)
+                .request_max_tokens(),
             temperature: None,
         }
     }
@@ -263,6 +266,7 @@ impl Config {
     pub(crate) fn record_model_info(&mut self, nick: &str, rows: Vec<crate::llm::ModelInfo>) {
         let prefix = format!("{nick}/");
         self.capabilities.retain(|key, _| !key.starts_with(&prefix));
+        self.cached_routes.retain(|key| !key.starts_with(&prefix));
         for row in rows {
             self.capabilities.insert(format!("{prefix}{}", row.id), row);
         }

@@ -188,6 +188,7 @@ impl Agent {
             return None;
         }
         backup.cancel = self.cancel.clone();
+        backup.capability_updates = self.capability_updates.take();
         // The running task's accounting survives the rebuild: usage, cost,
         // the conversation's trim/compaction ledger, and the switch count.
         // `token_calib`/`measured_prompt` deliberately do NOT move — they
@@ -211,7 +212,7 @@ impl Agent {
             reason,
             description: self.provider.describe(),
             effort: self.provider.reasoning_effort().map(str::to_owned),
-            context_tokens: self.max_context_tokens,
+            context_tokens: self.context_budget.effective,
         })
     }
 
@@ -341,24 +342,7 @@ impl Agent {
             let (content, calls) = if let Some(call) = retry.take() {
                 (None, vec![call])
             } else {
-                let mut req = LlmRequest {
-                    messages: self.history.messages(),
-                    tools: self.registry.specs(),
-                };
-                if let Some(runner) = &self.ctx.subagent {
-                    let options = runner.models();
-                    if !options.is_empty() {
-                        if let Some(tool) =
-                            req.tools.iter_mut().find(|tool| tool.name == "delegate")
-                        {
-                            tool.parameters["properties"]["model"]["enum"] =
-                                serde_json::json!(options);
-                        }
-                    }
-                } else {
-                    req.tools.retain(|tool| tool.name != "delegate");
-                }
-                output.prepare(&mut req);
+                let mut req = self.prepare_request(&output, &mut on_event).await?;
                 // Retain exactly the text delivered to the user if the stream
                 // breaks. Tool arguments are private to the provider until a
                 // complete response has passed whole-batch validation below.
@@ -366,10 +350,12 @@ impl Agent {
                 let mut result = self.stream_round(&req, &mut on_event, &mut visible).await;
                 if round == 0 && visible.is_empty() {
                     if let Err(error) = &result {
+                        self.receive_capabilities();
                         if let Some(event) = self.fallback_after(error, has_images) {
                             on_event(event);
-                            // nothing of the failed first round was appended, so
-                            // the same request is re-issued (not replayed)
+                            // A smaller backup may need to summarize first.
+                            // Rebuild the request from the surviving history.
+                            req = self.prepare_request(&output, &mut on_event).await?;
                             result = if self.cancelled() {
                                 Err(AgentError::Cancelled)
                             } else {
@@ -391,7 +377,7 @@ impl Agent {
                 self.usage.add(&resp.usage);
                 // history still matches what was just sent: calibrate here, not
                 // after the answer's own turn is pushed
-                self.observe_prompt_tokens(&resp.usage);
+                self.observe_prompt_tokens(&resp.usage, &req);
                 if let Some(price) = &self.price {
                     if let Some(cost) = price.cost(&resp.usage) {
                         self.cost_usd += cost;
@@ -773,28 +759,86 @@ impl Agent {
                     }
                 }
             }
-            self.trim_context(None);
             if let (Some(budget), Some(spent)) = (self.max_usd_per_task, self.cost_usd()) {
                 if spent >= budget {
                     return Err(AgentError::BudgetExceeded { spent, budget });
                 }
             }
-
-            // Proactive compaction AFTER the tool round (before the next
-            // provider call): once history sits at ≥80% of the budget, older
-            // turns become a summary instead of the next trim silently
-            // dropping them. Placed here — not at loop top — so the ordering
-            // with the scripted-provider test responses stays intuitive.
-            let cancel = self.cancel.clone();
-            if cancel_aware(&cancel, self.maybe_auto_compact(&mut on_event))
-                .await
-                .is_none()
-            {
-                self.stop_jobs();
-                return Err(AgentError::Cancelled);
-            }
         }
         Err(AgentError::RoundsExceeded(self.max_rounds))
+    }
+
+    /// Estimate the same schema we actually send, including delegate routes.
+    pub(super) fn request_tools(&self) -> Vec<crate::llm::ToolSpec> {
+        let mut tools = self.registry.specs();
+        if let Some(runner) = &self.ctx.subagent {
+            let options = runner.models();
+            if !options.is_empty() {
+                if let Some(tool) = tools.iter_mut().find(|tool| tool.name == "delegate") {
+                    tool.parameters["properties"]["model"]["enum"] = serde_json::json!(options);
+                }
+            }
+        } else {
+            tools.retain(|tool| tool.name != "delegate");
+        }
+        tools
+    }
+
+    fn receive_capabilities(&mut self) {
+        let updated = self.capability_updates.as_mut().and_then(|rx| {
+            rx.has_changed()
+                .unwrap_or(false)
+                .then(|| rx.borrow_and_update().clone())
+        });
+        if let Some(cfg) = updated {
+            self.refresh_capabilities(&cfg);
+        }
+    }
+
+    async fn prepare_request(
+        &mut self,
+        output: &super::output::Output,
+        on_event: &mut impl FnMut(AgentEvent),
+    ) -> Result<LlmRequest, AgentError> {
+        self.receive_capabilities();
+        let cancel = self.cancel.clone();
+        // Continuations send a repair instruction and may omit tools.
+        // Price that exact suffix before deciding how much history to keep.
+        let mut req = LlmRequest {
+            messages: vec![],
+            tools: self.request_tools(),
+        };
+        output.prepare(&mut req);
+        let overhead = Self::tool_weight(&req.tools)
+            + req
+                .messages
+                .iter()
+                .map(super::context::estimate_msg_tokens)
+                .sum::<u64>();
+        if cancel_aware(&cancel, self.compact_before_request(overhead, on_event))
+            .await
+            .is_none()
+            || self.cancelled()
+        {
+            self.stop_jobs();
+            return Err(AgentError::Cancelled);
+        }
+        let used = self.estimate_with(overhead);
+        let limits = &self.context_budget;
+        // A local trim target can be exceeded by a single pinned turn. A
+        // known provider cap cannot. Keep the conversation for recovery.
+        if used > self.context_budget.effective
+            && (limits.max_input.is_some() || limits.window.is_some())
+        {
+            return Err(AgentError::ContextFull {
+                used,
+                budget: self.context_budget.effective,
+            });
+        }
+        let mut history = self.history.messages();
+        history.append(&mut req.messages);
+        req.messages = history;
+        Ok(req)
     }
 
     /// Only streamed output prevents a replay. A preparation count alone

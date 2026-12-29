@@ -281,7 +281,7 @@ impl Screen {
                 plan.replace(Vec::new());
             }
             self.change_session(self.session_name.clone());
-            self.est_tokens = agent.history.estimate_tokens();
+            self.sync_context(agent);
             replay_history(self, agent);
             if self.input.text.is_empty() && self.input.saved_draft().0.is_empty() {
                 if let Some(draft) = &s.draft {

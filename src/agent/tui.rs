@@ -170,6 +170,8 @@ struct Screen {
     total_prompt: u64,
     tasks_done: u32,
     est_tokens: u64,
+    budget_warning: bool,
+    capability_updates: Option<tokio::sync::watch::Sender<std::sync::Arc<crate::config::Config>>>,
     /// Apply input against the actual layout of the next frame, once.
     pending_scroll: std::cell::Cell<isize>,
     /// New rows that arrived while the reader was scrolled up.
@@ -357,6 +359,8 @@ impl Screen {
             total_prompt: 0,
             tasks_done: 0,
             est_tokens: 0,
+            budget_warning: false,
+            capability_updates: None,
             pending_scroll: Default::default(),
             new_lines: std::cell::Cell::new(0),
             highlight: std::cell::Cell::new(None),

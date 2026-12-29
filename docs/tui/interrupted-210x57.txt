@@ -53,5 +53,5 @@
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
-  ╭─ ◕ deepseek-v4.1-flash   📁 ~/Code/kazi  ⑂ main   Edit                                                                                                                   6.4% ━─────────────────────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash   📁 ~/Code/kazi  ⑂ main   Edit                                                                               ~6.4% ━─────────────────────── ~64k/1M · ~936k left · compact at 80% ─╮  
   ╰─                                                                                                                                                                                                          ─╯  

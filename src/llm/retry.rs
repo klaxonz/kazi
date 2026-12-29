@@ -225,6 +225,10 @@ impl Provider for RetryProvider {
         self.inner.model_hint()
     }
 
+    fn set_max_tokens(&self, limit: Option<u32>) {
+        self.inner.set_max_tokens(limit);
+    }
+
     fn reasoning_effort(&self) -> Option<&str> {
         self.inner.reasoning_effort()
     }

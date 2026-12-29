@@ -219,6 +219,7 @@ async fn launch_task(
         screen.push_notice(Level::Warn, BUSY_TEXT);
         return None;
     };
+    owned.capability_updates = screen.capability_updates.as_ref().map(|tx| tx.subscribe());
     // Reserve the ID before the first task, including when persistence is
     // enabled from the queue while the task owns the agent.
     if screen.state.enabled && screen.state.snapshot.is_none() {
@@ -578,9 +579,7 @@ async fn run_tui(
         screen.push_notice(Level::Warn, hint.to_string());
     }
     replay_history(&mut screen, &agent);
-    if agent.history.msgs_len() > 0 {
-        screen.est_tokens = agent.history.estimate_tokens();
-    }
+    screen.sync_context(&agent);
     if local_storage {
         screen.restore_state(&agent);
     }
@@ -735,6 +734,19 @@ async fn handle_switch_key(
     true
 }
 
+impl Screen {
+    pub(super) fn sync_context(&mut self, agent: &Agent) {
+        self.max_context = agent.max_context_tokens();
+        self.est_tokens = agent.calibrated_est_tokens();
+        self.budget_warning = agent.context_budget().warning.is_some();
+        for overlay in self.overlay.iter_mut().chain(&mut self.overlay_parents) {
+            if let Overlay::Output(view) = overlay {
+                view.refresh_context(agent);
+            }
+        }
+    }
+}
+
 /// Inner loop: agent tasks run in a spawned tokio task and stream their events
 /// through an mpsc channel; the UI loop `select!`s between terminal input and
 /// incoming events, so the screen keeps redrawing (streaming deltas land live)
@@ -782,11 +794,26 @@ async fn tui_inner(
     let mut discovery = super::discovery::Discovery::default();
     let mut refresh_agent = false;
     while !screen.quit {
-        refresh_agent |= discovery.sync(screen, sess, bg_tx);
+        if discovery.sync(screen, sess, bg_tx) {
+            refresh_agent = true;
+            let updated = Arc::new(sess.cfg.clone());
+            if let Some(tx) = &screen.capability_updates {
+                tx.send_replace(updated);
+            } else {
+                screen.capability_updates = Some(tokio::sync::watch::channel(updated).0);
+            }
+        }
         if refresh_agent && !screen.busy {
             if let Some(agent) = shared_agent.lock().await.as_mut() {
                 agent.refresh_capabilities(&sess.cfg);
-                screen.max_context = agent.max_context_tokens();
+                let limit = agent.context_budget().request_max_tokens();
+                if screen.max_output_tokens != limit && agent.context_budget().warning.is_some() {
+                    if let Some(n) = limit {
+                        screen.flash(format!("Output · {n} · capped by model"));
+                    }
+                }
+                screen.max_output_tokens = limit;
+                screen.sync_context(agent);
                 refresh_agent = false;
             }
         }
@@ -806,6 +833,9 @@ async fn tui_inner(
                 slot.as_mut()
                     .expect("an idle session owns its agent")
                     .install_mcp_tools(lifecycle.tools());
+                if let Some(agent) = slot.as_ref() {
+                    screen.sync_context(agent);
+                }
             }
             if let Some(name) = screen.pending_switch.take() {
                 match super::session::open_target(screen, &shared_agent, sess, &name, None, false)
@@ -902,7 +932,7 @@ async fn tui_inner(
                             Some(Ok(note)) => {
                                 let slot = shared_agent.lock().await;
                                 let agent = slot.as_ref().expect("the compaction returned its agent");
-                                screen.est_tokens = agent.calibrated_est_tokens();
+                                screen.sync_context(agent);
                                 let saved=screen.autosave(agent,&on_session_save);
                                 screen.saved(saved);
                                 screen.push_notice(Level::Info, note);
@@ -1088,6 +1118,7 @@ async fn tui_inner(
                     // agent waiting on a oneshot and a modal on screen.
                     screen.deny_pending_approvals("task already finished");
                     if let Some(agent) = shared_agent.lock().await.as_ref() {
+                        screen.sync_context(agent);
                         let saved = screen.autosave(agent,&on_session_save);
                         screen.saved(saved);
                     }

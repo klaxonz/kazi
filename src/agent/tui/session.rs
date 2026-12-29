@@ -499,7 +499,7 @@ pub(super) async fn open_target(
     sess.session_name = name.clone();
     screen.change_session(name);
     screen.enter_project(a, sess);
-    screen.est_tokens = a.history.estimate_tokens();
+    screen.sync_context(a);
     screen.transcript.clear();
     replay_history(screen, a);
     if screen.state.enabled {
@@ -730,7 +730,7 @@ mod tests {
         assert!(!screen_text(&screen).contains("removed prompt"));
         assert!(screen.last_task.is_none() && screen.search.query.is_empty());
         assert_eq!(screen.input.text, "unsent");
-        assert_eq!(screen.est_tokens, agent.history.estimate_tokens());
+        assert_eq!(screen.est_tokens, agent.calibrated_est_tokens());
         assert_eq!(
             crate::agent::session::load(&name).unwrap().messages,
             agent.history.msgs

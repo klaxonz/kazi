@@ -30,5 +30,5 @@
      Queue  2 waiting   1. Update test notes                                                                            
                         2. Run clippy                                                                                   
                                                                                                                         
-  ╭─ ◎ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                       0% ────────────────────── 60k ─╮  
+  ╭─ ◎ deepseek-chat   📁 D:/tmp  ⑂ main   Edit      ~0% ────────────────────── ~0/60k · ~60k left · compact at 80% ─╮  
   ╰─                                                                                                              ■ ─╯  

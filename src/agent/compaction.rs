@@ -2,16 +2,21 @@ use crate::llm::{LlmError, LlmRequest, Message, Role, Usage};
 
 use super::{Agent, AgentError, AgentEvent, CompactionRecord, TrimRecord};
 
+/// First integer count at 80%, including windows above f64 precision.
+pub fn compact_threshold(budget: u64) -> u64 {
+    budget - budget / 5
+}
+
 impl Agent {
     /// Context budget in estimated tokens (`/context` display).
     pub fn max_context_tokens(&self) -> u64 {
-        self.max_context_tokens
+        self.context_budget.effective
     }
 
     /// Share of the budget at which auto-compaction fires (percent) — reported
     /// by `/context` so the number is not a mystery.
     pub fn compact_threshold_percent() -> u32 {
-        (Self::COMPACT_THRESHOLD * 100.0) as u32
+        compact_threshold(100) as u32
     }
 
     /// Share of the budget auto-compaction compacts down to (percent) — the
@@ -24,8 +29,11 @@ impl Agent {
     /// prints. The wire bills it on every round, so every estimate that is
     /// compared against a real prompt size must include it.
     fn tools_est_tokens(&self) -> u64 {
-        self.registry
-            .specs()
+        Self::tool_weight(&self.request_tools())
+    }
+
+    pub(super) fn tool_weight(tools: &[crate::llm::ToolSpec]) -> u64 {
+        tools
             .iter()
             .map(|t| {
                 (t.name.len() + t.description.len() + t.parameters.to_string().len()) as u64 / 4
@@ -37,7 +45,11 @@ impl Agent {
     /// estimate/reality ratio: the number the budget bar and the compaction
     /// trigger actually compare against.
     pub fn calibrated_est_tokens(&self) -> u64 {
-        let raw = self.history.estimate_tokens() + self.tools_est_tokens();
+        self.estimate_with(self.tools_est_tokens())
+    }
+
+    pub(super) fn estimate_with(&self, overhead: u64) -> u64 {
+        let raw = self.history.estimate_tokens().saturating_add(overhead);
         (raw as f64 * self.token_calib).round() as u64
     }
 
@@ -64,19 +76,26 @@ impl Agent {
     /// character estimate — history AND tool catalog, because that is what
     /// the wire bills — and keep the ratio. Called right after a round
     /// resolves, while the history still matches what was sent.
-    pub(super) fn observe_prompt_tokens(&mut self, usage: &Usage) {
+    pub(super) fn observe_prompt_tokens(&mut self, usage: &Usage, req: &LlmRequest) {
         let Some(measured) = usage.prompt_total_tokens.or(usage.input_tokens) else {
             return;
         };
+        self.measured_prompt = Some(measured);
         if measured < Self::CALIB_FLOOR_TOKENS {
             return;
         }
-        let est = self.history.estimate_tokens() + self.tools_est_tokens();
+        let count = self.history.msgs_len() + usize::from(self.history.system.is_some());
+        let extras = req
+            .messages
+            .iter()
+            .skip(count)
+            .map(super::context::estimate_msg_tokens)
+            .sum::<u64>();
+        let est = self.history.estimate_tokens() + Self::tool_weight(&req.tools) + extras;
         if est == 0 {
             return;
         }
         self.token_calib = (measured as f64 / est as f64).clamp(Self::CALIB_MIN, Self::CALIB_MAX);
-        self.measured_prompt = Some(measured);
     }
 
     /// Manual compaction replaces older turns once the provider has returned
@@ -86,7 +105,11 @@ impl Agent {
     pub async fn compact(&mut self, force: bool) -> Result<String, AgentError> {
         let before_tokens = self.history.estimate_tokens();
         let head_before = self.history.head_dropped;
-        let target = if force { 0 } else { self.max_context_tokens };
+        let target = if force {
+            0
+        } else {
+            self.history_target(self.context_budget.effective, self.tools_est_tokens())
+        };
         let Some((cut, transcript)) = self.history.plan_compaction(before_tokens, target) else {
             return Ok(if !force && before_tokens <= target {
                 "Nothing to compact. The context is already within budget. Use `/compact force` to summarize older messages anyway.".into()
@@ -176,8 +199,8 @@ impl Agent {
 
     /// Plain safety trim between rounds, recorded for `/context`: which
     /// messages (and turns) went, which range survived, and how far the
-    /// estimate moved. `target` defaults to the raw context budget.
-    pub(super) fn trim_context(&mut self, target: Option<u64>) {
+    /// estimate moved. The target excludes tools and calibration.
+    fn trim_context(&mut self, target: u64) {
         let len = self.history.msgs_len();
         let head_before = self.history.head_dropped;
         let turns_before = self
@@ -187,8 +210,7 @@ impl Agent {
             .filter(|message| message.role == Role::User)
             .count();
         let before_tokens = self.history.estimate_tokens();
-        self.history
-            .trim_to_tokens(target.unwrap_or(self.max_context_tokens));
+        self.history.trim_to_tokens(target);
         let dropped = len - self.history.msgs_len();
         if dropped == 0 {
             return;
@@ -214,10 +236,10 @@ impl Agent {
         self.context_stats.last_trim = Some(record);
     }
 
-    /// Auto-compact trigger point: at this share of the token budget the next
-    /// round preemptively compacts (summary replaces dropped turns) instead of
-    /// letting plain trimming silently lose them mid-task.
-    const COMPACT_THRESHOLD: f64 = 0.8;
+    fn history_target(&self, budget: u64, overhead: u64) -> u64 {
+        ((budget as f64 / self.token_calib) as u64).saturating_sub(overhead)
+    }
+
     /// Level auto-compaction compacts down to — headroom for the rounds that
     /// follow, instead of hugging the budget edge.
     const COMPACT_TARGET: f64 = 0.6;
@@ -230,18 +252,27 @@ impl Agent {
         &mut self,
         on_event: &mut impl FnMut(AgentEvent),
     ) -> Option<String> {
-        let budget = self.max_context_tokens;
+        self.compact_before_request(self.tools_est_tokens(), on_event)
+            .await
+    }
+
+    pub(super) async fn compact_before_request(
+        &mut self,
+        overhead: u64,
+        on_event: &mut impl FnMut(AgentEvent),
+    ) -> Option<String> {
+        let budget = self.context_budget.effective;
         // calibrated: the same estimate the footer bar shows, so what the
         // user sees and what triggers compaction agree
-        if (self.calibrated_est_tokens() as f64) < budget as f64 * Self::COMPACT_THRESHOLD {
+        if self.estimate_with(overhead) < compact_threshold(budget) {
             return None;
         }
         // trim targets live in RAW history-estimate space — scale by the
         // calibration, then take the tool catalog off the top (it is billed
         // every round and trimming cannot shrink it)
         // goal: (R' + tools) × calib ≤ budget × target  →  R' ≤ budget×target/calib − tools
-        let raw_target = ((budget as f64 * Self::COMPACT_TARGET) / self.token_calib) as u64;
-        let raw_target = raw_target.saturating_sub(self.tools_est_tokens());
+        let raw_target =
+            self.history_target((budget as f64 * Self::COMPACT_TARGET) as u64, overhead);
         let before_tokens = self.history.estimate_tokens();
         let head_before = self.history.head_dropped;
         // Plan first, mutate only after a usable summary: a summarizer
@@ -283,10 +314,7 @@ impl Agent {
                 };
                 // summarizer unavailable → plain trimming remains the safety
                 // net, but only what the calibrated budget really needs goes
-                self.trim_context(Some(
-                    ((budget as f64 / self.token_calib) as u64)
-                        .saturating_sub(self.tools_est_tokens()),
-                ));
+                self.trim_context(self.history_target(budget, overhead));
                 // the safety trim may have nothing it is allowed to drop
                 // (single turn, pinned turn); say which one happened
                 let dropped = self.history.head_dropped > head_before;
@@ -379,6 +407,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn threshold_rounds_up_and_never_overflows() {
+        assert_eq!(super::compact_threshold(1_000_000), 800_000);
+        assert_eq!(super::compact_threshold(60_001), 48_001);
+        assert_eq!(super::compact_threshold(u64::MAX), u64::MAX / 5 * 4);
+    }
+
+    #[tokio::test]
+    async fn pinned_input_over_the_known_window_is_kept_for_recovery() {
+        let mut agent = agent_with(vec![]);
+        agent.context_budget.window = Some(100);
+        agent.context_budget.effective = 100;
+        let text = "x".repeat(1000);
+        let result = agent.run_task(&text, |_| {}).await;
+        assert!(matches!(
+            result,
+            Err(crate::agent::AgentError::ContextFull { budget: 100, .. })
+        ));
+        assert_eq!(agent.history.msgs.last().unwrap().text(), text);
+    }
+
     fn compactable_history() -> History {
         let mut history = History::new(Some("system instructions".into()));
         history.insert_summary("previous summary".into());
@@ -416,7 +465,7 @@ mod tests {
         agent.provider = Arc::new(DeferredSummarizer { requests });
         agent.history = compactable_history();
         let before = agent.history.clone();
-        agent.max_context_tokens = before.estimate_tokens() - 1;
+        agent.context_budget.effective = agent.calibrated_est_tokens() - 1;
 
         let note = {
             let mut compact = std::pin::pin!(agent.compact(false));
@@ -535,7 +584,7 @@ mod tests {
         agent.history = compactable_history();
         let head = agent.history.head_dropped;
         let before = agent.history.estimate_tokens();
-        agent.max_context_tokens = before - 1;
+        agent.context_budget.effective = agent.calibrated_est_tokens() - 1;
 
         let note = agent.compact(false).await.expect("compaction succeeds");
         assert!(note.contains("into a summary"), "{note}");
@@ -567,7 +616,7 @@ mod tests {
         let head = agent.history.head_dropped;
         // Trigger the 80% rule and demand a compaction far below the plan
         // (the tool catalog alone dominates this budget).
-        agent.max_context_tokens = agent.tools_est_tokens() + 200;
+        agent.context_budget.effective = agent.tools_est_tokens() + 200;
 
         let note = agent
             .maybe_auto_compact(&mut |_| {})
@@ -631,7 +680,7 @@ mod tests {
         }
         let before = agent.history.msgs_len();
         // tools alone exceed the trigger, so the plan always has work
-        agent.max_context_tokens = agent.tools_est_tokens() + 200;
+        agent.context_budget.effective = agent.tools_est_tokens() + 200;
 
         let note = agent
             .maybe_auto_compact(&mut |_| {})
@@ -937,7 +986,7 @@ mod tests {
         }]);
         a.run_task("hi", |_| {}).await.unwrap();
         assert_eq!(a.token_calib(), 1.0, "below the 2 048-token floor");
-        assert_eq!(a.measured_prompt_tokens(), None);
+        assert_eq!(a.measured_prompt_tokens(), Some(30));
     }
 
     #[tokio::test]
@@ -946,7 +995,7 @@ mod tests {
         // twice the estimate → calibrated crosses the threshold and the
         // compaction must fire instead of waiting for the raw guess
         let mut a = agent_with(vec![]); // summarizer unavailable → trim path
-        let budget = a.max_context_tokens;
+        let budget = a.context_budget.effective;
         let filler = "some conversation filler to grow the estimate ".repeat(20);
         while a.history.estimate_tokens() < budget / 2 {
             a.history.push(Message::user(filler.clone()));

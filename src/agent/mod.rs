@@ -23,7 +23,11 @@ pub mod skills;
 pub mod tui;
 
 mod attachments;
+mod budget;
 mod compaction;
+pub use budget::ContextBudget;
+pub use compaction::compact_threshold;
+pub(crate) mod model_cache;
 mod output;
 mod setup;
 mod task;
@@ -56,6 +60,8 @@ pub enum AgentError {
         "reached the {0}-round budget without a final answer — narrow the task, or raise agent.max_rounds in config"
     )]
     RoundsExceeded(u32),
+    #[error("estimated input of {used} tokens exceeds the {budget} token budget after compaction. Shorten the request or switch models")]
+    ContextFull { used: u64, budget: u64 },
     #[error("incomplete response: {0}")]
     IncompleteOutput(&'static str),
     #[error("delegate retry failed: {0}")]
@@ -260,7 +266,6 @@ pub struct Agent {
     pub history: context::History,
     pub ctx: ToolCtx,
     max_rounds: u32,
-    max_context_tokens: u64,
     /// Max read tools dispatched concurrently within one round. Results are
     /// re-ordered back to call order so wire ids stay consistent.
     max_parallel_tools: usize,
@@ -308,7 +313,9 @@ pub struct Agent {
     /// Where [`Agent::max_context_tokens`] came from (model entry, `[agent]`,
     /// or the built-in default) — `/context` must not imply one implicit
     /// budget serves every model.
-    budget_source: String,
+    context_budget: ContextBudget,
+    /// Discovery can finish while a tool round owns the agent.
+    capability_updates: Option<tokio::sync::watch::Receiver<Arc<crate::config::Config>>>,
     /// Provider switches used by the CURRENT task: fallback happens at most
     /// once per task, so a task cannot ping-pong between endpoints.
     fallback_switches: u32,
@@ -355,7 +362,6 @@ impl Agent {
             history: context::History::new(system),
             ctx,
             max_rounds: max_rounds.max(1),
-            max_context_tokens,
             max_parallel_tools: max_parallel_tools.max(1),
             max_parallel_agents: DEFAULT_MAX_PARALLEL,
             usage: Usage::default(),
@@ -377,7 +383,8 @@ impl Agent {
             hooks: hooks::Hooks::default(),
             // direct constructors pass the budget explicitly; the CLI/config
             // paths overwrite this with the real provenance
-            budget_source: "explicit budget".to_string(),
+            context_budget: ContextBudget::fixed(max_context_tokens),
+            capability_updates: None,
             fallback_switches: 0,
             context_stats: ContextStats::default(),
         }
@@ -434,7 +441,11 @@ impl Agent {
     /// Provenance of the context budget: `models."<model>".context_tokens`,
     /// `agent.max_context_tokens`, or the built-in default.
     pub fn context_budget_source(&self) -> &str {
-        &self.budget_source
+        &self.context_budget.source
+    }
+
+    pub fn context_budget(&self) -> &ContextBudget {
+        &self.context_budget
     }
 
     /// Trim/compaction accounting (the ledger `/context` prints).
@@ -447,6 +458,8 @@ impl Agent {
     /// even if the most recent summarizer failed before dropping any messages.
     pub(crate) fn reset_context_ledger(&mut self) {
         self.context_stats = ContextStats::default();
+        self.measured_prompt = None;
+        self.token_calib = 1.0;
     }
 
     /// Per-task USD budget, when configured.
