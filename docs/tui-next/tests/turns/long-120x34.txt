@@ -1,0 +1,144 @@
+=== 120x34 · dark · Folded ===
+   K   reading                                                                                                      F1
+
+   › 这段日志是什么意思？
+
+     ▸ 13 lines · Expand
+
+     同步失败，已重试三次。
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.2% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+Background 181b1e  rows 3-5  columns 4-117
+=== 120x34 · dark · Expanded ===
+   K   reading                                                                                                      F1
+
+   › 这段日志是什么意思？
+
+     > Sync failed
+     retry_count=3
+     last_error=timeout
+
+       保留缩进
+         **原始日志**
+     # build
+     > retry
+
+     trace_id=7391
+       finished
+     ▾ 13 lines · Collapse
+
+     同步失败，已重试三次。
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.2% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+Background 181b1e  rows 3-16  columns 4-117
+=== 120x34 · dark · Selected ===
+   K   reading                                                                                                      F1
+
+   › 这段日志是什么意思？
+
+     > Sync failed
+     retry_count=3
+     last_error=timeout
+
+       保留缩进
+         **原始日志**
+     # build
+     > retry
+
+     trace_id=7391
+       finished
+     ▾ 13 lines · Collapse
+
+     同步失败，已重试三次。
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+     i edit    Enter collapse    e full    y copy    Task #1    a answer    [ prev    ] next
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.2% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+Background 2a3426  rows 3-16  columns 4-117
+=== 120x34 · dark · Search hit ===
+   K   reading                                                                                                      F1
+
+   › 这段日志是什么意思？
+
+     > Sync failed
+     retry_count=3
+     last_error=timeout
+
+       保留缩进
+         **原始日志**
+     # build
+     > retry
+
+     trace_id=7391
+       finished
+     ▾ 13 lines · Collapse
+
+     同步失败，已重试三次。
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.2% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+Background 2a3426  row 14  columns 6-13

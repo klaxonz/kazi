@@ -1797,7 +1797,7 @@ fn double_width_project_cells_keep_the_canvas_in_both_positions() {
 }
 
 #[test]
-fn nord_distinguishes_questions_by_weight_on_a_shared_reading_surface() {
+fn nord_distinguishes_normal_weight_questions_with_the_panel_surface() {
     let mut screen = test_screen();
     screen.theme = Theme::for_name(ThemeName::Nord);
     screen.transcript.push_user("question");
@@ -1809,8 +1809,8 @@ fn nord_distinguishes_questions_by_weight_on_a_shared_reading_surface() {
     let buffer = term.backend().buffer();
     assert_ne!(screen.theme.panel_bg, screen.theme.canvas());
     let question = &buffer[(5, row("question"))];
-    assert_eq!(question.bg, screen.theme.canvas());
-    assert!(question.modifier.contains(ratatui::style::Modifier::BOLD));
+    assert_eq!(question.bg, screen.theme.panel_bg);
+    assert!(!question.modifier.contains(ratatui::style::Modifier::BOLD));
     assert!(!buffer[(5, row("reply"))]
         .modifier
         .contains(ratatui::style::Modifier::BOLD));
@@ -1819,6 +1819,64 @@ fn nord_distinguishes_questions_by_weight_on_a_shared_reading_surface() {
     term.draw(|f| screen.draw(f)).unwrap();
     assert_eq!(term.backend().buffer()[(1, 1)].bg, screen.theme.canvas());
     assert_eq!(term.backend().buffer()[(79, 22)].bg, screen.theme.canvas());
+}
+
+#[test]
+fn question_panel_stays_inside_the_viewport_through_reflow_focus_and_clear() {
+    use ratatui::style::Modifier;
+    let mut s = test_screen();
+    let log = format!(
+        "{}\n\n> Sync failed\n  retry_count=3\nlast_error=timeout",
+        "这段日志是什么意思？".repeat(8)
+    );
+    s.transcript.push_user(&log);
+    s.transcript.push_assistant("### 诊断\n回答");
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    for name in ThemeName::ALL {
+        s.theme = Theme::for_name(name);
+        for (width, sidebar) in [(80, false), (160, true), (120, false)] {
+            s.sidebar = sidebar;
+            s.jobs_running = usize::from(sidebar);
+            term.backend_mut().resize(width, 24);
+            // Backend diffs deliberately skip the second cell of wide glyphs.
+            // Check both cells in the actual completed frame before diffing.
+            let buf = term.draw(|f| s.draw(f)).unwrap().buffer.clone();
+            let area = s.body_area.get();
+            let y = position_of(&term, "这段日志").y;
+            let last = position_of(&term, "last_error").y;
+            assert_eq!(position_of(&term, "> Sync failed").x, area.x + 2);
+            assert_eq!(position_of(&term, "retry_count").x, area.x + 4);
+            assert_eq!(position_of(&term, "回答").x, area.x + 2);
+            assert_eq!(buf[(area.x, y)].fg, s.theme.user);
+            assert_eq!(buf[(area.x + 2, y)].fg, s.theme.text);
+            for row in y..=last {
+                for x in area.x..area.right() {
+                    let cell = &buf[(x, row)];
+                    assert_eq!(cell.bg, s.theme.panel_bg, "{name:?} {x},{row}");
+                    assert!(!cell.modifier.contains(Modifier::BOLD));
+                }
+                assert_eq!(buf[(area.x - 1, row)].bg, s.theme.canvas());
+                assert_eq!(buf[(area.right(), row)].bg, s.theme.canvas());
+            }
+            for row in last + 1..=position_of(&term, "回答").y {
+                assert_eq!(buf[(area.x + 2, row)].bg, s.theme.canvas());
+            }
+            s.browse.set(true);
+            s.focus.set(Some(0));
+            let frame = term.draw(|f| s.draw(f)).unwrap();
+            let cell = &frame.buffer[(area.right() - 1, y)];
+            if name == ThemeName::Mono {
+                assert!(cell.modifier.contains(Modifier::REVERSED));
+            } else {
+                assert_eq!(cell.bg, s.theme.sel_bg);
+                assert_ne!(cell.bg, s.theme.panel_bg);
+            }
+            s.focus_input();
+            let frame = term.draw(|f| s.draw(f)).unwrap();
+            assert_eq!(frame.buffer[(area.right() - 1, y)].bg, s.theme.panel_bg);
+            assert_eq!(s.transcript.prompt_at(0), Some(log.as_str()));
+        }
+    }
 }
 
 #[test]

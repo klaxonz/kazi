@@ -274,12 +274,19 @@ class Markdown(unittest.TestCase):
         self.assertEqual(
             style(cell(chat, rows, "今日")), style(cell(chat, rows, "重点"))
         )
-        self.assertNotEqual(
-            style(cell(chat, rows, "今日")), style(cell(chat, rows, "证据"))
-        )
         self.assertFalse(cell(chat, rows, "引用中").italics)
         self.assertTrue(cell(chat, rows, "作者强调").italics)
-        chat.step("/answer" + ENTER, "Answer", "第二行")
+        for view in ("conversation", "reader"):
+            if view == "reader":
+                rows = chat.step("/answer" + ENTER, "Answer", "第二行")
+            self.assertEqual(
+                style(cell(chat, rows, "今日")), style(cell(chat, rows, "证据"))
+            )
+            self.assertTrue(cell(chat, rows, "证据").bold)
+            sub = line(rows, "证据")
+            self.assertEqual(rows[sub].strip(), "证据")
+            self.assertEqual(line(rows, "结论很短") - sub, 1)
+            self.assertEqual(rows[sub].index("证据"), rows[sub + 1].index("结论很短"))
         self.assertEqual(self.r.copy(), answer)
 
     def test_indentation(self):

@@ -1,0 +1,62 @@
+=== 80x24 · solarized · Four turns ===
+   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+
+   › 备份完成了吗？
+
+     已完成。
+
+   › 数据有变化吗？
+
+     新增两条记录。
+
+   › 还需要同步吗？
+
+     需要。
+
+   › 同步成功了吗？
+
+     没有，连接超时。
+
+     x.xs
+
+
+
+  ╭─ ◎ deepseek-chat  Edit                         ~4.5% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+Cells (1-based column,row)  marker(4,15) 284b54/f4ecd6  user(6,15) 002b36/f4ecd6  answer(6,17) 002b36/fdf6e3
+Panel row 3  columns 4-77
+Panel row 7  columns 4-77
+Panel row 11  columns 4-77
+Panel row 15  columns 4-77
+=== 80x24 · solarized · Headings and pasted log ===
+   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+
+     3. 检查备份
+     验证完整性。
+
+     5. 验证恢复后的内容
+     核对记录。
+
+   › 第三点呢？
+
+     保留原始文件。
+
+   › 这段日志是什么意思？
+
+     > Sync failed
+     retry_count=3
+     last_error=timeout
+
+     同步失败，已重试三次。
+
+     x.xs
+
+  ╭─ ◎ deepseek-chat  Edit                         ~4.9% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+Cells (1-based column,row)  marker(4,13) 284b54/f4ecd6  user(6,13) 002b36/f4ecd6  answer(6,19) 002b36/fdf6e3  h3(6,6) 005d72/fdf6e3 bold
+Panel row 9  columns 4-77
+Panel row 13  columns 4-77
+Panel row 14  columns 4-77
+Panel row 15  columns 4-77
+Panel row 16  columns 4-77
+Panel row 17  columns 4-77

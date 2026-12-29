@@ -168,7 +168,7 @@ impl Input {
         let lines = 1 + self.text[self.byte_of(start)..self.byte_of(self.cursor)]
             .matches('\n')
             .count();
-        if lines > 6 || self.cursor - start >= 600 {
+        if foldable_paste(lines, self.cursor - start) {
             self.block = Some(Block {
                 start,
                 end: self.cursor,
@@ -832,6 +832,11 @@ fn cell_width(c: char) -> usize {
     } else {
         UnicodeWidthChar::width(c).unwrap_or(1)
     }
+}
+
+/// Keep composer and transcript folding independent of terminal width.
+pub(super) fn foldable_paste(lines: usize, chars: usize) -> bool {
+    lines > 6 || chars >= 600
 }
 
 /// Split one logical line into display rows `(start, end)` char ranges, using

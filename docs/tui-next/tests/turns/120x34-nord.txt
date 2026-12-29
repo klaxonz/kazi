@@ -1,0 +1,85 @@
+=== 120x34 · nord · Four turns ===
+   K   reading                                                                                                      F1
+
+   › 备份完成了吗？
+
+     已完成。
+
+   › 数据有变化吗？
+
+     新增两条记录。
+
+   › 还需要同步吗？
+
+     需要。
+
+   › 同步成功了吗？
+
+     没有，连接超时。
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.5% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+Cells (1-based column,row)  marker(4,15) d2deec/2c3443  user(6,15) f2f6ff/2c3443  answer(6,17) f2f6ff/242b38
+Panel row 3  columns 4-117
+Panel row 7  columns 4-117
+Panel row 11  columns 4-117
+Panel row 15  columns 4-117
+=== 120x34 · nord · Headings and pasted log ===
+   K   reading                                                                                                      F1
+
+   › 还需要同步吗？
+
+     需要。
+
+   › 同步成功了吗？
+
+     没有，连接超时。
+
+   › 如何恢复？
+
+     3. 检查备份
+     验证完整性。
+
+     5. 验证恢复后的内容
+     核对记录。
+
+   › 第三点呢？
+
+     保留原始文件。
+
+   › 这段日志是什么意思？
+
+     > Sync failed
+     retry_count=3
+     last_error=timeout
+
+     同步失败，已重试三次。
+
+     x.xs
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.9% ━───────────┃─── 60k ─╮
+  ╰─                                                                                                                ─╯
+Cells (1-based column,row)  marker(4,23) d2deec/2c3443  user(6,23) f2f6ff/2c3443  answer(6,29) f2f6ff/242b38  h3(6,16) 94e8fc/242b38 bold
+Panel row 3  columns 4-117
+Panel row 7  columns 4-117
+Panel row 11  columns 4-117
+Panel row 19  columns 4-117
+Panel row 23  columns 4-117
+Panel row 24  columns 4-117
+Panel row 25  columns 4-117
+Panel row 26  columns 4-117
+Panel row 27  columns 4-117

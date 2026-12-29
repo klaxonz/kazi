@@ -75,6 +75,23 @@ impl Screen {
     }
 
     pub(super) fn activate_result(&mut self, index: usize) {
+        if self.transcript.toggle_question(index) {
+            self.highlight.set(None);
+            if self.browse.get() {
+                self.focus.set(Some(index));
+            }
+            // Keep the start of a long prompt in place, even when it is
+            // taller than the viewport. Leave room to see the first new row.
+            let row = self
+                .hit_owner
+                .borrow()
+                .iter()
+                .position(|&i| i == index)
+                .unwrap_or(0);
+            let height = usize::from(self.body_area.get().height);
+            self.position_entry(index, row.min(height.saturating_sub(4)));
+            return;
+        }
         if !self.transcript.toggle_output(index) {
             self.open_transcript_entry(index);
             return;
@@ -143,6 +160,8 @@ impl Screen {
                 text.to_owned(),
                 ReaderKind::Answer,
             )));
+        } else if let Some(text) = self.transcript.prompt_at(index) {
+            self.report("Question", text.to_owned());
         } else if let Some(text) = self.transcript.entry_text(index) {
             self.report("Message", text);
         }
@@ -314,6 +333,9 @@ impl Screen {
         // An empty search is the recent-prompts browser. Its selection
         // belongs to the entire question, not a zero-width text match.
         let needle = self.search.query.trim();
+        if !needle.is_empty() && matches!(self.transcript.question_fold(index), Some((true, _))) {
+            self.transcript.toggle_question(index);
+        }
         let hit = (!needle.is_empty())
             .then(|| Query::new(needle, false).ok())
             .flatten()

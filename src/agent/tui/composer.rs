@@ -856,7 +856,14 @@ impl Screen {
         if browsing {
             if let Some(index) = self.focus.get() {
                 let live = self.transcript.live_at(index);
-                let label = if matches!(
+                let question = self.transcript.question_fold(index);
+                let label = if let Some((folded, _)) = question {
+                    if folded {
+                        "expand"
+                    } else {
+                        "collapse"
+                    }
+                } else if matches!(
                     self.transcript.tool_view(index),
                     super::transcript::ToolView::GroupHead { folded: true }
                 ) {
@@ -872,7 +879,9 @@ impl Screen {
                     "open"
                 };
                 bar.shortcut("Enter", label, enter, false);
-                if self.transcript.tool_at(index).is_some_and(|card| {
+                if question.is_some() {
+                    bar.shortcut("e", "full", key('e'), false);
+                } else if self.transcript.tool_at(index).is_some_and(|card| {
                     card.name == "search_files" && card.state == super::transcript::ToolState::Ok
                 }) {
                     bar.shortcut(

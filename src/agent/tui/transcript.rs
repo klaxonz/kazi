@@ -261,13 +261,29 @@ pub(super) struct GroupSummary<'a> {
 const OPEN_GROUP_LIMIT: usize = 5;
 
 #[derive(Debug)]
+struct QuestionFold {
+    lines: usize,
+    folded: bool,
+}
+
+#[derive(Debug)]
 enum Entry {
-    User { text: String },
-    Assistant { text: String },
+    User {
+        text: String,
+        fold: Option<QuestionFold>,
+    },
+    Assistant {
+        text: String,
+    },
     Tool(ToolCard),
-    Notice { level: Level, text: String },
+    Notice {
+        level: Level,
+        text: String,
+    },
     TaskReceipt(TaskReceipt),
-    Rule { label: String },
+    Rule {
+        label: String,
+    },
 }
 
 impl Entry {
@@ -296,7 +312,7 @@ impl Entry {
     /// Plain text used by transcript search.
     fn plain(&self) -> String {
         match self {
-            Entry::User { text } | Entry::Assistant { text } => text.clone(),
+            Entry::User { text, .. } | Entry::Assistant { text } => text.clone(),
             Entry::Tool(card) => {
                 let mut s = format!("{} {}", card.name, card.summary);
                 if let Some(intent) = &card.intent {
@@ -622,7 +638,38 @@ impl Transcript {
 
     pub fn push_user(&mut self, text: impl Into<String>) {
         self.command_summary = Default::default();
-        self.push_entry(Entry::User { text: text.into() });
+        // Replayed questions have no paste metadata. Use the same logical
+        // line/character thresholds as the composer for both live and replay.
+        let text = text.into();
+        let lines = text.matches('\n').count() + 1;
+        let fold =
+            super::input::foldable_paste(lines, text.chars().count()).then_some(QuestionFold {
+                lines,
+                folded: true,
+            });
+        self.push_entry(Entry::User { text, fold });
+    }
+
+    pub(super) fn question_fold(&self, index: usize) -> Option<(bool, usize)> {
+        match self.entries.get(index)? {
+            Entry::User {
+                fold: Some(fold), ..
+            } => Some((fold.folded, fold.lines)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn toggle_question(&mut self, index: usize) -> bool {
+        let Some(Entry::User {
+            fold: Some(fold), ..
+        }) = self.entries.get_mut(index)
+        else {
+            return false;
+        };
+        fold.folded = !fold.folded;
+        self.stamps[index] = self.alloc_stamp();
+        self.bump();
+        true
     }
 
     pub fn push_assistant(&mut self, text: impl Into<String>) {
@@ -1375,6 +1422,7 @@ impl Transcript {
                 ToolView::GroupHead { .. } | ToolView::GroupFailure => true,
                 ToolView::Hidden => false,
             },
+            Some(Entry::User { fold: Some(_), .. }) => true,
             Some(Entry::TaskReceipt(_)) => self.entry_visible(index),
             _ => false,
         }
@@ -1518,14 +1566,13 @@ impl Transcript {
             .rposition(|entry| matches!(entry, Entry::Tool(card) if card.has_result()))
     }
 
-    /// Index of the newest tool card or task receipt for transcript browsing.
+    /// Index of the newest interactive card, receipt or long question.
     pub(super) fn last_interactable(&self) -> Option<usize> {
         (0..self.entries.len()).rfind(|&index| self.is_interactable_at(index))
     }
 
-    /// Step to the next (`delta > 0`) or previous tool card, group header or
-    /// task receipt. Cards folded behind a header are skipped, but the header
-    /// itself stays reachable.
+    /// Skip ordinary questions and cards folded behind a group header.
+    /// Turn navigation still reaches every question.
     pub fn step_focus(&self, from: Option<usize>, delta: isize) -> Option<usize> {
         if delta > 0 {
             let start = from.map_or(0, |index| index.saturating_add(1));
@@ -1694,7 +1741,7 @@ impl Transcript {
             .enumerate()
             .rev()
             .filter_map(|(index, entry)| {
-                let Entry::User { text } = entry else {
+                let Entry::User { text, .. } = entry else {
                     return None;
                 };
                 let preview: String = text.trim_start().chars().take(120).collect();
@@ -1715,7 +1762,7 @@ impl Transcript {
             .iter()
             .enumerate()
             .filter_map(|(i, entry)| match entry {
-                Entry::User { text } if !text.is_empty() => {
+                Entry::User { text, .. } if !text.is_empty() => {
                     Some((i, crate::llm::Role::User, text.as_str()))
                 }
                 Entry::Assistant { text } if !text.is_empty() => {
@@ -1727,7 +1774,7 @@ impl Transcript {
 
     pub(super) fn prompt_at(&self, index: usize) -> Option<&str> {
         match self.entries.get(index) {
-            Some(Entry::User { text }) => Some(text),
+            Some(Entry::User { text, .. }) => Some(text),
             _ => None,
         }
     }
@@ -1771,9 +1818,9 @@ impl Transcript {
                 continue;
             }
             let found = match entry {
-                Entry::User { text } | Entry::Assistant { text } | Entry::Notice { text, .. } => {
-                    preview(text)
-                }
+                Entry::User { text, .. }
+                | Entry::Assistant { text }
+                | Entry::Notice { text, .. } => preview(text),
                 Entry::Rule { label } => preview(label),
                 Entry::Tool(card) => preview(&card.output)
                     .or_else(|| card.diff.as_deref().and_then(preview))

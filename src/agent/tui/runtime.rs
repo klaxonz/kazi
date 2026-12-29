@@ -2444,7 +2444,11 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
         }
         K::Char(' ') => {
             if let Some(index) = focus {
-                screen.toggle_tools(index);
+                if screen.transcript.question_fold(index).is_some() {
+                    screen.activate_result(index);
+                } else {
+                    screen.toggle_tools(index);
+                }
             }
         }
         K::Char('e') => {

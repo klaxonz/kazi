@@ -356,7 +356,12 @@ impl Transcript {
                             slot.stamp == self.stamps[i] && slot.latest == (latest == Some(i))
                         })
                         .unwrap_or_else(|| match &self.entries[i] {
-                            Entry::User { text } | Entry::Assistant { text } => {
+                            Entry::User { .. }
+                                if matches!(self.question_fold(i), Some((true, _))) =>
+                            {
+                                3
+                            }
+                            Entry::User { text, .. } | Entry::Assistant { text } => {
                                 estimated_plain_rows(text, columns.saturating_sub(2).max(1))
                             }
                             _ => 1,
@@ -832,29 +837,62 @@ fn answer_lines(
 
 /// A single leading mark distinguishes the question even in monochrome.
 /// Continuations, answers and the editor share the same text column.
-fn question(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
-    let mark = Span::styled(
-        theme.glyph("› ", "> "),
-        Style::default().fg(theme.user).add_modifier(Modifier::BOLD),
-    );
-    let style = theme.body().add_modifier(Modifier::BOLD);
-    text.split('\n')
+fn question(
+    text: &str,
+    theme: Theme,
+    width: usize,
+    fold: Option<(bool, usize)>,
+) -> Vec<Line<'static>> {
+    let limit = if matches!(fold, Some((true, _))) {
+        2
+    } else {
+        usize::MAX
+    };
+    let mut rows: Vec<_> = text
+        .split('\n')
         .enumerate()
         .flat_map(|(i, line)| {
-            let plain = super::super::theme::sanitize_terminal(line);
+            let mut plain = super::super::theme::sanitize_terminal(line);
+            // A single pasted log line may be megabytes long. A folded preview
+            // only needs its first two rows and one row of lookahead.
+            if limit == 2 {
+                if let Some((end, _)) = plain.char_indices().nth(width * 3) {
+                    plain.truncate(end);
+                }
+            }
             let prefix = if i == 0 {
-                mark.clone()
+                Span::styled(theme.glyph("› ", "> "), Style::default().fg(theme.user))
             } else {
                 Span::raw("  ")
             };
             markdown::wrap_spans(
-                vec![Span::styled(plain, style)],
+                vec![Span::styled(plain, theme.body())],
                 width,
                 vec![prefix],
                 vec![Span::raw("  ")],
             )
         })
-        .collect()
+        .take(limit)
+        .collect();
+    if let Some((closed, n)) = fold {
+        let unit = if n == 1 { "line" } else { "lines" };
+        let (mark, action) = if closed {
+            (theme.glyph("▸", ">"), "Expand")
+        } else {
+            (theme.glyph("▾", "v"), "Collapse")
+        };
+        let label = format!("  {mark} {n} {unit}{}{action}", theme.separator());
+        rows.push(Line::from(Span::styled(
+            theme.clip(&label, width),
+            Style::default().fg(theme.dim),
+        )));
+    }
+    for row in &mut rows {
+        // Line style covers empty rows and trailing cells, bounded by the
+        // transcript rect. Frame-local selection can replace this background.
+        row.style = Style::default().bg(theme.panel_bg);
+    }
+    rows
 }
 
 /// Render one entry's rows (without the separator that may precede it).
@@ -876,7 +914,9 @@ impl Transcript {
         let indent = if width >= 20 { 2 } else { 0 };
         let inner = width.saturating_sub(indent);
         match entry {
-            Entry::User { text } => out.extend(question(text, theme, width)),
+            Entry::User { text, .. } => {
+                out.extend(question(text, theme, width, self.question_fold(index)))
+            }
             Entry::Assistant { text } => {
                 let id = self.appended - self.entries.len() + index;
                 let (lines, actions) = answer_lines(text, theme, width, id);

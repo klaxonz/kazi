@@ -100,13 +100,12 @@ fn user_turn_marks_only_the_first_line_and_aligns_wrapped_text() {
     assert_eq!(r.lines[1].to_string(), "  今天的新闻");
     for row in &r.lines {
         assert!(row.width() <= 2 + "今天的新闻".width());
-        assert!(row
-            .spans
-            .last()
-            .unwrap()
+        assert_eq!(row.style.bg, Some(Theme::default().panel_bg));
+        assert_eq!(row.spans.last().unwrap().style, Theme::default().body());
+        assert!(row.spans.iter().all(|s| !s
             .style
             .add_modifier
-            .contains(ratatui::style::Modifier::BOLD));
+            .contains(ratatui::style::Modifier::BOLD)));
     }
 }
 

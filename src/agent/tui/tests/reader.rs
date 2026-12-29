@@ -879,6 +879,109 @@ fn empty_find_browses_prompts_and_only_enter_moves_the_transcript() {
 }
 
 #[test]
+fn long_questions_fold_per_entry_without_changing_replay_or_copy() {
+    let mut s = test_screen();
+    let short = "这段日志是什么意思？\n\n> Sync failed\nretry_count=3\nlast_error=timeout";
+    let log = format!("{short}\n    **plain**\n    hidden line");
+    let t = &mut s.transcript;
+    t.push_user(short);
+    t.push_user(&log);
+    t.push_assistant("reply");
+    t.push_user(&log);
+    t.push_user("界".repeat(599));
+    t.push_user("界".repeat(600));
+    assert_eq!(t.question_fold(0), None);
+    assert_eq!(t.question_fold(1), Some((true, 7)));
+    assert_eq!(t.question_fold(4), None);
+    assert_eq!(t.question_fold(5), Some((true, 1)));
+    assert!(!t.toggle_question(0));
+    assert!(!t.toggle_question(2));
+    assert_eq!(t.step_focus(None, 1), Some(1));
+    assert_eq!(t.step_focus(Some(1), 1), Some(3));
+    assert_eq!(t.turn_target(1, -1), Some(0));
+    assert!(t.toggle_question(1));
+    for width in [80, 120, 44, 80] {
+        let rows = t.rendered(Theme::default(), width);
+        let question = |index: usize| {
+            rows.lines
+                .iter()
+                .zip(&rows.owner)
+                .filter(|(_, i)| **i == index)
+                .map(|(row, _)| row.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let first = question(1);
+        assert!(first.contains("> Sync failed") && first.contains("    **plain**"));
+        assert!(first.contains("hidden line") && first.contains("7 lines · Collapse"));
+        assert!(question(3).contains("7 lines · Expand"));
+        assert!(!question(3).contains("hidden line"));
+        assert!(question(5).contains("1 line · Expand"));
+    }
+    assert_eq!(t.search("hidden line").len(), 2);
+    assert_eq!(t.question_fold(3), Some((true, 7)));
+    assert_eq!(t.chat_turns().nth(3).unwrap().2, log);
+    assert_eq!(t.prompt_at(3), Some(log.as_str()));
+    assert_eq!(t.entry_text(3).as_deref(), Some(log.as_str()));
+}
+
+#[test]
+fn long_question_click_keys_and_search_keep_the_view_on_the_chosen_entry() {
+    use crate::agent::tui::runtime::{handle_browse, handle_work_area_escape};
+    use ratatui::layout::Position;
+
+    let mut s = test_screen();
+    let log = format!(
+        "inspect this log\n\n> Sync failed\n{}    LAST_TIMEOUT",
+        "    raw event\n".repeat(32)
+    );
+    s.transcript.push_user("short");
+    s.transcript.push_assistant("ok");
+    s.transcript.push_user(&log);
+    s.transcript.push_assistant("done");
+    s.input.set_text("preserve draft".into());
+    let preview = draw(&s, 80);
+    let top = |text: &str| {
+        text.lines()
+            .position(|row| row.contains("inspect this log"))
+            .unwrap()
+    };
+    let y = top(&preview);
+    let position = Position::new(s.body_area.get().x + 4, y as u16);
+    assert!(
+        preview.contains("36 lines · Expand") && !preview.contains("Sync failed"),
+        "{preview}"
+    );
+    s.click_transcript(position, M::NONE);
+    let open = draw(&s, 80);
+    assert!(open.contains("> Sync failed"), "{open}");
+    assert_eq!(top(&open), y);
+    s.click_transcript(position, M::CONTROL);
+    assert!(draw(&s, 80).contains("Question"));
+    assert_eq!(copy_payload(&mut s), log);
+    s.reader_key(key(K::Esc));
+    draw(&s, 80);
+    handle_work_area_escape(&mut s, None);
+    assert_eq!(s.focus.get(), Some(2));
+    handle_browse(&mut s, &key(K::Enter));
+    assert!(draw(&s, 80).contains("36 lines · Expand"));
+    handle_browse(&mut s, &key(K::Char('e')));
+    assert_eq!(copy_payload(&mut s), log);
+    s.reader_key(key(K::Esc));
+    s.open_search();
+    for ch in "LAST_TIMEOUT".chars() {
+        s.search_key(key(K::Char(ch)));
+    }
+    assert_eq!(s.transcript.question_fold(2), Some((true, 36)));
+    s.search_key(key(K::Enter));
+    assert_eq!(s.transcript.question_fold(2), Some((false, 36)));
+    assert!(draw(&s, 80).contains("LAST_TIMEOUT"));
+    handle_browse(&mut s, &key(K::Char(' ')));
+    assert!(draw(&s, 80).contains("36 lines · Expand"));
+    assert_eq!(s.input.text, "preserve draft");
+}
+
+#[test]
 fn finding_a_folded_read_reveals_the_exact_file_only_after_navigation() {
     let mut s = test_screen();
     for i in 0..6 {

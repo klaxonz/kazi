@@ -160,9 +160,11 @@ Chat and `run` share the same engine and sessions.
   In a menu or reader, press or click `F1` to reveal the current actions.
   Press it again to hide them. Closing the menu also hides its shortcuts.
   File and permission confirmations keep their decision keys visible.
-- **Read one conversation column.** Questions start with `›`. The text of
-  questions, replies and drafts shares a left edge. A blank line separates
-  replies and two lines separate turns. The header shows the session name.
+- **Read one conversation column.** A question starts with `›` on the panel
+  background. Its text lines up with replies and drafts. Logs and code stay
+  literal. Questions over six lines or at least 600 characters long start
+  folded. Click the question or press `Enter` or `Space` in browse mode to
+  expand it. Press `e` for the full text or `y` to copy the original question.
 - **Check the next request above the cursor.** The dial before the model
   shows the selected reasoning level. Click to see native options. `◎` means
   provider default and `○` can represent an explicit `none`.

@@ -211,26 +211,21 @@ fn render_document(
             if let Some((_, row)) = starts.as_mut().and_then(|index| index.last_mut()) {
                 *row = out.len();
             }
-            let heading = theme.heading_style();
-            let (mark, style) = match level {
-                1 => ("", heading.add_modifier(Modifier::UNDERLINED)),
-                2 => ("", heading),
-                3 => (theme.glyphs.open, theme.markdown_marker()),
-                _ => (
-                    theme.glyphs.open,
-                    Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
-                ),
-            };
-            let (first, rest) = if mark.is_empty() {
-                (Vec::new(), Vec::new())
-            } else {
-                (
-                    vec![Span::styled(format!("{mark} "), heading)],
-                    vec![Span::raw("  ")],
-                )
+            // Reserve the question marker for the user. Subheadings share
+            // the prose edge, including continuations and monochrome output.
+            let style = match level {
+                1 => theme.heading_style().add_modifier(Modifier::UNDERLINED),
+                2 | 3 => theme.heading_style(),
+                _ => Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
             };
             out.extend(wrap_inline(
-                title, theme, width, style, first, rest, &mut links,
+                title,
+                theme,
+                width,
+                style,
+                vec![],
+                vec![],
+                &mut links,
             ));
             if level <= 2 {
                 out.push(Line::default());
@@ -2076,18 +2071,7 @@ mod tests {
         );
         assert_eq!(
             plain(&rows),
-            [
-                "前言",
-                "",
-                "章节",
-                "",
-                "标题",
-                "",
-                "› 细节",
-                "内容",
-                "",
-                "末章"
-            ]
+            ["前言", "", "章节", "", "标题", "", "细节", "内容", "", "末章"]
         );
         for (_, row) in starts {
             assert!(!rows[row].to_string().trim().is_empty());
@@ -2708,17 +2692,7 @@ mod tests {
         );
         assert_eq!(
             plain(&out),
-            vec![
-                "One",
-                "",
-                "body",
-                "",
-                "› Three",
-                "body2",
-                "",
-                "› Five",
-                "body3"
-            ]
+            vec!["One", "", "body", "", "Three", "body2", "", "Five", "body3"]
         );
         let one = out
             .iter()
@@ -2732,6 +2706,41 @@ mod tests {
             .find(|s| s.content == "Five")
             .unwrap();
         assert_eq!(five.style.fg, Some(theme.dim));
+    }
+
+    #[test]
+    fn subheadings_use_weight_without_question_markers_in_chat_and_reader() {
+        let md = "### 5. **验证**恢复后的内容\n正文\n#### 四级\n##### 五级\n###### 六级";
+        for name in ThemeName::ALL {
+            let mut theme = Theme::for_name(name);
+            for ascii in [false, true] {
+                if ascii {
+                    theme.glyphs = Theme::for_name(ThemeName::Mono).glyphs;
+                }
+                for width in [12, 80, 120] {
+                    let rows = render(md, theme, width);
+                    let (full, starts) = render_full(md, theme, width);
+                    assert_eq!(rows, full);
+                    let text = plain(&rows);
+                    assert!(text.iter().all(|line| !line.starts_with(['›', '>', ' '])));
+                    assert_eq!(
+                        text.concat().replace(' ', ""),
+                        "5.验证恢复后的内容正文四级五级六级"
+                    );
+                    let body = starts[1].1;
+                    assert_eq!(text[body], "正文");
+                    assert!(!text[body - 1].is_empty());
+                    for row in &rows[..body] {
+                        assert!(row.spans.iter().all(|s| s.style == theme.heading_style()));
+                    }
+                    for &(_, row) in &starts[2..] {
+                        let style = rows[row].spans[0].style;
+                        assert_eq!(style.fg, Some(theme.dim));
+                        assert!(style.add_modifier.contains(Modifier::BOLD));
+                    }
+                }
+            }
+        }
     }
 
     #[test]

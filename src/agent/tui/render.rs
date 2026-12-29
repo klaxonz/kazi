@@ -536,7 +536,12 @@ impl Screen {
                 line.style = line.style.patch(theme.selection());
             }
             if focus.is_some() && focus == Some(owner) {
-                line.style = line.style.patch(focus_style(theme));
+                let style = if self.transcript.prompt_at(owner).is_some() {
+                    theme.selection()
+                } else {
+                    focus_style(theme)
+                };
+                line.style = line.style.patch(style);
                 if let Some(first) = line.spans.first_mut().filter(|span| span.content == " ") {
                     *first = Span::styled(theme.glyphs.user_bar, Style::default().fg(theme.accent));
                 }
@@ -545,7 +550,13 @@ impl Screen {
         // Rendering each Line applies its surface across the complete row
         // without allocating right-padding strings for every cached turn.
         for (i, line) in window.lines.iter().enumerate() {
-            f.render_widget(line, ui::row(main, i as u16));
+            let row = ui::row(main, i as u16);
+            f.render_widget(line, row);
+            // Ratatui resets the second cell of a wide glyph while drawing.
+            // Reapply the question surface after text, before search highlights.
+            if self.transcript.prompt_at(window.owner[i]).is_some() {
+                f.buffer_mut().set_style(row, line.style);
+            }
         }
         for (i, line) in stream.iter().skip(start).take(height - frozen).enumerate() {
             let y = main.y + (frozen + i) as u16;
