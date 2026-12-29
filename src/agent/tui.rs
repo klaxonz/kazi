@@ -507,8 +507,16 @@ impl Screen {
                     .push(format!("Fallback · {from} → {to} · {reason}"));
                 self.push_notice(Level::Warn, format!("{from} · {reason} · retrying on {to}"));
             }
-            AgentEvent::SummaryStart | AgentEvent::SummaryDelta { .. } | AgentEvent::SummaryEnd => {
+            AgentEvent::SummaryStart => {
+                self.flush_streaming();
+                self.transcript.finish_summary();
             }
+            AgentEvent::SummaryDelta { text } => {
+                if !self.cancelling && !text.is_empty() {
+                    self.transcript.summary_delta(&text);
+                }
+            }
+            AgentEvent::SummaryEnd => self.transcript.finish_summary(),
             AgentEvent::PreparingAgents { count } => self.workers.prepare(count, self.current_task),
             AgentEvent::SubAgentProgress { id, detail } => self.workers.progress(&id, detail),
             AgentEvent::SubAgentStarted {
@@ -537,6 +545,7 @@ impl Screen {
             }
             AgentEvent::TextDelta { text } => {
                 if self.transcript.streaming().is_empty() && !text.is_empty() {
+                    self.transcript.merge_summaries();
                     self.activity_since = Some(std::time::Instant::now());
                 }
                 self.task_progress |= !text.is_empty();
@@ -565,6 +574,7 @@ impl Screen {
                     .tool_started(self.current_task, &id, &name, &summary);
                 self.active_tools.insert(id.clone(), name.clone());
                 self.flush_streaming();
+                self.transcript.finish_summary();
                 self.transcript.queue_tool(id.clone(), name, summary);
                 self.transcript.describe_call(&id, intent, arguments);
             }
@@ -780,6 +790,8 @@ impl Screen {
     }
 
     fn show_task_result(&mut self, mut status: TaskStatus, changes: Option<TaskChanges>) {
+        self.transcript.finish_summary();
+        self.transcript.merge_summaries();
         self.workers.stop_pending();
         if matches!(status, TaskStatus::Cancelled) || matches!(self.task_check, Some((_, false))) {
             self.pause_queue_after_failure();

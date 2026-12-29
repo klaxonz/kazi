@@ -19,6 +19,153 @@ fn text_of(lines: &[Line<'static>]) -> String {
         .join("\n")
 }
 
+#[test]
+fn summary_preview_updates_one_row_owner_and_stays_out_of_answers_and_search() {
+    use super::SummaryState::*;
+    let mut t = Transcript::new();
+    t.push_user("question");
+    t.summary_delta("");
+    t.summary_delta(" \n ");
+    assert!(!t.summary_active());
+    assert_eq!(t.len(), 1);
+
+    t.summary_delta("核对");
+    assert!(t.summary_active());
+    assert_eq!(t.summary_at(1).unwrap().state, Live);
+    let theme = Theme::default();
+    let _ = t.viewport(theme, 80, (0, 0), 24);
+    t.reset_entry_renders();
+    t.summary_delta("配置");
+    let preview = t.viewport(theme, 80, (0, 0), 24);
+    assert!(text_of(&preview.lines).contains("核对配置"));
+    assert_eq!(t.entry_renders(), 1);
+    assert_eq!(t.len(), 2);
+    t.start_tool("one", "read_file", "sync.txt");
+    t.finish_tool("one", "read_file", false, "timeout = 15", None, 3);
+    assert!(!t.summary_active());
+    assert_eq!(t.summary_at(1).unwrap().state, Folded);
+    t.summary_delta("确认超时");
+    t.merge_summaries();
+    t.push_assistant("15 seconds");
+    assert_eq!(t.summary_at(1).unwrap().state, Merged(2));
+    assert_eq!(t.summary_at(3).unwrap().state, Hidden);
+    assert_eq!(t.visible_owner(3), 1);
+    assert!(t.is_interactable_at(1));
+    assert!(!t.is_interactable_at(3));
+    assert_eq!(t.entry_rows(theme, 80, 3), 0);
+    assert_eq!(t.step_focus(Some(1), 1), Some(2));
+    assert_eq!(t.step_focus(Some(2), 1), None);
+    assert_eq!(t.turn_target(1, 0), Some(4));
+    assert!(!t.toggle_summaries(2));
+    assert!(!t.toggle_summaries(3));
+    assert!(t.toggle_summaries(1));
+    assert_eq!(t.summary_at(1).unwrap().state, Expanded);
+    assert_eq!(t.summary_at(3).unwrap().state, Expanded);
+    assert_eq!(t.visible_owner(3), 3);
+    assert_eq!(t.step_focus(Some(2), 1), Some(3));
+    assert_eq!(t.entry_text(1), None);
+    assert_eq!(t.last_assistant(), Some("15 seconds"));
+    assert_eq!(
+        t.chat_turns().map(|(_, _, text)| text).collect::<Vec<_>>(),
+        ["question", "15 seconds"]
+    );
+    assert!(t.search("核对").is_empty());
+    assert!(t.search("超时").is_empty());
+    assert_eq!(
+        t.plain_text(),
+        "question\nread_file sync.txt timeout = 15\n15 seconds"
+    );
+    assert!(t.toggle_summaries(3));
+    assert_eq!(t.visible_owner(3), 1);
+}
+
+#[test]
+fn summary_choice_survives_later_tools_but_never_changes_another_turn() {
+    use super::SummaryState::*;
+    let mut t = Transcript::new();
+    t.push_user("first");
+    t.summary_delta("phase one");
+    assert!(t.toggle_summaries(1));
+    assert!(t.summary_at(1).unwrap().expanded);
+    t.finish_summary();
+    t.summary_delta("phase ");
+    t.push_notice(Level::Warn, "note");
+    t.summary_delta("two");
+    assert_eq!(t.summary_at(2).unwrap().text, "phase two");
+    assert_eq!(t.summary_at(2).unwrap().state, Live);
+    t.merge_summaries();
+    for i in 1..=2 {
+        assert_eq!(t.summary_at(i).unwrap().state, Expanded);
+    }
+    t.push_user("second");
+    t.summary_delta("new");
+    assert!(!t.summary_at(5).unwrap().expanded);
+    assert!(t.fold_turn(1));
+    assert_eq!(t.visible_owner(2), 0);
+    assert!(!t.toggle_summaries(2));
+    assert!(t.reveal_turn(1));
+    assert!(t.toggle_summaries(2));
+    assert_eq!(t.summary_at(1).unwrap().state, Merged(2));
+    assert_eq!(t.summary_at(5).unwrap().state, Live);
+    t.abandon_running("stopped");
+    assert!(!t.summary_active());
+    assert_eq!(t.summary_at(5).unwrap().state, Folded);
+    t.summary_delta("retry");
+    t.clear_view();
+    assert!(!t.summary_active());
+    assert!(t.is_empty());
+}
+
+#[test]
+fn hidden_segments_join_reads_without_inflating_counts_or_losing_failures() {
+    let mut t = Transcript::new();
+    t.push_user("inspect");
+    for n in 0..6 {
+        t.summary_delta(&format!("part {n}"));
+        t.finish_summary();
+        t.start_round();
+        let path = format!("{n}.txt");
+        t.start_tool(&path, "read_file", &path);
+        t.finish_tool(&path, "read_file", n == 3, "result", None, 1);
+    }
+    assert!(!t.is_group_header(2));
+    t.merge_summaries();
+    let group = t.group_summary(10).unwrap();
+    assert_eq!((group.total, group.done, group.failed), (6, 5, 1));
+    assert!(t.is_group_header(2));
+    assert_eq!(t.visible_owner(12), 2);
+    assert_eq!(t.visible_owner(8), 8);
+    assert_eq!(t.visible_owner(7), 1);
+    assert!(t.toggle_group(2));
+    assert!(t.entry_visible(12));
+    assert!(t.toggle_summaries(1));
+    assert!(!t.is_group_header(2));
+    assert!(t.entry_visible(7));
+    assert!(t.toggle_summaries(7));
+    assert!(t.entry_visible(12));
+    assert!(t.toggle_group(12));
+    assert_eq!(t.visible_owner(12), 2);
+}
+
+#[test]
+fn summary_owner_eviction_promotes_the_remaining_segment() {
+    let mut t = Transcript::new();
+    t.push_user("question");
+    t.summary_delta("first");
+    t.finish_summary();
+    t.summary_delta("second");
+    t.merge_summaries();
+    for _ in 0..MAX_ENTRIES - 1 {
+        t.push_user("later");
+    }
+    assert_eq!(
+        t.summary_at(0).unwrap().state,
+        super::SummaryState::Merged(1)
+    );
+    assert!(t.toggle_summaries(0));
+    assert_eq!(t.summary_at(0).unwrap().text, "second");
+}
+
 /// Right-aligned facts and padded verbs may move as the column budget changes.
 /// Keep each assertion on a single physical row.
 fn cells(text: &str) -> String {

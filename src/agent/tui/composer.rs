@@ -879,6 +879,12 @@ impl Screen {
                 let question = self.transcript.question_fold(index);
                 let label = if collapsed {
                     "expand"
+                } else if let Some(summary) = self.transcript.summary_at(index) {
+                    if summary.expanded {
+                        "collapse"
+                    } else {
+                        "expand"
+                    }
                 } else if let Some((folded, _)) = question {
                     if folded {
                         "expand"
@@ -920,7 +926,7 @@ impl Screen {
                     );
                     bar.shortcut("e", "full", key('e'), false);
                 }
-                if !live {
+                if !live && self.transcript.summary_at(index).is_none() {
                     bar.shortcut("y", "copy", key('y'), false);
                 }
             } else {

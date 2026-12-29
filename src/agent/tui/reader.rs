@@ -105,6 +105,10 @@ impl Screen {
             self.toggle_turn(index);
             return;
         }
+        if self.transcript.toggle_summaries(index) {
+            self.keep_result_visible(self.transcript.visible_owner(index));
+            return;
+        }
         if self.transcript.toggle_question(index) {
             self.highlight.set(None);
             if self.browse.get() {
@@ -184,6 +188,8 @@ impl Screen {
             } else {
                 self.open_tool_output(title, card.output.clone());
             }
+        } else if let Some(summary) = self.transcript.summary_at(index) {
+            self.report("Thinking summary", summary.text.clone());
         } else if let Some(text) = self.transcript.assistant_at(index) {
             self.open_reader(Overlay::Output(OutputView::document(
                 "Answer".into(),

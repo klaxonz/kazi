@@ -1183,7 +1183,12 @@ async fn tui_inner(
                         let _ = out.flush();
                     }
                 }
-                None => { screen.busy = false; runner = None; current_cancel = None; }
+                None => {
+                    screen.transcript.finish_summary();
+                    screen.busy = false;
+                    runner = None;
+                    current_cancel = None;
+                }
             },
 
             maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| {
@@ -2411,6 +2416,7 @@ pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&Atomi
                 flag.store(true, Ordering::Relaxed);
             }
             screen.pause_queue_after_failure();
+            screen.transcript.finish_summary();
             screen.cancelling = true;
         }
     } else if !screen.transcript.is_empty() {
@@ -2520,7 +2526,9 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
         }
         K::Char(' ') => {
             if let Some(index) = focus {
-                if screen.transcript.question_fold(index).is_some() {
+                if screen.transcript.question_fold(index).is_some()
+                    || screen.transcript.summary_at(index).is_some()
+                {
                     screen.activate_result(index);
                 } else {
                     screen.toggle_tools(index);

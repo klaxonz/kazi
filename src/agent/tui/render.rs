@@ -494,6 +494,10 @@ impl Screen {
             || self.cancelling
             || self.has_approval()
             || !self.active_tools.is_empty()
+            || self.transcript.summary_active()
+            // A segment may end one frame before the tool or answer arrives.
+            || self.transcript.entries_len().checked_sub(1)
+                .is_some_and(|i| self.transcript.summary_at(i).is_some())
             || self.workers.preparing > 0
             || self.compaction.is_some()
             || self.auto_compacting

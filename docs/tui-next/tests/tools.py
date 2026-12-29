@@ -382,9 +382,10 @@ class Tools(unittest.TestCase):
         )
         self.server.advance[0].set()
         self.assertTrue(self.server.started[1].wait(10))
-        chat.step(CYCLE, "Anchor023 complete", "Latest", "■")
-        chat.step(reading.SIDEBAR, "Workspace", "Anchor023 complete", "Latest", "■")
-        self.r.resize(SMALL, "Anchor023 complete", "Latest", "■", missing=["Workspace"])
+        # The next stdout line is unread even while the tool card is folded.
+        chat.step(CYCLE, "Anchor023 complete", "1 new", "■")
+        chat.step(reading.SIDEBAR, "Workspace", "Anchor023 complete", "1 new", "■")
+        self.r.resize(SMALL, "Anchor023 complete", "1 new", "■", missing=["Workspace"])
         self.server.advance[1].set()
         chat.wait("Anchor023 complete", " new", missing=["■", DONE])
         rows = self.r.resize(

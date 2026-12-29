@@ -266,8 +266,27 @@ struct QuestionFold {
     folded: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SummaryState {
+    Live,
+    Folded,
+    Merged(usize),
+    Expanded,
+    Hidden,
+}
+
+#[derive(Debug)]
+pub(super) struct Summary {
+    pub(super) text: String,
+    pub(super) state: SummaryState,
+    /// A manual choice persists while the model starts another segment.
+    pub(super) expanded: bool,
+    merged: bool,
+}
+
 #[derive(Debug)]
 enum Entry {
+    Summary(Summary),
     User {
         text: String,
         fold: Option<QuestionFold>,
@@ -305,6 +324,7 @@ impl Entry {
     fn is_visible(&self, latest: bool) -> bool {
         match self {
             Self::TaskReceipt(receipt) => receipt.show_inline(latest),
+            Self::Summary(s) => s.state != SummaryState::Hidden,
             _ => true,
         }
     }
@@ -312,6 +332,7 @@ impl Entry {
     /// Plain text used by transcript search.
     fn plain(&self) -> String {
         match self {
+            Entry::Summary(_) => String::new(),
             Entry::User { text, .. } | Entry::Assistant { text } => text.clone(),
             Entry::Tool(card) => {
                 let mut s = format!("{} {}", card.name, card.summary);
@@ -390,6 +411,8 @@ pub struct Transcript {
     /// whole group while the viewport moves through it.
     run_starts: Vec<usize>,
     round_boundary: bool,
+    /// Track the entry itself because notices may arrive between fragments.
+    active_summary: Option<usize>,
     // Older and resumed receipts are addressable via /task without adding
     // synthetic rows to the replayed conversation.
     archived: std::collections::VecDeque<TaskReceipt>,
@@ -437,6 +460,7 @@ impl Default for Transcript {
             command_summary: Default::default(),
             run_starts: Vec::new(),
             round_boundary: false,
+            active_summary: None,
             archived: Default::default(),
             stamps: Vec::new(),
             next_stamp: 0,
@@ -624,6 +648,15 @@ impl Transcript {
         }
         if self.entries.len() > MAX_ENTRIES {
             let excess = self.entries.len() - MAX_ENTRIES;
+            let lost_summary = self.entries[..excess].iter().any(|entry| {
+                matches!(
+                    entry,
+                    Entry::Summary(Summary {
+                        state: SummaryState::Merged(_),
+                        ..
+                    })
+                )
+            });
             self.archive_entries(excess);
             self.stamps.drain(0..excess);
             self.run_starts.drain(0..excess);
@@ -631,16 +664,28 @@ impl Transcript {
             for start in &mut self.run_starts {
                 *start = start.saturating_sub(excess);
             }
+            if lost_summary {
+                // The retained tail may still contain hidden segments of
+                // this turn. Promote its first survivor to the new owner.
+                if let Some((0, end)) = self.turn_bounds(0) {
+                    if self.prompt_at(0).is_none() && (0..end).any(|i| self.hidden_summary(i)) {
+                        self.set_summary_mode(0, end, None, true);
+                    }
+                }
+            }
+            self.active_summary = self.active_summary.and_then(|i| i.checked_sub(excess));
             self.invalidate_layout();
         }
         self.bump();
     }
 
     pub(super) fn start_round(&mut self) {
+        self.finish_summary();
         self.round_boundary = true;
     }
 
     pub fn push_user(&mut self, text: impl Into<String>) {
+        self.finish_summary();
         self.command_summary = Default::default();
         // Replayed questions have no paste metadata. Use the same logical
         // line/character thresholds as the composer for both live and replay.
@@ -788,6 +833,7 @@ impl Transcript {
         self.live.get_mut().take();
         self.stamps.clear();
         self.run_starts.clear();
+        self.active_summary = None;
         self.streaming.clear();
         self.invalidate_layout();
         self.bump();
@@ -991,6 +1037,7 @@ impl Transcript {
     }
 
     fn open_tool(&mut self, id: String, name: String, summary: String, state: ToolState) {
+        self.finish_summary();
         if let Some(idx) = self.tool_index(&id) {
             if let Entry::Tool(card) = &mut self.entries[idx] {
                 card.state = state;
@@ -1249,7 +1296,7 @@ impl Transcript {
         }
         card.expanded = !card.expanded;
         if card.expanded && !already_folded {
-            let start = self.run_starts[index];
+            let start = self.run_start(index).unwrap();
             if let Entry::Tool(first) = &mut self.entries[start] {
                 first.folded = Some(false);
             }
@@ -1259,30 +1306,49 @@ impl Transcript {
         true
     }
 
-    /// Index where the consecutive tool run around `index` starts.
+    fn hidden_summary(&self, index: usize) -> bool {
+        self.summary_at(index)
+            .is_some_and(|s| s.state == SummaryState::Hidden)
+    }
+
+    /// Keep the original run boundaries intact. A hidden summary is a
+    /// transparent gap only between compatible cards; revealing it restores
+    /// both runs, including their individual user-selected fold states.
     fn run_start(&self, index: usize) -> Option<usize> {
         if !matches!(self.entries.get(index), Some(Entry::Tool(_))) {
             return None;
         }
-        Some(self.run_starts.get(index).copied().unwrap_or(index))
+        let mut start = self.run_starts[index];
+        while start > 0 && self.hidden_summary(start - 1) {
+            let Some(previous) = (0..start).rfind(|&i| !self.hidden_summary(i)) else {
+                break;
+            };
+            if !self.entries[start].continues(&self.entries[previous]) {
+                break;
+            }
+            start = self.run_starts[previous];
+        }
+        Some(start)
     }
 
-    /// The addressable group around `index`, if it has at least two cards.
+    fn next_in_run(&self, index: usize, start: usize) -> Option<usize> {
+        let next = (index + 1..self.entries.len()).find(|&i| !self.hidden_summary(i))?;
+        if next == index + 1 {
+            (self.run_starts[next] == self.run_starts[index]).then_some(next)
+        } else {
+            self.entries[next]
+                .continues(&self.entries[start])
+                .then_some(next)
+        }
+    }
+
+    fn run_members(&self, start: usize) -> impl Iterator<Item = usize> + '_ {
+        std::iter::successors(Some(start), move |&index| self.next_in_run(index, start))
+    }
+
     fn group_start(&self, index: usize) -> Option<usize> {
         let start = self.run_start(index)?;
-        let multi = start < index || self.run_starts.get(index + 1) == Some(&start);
-        multi.then_some(start)
-    }
-
-    /// The addressable group around `index`, as `(start, len)`. Only headers
-    /// need the length, so only they walk the rest of the run.
-    fn group_bounds(&self, index: usize) -> Option<(usize, usize)> {
-        let start = self.group_start(index)?;
-        let mut end = start + 1;
-        while self.run_starts.get(end) == Some(&start) {
-            end += 1;
-        }
-        Some((start, end - start))
+        (start < index || self.next_in_run(index, start).is_some()).then_some(start)
     }
 
     fn is_group_folded(&self, start: usize) -> bool {
@@ -1293,15 +1359,14 @@ impl Transcript {
             crate::config::ToolDisplay::Detailed => false,
             crate::config::ToolDisplay::Compact => true,
             _ => {
-                card.name == "fetch_url"
-                    || self.run_starts.get(start + OPEN_GROUP_LIMIT) == Some(&start)
+                card.name == "fetch_url" || self.run_members(start).nth(OPEN_GROUP_LIMIT).is_some()
             }
         })
     }
 
     /// A completion changes its own rows and the group summary only.
     fn touch_tool_run(&mut self, index: usize) {
-        let head = self.run_starts[index];
+        let head = self.run_start(index).unwrap_or(index);
         self.stamps[head] = self.alloc_stamp();
         if head != index {
             self.stamps[index] = self.alloc_stamp();
@@ -1364,7 +1429,7 @@ impl Transcript {
     /// Fold or unfold the group `index` belongs to. `false` means this is not
     /// one of at least two consecutive tool rows, so there is nothing to fold.
     pub fn toggle_group(&mut self, index: usize) -> bool {
-        let Some((start, len)) = self.group_bounds(index) else {
+        let Some(start) = self.group_start(index) else {
             return false;
         };
         let folded = !self.is_group_folded(start);
@@ -1375,7 +1440,7 @@ impl Transcript {
         }
         // Folding changes which members own rows; touch each card so the
         // visible ones remeasure without dropping the whole layout.
-        for member in start..start + len {
+        for member in self.run_members(start).collect::<Vec<_>>() {
             if let Entry::Tool(card) = &mut self.entries[member] {
                 card.expanded = false;
             }
@@ -1394,6 +1459,12 @@ impl Transcript {
         if index >= self.entries.len() || self.entry_visible(index) {
             return index;
         }
+        if self.summary_at(index).is_some() {
+            let (start, _) = self.turn_bounds(index).unwrap();
+            return (start..index)
+                .find(|&i| self.summary_at(i).is_some() && self.entry_visible(i))
+                .unwrap_or(index);
+        }
         if self.tool_display() == crate::config::ToolDisplay::Hidden {
             return (0..index)
                 .rfind(|&i| self.entry_visible(i))
@@ -1410,18 +1481,20 @@ impl Transcript {
 
     /// Counts for the summary row of the group containing `start`.
     pub(super) fn group_summary(&self, start: usize) -> Option<GroupSummary<'_>> {
-        let (start, len) = self.group_bounds(start)?;
+        let start = self.group_start(start)?;
         let Entry::Tool(first) = &self.entries[start] else {
             return None;
         };
         let mut summary = GroupSummary {
             name: &first.name,
-            total: len,
             ..Default::default()
         };
         let mut read_paths = (first.name == "read_file").then(std::collections::HashSet::new);
-        for entry in &self.entries[start..start + len] {
-            let Entry::Tool(card) = entry else { continue };
+        for index in self.run_members(start) {
+            let Entry::Tool(card) = &self.entries[index] else {
+                continue;
+            };
+            summary.total += 1;
             match ToolOutcome::of(card) {
                 ToolOutcome::Queued => summary.queued += 1,
                 ToolOutcome::Running => {
@@ -1463,7 +1536,7 @@ impl Transcript {
                 ToolView::Hidden => false,
             },
             Some(Entry::User { fold: Some(_), .. }) => true,
-            Some(Entry::TaskReceipt(_)) => self.entry_visible(index),
+            Some(Entry::Summary(_) | Entry::TaskReceipt(_)) => self.entry_visible(index),
             _ => false,
         }
     }
@@ -1471,6 +1544,7 @@ impl Transcript {
     /// A task ended abnormally: nothing will ever finish these cards, so stop
     /// showing them as spinning forever.
     pub fn abandon_running(&mut self, reason: &str) {
+        self.finish_summary();
         let mut touched = false;
         for index in 0..self.entries.len() {
             let changed = match &mut self.entries[index] {
@@ -1491,6 +1565,135 @@ impl Transcript {
             }
         }
         if touched {
+            self.bump();
+        }
+    }
+
+    pub(super) fn summary_at(&self, index: usize) -> Option<&Summary> {
+        match self.entries.get(index) {
+            Some(Entry::Summary(summary)) => Some(summary),
+            _ => None,
+        }
+    }
+
+    pub(super) fn summary_active(&self) -> bool {
+        self.active_summary.is_some()
+    }
+
+    pub(super) fn summary_delta(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(index) = self.active_summary {
+            if let Some(Entry::Summary(summary)) = self.entries.get_mut(index) {
+                summary.text.push_str(text);
+                self.stamps[index] = self.alloc_stamp();
+                self.bump();
+                return;
+            }
+        }
+        if text.trim().is_empty() {
+            return;
+        }
+        let expanded = self
+            .entries
+            .iter()
+            .rev()
+            .take_while(|e| !matches!(e, Entry::User { .. }))
+            .find_map(|e| match e {
+                Entry::Summary(s) => Some(s.expanded),
+                _ => None,
+            })
+            .unwrap_or(false);
+        self.active_summary = Some(self.entries.len());
+        self.push_entry(Entry::Summary(Summary {
+            text: text.to_owned(),
+            state: SummaryState::Live,
+            expanded,
+            merged: false,
+        }));
+    }
+
+    pub(super) fn finish_summary(&mut self) {
+        let Some(index) = self.active_summary.take() else {
+            return;
+        };
+        if let Some(Entry::Summary(summary)) = self.entries.get_mut(index) {
+            summary.state = if summary.expanded {
+                SummaryState::Expanded
+            } else {
+                SummaryState::Folded
+            };
+            self.stamps[index] = self.alloc_stamp();
+            self.bump();
+        }
+    }
+
+    pub(super) fn merge_summaries(&mut self) {
+        self.finish_summary();
+        if let Some((start, end)) = self.turn_bounds(self.entries.len()) {
+            self.set_summary_mode(start, end, None, true);
+        }
+    }
+
+    pub(super) fn toggle_summaries(&mut self, index: usize) -> bool {
+        let Some(summary) = self.summary_at(index) else {
+            return false;
+        };
+        if !self.entry_visible(index) {
+            return false;
+        }
+        let (start, end) = self.turn_bounds(index).unwrap();
+        self.set_summary_mode(start, end, Some(!summary.expanded), summary.merged);
+        true
+    }
+
+    fn set_summary_mode(&mut self, start: usize, end: usize, expand: Option<bool>, merge: bool) {
+        let finished = (start..end)
+            .filter(|&i| {
+                self.summary_at(i)
+                    .is_some_and(|s| s.state != SummaryState::Live)
+            })
+            .count();
+        let mut first = true;
+        let mut regroup = false;
+        let mut changed = false;
+        for index in start..end {
+            let Entry::Summary(s) = &mut self.entries[index] else {
+                continue;
+            };
+            let expanded = expand.unwrap_or(s.expanded);
+            let state = if s.state == SummaryState::Live {
+                SummaryState::Live
+            } else if expanded {
+                SummaryState::Expanded
+            } else if !merge {
+                SummaryState::Folded
+            } else if std::mem::take(&mut first) {
+                SummaryState::Merged(finished)
+            } else {
+                SummaryState::Hidden
+            };
+            s.merged = merge;
+            if s.state != state || s.expanded != expanded {
+                regroup |= s.state == SummaryState::Hidden || state == SummaryState::Hidden;
+                s.state = state;
+                s.expanded = expanded;
+                self.stamps[index] = self.alloc_stamp();
+                changed = true;
+            }
+        }
+        if regroup {
+            // Hidden summaries can join neighbouring tool runs. Only cards
+            // in this turn may need different group headers and branches.
+            let stamp = self.alloc_stamp();
+            for index in start..end {
+                if matches!(self.entries[index], Entry::Tool(_)) {
+                    self.stamps[index] = stamp;
+                }
+            }
+        }
+        if changed {
             self.bump();
         }
     }
@@ -1529,6 +1732,7 @@ impl Transcript {
         self.archived.clear();
         self.stamps.clear();
         self.run_starts.clear();
+        self.active_summary = None;
         self.streaming.clear();
         self.invalidate_layout();
         self.bump();
@@ -1773,7 +1977,10 @@ impl Transcript {
             .entries
             .iter()
             .enumerate()
-            .filter(|(i, entry)| entry.is_visible(self.latest_index() == Some(*i)))
+            .filter(|(i, entry)| {
+                !matches!(entry, Entry::Summary(_))
+                    && entry.is_visible(self.latest_index() == Some(*i))
+            })
             .map(|(_, entry)| entry.plain())
             .collect::<Vec<_>>()
             .join("\n");
@@ -1790,6 +1997,7 @@ impl Transcript {
     pub fn entry_text(&self, idx: usize) -> Option<String> {
         self.entries
             .get(idx)
+            .filter(|entry| !matches!(entry, Entry::Summary(_)))
             .map(Entry::plain)
             .or_else(|| self.assistant_at(idx).map(str::to_owned))
     }
@@ -1886,6 +2094,7 @@ impl Transcript {
             Some(Entry::Assistant { .. }) | None => "Answer",
             Some(Entry::Tool(_)) => "Tool",
             Some(Entry::TaskReceipt(_)) => "Task",
+            Some(Entry::Summary(_)) => "Summary",
             Some(Entry::Notice { .. } | Entry::Rule { .. }) => "Note",
         }
     }
@@ -1924,6 +2133,7 @@ impl Transcript {
                     .or_else(|| card.diff.as_deref().and_then(preview))
                     .or_else(|| preview(&format!("{} {}", card.name, card.summary))),
                 Entry::TaskReceipt(receipt) => preview(&receipt.plain()),
+                Entry::Summary(_) => None,
             };
             if let Some(text) = found {
                 hits.push(SearchHit {

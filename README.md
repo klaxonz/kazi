@@ -273,6 +273,11 @@ Chat and `run` share the same engine and sessions.
   search in browse mode to inspect its matches. Press `e` for the full result.
   Change cards retain their line counts after the answer. Click a patch or
   press `Enter` to inspect it. Review and undo status stay with the change.
+- **Follow a public summary.** If the model provides one, the latest lines
+  replace the waiting animation. Starting a tool folds that segment. When
+  the answer starts, click `Thinking summary` or press `Enter` on it in
+  browse mode to restore the individual segments in order with the tools.
+  A segment opened manually stays open while the answer streams.
 - **Find the original question.** When the entire viewport belongs to one
   reply and its prompt has scrolled away, click `Back to question` at the
   top or press `Alt+P`. In browse mode the footer counts questions, including

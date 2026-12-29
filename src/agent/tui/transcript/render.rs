@@ -10,7 +10,11 @@ use super::super::composer::ComposerAction;
 use super::super::markdown;
 use super::super::theme::{Theme, ThemeName};
 use super::receipt::RowActions;
-use super::{clip_spans, tool, wrap_plain, Entry, Level, ToolOutcome, ToolView, Transcript};
+use super::{
+    clip_spans, tool, wrap_plain, Entry, Level, SummaryState, ToolOutcome, ToolView, Transcript,
+};
+
+mod summary;
 
 /// Key for the full materialisation cache (`Transcript::rendered`).
 #[cfg(test)]
@@ -365,6 +369,9 @@ impl Transcript {
                             Entry::User { text, .. } | Entry::Assistant { text } => {
                                 estimated_plain_rows(text, columns.saturating_sub(2).max(1))
                             }
+                            Entry::Summary(s) if s.expanded => {
+                                estimated_plain_rows(&s.text, columns.saturating_sub(4).max(1))
+                            }
                             _ => 1,
                         });
                     total += height + self.gap_before(i);
@@ -700,7 +707,7 @@ impl Transcript {
         self.previous_visible(index).is_some_and(|previous| {
             matches!(
                 self.entries[previous],
-                Entry::Tool(_) | Entry::User { .. } | Entry::Assistant { .. }
+                Entry::Tool(_) | Entry::Summary(_) | Entry::User { .. } | Entry::Assistant { .. }
             )
         })
     }
@@ -712,10 +719,16 @@ impl Transcript {
         theme: Theme,
         tick: usize,
     ) {
-        if let Some(Entry::Tool(card)) = self.entries.get(owner) {
-            if card.state == super::ToolState::Running || self.is_group_header(owner) {
+        match self.entries.get(owner) {
+            Some(Entry::Summary(s)) if s.state == SummaryState::Live => {
+                summary::animate(line, tick);
+            }
+            Some(Entry::Tool(card))
+                if card.state == super::ToolState::Running || self.is_group_header(owner) =>
+            {
                 tool::animate(line, theme, tick);
             }
+            _ => {}
         }
     }
 
@@ -741,7 +754,8 @@ impl Transcript {
             Entry::Tool(_) => usize::from(
                 matches!(prev, Entry::Assistant { .. } | Entry::User { .. })
                     || (matches!(prev, Entry::Tool(_))
-                        && self.run_starts[index] != self.run_starts[previous]),
+                        && self.run_starts[index] != self.run_starts[previous]
+                        && self.run_start(index) != self.run_start(previous)),
             ),
             Entry::TaskReceipt(_) => usize::from(!matches!(prev, Entry::TaskReceipt(_))),
             _ => usize::from(matches!(
@@ -1029,6 +1043,9 @@ impl Transcript {
                 let (lines, actions) = answer_lines(text, theme, width, id);
                 return (lines, actions, 0);
             }
+            Entry::Summary(segment) => {
+                out.extend(summary::render(segment, theme, width, indent));
+            }
             Entry::Tool(card) => {
                 use crate::config::ToolDisplay;
                 let mode = self.tool_display();
@@ -1063,7 +1080,7 @@ impl Transcript {
                 }
                 let branch = self
                     .group_start(index)
-                    .map(|start| self.run_starts.get(index + 1) != Some(&start));
+                    .map(|start| self.next_in_run(index, start).is_none());
                 let card_indent = indent + 2 * usize::from(branch.is_some());
                 if matches!(
                     view,

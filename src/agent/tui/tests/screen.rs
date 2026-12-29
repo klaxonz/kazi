@@ -1399,6 +1399,99 @@ fn waiting_is_transient_and_offscreen_activity_does_not_move_the_reader() {
 }
 
 #[test]
+fn summary_preview_takes_over_the_reply_row_and_survives_more_than_a_screen_of_deltas() {
+    let mut s = test_screen();
+    s.begin_task("查一下 sync.txt，同步超时是多少？");
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|frame| s.draw(frame)).unwrap();
+    let start = position_of(&term, "✳ Thinking");
+    let stop = position_of(&term, "■");
+    s.consume(AgentEvent::SummaryStart);
+    s.consume(AgentEvent::SummaryDelta {
+        text: "**核对同步配置**\n".into(),
+    });
+    for i in 0..40 {
+        s.consume(AgentEvent::SummaryDelta {
+            text: format!("正在核对配置文件中新写入的值，第 {i} 行。\n"),
+        });
+        term.draw(|frame| s.draw(frame)).unwrap();
+        let rows = frame_rows(&term);
+        let text = rows.join("\n");
+        assert_eq!(position_of(&term, "✳"), start);
+        assert_eq!(position_of(&term, "■"), stop);
+        assert!(rows[start.y as usize].contains("核对同步配置"), "{text}");
+        assert!(text.contains(&format!("第 {i} 行。")), "{text}");
+        assert!(!text.contains("Thinking") && !text.contains("Running"));
+        assert_eq!(s.transcript.entries_len(), 2);
+    }
+    s.consume(AgentEvent::SummaryEnd);
+    term.draw(|frame| s.draw(frame)).unwrap();
+    assert!(!frame_rows(&term).join("\n").contains("✳ Thinking"));
+    s.consume(AgentEvent::TextDelta {
+        text: "同步超时为".into(),
+    });
+    term.draw(|frame| s.draw(frame)).unwrap();
+    let pos = position_of(&term, "Thinking summary");
+    s.click_transcript(pos, KeyModifiers::NONE);
+    s.consume(AgentEvent::TextDelta {
+        text: " 15 秒。".into(),
+    });
+    term.draw(|frame| s.draw(frame)).unwrap();
+    let text = frame_rows(&term).join("\n");
+    assert!(
+        text.contains("核对同步配置") && text.contains("第 0 行。"),
+        "{text}"
+    );
+    assert!(!text.contains("✳") && !text.contains("Thinking summary"));
+    assert_eq!(s.transcript.streaming(), "同步超时为 15 秒。");
+}
+
+#[test]
+fn summaries_do_not_drag_the_reader_or_repeat_after_cancellation() {
+    let mut s = test_screen();
+    for i in 0..24 {
+        s.transcript.push_user(format!("Question {i}"));
+        s.transcript.push_assistant(format!("answer {i}"));
+    }
+    s.begin_task("last");
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    term.draw(|frame| s.draw(frame)).unwrap();
+    s.scroll_up(24);
+    term.draw(|frame| s.draw(frame)).unwrap();
+    let before = frame_rows(&term);
+    let anchor = s.reading.get().unwrap().entry;
+    s.consume(AgentEvent::SummaryStart);
+    for i in 0..12 {
+        s.consume(AgentEvent::SummaryDelta {
+            text: format!("progress {i}\n"),
+        });
+        term.draw(|frame| s.draw(frame)).unwrap();
+        assert_eq!(s.reading.get().unwrap().entry, anchor);
+        assert_eq!(
+            frame_rows(&term)[2].chars().take(60).collect::<String>(),
+            before[2].chars().take(60).collect::<String>()
+        );
+    }
+    assert!(s.new_lines.get() > 0);
+    s.scroll_to_bottom();
+    s.consume(AgentEvent::SummaryEnd);
+    s.show_task_result(TaskStatus::Cancelled, None);
+    s.busy = false;
+    term.draw(|frame| s.draw(frame)).unwrap();
+    let text = frame_rows(&term).join("\n");
+    assert!(!text.contains("✳") && !text.contains("■"), "{text}");
+    assert_eq!(text.matches("Thinking summary").count(), 1, "{text}");
+    s.begin_task("again");
+    s.consume(AgentEvent::TextDelta {
+        text: "plain answer".into(),
+    });
+    term.draw(|frame| s.draw(frame)).unwrap();
+    let text = frame_rows(&term).join("\n");
+    assert_eq!(text.matches("Thinking summary").count(), 1);
+    assert!(text.contains("plain answer"));
+}
+
+#[test]
 fn activity_tracks_parallel_tools_and_the_first_response() {
     let mut screen = test_screen();
     screen.begin_task("read and test");
