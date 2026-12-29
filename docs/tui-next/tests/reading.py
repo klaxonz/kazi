@@ -186,7 +186,9 @@ class Reading(unittest.TestCase):
             feed(data)
 
         chat.stream.feed = capture
-        chat.wait(MODELS[0])
+        # The branch arrives asynchronously and changes the width available
+        # to the meter. Record only after Git has identified the workspace.
+        chat.wait(MODELS[0], "main", timeout=15)
         return chat
 
     def copy(self, key="c"):
@@ -602,6 +604,7 @@ class Reading(unittest.TestCase):
             "最后一份不存在",
             "1 failed",
             "note8.txt",
+            timeout=15,
         )
         self.assertNotIn("note1.txt", "\n".join(rows))
         results = [m for m in self.server.posts[-1] if m["role"] == "tool"][-8:]

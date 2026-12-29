@@ -740,6 +740,7 @@ impl Screen {
     pub(super) fn sync_context(&mut self, agent: &Agent) {
         self.max_context = agent.max_context_tokens();
         self.est_tokens = agent.calibrated_est_tokens();
+        self.compactions = agent.context_stats().compactions;
         self.compaction_policy = agent.compaction_policy();
         self.budget_warning =
             agent.context_budget().warning.is_some() || self.compaction_policy.warning.is_some();

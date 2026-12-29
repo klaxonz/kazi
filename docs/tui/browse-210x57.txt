@@ -53,5 +53,5 @@
                                                                                                                                                                                                                   
      The compact() helper drops the pinned tail when the budget is tight, so the model loses the instructions it got at the start.                                                                                
      i edit    Enter preview    y copy    Turn 8    a answer    [ prev    ] next                                                                                                                     ↓ 42 new     
-  ╭─ ◎ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                                             ~96.6% ━━━━━━━━━━━━━━━━━━━━━━━─ ~58k/60k · ~2k left · compact due ─╮  
+  ╭─ ◎ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                                                                           ~96.6% ━━━━━━━━━━━━━━━━━━┃━━━━─ 60k ─╮  
   ╰─                                                                                                                                                                                                          ─╯  

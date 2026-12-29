@@ -16,5 +16,5 @@
                                                             
                                                             
      ⠋ Rate limited · Retry 2/3 in 8s                       
-  ╭─ ◕ deepseek-v4.1-flash  Edit    ~6.4% ━───────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash  Edit    ~6.4% ━──────┃── 1M ─╮  
   ╰─                                                  ■ ─╯  

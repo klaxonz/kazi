@@ -47,6 +47,32 @@ def count(n):
     return f"{(n * 10 // unit) / 10:g}{suffix}"
 
 
+def check_meter(case, row, used, limit, trigger, *, ascii_only=False, compactions=0):
+    """Check the displayed cells against exact /context values, not the rounded percent."""
+    full, empty, tick, times = "#-|x" if ascii_only else "━─┃×"
+    tenths = used * 1000 // limit
+    percent = "<0.1%" if used and not tenths else f"{tenths / 10:g}%"
+    match = re.search(r"~(\S+%) ([━─┃#|-]+) ([\d.]+[kM]?)(?: ([×x]\d+))?", row)
+    case.assertIsNotNone(match, row)
+    case.assertEqual(match[1], percent, row)
+    case.assertEqual(match[3], count(limit), row)
+    case.assertEqual(match[4], f"{times}{compactions}" if compactions else None, row)
+    case.assertNotRegex(row, r"compact (at|due|off)| left|~[\d.]+[kM]?/")
+    cells = len(match[2]) - int(trigger is not None)
+    case.assertGreaterEqual(cells, 5, row)
+
+    def position(tokens):
+        return (min(tokens, limit) * cells + limit // 2) // limit
+
+    filled = max(int(used > 0), position(used))
+    expected = full * filled + empty * (cells - filled)
+    if trigger is not None:
+        ix = position(trigger)
+        expected = expected[:ix] + tick + expected[ix:]
+    case.assertEqual(match[2], expected, row)
+    return match[2]
+
+
 class BudgetHandler(Handler):
     def do_POST(self):
         srv = self.server
@@ -165,8 +191,8 @@ class Context(unittest.TestCase):
     def report(self, budget, *labels, route=ROUTE, estimate=None):
         chat = self.chat
         meter = chat.wait(
-            "/" + count(budget),
-            predicate=lambda f: "/" + count(budget) in f.splitlines()[-2],
+            " " + count(budget),
+            predicate=lambda f: " " + count(budget) in f.splitlines()[-2],
         )[-2]
         # Wait for the full report. A partial ConPTY frame can still contain
         # the previous composer and omit capability or token breakdown rows.
@@ -190,13 +216,8 @@ class Context(unittest.TestCase):
         self.assertEqual(
             percent, "<0.1%" if used and not tenths else f"{tenths / 10:g}%"
         )
-        for label in [
-            f"~{count(used)}/{count(limit)}",
-            f"~{percent}",
-            f"~{count(left)} left",
-            "compact due" if used * 5 >= limit * 4 else "compact at 80%",
-        ]:
-            self.assertIn(label, meter)
+        compactions = int(re.search(r"Compactions\s+(\d+)", panel)[1])
+        check_meter(self, meter, used, limit, budget * 8 // 10, compactions=compactions)
         self.assertEqual("!~" in meter, "Warning " in panel, meter)
         for label in [
             route,

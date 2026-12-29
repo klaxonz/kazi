@@ -40,5 +40,5 @@
                                                                                                                                                                 
                                                                                                                                                                 
      1 job                                                                                                                                                      
-  ╭─ ◕ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                       ~73.3% ━━━━━━━━━━━━━━━━━─────── ~44k/60k · ~16k left · compact at 80% ─╮  
+  ╭─ ◕ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                         ~73.3% ━━━━━━━━━━━━━━━━━─┃───── 60k ─╮  
   ╰─                                                                                                                                                      ■ ─╯  

@@ -1,0 +1,315 @@
+=== 60x20 · dark ===
+   K   compact                       📁 …\kazi  ⑂ main  F1
+
+   › user-408
+
+     done
+
+   › user-409
+
+     done
+
+   › user-410
+
+     done
+
+   › user-411
+
+     done
+
+  ╭─ ◎ auto/alpha  Edit            ~32% ━━━────┃── 100k ─╮
+  ╰─ 保留输入内容                                     ↑ ─╯
+=== 80x24 · dark ===
+   K   compact  📁 ~\AppData\Local\Temp\kazi-compact-snapshot\kazi  ⑂ main  F1
+
+   › user-407
+
+     done
+
+   › user-408
+
+     done
+
+   › user-409
+
+     done
+
+   › user-410
+
+     done
+
+   › user-411
+
+     done
+
+  ╭─ ◎ auto/alpha  Edit                            ~32% ━━━━──────┃─── 100k ─╮
+  ╰─ 保留输入内容                                                         ↑ ─╯
+=== 120x28 · dark ===
+   K   compact                                                                                                      F1
+
+   › user-406
+
+     done
+
+   › user-407
+
+     done
+
+   › user-408
+
+     done
+
+   › user-409
+
+     done
+
+   › user-410
+
+     done
+
+   › user-411
+
+     done
+
+  ╭─ ◎ auto/alpha   📁 ~\AppData\Local\Temp\kazi-compact-snapshot\kazi  ⑂ main   Edit      ~32% ━━━━──────┃─── 100k ─╮
+  ╰─ 保留输入内容                                                                                                 ↑ ─╯
+=== 160x29 · dark ===
+   K   compact                                                                                                                                              F1
+
+
+   › user-406
+
+     done
+
+   › user-407
+
+     done
+
+   › user-408
+
+     done
+
+   › user-409
+
+     done
+
+   › user-410
+
+     done
+
+   › user-411
+
+     done
+
+  ╭─ ◎ auto/alpha   📁 ~\AppData\Local\Temp\kazi-compact-snapshot\kazi  ⑂ main   Edit                                    ~32% ━━━━━━━───────────┃───── 100k ─╮
+  ╰─ 保留输入内容                                                                                                                                         ↑ ─╯
+=== 60x20 · ascii ===
+   K   compact                      ...\kazi  git main  F1
+
+   > user-408
+
+     done
+
+   > user-409
+
+     done
+
+   > user-410
+
+     done
+
+   > user-411
+
+     done
+
+  +- default auto/alpha  Edit      ~32% ###----|-- 100k -+
+  +- 保留输入内容                                     > -+
+=== 80x24 · ascii ===
+   K   compact   ~\AppData\Local\Temp\kazi-compact-snapshot\kazi  git main  F1
+
+   > user-407
+
+     done
+
+   > user-408
+
+     done
+
+   > user-409
+
+     done
+
+   > user-410
+
+     done
+
+   > user-411
+
+     done
+
+  +- default auto/alpha  Edit                      ~32% ####------|--- 100k -+
+  +- 保留输入内容                                                         > -+
+=== 120x28 · ascii ===
+   K   compact                                                                                                      F1
+
+   > user-406
+
+     done
+
+   > user-407
+
+     done
+
+   > user-408
+
+     done
+
+   > user-409
+
+     done
+
+   > user-410
+
+     done
+
+   > user-411
+
+     done
+
+  +- default auto/alpha   ~\AppData\Local\Temp\kazi-compact-snapshot\kazi  git main   Edit      ~32% ###---|-- 100k -+
+  +- 保留输入内容                                                                                                 > -+
+=== 160x29 · ascii ===
+   K   compact                                                                                                                                              F1
+
+
+   > user-406
+
+     done
+
+   > user-407
+
+     done
+
+   > user-408
+
+     done
+
+   > user-409
+
+     done
+
+   > user-410
+
+     done
+
+   > user-411
+
+     done
+
+  +- default auto/alpha   ~\AppData\Local\Temp\kazi-compact-snapshot\kazi  git main   Edit                               ~32% #######-----------|----- 100k -+
+  +- 保留输入内容                                                                                                                                         > -+
+=== 60x20 · mono ===
+   K   compact                      ...\kazi  git main  F1
+
+   > user-408
+
+     done
+
+   > user-409
+
+     done
+
+   > user-410
+
+     done
+
+   > user-411
+
+     done
+
+  +- default auto/alpha  Edit      ~32% ###----|-- 100k -+
+  +- 保留输入内容                                     > -+
+=== 80x24 · mono ===
+   K   compact   ~\AppData\Local\Temp\kazi-compact-snapshot\kazi  git main  F1
+
+   > user-407
+
+     done
+
+   > user-408
+
+     done
+
+   > user-409
+
+     done
+
+   > user-410
+
+     done
+
+   > user-411
+
+     done
+
+  +- default auto/alpha  Edit                      ~32% ####------|--- 100k -+
+  +- 保留输入内容                                                         > -+
+=== 120x28 · mono ===
+   K   compact                                                                                                      F1
+
+   > user-406
+
+     done
+
+   > user-407
+
+     done
+
+   > user-408
+
+     done
+
+   > user-409
+
+     done
+
+   > user-410
+
+     done
+
+   > user-411
+
+     done
+
+  +- default auto/alpha   ~\AppData\Local\Temp\kazi-compact-snapshot\kazi  git main   Edit      ~32% ###---|-- 100k -+
+  +- 保留输入内容                                                                                                 > -+
+=== 160x29 · mono ===
+   K   compact                                                                                                                                              F1
+
+
+   > user-406
+
+     done
+
+   > user-407
+
+     done
+
+   > user-408
+
+     done
+
+   > user-409
+
+     done
+
+   > user-410
+
+     done
+
+   > user-411
+
+     done
+
+  +- default auto/alpha   ~\AppData\Local\Temp\kazi-compact-snapshot\kazi  git main   Edit                               ~32% #######-----------|----- 100k -+
+  +- 保留输入内容                                                                                                                                         > -+

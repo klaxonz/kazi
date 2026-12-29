@@ -170,7 +170,12 @@ Chat and `run` share the same engine and sessions.
   moving into the header in narrow windows. Click the directory for its
   full path. Permissions and estimated context use stay above the draft.
   Click a field for details or to change it when available. `/model` shows
-  the full route and `/context` shows used and remaining tokens. The latest
+  the full route and `/context` shows used and remaining tokens.
+  In `~32% ━━━━━━──────────┃──── 100k ×2`, the tick marks the automatic
+  compaction threshold and `×2` counts successful summaries. The fill can
+  extend past the tick. Disabling automatic compaction hides it. In ASCII
+  mode the fill, empty track and tick use `#`, `-` and `|`. Narrow terminals
+  can omit the count or the bar. Click the percentage for details. The latest
   answer keeps a compact receipt with elapsed time and reported usage. Open
   it or use `/tasks` for exact counts, including past turns. Costs appear
   only when pricing is available.

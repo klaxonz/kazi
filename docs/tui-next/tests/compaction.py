@@ -197,7 +197,7 @@ class Compaction(unittest.TestCase):
     def summarise(self, value=SUMMARY, **kwargs):
         return self.schedule(value, summary=True, **kwargs)
 
-    def start(self, resume=False, limit=100000, profile=None):
+    def start(self, resume=False, limit=100000, profile=None, *, extra=None):
         self.chat = Chat(
             self.home,
             "--resume compact" if resume else "compact",
@@ -207,6 +207,7 @@ class Compaction(unittest.TestCase):
             extra={
                 "NO_PROXY": "127.0.0.1",
                 **({"KAZI_PROFILE": profile} if profile else {}),
+                **(extra or {}),
             },
         )
         self.addCleanup(self.chat.close)
@@ -225,7 +226,7 @@ class Compaction(unittest.TestCase):
             for p in (self.home / "state/context-archive").glob("*/*.json")
         ]
 
-    def seed(self, usage, limit=100000):
+    def seed(self, usage, limit=100000, *, extra=None):
         """Create an exact estimate, keeping the newest 400 turns short."""
         chat = self.start(limit=limit)
         fixed = self.used(f"/ {limit} tokens")
@@ -239,14 +240,14 @@ class Compaction(unittest.TestCase):
                     {"role": "assistant", "content": "done"},
                 ]
             )
-        extra = usage - fixed - sum(cost(m["content"]) for m in self.original)
-        self.assertGreater(extra, 0)
-        each, remainder = divmod(extra, 12)
+        padding = usage - fixed - sum(cost(m["content"]) for m in self.original)
+        self.assertGreater(padding, 0)
+        each, remainder = divmod(padding, 12)
         for i in range(12):
             self.original[2 * i + 1]["content"] += "abcd" * (each + (i < remainder))
         data["messages"] = self.original
         self.path().write_text(json.dumps(data), encoding="utf8")
-        return self.start(resume=True, limit=limit)
+        return self.start(resume=True, limit=limit, extra=extra)
 
     def sequence(self, *expected):
         self.assertEqual([kind for _, kind, _ in self.record], list(expected))

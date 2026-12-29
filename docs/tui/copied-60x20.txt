@@ -16,5 +16,5 @@
                                                             
                                                             
                                                  Copied     
-  ╭─ ◕ deepseek-v4.1-flash  Edit    ~6.4% ━───────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash  Edit    ~6.4% ━──────┃── 1M ─╮  
   ╰─ Check the CLI too                                ↑ ─╯  

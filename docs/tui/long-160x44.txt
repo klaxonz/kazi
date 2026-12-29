@@ -40,5 +40,5 @@
                                                                                                                                                                 
      7.5s · ↑6.2k  ↓500  $0.0004                                                                                                                                
                                                                                                                                                                 
-  ╭─ ◎ deepseek-chat   📁 ~/Code/kazi  ⑂ main   Review                             ~24% ━━━━━─────────────────── ~30.7k/128k · ~97.2k left · compact at 80% ─╮  
+  ╭─ ◎ deepseek-chat   📁 ~/Code/kazi  ⑂ main   Review                                                                   ~24% ━━━━━━────────────┃───── 128k ─╮  
   ╰─                                                                                                                                                        ─╯  

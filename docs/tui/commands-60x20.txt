@@ -16,5 +16,5 @@
       /copy     copy an answer, output, code or diff        
       /cost     show token usage and configured costs       
                                                             
-  ╭─ ◕ deepseek-v4.1-flash  Edit    ~6.4% ━───────── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash  Edit    ~6.4% ━──────┃── 1M ─╮  
   ╰─ /c                                                 ─╯  

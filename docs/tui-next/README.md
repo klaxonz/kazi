@@ -92,6 +92,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [模型发现回放](tests/discovery.py)验证分页、缓存隔离、离线启动和延迟刷新。[上下文回放](tests/context.py)使用本机模拟服务检查模型窗口、输出预留、用量校准及切换模型后的实际请求。
 
+[用量条回放](tests/meter.py)检查实际触发值在进度条上的位置、压缩次数、窄屏与单色模式。
+
 [压缩回放](tests/compaction.py)对比 100,000 输入预算下用量为 79,999 和 80,000 时的请求，检查策略覆盖、摘要失败、工具结果配对、重启恢复和后台任务取消。脚本同时核对终端面板、服务收到的消息及本地存档。模型报告的用量由测试控制。
 
 [恢复回放](tests/recovery.py)用本机模型服务控制流式中断、只读和写入工具、审批、命令、检查及队列失败。核对真实请求、文件、归档和重启结果，并在 40×16 的终端检查重试后的问题只出现一次。
@@ -113,6 +115,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/p
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/recovery.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/discovery.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/context.py
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/meter.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/compaction.py
 uv run --python 3.12 --with pywin32 --with winrt-Windows.Data.Text --with winrt-Windows.Foundation --with winrt-Windows.Foundation.Collections --with pywinpty --with pyte python -B docs/tui-next/tests/windows_composer.py
 ```

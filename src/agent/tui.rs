@@ -171,6 +171,7 @@ struct Screen {
     total_prompt: u64,
     tasks_done: u32,
     est_tokens: u64,
+    compactions: u32,
     budget_warning: bool,
     compaction_policy: crate::config::compaction::Resolved,
     capability_updates: Option<tokio::sync::watch::Sender<std::sync::Arc<crate::config::Config>>>,
@@ -361,6 +362,7 @@ impl Screen {
             total_prompt: 0,
             tasks_done: 0,
             est_tokens: 0,
+            compactions: 0,
             budget_warning: false,
             compaction_policy: crate::config::compaction::Policy::default().resolve(max_context),
             capability_updates: None,
@@ -662,6 +664,7 @@ impl Screen {
                 self.auto_compacting = false;
                 self.est_tokens = est_tokens;
                 if note.starts_with("Compacted ") {
+                    self.compactions = self.compactions.saturating_add(1);
                     self.flash(note);
                 } else {
                     self.push_notice(Level::Warn, note);

@@ -353,19 +353,26 @@ impl Theme {
         }
     }
 
-    /// Context-usage colour: green while comfortable, yellow near the budget,
-    /// red when auto-compaction is about to fire.
-    pub fn usage_color(self, used: u64, budget: u64) -> Color {
-        if budget == 0 {
-            return self.ok;
+    /// As usage moves from 75% to 95% of the active trigger, blend
+    /// the accent into the warning colour. Manual-only mode uses the budget.
+    pub fn usage_color(self, used: u64, trigger: u64) -> Color {
+        if trigger == 0 {
+            return self.accent;
         }
-        let pct = used.saturating_mul(100) / budget;
-        if pct >= 85 {
-            self.err
-        } else if pct >= 60 {
-            self.warn
-        } else {
-            self.ok
+        if used >= trigger {
+            return self.err;
+        }
+        let ratio = u128::from(used) * 100 / u128::from(trigger);
+        let weight = ratio.saturating_sub(75).min(20) as u16;
+        match (self.accent, self.warn) {
+            (Color::Rgb(r, g, b), Color::Rgb(x, y, z)) => {
+                let blend = |a: u8, b: u8| {
+                    ((u16::from(a) * (20 - weight) + u16::from(b) * weight) / 20) as u8
+                };
+                Color::Rgb(blend(r, x), blend(g, y), blend(b, z))
+            }
+            _ if weight >= 10 => self.warn,
+            _ => self.accent,
         }
     }
 
@@ -542,11 +549,15 @@ mod tests {
     }
 
     #[test]
-    fn usage_colour_has_three_bands() {
+    fn usage_colour_tracks_the_active_threshold() {
         let t = Theme::default();
-        assert_eq!(t.usage_color(0, 100), t.ok);
-        assert_eq!(t.usage_color(65, 100), t.warn);
-        assert_eq!(t.usage_color(90, 100), t.err);
+        assert_eq!(t.usage_color(0, 80), t.accent);
+        assert_eq!(t.usage_color(60, 80), t.accent);
+        assert_ne!(t.usage_color(68, 80), t.accent);
+        assert_ne!(t.usage_color(68, 80), t.warn);
+        assert_eq!(t.usage_color(76, 80), t.warn);
+        assert_eq!(t.usage_color(80, 80), t.err);
+        assert_eq!(t.usage_color(u64::MAX - 1, u64::MAX), t.warn);
     }
 
     #[test]

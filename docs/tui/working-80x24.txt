@@ -20,5 +20,5 @@
                                                                                 
      The failure was a stale let n = binding —                                  
      1 job                                                                      
-  ╭─ ◕ deepseek-chat  Edit       ~73.3% ━━━━━━━━━━──── ~44k/60k · ~16k left ─╮  
+  ╭─ ◕ deepseek-chat  Edit                        ~73.3% ━━━━━━━━━━┃─── 60k ─╮  
   ╰─                                                                      ■ ─╯  

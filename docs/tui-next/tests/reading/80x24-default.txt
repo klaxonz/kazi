@@ -21,7 +21,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit     ~3.6% ━───────────── ~2.1k/60k · ~57.8k left ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~3.6% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Four columns ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -46,7 +46,7 @@
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit     ~3.7% ━───────────── ~2.2k/60k · ~57.7k left ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~3.7% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Six columns ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -71,7 +71,7 @@
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit     ~3.9% ━───────────── ~2.3k/60k · ~57.6k left ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~3.9% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Table reader ===
  K   reading           📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -121,7 +121,7 @@ Table · 1/1 · c copy · Left/Right
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit     ~4.1% ━───────────── ~2.4k/60k · ~57.5k left ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.1% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Code ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -146,7 +146,7 @@ Table · 1/1 · c copy · Left/Right
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit     ~4.3% ━───────────── ~2.5k/60k · ~57.4k left ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.3% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Code reader ===
  K   reading           📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -196,7 +196,7 @@ Code · rust · 1/1 · c copy · w unwrap
 
      x.xs
 
-  ╭─ ◎ deepseek-chat  Edit     ~5.5% ━───────────── ~3.3k/60k · ~56.6k left ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Changed file ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -221,7 +221,7 @@ Code · rust · 1/1 · c copy · w unwrap
          › View diff   › Details   › Undo
 
 
-  ╭─ ◎ deepseek-chat  Edit     ~5.9% ━───────────── ~3.5k/60k · ~56.4k left ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.9% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Patch ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
@@ -271,5 +271,5 @@ Code · rust · 1/1 · c copy · w unwrap
          /retry  /retry edit  Details  More
 
 
-  ╭─ ◎ deepseek-chat  Edit     ~5.9% ━───────────── ~3.5k/60k · ~56.4k left ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.9% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯

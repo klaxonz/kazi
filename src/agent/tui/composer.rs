@@ -539,73 +539,12 @@ impl Screen {
             .then(|| self.location(width.saturating_sub(full_left + gap + 6 + meter_min), true))
             .flatten();
         let project_width = location.as_ref().map_or(0, |p| p.width() + gap);
-        if self.max_context > 0 && width >= min_left + 4 {
-            let pct = crate::agent::console::context_percent(self.est_tokens, self.max_context);
-            let resolved = &self.compaction_policy;
-            let policy = &resolved.policy;
-            let due = policy.enabled && self.est_tokens >= resolved.trigger;
-            let color = if due {
-                t.err
-            } else if u128::from(self.est_tokens) * 5 < u128::from(self.max_context) * 3 {
-                t.accent
-            } else {
-                t.usage_color(self.est_tokens, self.max_context)
-            };
-            let space = width.saturating_sub(min_left + 2);
-            // The next prompt is always estimated. Its previous measured
-            // size, calibration and any configured cap are in /context.
-            let mut meter = Line::default();
-            if self.budget_warning && pct.width() + 2 <= space {
-                meter.push_span(Span::styled(
-                    "!",
-                    Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
-                ));
-            }
-            meter.push_span(Span::styled(format!("~{pct}"), Style::default().fg(color)));
-            if meter.width() + limit.width() < space {
-                let reserve = full_left + project_width + if location.is_some() { 6 } else { 4 };
-                let mut spare = width.saturating_sub(reserve + meter.width() + limit.width() + 2);
-                let mut counts = limit;
-                let mut detail = String::new();
-                if spare >= 12 {
-                    let used = format!("~{}/", compact_count(self.est_tokens));
-                    if used.width() + 6 <= spare {
-                        spare -= used.width();
-                        counts.insert_str(0, &used);
-                        let left = compact_count(self.max_context.saturating_sub(self.est_tokens));
-                        let remaining = format!("{}~{left} left", t.separator());
-                        if remaining.width() + 6 <= spare {
-                            spare -= remaining.width();
-                            detail.push_str(&remaining);
-                            let trigger = if !policy.enabled {
-                                "compact off".to_owned()
-                            } else if due {
-                                "compact due".to_owned()
-                            } else if policy.mode == crate::config::compaction::Mode::Percent {
-                                format!("compact at {}%", policy.trigger)
-                            } else {
-                                format!("compact at {}", compact_count(resolved.trigger))
-                            };
-                            if trigger.width() + t.separator().width() + 6 <= spare {
-                                spare -= trigger.width() + t.separator().width();
-                                detail.push_str(t.separator());
-                                detail.push_str(&trigger);
-                            }
-                        }
-                    }
-                }
-                if spare >= 6 {
-                    meter.push_span(" ");
-                    let length = spare.min((width / 5).clamp(6, 24)) as u16;
-                    meter.spans.extend(
-                        ui::progress(t, length, self.est_tokens, self.max_context, color).spans,
-                    );
-                }
-                meter.push_span(" ");
-                meter.push_span(Span::styled(counts, Style::default().fg(t.accent)));
-                meter.push_span(Span::styled(detail, Style::default().fg(t.dim)));
-            }
-            if meter.width() <= space {
+        if self.max_context > 0 {
+            let room = width.saturating_sub(min_left + 2);
+            let reserve = full_left + project_width + if location.is_some() { 6 } else { 4 };
+            let preferred = width.saturating_sub(reserve);
+            let meter = self.context_meter(&limit, room, preferred, (width / 5).clamp(6, 24));
+            if meter.width() <= room {
                 bar.place(meter, Some(Action::Command("context")), true);
             }
         }
@@ -647,6 +586,63 @@ impl Screen {
             false,
         );
         shows_location
+    }
+
+    /// Keep the percentage clickable even when a long route leaves no
+    /// space for a scale. Fold the count before shortening the model.
+    fn context_meter(
+        &self,
+        limit: &str,
+        room: usize,
+        preferred: usize,
+        max_bar: usize,
+    ) -> Line<'static> {
+        let t = self.theme;
+        let used = self.est_tokens;
+        let budget = self.max_context;
+        let policy = &self.compaction_policy;
+        let trigger = policy.policy.enabled.then_some(policy.trigger);
+        let color = t.usage_color(used, trigger.unwrap_or(budget));
+        let pct = crate::agent::console::context_percent(used, budget);
+        let mut meter = Line::default();
+        if self.budget_warning && pct.width() + 2 <= room {
+            meter.push_span(Span::styled(
+                "!",
+                Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
+            ));
+        }
+        meter.push_span(Span::styled(format!("~{pct}"), Style::default().fg(color)));
+        let labels = meter.width() + 1 + limit.width();
+        if labels > room {
+            return meter;
+        }
+        let spare = preferred.saturating_sub(labels + 1);
+        let count = if self.compactions > 0 && spare >= 9 {
+            format!(" {}{}", t.glyph("×", "x"), self.compactions)
+        } else {
+            String::new()
+        };
+        let count = if spare >= count.width() + 6 {
+            count.as_str()
+        } else {
+            ""
+        };
+        let length = max_bar.min(spare - count.width());
+        if length >= 6 {
+            meter.push_span(" ");
+            meter
+                .spans
+                .extend(context_scale(t, length, used, budget, trigger, color).spans);
+        }
+        meter.push_span(" ");
+        meter.push_span(Span::styled(
+            limit.to_owned(),
+            Style::default().fg(t.accent),
+        ));
+        if !count.is_empty() {
+            meter.push_span(Span::styled(count.to_owned(), Style::default().fg(t.dim)));
+        }
+        meter
     }
 
     /// Keep ordinary controls on the writing line. A full-width draft
@@ -1302,6 +1298,56 @@ impl Screen {
             full
         }
     }
+}
+
+/// Insert the threshold between progress cells so it never erases a
+/// unit of usage, including when the fill crosses the threshold.
+fn context_scale(
+    theme: super::Theme,
+    length: usize,
+    used: u64,
+    budget: u64,
+    trigger: Option<u64>,
+    color: Color,
+) -> Line<'static> {
+    let cells = length - usize::from(trigger.is_some());
+    let at = |tokens: u64| {
+        ((u128::from(tokens.min(budget)) * cells as u128 + u128::from(budget / 2))
+            / u128::from(budget.max(1))) as usize
+    };
+    let filled = at(used).max(usize::from(used > 0));
+    let mut line = Line::default();
+    let segment = |line: &mut Line<'static>, from: usize, to: usize| {
+        let done = filled.clamp(from, to);
+        if done > from {
+            line.push_span(Span::styled(
+                theme.glyph("━", "#").repeat(done - from),
+                Style::default().fg(color),
+            ));
+        }
+        if done < to {
+            line.push_span(Span::styled(
+                theme.glyph("─", "-").repeat(to - done),
+                Style::default().fg(theme.border),
+            ));
+        }
+    };
+    let mut start = 0;
+    if let Some(trigger) = trigger {
+        start = at(trigger);
+        segment(&mut line, 0, start);
+        let ink = if used >= trigger {
+            theme.err
+        } else {
+            theme.warn
+        };
+        line.push_span(Span::styled(
+            theme.glyph("┃", "|"),
+            Style::default().fg(ink).add_modifier(Modifier::BOLD),
+        ));
+    }
+    segment(&mut line, start, cells);
+    line
 }
 
 /// Decimal token units match the context limits advertised by providers.

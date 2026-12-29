@@ -467,10 +467,17 @@ def stop(chat):
 
 def scrolling(chat):
     """Drive the actual terminal mouse protocol, including off-axis drags."""
+
+    def check_frame(keys, *labels, **options):
+        # The meter has its own vertical tick. It must not leak into the gutter.
+        rows = chat.step(keys, "┃", *labels, **options)
+        assert "┃" in rows[-2] and "\n".join(rows).count("┃") == 1, rows
+        return rows
+
     chat.wait("60k", "⑂ ui-check", predicate=empty_editor)
-    chat.step("scroll-sample" + ENTER, "check-120", missing=["■", "│", "┃", "▐"])
+    check_frame("scroll-sample" + ENTER, "check-120", missing=["■", "│", "▐"])
     draft = "看下失败的用例"
-    tail = chat.step(draft, draft, "↑", missing=["┃", "│", "Ctrl+End"])
+    tail = check_frame(draft, draft, "↑", missing=["│", "Ctrl+End"])
     cols, rows = chat.screen.columns, chat.screen.lines
     last = rows - 3
 
@@ -505,14 +512,12 @@ def scrolling(chat):
     hover = chat.step(mouse(35, 7), draft, "│", "check-120")
     initial = thumb(active=True)
     assert body(hover) == body(tail) and initial[-1] == last
-    assert chat.step(mouse(35, 8, 10), draft, missing=["│", "┃"]) == tail
-    wheel = chat.step(
-        mouse(64, 8, 14), "↓ Latest", draft, "│", missing=["┃", "Ctrl+End"]
-    )
+    assert check_frame(mouse(35, 8, 10), draft, missing=["│"]) == tail
+    wheel = check_frame(mouse(64, 8, 14), "↓ Latest", draft, "│", missing=["Ctrl+End"])
     assert int(body(wheel)[0]) + 3 == int(body(tail)[0])
     assert thumb()[-1] < last and len(thumb()) == len(initial)
     assert chat.click("↓ Latest", "check-120", missing=["│", "Latest"]) == tail
-    page = chat.step(mouse(0, 5) + release(5), "↓ Latest", "│", missing=["┃"])
+    page = check_frame(mouse(0, 5) + release(5), "↓ Latest", "│")
     assert body(page)[-1] == body(tail)[0]
     assert chat.step("\x1b[1;5F", "check-120", missing=["│", "Latest"]) == tail
     chat.step(mouse(0, last), "│", "check-120")
@@ -529,7 +534,7 @@ def scrolling(chat):
     assert thumb(active=True, top=True)[0] == 3
     chat.step(mouse(32, rows, 3), "│", "check-120", draft, missing=["Latest"])
     assert thumb(active=True) == initial
-    assert chat.step(release(rows, 3), "check-120", missing=["│", "┃"]) == tail
+    assert check_frame(release(rows, 3), "check-120", missing=["│"]) == tail
     print(
         "Scroll hover, wheel, paging, dragging, follow and draft preservation passed.",
         flush=True,

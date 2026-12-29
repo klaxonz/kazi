@@ -492,41 +492,104 @@ fn context_meter_keeps_the_effective_budget_and_marks_capped_estimates() {
             s.composer_hits.borrow().at(position_of(&term, "!~80%")),
             Some(ComposerAction::Command("context"))
         );
-        if width >= 120 {
-            assert!(
-                frame.contains("~48k/60k") && frame.contains("~12k left"),
-                "{frame}"
+        assert!(
+            !frame.contains(" left") && !frame.contains("compact "),
+            "{frame}"
+        );
+        if width >= 60 {
+            let marker = position_of(&term, "┃");
+            assert_eq!(
+                s.composer_hits.borrow().at(marker),
+                Some(ComposerAction::Command("context"))
             );
-        }
-        if width == 160 {
-            assert!(frame.contains("compact due"), "{frame}");
+            assert_eq!(term.backend().buffer()[marker].fg, s.theme.err);
         }
     }
 }
 
 #[test]
-fn context_meter_uses_the_live_trigger_and_handles_manual_only_compaction() {
+fn context_meter_tracks_resolved_thresholds_without_covering_the_fill() {
     use crate::config::compaction::{Mode, Policy};
     let mut s = test_screen();
-    s.max_context = 100_000;
     let mut term = Terminal::new(TestBackend::new(160, 20)).unwrap();
-    for (used, enabled, text) in [
-        (49_999, true, "compact at 50k"),
-        (50_000, true, "compact due"),
-        (90_000, false, "compact off"),
+    // 24 columns consist of 23 progress cells and an independent tick.
+    for (mode, budget, trigger, marker) in [
+        (Mode::Percent, 100_000, 50, 12),
+        (Mode::Percent, 100_000, 80, 18),
+        (Mode::Tokens, 100_000, 70_000, 16),
+        (Mode::Tokens, 200_000, 70_000, 8),
+        (Mode::Auto, 100_000, 80, 21),
+        (Mode::Tokens, 60_000, 70_000, 18),
     ] {
-        s.est_tokens = used;
+        s.max_context = budget;
         s.compaction_policy = Policy {
-            mode: Mode::Tokens,
-            trigger: 50_000,
-            target: 30_000,
-            enabled,
+            mode,
+            trigger,
+            target: if mode == Mode::Tokens { 30_000 } else { 30 },
             ..Default::default()
         }
-        .resolve(s.max_context);
+        .resolve(budget);
+        let at = s.compaction_policy.trigger;
+        for used in [0, 1, at - 1, at, at + 1, budget, budget + 1] {
+            s.est_tokens = used;
+            term.draw(|f| s.draw(f)).unwrap();
+            let row = &frame_rows(&term)[18];
+            let scale = row
+                .split_whitespace()
+                .find(|word| word.contains('┃'))
+                .unwrap();
+            assert_eq!(scale.chars().count(), 24, "{row}");
+            assert_eq!(scale.chars().position(|c| c == '┃'), Some(marker), "{row}");
+            let fill = ((used.min(budget) * 23 + budget / 2) / budget).max(u64::from(used > 0));
+            assert_eq!(
+                scale.replace('┃', ""),
+                format!(
+                    "{}{}",
+                    "━".repeat(fill as usize),
+                    "─".repeat(23 - fill as usize)
+                ),
+                "{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn context_meter_counts_successful_summaries_and_hides_disabled_ticks() {
+    let mut s = test_screen();
+    s.max_context = 100_000;
+    s.est_tokens = 90_000;
+    s.compaction_policy.policy.enabled = false;
+    let mut term = Terminal::new(TestBackend::new(160, 20)).unwrap();
+    for theme in [Theme::default(), Theme::for_name(ThemeName::Mono)] {
+        s.theme = theme;
+        s.compactions = 2;
         term.draw(|f| s.draw(f)).unwrap();
-        let frame = frame_rows(&term).join("\n");
-        assert!(frame.contains(text), "{frame}");
+        let row = &frame_rows(&term)[18];
+        let count = theme.glyph("×2", "x2");
+        assert!(row.contains(&format!("100k {count}")), "{row}");
+        let scale = row
+            .split_once("~90% ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert_eq!(
+            scale,
+            format!(
+                "{}{}",
+                theme.glyph("━", "#").repeat(22),
+                theme.glyph("─", "-").repeat(2)
+            )
+        );
+        assert_eq!(
+            s.composer_hits.borrow().at(position_of(&term, count)),
+            Some(ComposerAction::Command("context"))
+        );
+        s.compactions = 0;
+        term.draw(|f| s.draw(f)).unwrap();
+        assert!(!frame_rows(&term)[18].contains(count));
     }
 }
 

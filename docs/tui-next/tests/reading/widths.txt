@@ -35,7 +35,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit     ~3.9% ━───────────── ~2.3k/60k · ~57.6k left ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~3.9% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 120x38 · default · Question and prose ===
    K   reading                                                                                                      F1
@@ -74,7 +74,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~3.9% ━───────── ~2.3k/60k ─╮
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~3.9% ━───────────┃─── 60k ─╮
   ╰─                                                                                                                ─╯
 === 160x38 · default · Question and prose ===
    K   reading                                                                                                                                              F1
@@ -113,7 +113,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~3.9% ━────────────────── ~2.3k/60k · ~57.6k left · compact at 80% ─╮
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                      ~3.9% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 200x38 · default · Question and prose ===
    K   reading                                                                                                                                                                                      F1
@@ -152,5 +152,5 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                         ~3.9% ━─────────────────────── ~2.3k/60k · ~57.6k left · compact at 80% ─╮
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                                                              ~3.9% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                                                                ─╯
