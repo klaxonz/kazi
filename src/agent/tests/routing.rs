@@ -6,7 +6,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 /// Scratch server + the config that points at it. Separate from the agent so
 /// a test can build several agents against one endpoint (cooldown is
 /// process-wide and keyed by the endpoint description).
-async fn fixture_parts(
+pub(super) async fn fixture_parts(
     responses: Vec<(u16, String)>,
 ) -> (crate::config::Config, tokio::task::JoinHandle<Vec<Value>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -62,6 +62,8 @@ pub struct Tuning {
     pub max_tokens: Option<u32>,
     /// Native provider value, unchanged.
     pub reasoning_effort: Option<String>,
+    /// Response format declaration, never sent as a request parameter.
+    pub reasoning_content_is_summary: bool,
 }
 
 #[derive(Debug, Error)]

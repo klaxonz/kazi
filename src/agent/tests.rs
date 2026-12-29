@@ -12,6 +12,8 @@ use super::{Agent, AgentError, AgentEvent, SubAgentRunnerImpl};
 
 mod output;
 mod routing;
+mod summaries;
+mod summary_lifecycle;
 
 impl Agent {
     fn history_msgs_len(&self) -> usize {
@@ -204,6 +206,7 @@ async fn tool_call_round_then_final() {
             stop_reason: Some("tool_use".into()),
             usage: Usage::default(),
             content: None,
+            summaries: vec![],
         },
         LlmResponse {
             content: Some("the note says: first line".into()),
@@ -318,6 +321,7 @@ async fn edit_events_carry_summary_output_and_diff() {
             stop_reason: Some("tool_use".into()),
             usage: Usage::default(),
             content: None,
+            summaries: vec![],
         },
         LlmResponse {
             content: Some("done".into()),

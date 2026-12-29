@@ -92,6 +92,9 @@ context_tokens = 128_000
 # Request settings use the full provider/model route.
 # [models."gateway/remote/auto/model"]
 # reasoning_effort = "high"     # only if this model advertises high
+# Only for a gateway that documents reasoning_content as a public summary.
+# Leave this unset for raw reasoning, private, signed or encrypted data.
+# reasoning_content_is_summary = true
 # max_output_tokens = 12000     # independent per-response limit
 
 # kazi ships no prices: an unpriced model shows tokens, never a guessed number.
@@ -580,6 +583,15 @@ kazi run --output json "check cargo test status" | jq -r .answer   # structured 
 `events`, `tool_calls` and `usage`. `error` appears on failure. `cost_usd` is
 omitted when pricing is unavailable. `events` preserves arrival order, including
 `model_fallback`, `sub_agent_done` and `tool_end` with capped output and diffs.
+A provider can supply a public summary as `reasoning_summary`. On compatible
+gateways, `reasoning_content` also works when the message or the exact
+provider/model route declares `reasoning_content_is_summary = true`. Only set
+this for documented public summaries. The JSON event sequence is
+`summary_start`, one or more `summary_delta` events with `text`, then
+`summary_end`. Plain output, `answer`, copied answers and future prompts
+exclude those events. The client does not infer summaries from answer text,
+usage, signatures, redactions or private thinking blocks.
+
 `tool_calls` lists calls in start order even if they finish out of order.
 An unfinished call has `null` for both `is_error` and `elapsed_ms`.
 If setup fails before the provider is ready, the report contains `ok: false`,

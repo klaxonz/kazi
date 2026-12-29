@@ -258,6 +258,8 @@ impl AnthropicProvider {
             }
         }
         Ok(LlmResponse {
+            // This adapter does not request a summarized thinking mode.
+            summaries: Vec::new(),
             content: if text.is_empty() { None } else { Some(text) },
             tool_calls,
             stop_reason: v["stop_reason"].as_str().map(str::to_string),
@@ -461,6 +463,8 @@ impl Provider for AnthropicProvider {
             return Err(LlmError::Format("stream produced no content".into()));
         }
         Ok(LlmResponse {
+            // This adapter does not request a summarized thinking mode.
+            summaries: Vec::new(),
             content: if text.is_empty() { None } else { Some(text) },
             tool_calls,
             stop_reason,
@@ -564,7 +568,7 @@ mod tests {
         let tuning = super::super::Tuning {
             temperature: Some(0.2),
             max_tokens: Some(8192),
-            reasoning_effort: None,
+            ..Default::default()
         };
         let req = LlmRequest {
             messages: vec![Message::user("hi")],
@@ -705,6 +709,8 @@ mod tests {
     fn parse_response_mixed_blocks() {
         let v = json!({
             "content": [
+                {"type":"redacted_thinking","data":"opaque"},
+                {"type":"thinking","thinking":"private","signature":"signed"},
                 {"type": "text", "text": "checking"},
                 {"type": "tool_use", "id": "tu1", "name": "list_dir", "input": {"path": "."}}
             ],
@@ -712,6 +718,7 @@ mod tests {
             "usage": {"input_tokens": 10, "output_tokens": 20}
         });
         let r = AnthropicProvider::parse_response(&v).unwrap();
+        assert!(r.summaries.is_empty());
         assert_eq!(r.content.as_deref(), Some("checking"));
         assert_eq!(r.tool_calls[0].id, "tu1");
         assert_eq!(r.tool_calls[0].arguments["path"], ".");

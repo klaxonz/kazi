@@ -96,6 +96,8 @@ pub struct ModelCfg {
     pub context_tokens: Option<u64>,
     /// Explicit selections only. Never inherited from a model with the same suffix.
     pub reasoning_effort: Option<String>,
+    /// Only for a route whose provider documents this field as a public summary.
+    pub reasoning_content_is_summary: bool,
     pub max_output_tokens: Option<u32>,
 }
 
@@ -320,6 +322,7 @@ impl Config {
     pub fn tuning_for(&self, nick: &str, model: &str) -> Tuning {
         let row = self.models.get(&format!("{nick}/{model}"));
         Tuning {
+            reasoning_content_is_summary: row.is_some_and(|r| r.reasoning_content_is_summary),
             reasoning_effort: row
                 .and_then(|r| r.reasoning_effort.clone())
                 .filter(|s| !s.is_empty() && s != "default"),
@@ -1086,6 +1089,29 @@ model = "m1""#,
             toml::from_str("[usage.prices.m3]\n[providers.p]\ntype = \"openai\"\nmodel = \"m3\"")
                 .unwrap();
         assert!(empty.price_for("m3").unwrap().cost(&u).is_none());
+    }
+
+    #[test]
+    fn summary_format_is_an_exact_route_declaration() {
+        let cfg: Config = toml::from_str(
+            r#"[models."gateway/a/demo"]
+reasoning_content_is_summary = true
+[models."demo"]
+reasoning_content_is_summary = true"#,
+        )
+        .unwrap();
+        assert!(
+            cfg.tuning_for("gateway", "a/demo")
+                .reasoning_content_is_summary
+        );
+        assert!(
+            !cfg.tuning_for("gateway", "demo")
+                .reasoning_content_is_summary
+        );
+        assert!(
+            !cfg.tuning_for("other", "a/demo")
+                .reasoning_content_is_summary
+        );
     }
 
     #[test]

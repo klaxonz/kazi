@@ -110,6 +110,25 @@ fn command_reader_follows_active_search_but_preserves_the_paused_chat_and_draft(
 }
 
 #[test]
+fn answer_copy_excludes_public_summary_events() {
+    use crate::agent::AgentEvent::*;
+    let mut s = test_screen();
+    s.transcript.push_user("超时是多少？");
+    s.consume(SummaryStart);
+    s.consume(SummaryDelta {
+        text: "确认配置".into(),
+    });
+    s.consume(SummaryEnd);
+    let answer = "同步超时为 **15 秒**。";
+    s.consume(TextDelta {
+        text: answer.into(),
+    });
+    s.flush_streaming();
+    s.open_transcript_entry(s.transcript.entries_len() - 1);
+    assert_eq!(copy_payload(&mut s), answer);
+}
+
+#[test]
 fn answer_reader_switches_source_and_preserves_raw_blocks_and_heading_selection() {
     let mut s = test_screen();
     let raw = format!(

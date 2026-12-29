@@ -27,6 +27,9 @@ provider = "deepseek"
 # Exact provider/model route. /effort and /output manage these independently.
 # [models."my-gateway/organization/model-id"]
 # reasoning_effort = "high"        # only a value reported for this model
+# Only for a gateway that documents reasoning_content as a public summary.
+# Leave this unset for raw reasoning, private, signed or encrypted data.
+# reasoning_content_is_summary = true
 # max_output_tokens = 12000        # omit to leave the output limit unset
 #
 # Token prices for /cost and `kazi run`'s cost line. USD per 1M tokens.

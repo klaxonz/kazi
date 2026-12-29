@@ -355,6 +355,8 @@ impl Usage {
 /// The outcome of one model round.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LlmResponse {
+    /// Provider-declared, displayable summaries. Never part of the answer.
+    pub summaries: Vec<String>,
     /// Natural-language reply; empty when the model only calls tools.
     pub content: Option<String>,
     pub tool_calls: Vec<ToolCall>,
@@ -383,6 +385,9 @@ impl LlmResponse {
 /// Partial tool arguments never leave the provider. Progress exposes counts only.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StreamEvent {
+    SummaryStart,
+    SummaryDelta(String),
+    SummaryEnd,
     PreparingAgents(usize),
     /// A fragment of assistant text, in order.
     TextDelta(String),

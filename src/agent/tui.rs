@@ -507,6 +507,8 @@ impl Screen {
                     .push(format!("Fallback · {from} → {to} · {reason}"));
                 self.push_notice(Level::Warn, format!("{from} · {reason} · retrying on {to}"));
             }
+            AgentEvent::SummaryStart | AgentEvent::SummaryDelta { .. } | AgentEvent::SummaryEnd => {
+            }
             AgentEvent::PreparingAgents { count } => self.workers.prepare(count, self.current_task),
             AgentEvent::SubAgentProgress { id, detail } => self.workers.progress(&id, detail),
             AgentEvent::SubAgentStarted {

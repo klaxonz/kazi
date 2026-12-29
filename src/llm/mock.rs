@@ -49,6 +49,17 @@ impl Provider for MockProvider {
         tx: mpsc::Sender<StreamEvent>,
     ) -> Result<LlmResponse, LlmError> {
         let resp = self.complete(req).await?;
+        for summary in resp.summaries.iter().filter(|s| !s.trim().is_empty()) {
+            for event in [
+                StreamEvent::SummaryStart,
+                StreamEvent::SummaryDelta(summary.clone()),
+                StreamEvent::SummaryEnd,
+            ] {
+                tx.send(event)
+                    .await
+                    .map_err(|_| LlmError::Stream("stream consumer dropped".into()))?;
+            }
+        }
         if let Some(c) = &resp.content {
             let _ = tx.send(StreamEvent::TextDelta(c.clone())).await;
         }

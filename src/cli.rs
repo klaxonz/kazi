@@ -1056,7 +1056,7 @@ struct RunReport {
     provider: String,
     task: String,
     answer: String,
-    /// `text_delta` / `tool_start` / `tool_end` events, in order.
+    /// Public summary, answer and tool events in delivery order.
     events: Vec<AgentEvent>,
     tool_calls: Vec<RunTool>,
     /// Provider-reported token usage of this task (null if unknown).

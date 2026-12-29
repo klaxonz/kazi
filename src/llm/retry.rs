@@ -276,7 +276,9 @@ impl Provider for RetryProvider {
             let forwarder_sent = sent_any.clone();
             let forwarder = tokio::spawn(async move {
                 while let Some(ev) = inner_rx.recv().await {
-                    if !matches!(ev, StreamEvent::PreparingAgents(_)) {
+                    if matches!(&ev, StreamEvent::TextDelta(t) if !t.is_empty())
+                        || matches!(&ev, StreamEvent::SummaryDelta(t) if !t.trim().is_empty())
+                    {
                         forwarder_sent.store(true, Ordering::Relaxed);
                     }
                     // a dropped consumer also stops the provider stream

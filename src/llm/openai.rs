@@ -27,6 +27,92 @@ struct CallFragments {
     arguments: String,
 }
 
+fn private_marker(value: &Value) -> bool {
+    const FLAGS: &[&str] = &["hidden", "private", "internal", "encrypted", "redacted"];
+    const INDICATORS: &[&str] = &[
+        "is_hidden",
+        "is_private",
+        "is_internal",
+        "is_encrypted",
+        "is_redacted",
+    ];
+    FLAGS.iter().chain(INDICATORS).any(|key| {
+        value
+            .get(*key)
+            .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
+    }) || ["visibility", "reasoning_visibility"].iter().any(|key| {
+        value
+            .get(*key)
+            .is_some_and(|v| v.as_str() != Some("public"))
+    }) || value["type"]
+        .as_str()
+        .is_some_and(|kind| FLAGS.iter().any(|marker| kind.contains(marker)))
+}
+
+/// Only explicitly displayable text belongs in the transcript. A gateway
+/// may use the same compatibility field for private data on another model.
+fn display_summary<'a>(frame: &'a Value, key: &str, compatible: bool) -> Option<&'a str> {
+    let choice = &frame["choices"][0];
+    let part = &choice[key];
+    let text = part["reasoning_summary"].as_str().or_else(|| {
+        let allowed = part
+            .get("reasoning_content_is_summary")
+            .map_or(compatible, |flag| flag.as_bool() == Some(true));
+        if allowed {
+            part["reasoning_content"].as_str()
+        } else {
+            None
+        }
+    })?;
+    (![part, choice, frame].into_iter().any(private_marker)).then_some(text)
+}
+
+async fn emit(tx: &mpsc::Sender<StreamEvent>, event: StreamEvent) -> Result<(), LlmError> {
+    tx.send(event)
+        .await
+        .map_err(|_| LlmError::Stream("stream consumer dropped".into()))
+}
+
+/// Request-local. Hold whitespace until the first visible delta, so even a
+/// cancelled request cannot leave a blank summary in the transcript.
+#[derive(Default)]
+struct Summaries {
+    completed: Vec<String>,
+    current: String,
+    open: bool,
+}
+
+impl Summaries {
+    async fn push(&mut self, text: &str, tx: &mpsc::Sender<StreamEvent>) -> Result<(), LlmError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.current.push_str(text);
+        let fragment = if self.open {
+            text.to_owned()
+        } else {
+            if text.trim().is_empty() {
+                return Ok(());
+            }
+            self.open = true;
+            emit(tx, StreamEvent::SummaryStart).await?;
+            self.current.clone()
+        };
+        emit(tx, StreamEvent::SummaryDelta(fragment)).await
+    }
+
+    async fn end(&mut self, tx: &mpsc::Sender<StreamEvent>) -> Result<(), LlmError> {
+        if self.open {
+            self.open = false;
+            self.completed.push(std::mem::take(&mut self.current));
+            emit(tx, StreamEvent::SummaryEnd).await?;
+        } else {
+            self.current.clear();
+        }
+        Ok(())
+    }
+}
+
 pub struct OpenAiProvider {
     http: reqwest::Client,
     base: String,
@@ -181,7 +267,7 @@ impl OpenAiProvider {
     }
 
     /// Parse a non-streaming `chat.completions` response.
-    fn parse_response(v: &Value) -> Result<LlmResponse, LlmError> {
+    fn parse_response(v: &Value, compatible: bool) -> Result<LlmResponse, LlmError> {
         let choice = v["choices"]
             .as_array()
             .and_then(|c| c.first())
@@ -204,6 +290,11 @@ impl OpenAiProvider {
         Self::update_usage(&mut usage, &v["usage"]);
         Ok(LlmResponse {
             content,
+            summaries: display_summary(v, "message", compatible)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
             tool_calls,
             stop_reason: choice["finish_reason"].as_str().map(str::to_string),
             usage,
@@ -246,7 +337,7 @@ impl Provider for OpenAiProvider {
             return Err(LlmError::http_with(status, &body, retry_after));
         }
         let v: Value = resp.json().await?;
-        Self::parse_response(&v)
+        Self::parse_response(&v, self.tuning.reasoning_content_is_summary)
     }
 
     async fn complete_stream(
@@ -277,56 +368,95 @@ impl Provider for OpenAiProvider {
         let mut finish_reason: Option<String> = None;
         let mut usage = Usage::default();
         let mut done = false;
+        let mut summaries = Summaries::default();
+        let compatible = self.tuning.reasoning_content_is_summary;
 
-        // Consume HTTP chunks; each may complete several SSE events. The
-        // mpsc sender may be dropped by the consumer (cancellation) — honor
-        // it by aborting with an error instead of blocking on send().
-        while !done {
-            tokio::select! {
-                chunk = stream.next() => match chunk {
-                    Some(Ok(c)) => {
-                        for ev in decoder.push_bytes(&c) {
-                            if ev.data.trim() == "[DONE]" { done = true; continue; }
-                            let Ok(v) = serde_json::from_str::<Value>(&ev.data) else { continue };
-                            let delta = &v["choices"][0]["delta"];
-                            if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
-                                content.push_str(t);
-                                if tx.send(StreamEvent::TextDelta(t.to_string())).await.is_err() {
-                                    return Err(LlmError::Stream("stream consumer dropped".into()));
-                                }
-                            }
-                            if let Some(frag) = delta["tool_calls"].as_array() {
-                                for tc in frag {
-                                    let idx = tc["index"].as_u64().unwrap_or_default();
-                                    let slot = calls.entry(idx).or_default();
-                                    if let Some(id) = tc["id"].as_str().filter(|i| !i.is_empty()) {
-                                        slot.id = Some(id.to_string());
-                                    }
-                                    if let Some(n) = tc["function"]["name"].as_str() {
-                                        slot.name.push_str(n);
-                                        if !n.is_empty() && slot.name == "delegate" {
-                                            delegates+=1;
-                                            let _=tx.send(StreamEvent::PreparingAgents(delegates)).await;
-                                        }
-                                    }
-                                    if let Some(a) = tc["function"]["arguments"].as_str() {
-                                        slot.arguments.push_str(a);
-                                    }
-                                }
-                            }
-                            if let Some(f) = v["choices"][0]["finish_reason"].as_str() {
-                                finish_reason = Some(f.to_string());
-                            }
-                            if let Some(wire_usage) = v.get("usage") {
-                                Self::update_usage(&mut usage, wire_usage);
+        'stream: loop {
+            let chunk = tokio::select! {
+                _ = tx.closed() => return Err(LlmError::Stream("stream consumer dropped".into())),
+                chunk = stream.next() => chunk,
+            };
+            let eof = chunk.is_none();
+            let events = match chunk {
+                Some(Ok(bytes)) => decoder.push_bytes(&bytes),
+                Some(Err(e)) => {
+                    summaries.end(&tx).await?;
+                    return Err(LlmError::Network(e));
+                }
+                None => decoder.finish(),
+            };
+            for ev in events {
+                if ev.data.trim() == "[DONE]" {
+                    done = true;
+                    break 'stream;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&ev.data) else {
+                    continue;
+                };
+                let choice = &v["choices"][0];
+                let delta = &choice["delta"];
+                let message = &choice["message"];
+                let finish = choice["finish_reason"].as_str();
+                if let Some(text) = display_summary(&v, "delta", compatible) {
+                    summaries.push(text, &tx).await?;
+                }
+                // A final message is a snapshot, not another delta. Only
+                // complete the current prefix, never replay closed segments.
+                if let Some(suffix) = display_summary(&v, "message", compatible)
+                    .filter(|_| summaries.completed.is_empty())
+                    .and_then(|full| full.strip_prefix(&summaries.current))
+                {
+                    summaries.push(suffix, &tx).await?;
+                }
+
+                let text = delta["content"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| {
+                        message["content"]
+                            .as_str()
+                            .and_then(|full| full.strip_prefix(&content))
+                            .filter(|s| !s.is_empty())
+                    });
+                let fragments = delta["tool_calls"].as_array().filter(|v| !v.is_empty());
+                if text.is_some() || fragments.is_some() || finish.is_some() {
+                    summaries.end(&tx).await?;
+                }
+                if let Some(t) = text {
+                    content.push_str(t);
+                    emit(&tx, StreamEvent::TextDelta(t.to_owned())).await?;
+                }
+                if let Some(frag) = fragments {
+                    for tc in frag {
+                        let idx = tc["index"].as_u64().unwrap_or_default();
+                        let slot = calls.entry(idx).or_default();
+                        if let Some(id) = tc["id"].as_str().filter(|i| !i.is_empty()) {
+                            slot.id = Some(id.to_string());
+                        }
+                        if let Some(n) = tc["function"]["name"].as_str() {
+                            slot.name.push_str(n);
+                            if !n.is_empty() && slot.name == "delegate" {
+                                delegates += 1;
+                                emit(&tx, StreamEvent::PreparingAgents(delegates)).await?;
                             }
                         }
+                        if let Some(a) = tc["function"]["arguments"].as_str() {
+                            slot.arguments.push_str(a);
+                        }
                     }
-                    Some(Err(e)) => return Err(LlmError::Network(e)),
-                    None => break,
-                },
+                }
+                if let Some(f) = finish {
+                    finish_reason = Some(f.to_string());
+                }
+                if let Some(wire_usage) = v.get("usage") {
+                    Self::update_usage(&mut usage, wire_usage);
+                }
+            }
+            if eof {
+                break;
             }
         }
+        summaries.end(&tx).await?;
 
         if !done && finish_reason.is_none() {
             return Err(LlmError::Stream(
@@ -357,6 +487,7 @@ impl Provider for OpenAiProvider {
                 Some(content)
             },
             tool_calls,
+            summaries: summaries.completed,
             stop_reason: finish_reason,
             usage,
         })
@@ -453,7 +584,7 @@ mod tests {
             }],
             "usage": {"prompt_tokens": 12, "completion_tokens": 34}
         });
-        let r = OpenAiProvider::parse_response(&v).unwrap();
+        let r = OpenAiProvider::parse_response(&v, false).unwrap();
         assert!(r.has_tool_calls());
         assert_eq!(r.tool_calls[0].name, "read_file");
         assert_eq!(r.tool_calls[0].arguments["path"], "a.rs");
@@ -469,7 +600,7 @@ mod tests {
                 {"id": "c", "type": "function", "function": {"name": "t", "arguments": "{oops"}}
             ]}}]
         });
-        let r = OpenAiProvider::parse_response(&v).unwrap();
+        let r = OpenAiProvider::parse_response(&v, false).unwrap();
         assert_eq!(
             r.tool_calls[0].arguments,
             serde_json::Value::String("{oops".to_string())
@@ -538,7 +669,9 @@ mod tests {
                     response["usage"] = usage;
                 }
                 assert_eq!(
-                    OpenAiProvider::parse_response(&response).unwrap().usage,
+                    OpenAiProvider::parse_response(&response, false)
+                        .unwrap()
+                        .usage,
                     expected,
                     "{case}"
                 );
@@ -546,7 +679,181 @@ mod tests {
         }
     }
 
+    #[test]
+    fn non_streaming_only_accepts_public_summary_text() {
+        let parse = |msg: Value, compatible| {
+            let value = json!({"choices":[{"message":msg}]});
+            OpenAiProvider::parse_response(&value, compatible).unwrap()
+        };
+        let msg = json!({"content":"answer", "reasoning_content":"public"});
+        assert!(parse(msg.clone(), false).summaries.is_empty());
+        let response = parse(msg, true);
+        assert_eq!(response.summaries, ["public"]);
+        assert_eq!(response.text_or_empty(), "answer");
+        assert_eq!(
+            parse(
+                json!({"reasoning_content":"ok","reasoning_content_is_summary":true}),
+                false
+            )
+            .summaries,
+            ["ok"]
+        );
+        assert_eq!(
+            parse(
+                json!({"reasoning_summary":"ok","reasoning_content":"raw"}),
+                true
+            )
+            .summaries,
+            ["ok"]
+        );
+        for private in [
+            json!({"reasoning_content":"private","reasoning_content_is_summary":false}),
+            json!({"reasoning_summary":"private","visibility":"internal"}),
+            json!({"reasoning_summary":"private","hidden":true}),
+            json!({"reasoning_content":"private","type":"redacted_thinking"}),
+            json!({"reasoning_summary":{"encrypted":"private"}}),
+            json!({"reasoning_summary":" \n\t"}),
+            json!({"reasoning":"raw","thinking":"raw","signature":"signed","encrypted_content":"opaque"}),
+        ] {
+            assert!(parse(private, true).summaries.is_empty());
+        }
+    }
+
+    fn frames(choices: &[Value]) -> String {
+        choices
+            .iter()
+            .map(|c| format!("data: {}\n\n", json!({"choices":[c]})))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn summary_events_bound_tools_and_answer_without_snapshot_replay() {
+        use StreamEvent::*;
+        let body = frames(&[
+            json!({"delta":{"reasoning_content":"核对"}}),
+            json!({"delta":{"reasoning_content":"","content":"","tool_calls":[]}}),
+            json!({"delta":{"reasoning_content":"配置"}}),
+            json!({"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"delegate","arguments":"{\"path\":"}}]}}),
+            json!({"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"sync.txt\"}"}}]},"finish_reason":"tool_calls","message":{"reasoning_content":"核对配置"}}),
+        ]);
+        let (response, events) = sse_events(body, true).await;
+        let response = response.unwrap();
+        assert_eq!(
+            events,
+            [
+                SummaryStart,
+                SummaryDelta("核对".into()),
+                SummaryDelta("配置".into()),
+                SummaryEnd,
+                PreparingAgents(1)
+            ]
+        );
+        assert_eq!(response.summaries, ["核对配置"]);
+        assert!(response.content.is_none());
+        assert_eq!(response.tool_calls[0].arguments, json!({"path":"sync.txt"}));
+
+        let body = frames(&[
+            json!({"delta":{"reasoning_content":"确认","reasoning_content_is_summary":true}}),
+            json!({"delta":{"reasoning_summary":"超时值","content":"15"}}),
+            json!({"delta":{"content":" 秒"}}),
+            json!({"message":{"reasoning_summary":"确认超时值","content":"15 秒"},"finish_reason":"stop"}),
+        ]);
+        let (response, events) = sse_events(body, false).await;
+        let response = response.unwrap();
+        assert_eq!(
+            events,
+            [
+                SummaryStart,
+                SummaryDelta("确认".into()),
+                SummaryDelta("超时值".into()),
+                SummaryEnd,
+                TextDelta("15".into()),
+                TextDelta(" 秒".into())
+            ]
+        );
+        assert_eq!(response.summaries, ["确认超时值"]);
+        assert_eq!(response.text_or_empty(), "15 秒");
+        assert!(!response.has_tool_calls());
+    }
+
+    #[tokio::test]
+    async fn summary_segments_preserve_repetition_and_snapshot_suffixes() {
+        use StreamEvent::*;
+        let body = frames(&[
+            json!({"delta":{"reasoning_summary":"A"}}),
+            json!({"delta":{"reasoning_summary":"A","content":"one"}}),
+            json!({"delta":{"reasoning_summary":"B"}}),
+            json!({"delta":{"content":"two"},"finish_reason":"stop"}),
+        ]);
+        let (response, events) = sse_events(body, false).await;
+        assert_eq!(response.unwrap().summaries, ["AA", "B"]);
+        assert_eq!(
+            events,
+            [
+                SummaryStart,
+                SummaryDelta("A".into()),
+                SummaryDelta("A".into()),
+                SummaryEnd,
+                TextDelta("one".into()),
+                SummaryStart,
+                SummaryDelta("B".into()),
+                SummaryEnd,
+                TextDelta("two".into())
+            ]
+        );
+
+        let body = frames(&[
+            json!({"delta":{"reasoning_summary":"first"}}),
+            json!({"message":{"reasoning_summary":"first part","content":"ok"},"finish_reason":"stop"}),
+        ]);
+        let (response, events) = sse_events(body, false).await;
+        assert_eq!(response.unwrap().summaries, ["first part"]);
+        assert_eq!(
+            events,
+            [
+                SummaryStart,
+                SummaryDelta("first".into()),
+                SummaryDelta(" part".into()),
+                SummaryEnd,
+                TextDelta("ok".into())
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn interrupted_summary_ends_and_private_or_blank_frames_do_not_open_one() {
+        use StreamEvent::*;
+        let (response, events) = sse_events(
+            frames(&[json!({"delta":{"reasoning_summary":"partial"}})]),
+            false,
+        )
+        .await;
+        assert!(matches!(response, Err(LlmError::Stream(_))));
+        assert_eq!(
+            events,
+            [SummaryStart, SummaryDelta("partial".into()), SummaryEnd]
+        );
+        let body = frames(&[
+            json!({"delta":{"reasoning_content":"raw"}}),
+            json!({"delta":{"reasoning_summary":" \t\n"}}),
+            json!({"delta":{"reasoning_summary":"private","encrypted":true}}),
+            json!({"delta":{"reasoning_summary":"private"},"private":true}),
+            json!({"delta":{"reasoning_tokens":100,"signature":"signed","thinking":"hidden"}}),
+            json!({"delta":{"content":"done"},"finish_reason":"stop"}),
+        ]);
+        let (response, events) = sse_events(body, false).await;
+        assert!(response.unwrap().summaries.is_empty());
+        assert_eq!(events, [TextDelta("done".into())]);
+    }
+
     async fn complete_sse_fixture(body: String) -> LlmResponse {
+        sse_events(body, false).await.0.unwrap()
+    }
+
+    async fn sse_events(
+        body: String,
+        compatible: bool,
+    ) -> (Result<LlmResponse, LlmError>, Vec<StreamEvent>) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -583,17 +890,27 @@ mod tests {
                 model: "fixture".into(),
                 base_url: Some(base),
                 api_key: None,
-                tuning: Default::default(),
+                tuning: crate::llm::Tuning {
+                    reasoning_content_is_summary: compatible,
+                    ..Default::default()
+                },
             },
         );
         let request = LlmRequest {
             messages: vec![Message::user("test")],
             tools: Vec::new(),
         };
-        let (tx, _rx) = mpsc::channel(2);
-        let response = provider.complete_stream(request, tx).await.unwrap();
+        let (tx, mut rx) = mpsc::channel(2);
+        let collect = async {
+            let mut events = Vec::new();
+            while let Some(event) = rx.recv().await {
+                events.push(event);
+            }
+            events
+        };
+        let pair = tokio::join!(provider.complete_stream(request, tx), collect);
         server.await.unwrap();
-        response
+        pair
     }
 
     #[test]

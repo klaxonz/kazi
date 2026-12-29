@@ -93,6 +93,12 @@ pub enum AgentError {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEvent {
+    /// Public presentation data, scoped to the current provider round.
+    SummaryStart,
+    SummaryDelta {
+        text: String,
+    },
+    SummaryEnd,
     PreparingAgents {
         count: usize,
     },

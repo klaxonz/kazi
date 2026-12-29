@@ -375,7 +375,7 @@ impl Agent {
                 // Retain exactly the text delivered to the user if the stream
                 // breaks. Tool arguments are private to the provider until a
                 // complete response has passed whole-batch validation below.
-                let mut visible = String::new();
+                let mut visible = RoundOutput::default();
                 let mut result = self.stream_round(&req, &mut on_event, &mut visible).await;
                 if round == 0 && visible.is_empty() {
                     if let Err(error) = &result {
@@ -430,7 +430,7 @@ impl Agent {
                 let (resp, timing) = match result {
                     Ok(round) => round,
                     Err(error) => {
-                        output.retain_partial(&mut self.history, visible);
+                        output.retain_partial(&mut self.history, visible.text);
                         if matches!(&error, AgentError::Cancelled) {
                             self.stop_jobs();
                         }
@@ -459,13 +459,13 @@ impl Agent {
                 // (the work so far is still usable) instead of blowing a budget.
                 if let (Some(budget), Some(spent)) = (self.max_usd_per_task, self.cost_usd()) {
                     if spent >= budget {
-                        output.retain_partial(&mut self.history, visible);
+                        output.retain_partial(&mut self.history, visible.text);
                         return Err(AgentError::BudgetExceeded { spent, budget });
                     }
                 }
 
                 if self.cancelled() {
-                    output.retain_partial(&mut self.history, visible);
+                    output.retain_partial(&mut self.history, visible.text);
                     self.stop_jobs();
                     return Err(AgentError::Cancelled);
                 }
@@ -476,7 +476,7 @@ impl Agent {
                 if !matches!(recovery, Ok(None))
                     && (resp.has_tool_calls() || !resp.length_limited())
                 {
-                    output.retain_partial(&mut self.history, visible);
+                    output.retain_partial(&mut self.history, visible.text);
                 }
                 if let Some(event) = recovery? {
                     on_event(event);
@@ -953,18 +953,16 @@ impl Agent {
         &self,
         req: &LlmRequest,
         on_event: &mut impl FnMut(AgentEvent),
-        visible: &mut String,
+        visible: &mut RoundOutput,
     ) -> Result<(LlmResponse, RoundTiming), AgentError> {
         let (tx, mut rx) = mpsc::channel(64);
         let started = std::time::Instant::now();
         let mut ttft: Option<std::time::Duration> = None;
-        let mut forward = |event| match event {
-            StreamEvent::TextDelta(text) => {
-                visible.push_str(&text);
+        let mut forward = |event| {
+            if matches!(&event, StreamEvent::TextDelta(text) if !text.is_empty()) {
                 ttft.get_or_insert_with(|| started.elapsed());
-                on_event(AgentEvent::TextDelta { text });
             }
-            StreamEvent::PreparingAgents(count) => on_event(AgentEvent::PreparingAgents { count }),
+            visible.forward(event, on_event);
         };
         let fut = self.provider.complete_stream(req.clone(), tx);
         tokio::pin!(fut);
@@ -973,30 +971,40 @@ impl Agent {
         // future completes (it owns the sender for its whole lifetime).
         let mut closed = false;
         let mut cancellation = tokio::time::interval(CANCEL_POLL);
-        let resp = loop {
+        let response = loop {
             if self.cancelled() {
-                return Err(AgentError::Cancelled);
+                break Err(AgentError::Cancelled);
             }
             tokio::select! {
                 ev = rx.recv(), if !closed => match ev {
-                    Some(event) => {
-                        forward(event);
-                    }
+                    Some(event) => forward(event),
                     None => closed = true,
                 },
-                r = &mut fut => break r,
+                r = &mut fut => break r.map_err(AgentError::from),
                 _ = cancellation.tick() => continue,
             }
         };
-        // Drain late events so nothing arrives after the final response.
-        while let Ok(event) = rx.try_recv() {
+        // Each request owns its receiver. Discard queued fragments once
+        // cancelled and close any published block on every exit path.
+        while !self.cancelled() {
+            let Ok(event) = rx.try_recv() else { break };
             forward(event);
         }
+        visible.finish_summary(on_event);
         if self.cancelled() {
             return Err(AgentError::Cancelled);
         }
+        let resp = response?;
+        // Some adapters deliver only a full response, others return a replay
+        // of already published fragments. Never send that replay twice.
+        if !visible.had_summary {
+            for summary in resp.summaries.iter().filter(|s| !s.trim().is_empty()) {
+                visible.forward(StreamEvent::SummaryDelta(summary.clone()), on_event);
+                visible.finish_summary(on_event);
+            }
+        }
         Ok((
-            resp?,
+            resp,
             RoundTiming {
                 latency_ms: started.elapsed().as_millis() as u64,
                 ttft_ms: ttft.map(|d| d.as_millis() as u64),
@@ -1430,6 +1438,53 @@ impl Agent {
             self.history.push(message);
         }
         AgentError::Cancelled
+    }
+}
+
+/// Keep display-only progress separate from recoverable assistant text.
+#[derive(Default)]
+struct RoundOutput {
+    text: String,
+    summarizing: bool,
+    had_summary: bool,
+}
+
+impl RoundOutput {
+    fn is_empty(&self) -> bool {
+        self.text.is_empty() && !self.had_summary
+    }
+
+    fn finish_summary(&mut self, emit: &mut impl FnMut(AgentEvent)) {
+        if std::mem::take(&mut self.summarizing) {
+            emit(AgentEvent::SummaryEnd);
+        }
+    }
+
+    fn forward(&mut self, event: StreamEvent, emit: &mut impl FnMut(AgentEvent)) {
+        match event {
+            StreamEvent::SummaryStart | StreamEvent::SummaryEnd => self.finish_summary(emit),
+            StreamEvent::SummaryDelta(text) => {
+                if text.is_empty() || (!self.summarizing && text.trim().is_empty()) {
+                    return;
+                }
+                if !self.summarizing {
+                    self.had_summary = true;
+                    self.summarizing = true;
+                    emit(AgentEvent::SummaryStart);
+                }
+                emit(AgentEvent::SummaryDelta { text });
+            }
+            StreamEvent::TextDelta(text) if text.is_empty() => {}
+            StreamEvent::TextDelta(text) => {
+                self.finish_summary(emit);
+                self.text.push_str(&text);
+                emit(AgentEvent::TextDelta { text });
+            }
+            StreamEvent::PreparingAgents(count) => {
+                self.finish_summary(emit);
+                emit(AgentEvent::PreparingAgents { count });
+            }
+        }
     }
 }
 
