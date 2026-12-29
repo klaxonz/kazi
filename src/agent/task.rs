@@ -846,7 +846,9 @@ impl Agent {
                             ok,
                             preview,
                         });
-                        self.history.push(Message::user(body));
+                        let mut feedback = Message::user(body);
+                        feedback.check_feedback = true;
+                        self.history.push(feedback);
                     }
                 }
             }

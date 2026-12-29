@@ -139,11 +139,15 @@ impl ReceiptPanel {
         {
             let _ = write!(text, "\nUsage    {usage}");
         }
-        text.push_str("\nCheck    ");
+        let commands = receipt.command_summary();
+        if !commands.is_empty() {
+            let _ = write!(text, "\nCommands {commands}");
+        }
         if let Some(check) = &receipt.check {
-            let status = if check.passed { "Passed" } else { "Failed" };
-            let _ = write!(text, "{status} · {}", check.command);
-        } else {
+            let status = if check.passed { "passed" } else { "failed" };
+            let _ = write!(text, "\nCheck {status} · {}", check.command);
+        } else if receipt.audit.check_configured {
+            text.push('\n');
             text.push_str(receipt.unrun_check());
         }
         if let Some(parent) = receipt.audit.retry_of {

@@ -233,7 +233,12 @@ Chat and `run` share the same engine and sessions.
   then stderr), without the exit status, approval, or checkpoint notes.
   A single warning summarizes undo coverage. Use `/task N` for each command,
   its working directory, approval source and checkpoint details, or
-  `/allow history` for the permission log. The full-screen reader wraps long lines. Press `w` to switch
+  `/allow history` for the permission log. On failure, the preview keeps
+  diagnostic lines and test totals. Click the underlined line or `View output`
+  to open the log. Press `d` to return to the first diagnostic and `Esc` to go
+  back. Receipts report command exits separately from configured checks.
+  Only a successful rerun of the same command in the same directory resolves
+  an earlier nonzero exit within that task. The full-screen reader wraps long lines. Press `w` to switch
   to aligned columns and scroll with `←` / `→`. Press `w` again to restore
   wrapping. `/diff [n]` opens a patch. In a patch, `[` and `]` move between
   files and `{` and `}` move between hunks. Press `n` to toggle line numbers

@@ -46,14 +46,14 @@
      │ ERR-17                                                                                                     │
      │ ERR-18                                                                                                     │
      │ ERR-19                                                                                                     │
-     ╰─ … 14 lines omitted ───────────────────────────────────────────────────────────────────────────────────────╯
+     ╰─ Full output  … 14 lines omitted ──────────────────────────────────────────────────────────────────────────╯
 
      ▲ Auto · Limited undo · /task 1
      Verification complete.
 
-     x.xs
 
-
+       ! Task #1 · x.xs
+         1 command · exit 7   View output   Details
 
 
 

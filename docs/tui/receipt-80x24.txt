@@ -6,7 +6,7 @@
      Goal     Explain why the test sometimes fails                              
      Changes  No recorded file changes                                          
      Usage    2489 in · 92 out · 1630 cached · $0.000300                        
-     Check    Failed · cargo test --lib                                         
+     Check failed · cargo test --lib                                            
                                                                                 
                                                                                 
                                                                                 

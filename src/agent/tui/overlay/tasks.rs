@@ -222,6 +222,7 @@ fn task_row(receipt: &TaskReceipt, theme: Theme, selected: bool, width: usize) -
         TaskStatus::Cancelled => (g.open_circle, theme.warn),
         TaskStatus::Failed(_) => (g.err, theme.err),
         TaskStatus::Completed if receipt.check_failed() => (g.err, theme.err),
+        TaskStatus::Completed if receipt.command_warning() => (g.open_circle, theme.warn),
         TaskStatus::Completed if receipt.undone => (g.open_circle, theme.dim),
         TaskStatus::Completed => (g.ok, theme.ok),
     };
@@ -250,6 +251,7 @@ fn task_row(receipt: &TaskReceipt, theme: Theme, selected: bool, width: usize) -
         TaskStatus::Cancelled => "cancelled".into(),
         _ if receipt.undone => "reverted".into(),
         _ if receipt.check_failed() => "check failed".into(),
+        _ if receipt.command_warning() => receipt.command_summary(),
         _ => receipt.changes.as_ref().map_or(String::new(), |changes| {
             let count = changes.files.len();
             format!("{count} file{}", if count == 1 { "" } else { "s" })
@@ -291,7 +293,8 @@ fn summary(receipt: &TaskReceipt, theme: Theme) -> Line<'static> {
     let (check, color) = match &receipt.check {
         Some(c) if c.passed => ("Check passed", theme.ok),
         Some(_) => ("Check failed", theme.err),
-        None => ("Check not run", theme.faint),
+        None if receipt.audit.check_configured => ("Check not run", theme.faint),
+        None => return line,
     };
     line.push_span(Span::styled(
         format!("   {check}"),
@@ -398,6 +401,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Tasks
             TaskStatus::Failed(_) => theme.err,
             TaskStatus::Cancelled => theme.warn,
             _ if receipt.check_failed() => theme.err,
+            _ if receipt.command_warning() => theme.warn,
             _ => theme.accent,
         };
         lines.push(Line::styled(
@@ -412,6 +416,17 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Tasks
             lines.push(Line::default());
         }
         lines.push(summary(receipt, theme));
+        let commands = receipt.command_summary();
+        if !commands.is_empty() {
+            let ink = if receipt.command_warning() {
+                theme.warn
+            } else {
+                theme.dim
+            };
+            for part in super::wrap_identifier(&commands, w, 2) {
+                lines.push(Line::styled(part, Style::default().fg(ink)));
+            }
+        }
         if let Some(failure) = receipt.status.failure() {
             for part in super::wrap_identifier(&one_line(&failure.reason), w, 3) {
                 lines.push(Line::styled(part, Style::default().fg(theme.dim)));

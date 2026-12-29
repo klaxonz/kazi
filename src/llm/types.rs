@@ -165,6 +165,10 @@ pub struct Message {
     /// including a transcript sent for summarization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_record: Option<Box<CommandRecord>>,
+    /// A configured post-edit check speaks to the model in the user role.
+    /// Session replay must keep it inside the task which initiated the check.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_feedback: bool,
 }
 
 impl Message {
@@ -177,6 +181,7 @@ impl Message {
             is_error: self.is_error,
             images: self.images.clone(),
             command_record: None,
+            check_feedback: false,
         }
     }
     pub fn system(content: impl Into<String>) -> Self {
@@ -187,6 +192,7 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             command_record: None,
+            check_feedback: false,
             images: vec![],
         }
     }
@@ -198,6 +204,7 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             command_record: None,
+            check_feedback: false,
             images: vec![],
         }
     }
@@ -216,6 +223,7 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             command_record: None,
+            check_feedback: false,
             images,
         }
     }
@@ -227,6 +235,7 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             command_record: None,
+            check_feedback: false,
             images: vec![],
         }
     }
@@ -240,6 +249,7 @@ impl Message {
             tool_call_id: None,
             is_error: false,
             command_record: None,
+            check_feedback: false,
             images: vec![],
         }
     }
@@ -255,6 +265,7 @@ impl Message {
             tool_call_id: Some(tool_call_id.into()),
             is_error,
             command_record: None,
+            check_feedback: false,
             images: vec![],
         }
     }

@@ -558,7 +558,8 @@ impl Screen {
                 if name == "delegate" {
                     self.workers.queue(&id, &summary, self.current_task);
                 }
-                self.audit.tool_started(&id, &name, &summary);
+                self.audit
+                    .tool_started(self.current_task, &id, &name, &summary);
                 self.active_tools.insert(id.clone(), name.clone());
                 self.flush_streaming();
                 self.transcript.queue_tool(id.clone(), name, summary);
@@ -591,6 +592,7 @@ impl Screen {
             } => {
                 self.audit.tool_ended(&id, &output, is_error);
                 if let Some(record) = command_record.as_deref().filter(|r| !r.source.is_empty()) {
+                    self.audit.record_command(&id, record);
                     self.audit
                         .notes
                         .push(format!("Command {id} · {}", record.audit()));

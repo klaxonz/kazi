@@ -45,6 +45,71 @@ fn copy_payload(screen: &mut Screen) -> String {
 }
 
 #[test]
+fn command_reader_follows_active_search_but_preserves_the_paused_chat_and_draft() {
+    use crate::agent::tui::transcript::ToolReport;
+    use crate::llm::CommandRecord;
+    let mut s = test_screen();
+    for n in 0..50 {
+        s.transcript.push_user(format!("previous question {n}"));
+    }
+    let record = CommandRecord {
+        command: "python verify.py".into(),
+        code: Some(1),
+        stdout: format!(
+            "search-marker\n{}FAILED api.py:2 expected 30, got 15\n{}",
+            "starting\n".repeat(30),
+            "PASS example\n".repeat(50)
+        ),
+        ..Default::default()
+    };
+    let raw = record.output();
+    s.transcript
+        .start_tool("test", "run_command", "python verify.py");
+    s.transcript.finish_tool_with_preview(
+        "test",
+        "run_command",
+        ToolReport {
+            command_record: Some(Box::new(record)),
+            is_error: true,
+            preview: String::new(),
+            output: raw.clone(),
+            diff: None,
+            elapsed_ms: 2,
+        },
+    );
+    s.input.set_text("kept draft".into());
+    draw(&s, 80);
+    s.scroll_to_entry(15);
+    draw(&s, 80);
+    s.search.query = "search-marker".into();
+    s.open_transcript_entry(50);
+    let frame = draw(&s, 80);
+    assert!(
+        frame.contains("Diagnostic")
+            && frame.contains("FAILED api.py:2")
+            && !frame.contains("search-marker"),
+        "{frame}"
+    );
+    s.reader_key(key(K::End));
+    assert_eq!(copy_payload(&mut s), raw);
+    s.reader_key(key(K::Esc));
+    draw(&s, 80);
+    assert_eq!(s.reading.get().unwrap().entry, 15);
+    assert_eq!(s.input.text, "kept draft");
+    s.open_search();
+    s.search_key(ctrl('e'));
+    let frame = draw(&s, 80);
+    assert!(
+        frame.contains("search-marker") && frame.contains("match 1/1"),
+        "{frame}"
+    );
+    s.reader_key(key(K::Char('d')));
+    assert!(draw(&s, 80).contains("FAILED api.py:2"));
+    s.reader_key(key(K::Esc));
+    assert!(matches!(&s.overlay,Some(Overlay::Search(q)) if q.query=="search-marker"));
+}
+
+#[test]
 fn answer_reader_switches_source_and_preserves_raw_blocks_and_heading_selection() {
     let mut s = test_screen();
     let raw = format!(

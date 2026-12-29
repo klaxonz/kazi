@@ -29,6 +29,7 @@ pub(super) enum ComposerAction {
     Follow,
     Stop,
     Result(usize),
+    CommandLog(u64, usize),
     Code {
         entry: usize,
         block: usize,

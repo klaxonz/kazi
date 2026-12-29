@@ -71,6 +71,10 @@ impl Layout {
     }
 
     fn top(&self, offset: usize) -> usize {
+        self.top_with_context(offset, 0)
+    }
+
+    fn top_with_context(&self, offset: usize, preceding: usize) -> usize {
         // A rule or an empty rendered line may share its source byte with
         // another visual row. Keep the exact row while the layout is stable.
         if let Some(index) = self.rich.as_ref().and_then(|r| r.scroll_row) {
@@ -87,7 +91,9 @@ impl Layout {
             .partition_point(|row| row.bytes.start <= offset)
             .saturating_sub(1);
         let visual = self.columns.as_ref().map_or(source, |c| c.position(source));
-        visual.min(self.len().saturating_sub(self.height))
+        visual
+            .saturating_sub(preceding.min(self.height.saturating_sub(1)))
+            .min(self.len().saturating_sub(self.height))
     }
 
     fn paint(&self, area: Rect, top: usize, mut draw: impl FnMut(Rect, &Row, Side)) {
@@ -562,6 +568,15 @@ pub(in crate::agent::tui) enum Action {
 struct CommandBands {
     stdout: Range<usize>,
     stderr: Range<usize>,
+    diagnostic: Option<Diagnostic>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Diagnostic {
+    offset: usize,
+    line_start: usize,
+    stream: &'static str,
+    line: usize,
 }
 
 impl CommandBands {
@@ -578,8 +593,41 @@ impl CommandBands {
         start..display.len()
     }
 
+    /// Map the borrowed source slice into its own sanitized stream. Text
+    /// searches could instead land on a repeated line or the audit header.
+    fn locate(&self, record: &crate::llm::CommandRecord, hit: &str) -> Option<Diagnostic> {
+        if hit.is_empty() {
+            return None;
+        }
+        [
+            ("stdout", &record.stdout, &self.stdout),
+            ("stderr", &record.stderr, &self.stderr),
+        ]
+        .into_iter()
+        .find_map(|(stream, data, band)| {
+            let start = (hit.as_ptr() as usize).checked_sub(data.as_ptr() as usize)?;
+            if start >= data.len() {
+                return None;
+            }
+            let prefix = data.get(..start)?;
+            let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+            // A progress update followed by CR can place the error on
+            // the last wrapped segment of a very long logical line.
+            let before = sanitize_terminal(prefix);
+            let body = band.start + stream.len() + 1;
+            let offset = body + before.len();
+            let line_start = body + before.rfind('\n').map_or(0, |i| i + 1);
+            (offset < band.end).then_some(Diagnostic {
+                offset,
+                line_start,
+                stream,
+                line,
+            })
+        })
+    }
+
     fn style(&self, pos: usize, theme: Theme) -> Style {
-        if self.stdout.contains(&pos) {
+        let style = if self.stdout.contains(&pos) {
             if self.stdout.start == pos {
                 theme.heading_style()
             } else {
@@ -593,6 +641,11 @@ impl CommandBands {
             }
         } else {
             Style::default().fg(theme.dim)
+        };
+        if self.diagnostic.is_some_and(|d| d.line_start == pos) {
+            style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+        } else {
+            style
         }
     }
 }
@@ -669,8 +722,41 @@ impl OutputView {
             .max()
             .unwrap_or_default();
         view.display = Some(display);
-        view.command = Some(Box::new(CommandBands { stdout, stderr }));
+        let mut bands = CommandBands {
+            stdout,
+            stderr,
+            diagnostic: None,
+        };
+        if let Some(hit) = super::super::transcript::first_diagnostic(record) {
+            bands.diagnostic = bands.locate(record, hit);
+        }
+        view.command = Some(Box::new(bands));
+        view.jump_to_diagnostic();
         view
+    }
+
+    fn jump_to_diagnostic(&mut self) -> bool {
+        let Some(target) = self.command.as_ref().and_then(|bands| bands.diagnostic) else {
+            return false;
+        };
+        self.offset = target.offset;
+        self.jump_target = Some(target.offset);
+        if self.column.is_some() {
+            self.column = Some(self.source_column().saturating_sub(4));
+        }
+        true
+    }
+
+    pub(in crate::agent::tui) fn at_diagnostic(&self) -> bool {
+        self.command.is_some() && self.jump_target.is_some()
+    }
+
+    fn context_rows(&self) -> usize {
+        if self.at_diagnostic() {
+            2
+        } else {
+            0
+        }
     }
 
     pub(in crate::agent::tui) fn subtitle(mut self, text: &str) -> Self {
@@ -815,11 +901,12 @@ impl OutputView {
                 .min(self.hunks.len() - 1);
             return;
         }
+        let preceding = self.context_rows();
         self.jump_target = None;
         let layout = self.layout.get_mut();
         let max = layout.len().saturating_sub(layout.height);
         let next = layout
-            .top(self.offset)
+            .top_with_context(self.offset, preceding)
             .saturating_add_signed(delta)
             .min(max);
         if let Some(row) = layout.at(next) {
@@ -993,6 +1080,7 @@ impl OutputView {
             _ if !(key.modifiers - KeyModifiers::SHIFT).is_empty() => return Action::Handled,
             K::F(3) => self.step(key.modifiers.contains(KeyModifiers::SHIFT)),
             K::Esc | K::Char('q') => return Action::Close,
+            K::Char('d') if self.jump_to_diagnostic() => {}
             K::Char('c' | 'C') if self.command.is_some() && self.raw.is_empty() => {
                 return Action::Feedback("No command output to copy".into());
             }
@@ -1221,6 +1309,13 @@ impl OutputView {
         }
         match self.kind {
             Kind::Diagnostic => "c copy raw · Ctrl+F find · F3 next · PgUp/PgDn · Esc back",
+            Kind::Tool if self.command.as_ref().is_some_and(|bands| bands.diagnostic.is_some()) => {
+                if self.column.is_some() {
+                    "d diagnostic · c copy · w wrap · Left/Right · Ctrl+F find · F3 next · Esc back"
+                } else {
+                    "d diagnostic · c copy · w unwrap · Ctrl+F find · F3 next · PgUp/PgDn · Esc back"
+                }
+            }
             Kind::Tool if self.column.is_some() => {
                 "w wrap · Left/Right · Ctrl+F find · c copy · F3 next · Esc back"
             }
@@ -1340,11 +1435,18 @@ impl OutputView {
         let total = layout.len();
         self.body.set(body);
         layout.height = body.height as usize;
-        let top = layout.top(self.offset);
+        let top = layout.top_with_context(self.offset, self.context_rows());
         let end = (top + layout.height).min(total);
         let sep = theme.separator();
         let badge = if self.toc.is_some() {
             format!("{} headings", self.hunks.len())
+        } else if let Some(d) = self
+            .command
+            .as_ref()
+            .and_then(|c| c.diagnostic)
+            .filter(|d| self.jump_target == Some(d.offset))
+        {
+            format!("Diagnostic{sep}{}:{}", d.stream, d.line)
         } else if let Some(target) = self.jump_target {
             match self.hunks.binary_search(&target) {
                 Ok(heading) if self.kind == Kind::Answer => {
@@ -1395,6 +1497,15 @@ impl OutputView {
         let title = self
             .diff_title(screen, &badge, theme, &title)
             .unwrap_or(title);
+        let title = if self.command.is_some() && !badge.is_empty() {
+            ui::fit(
+                &title,
+                usize::from(screen.width).saturating_sub(badge.width() + 2),
+                theme.glyphs.ellipsis,
+            )
+        } else {
+            title
+        };
         ui::section(f, ui::row(screen, 0), theme, &title, &badge);
         let list = Rect::new(panel.x, panel.bottom(), panel.width, actions);
         if let Some(selected) = self.toc {
@@ -1448,6 +1559,117 @@ mod command_tests {
     use crate::agent::tui::tests::frame_rows;
     use crate::llm::CommandRecord;
     use ratatui::{backend::TestBackend, Terminal};
+
+    fn paint(view: &OutputView, width: u16, height: u16) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+        term.draw(|frame| {
+            let area = frame.area();
+            view.draw(frame, area, Theme::default(), 0, "", None);
+        })
+        .unwrap();
+        frame_rows(&term)
+    }
+
+    const ERROR: &str = "FAILED api.py:2 expected 30, got 15";
+
+    #[test]
+    fn command_diagnostic_tracks_stream_and_source_line_across_resize_scroll_and_search() {
+        for (n, after, stream) in [(0, 70, "stdout"), (42, 55, "stdout"), (39, 0, "stderr")] {
+            let data = format!(
+                "{}{ERROR}\r\n{}last entry",
+                "\x1b[32mPASS\x1b[0m\t用例\r\n".repeat(n),
+                "PASS other\n".repeat(after)
+            );
+            let mut record = CommandRecord {
+                command: format!("echo {ERROR} {}", "args".repeat(40)),
+                code: Some(1),
+                ..Default::default()
+            };
+            if stream == "stdout" {
+                record.stdout = data;
+            } else {
+                record.stdout = "ordinary stdout\n".repeat(60);
+                record.stderr = data;
+            }
+            let mut view = OutputView::command(record.command.clone(), &record);
+            for width in [80, 120, 40] {
+                let rows = paint(&view, width, 18);
+                assert!(
+                    rows[0].contains(&format!("Diagnostic · {stream}:{}", n + 1)),
+                    "{rows:?}"
+                );
+                assert!(
+                    rows.iter().skip(1).any(|row| row.starts_with(ERROR)),
+                    "{rows:?}"
+                );
+            }
+            let initial = paint(&view, 80, 18);
+            view.key(KeyCode::Home.into());
+            let first = paint(&view, 80, 18);
+            assert!(first.iter().any(|row| row.contains("Command (foreground)")));
+            view.key(KeyCode::Char('d').into());
+            assert_eq!(paint(&view, 80, 18), initial);
+            view.key(KeyCode::Up.into());
+            let up = paint(&view, 80, 18);
+            assert_eq!(&up[3..], &initial[2..17]);
+            view.search("last entry").unwrap();
+            let last = paint(&view, 80, 18);
+            assert!(last[0].contains("match 1/1") && last.join("\n").contains("last entry"));
+            view.key(KeyCode::Char('d').into());
+            assert_eq!(paint(&view, 80, 18)[0], initial[0]);
+            let Action::Copy(text) = view.key(KeyCode::Char('c').into()) else {
+                panic!()
+            };
+            assert_eq!(text, record.output());
+        }
+    }
+
+    #[test]
+    fn diagnostic_slice_distinguishes_repeated_lines_and_progress_updates() {
+        let record = CommandRecord {
+            stdout: format!("{ERROR}\n"),
+            stderr: format!("{ERROR}\nseparator\n{ERROR}\n"),
+            code: Some(1),
+            ..Default::default()
+        };
+        let view = OutputView::command("Run".into(), &record);
+        let bands = view.command.as_ref().unwrap();
+        let d = bands
+            .locate(&record, record.stderr.lines().last().unwrap())
+            .unwrap();
+        assert_eq!((d.stream, d.line), ("stderr", 3));
+        assert!(bands.stderr.contains(&d.offset));
+        assert_eq!(&view.text()[d.offset..], format!("{ERROR}\n"));
+        let progress = CommandRecord {
+            stdout: format!("{}\r{ERROR}\n", "progress ".repeat(200)),
+            code: Some(1),
+            ..Default::default()
+        };
+        let mut view = OutputView::command("Run".into(), &progress);
+        assert!(paint(&view, 80, 8).join("\n").contains(ERROR));
+        view.key(KeyCode::Char('w').into());
+        assert!(paint(&view, 80, 8).join("\n").contains(ERROR));
+    }
+
+    #[test]
+    fn short_logs_keep_the_audit_visible_and_unknown_failures_have_no_diagnostic() {
+        let mut record = CommandRecord {
+            stdout: format!("starting tests\n{ERROR}\n16 passed, 1 failed\n"),
+            code: Some(1),
+            ..Default::default()
+        };
+        let view = OutputView::command("Verify".into(), &record);
+        let rows = paint(&view, 80, 30);
+        assert!(rows[2].starts_with("Command (foreground)"), "{rows:?}");
+        assert!(rows[0].contains("Diagnostic · stdout:2"));
+        for output in ["", "ordinary output\n", "16 passed, 1 failed\n"] {
+            record.stdout = output.into();
+            let view = OutputView::command("Verify".into(), &record);
+            let rows = paint(&view, 80, 30);
+            assert!(!view.at_diagnostic() && !rows[0].contains("Diagnostic"));
+            assert!(rows.join("\n").contains("exit code: 1"));
+        }
+    }
 
     #[test]
     fn command_reader_colors_by_origin_and_copies_only_the_actual_streams() {

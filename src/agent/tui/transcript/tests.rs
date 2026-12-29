@@ -637,6 +637,152 @@ fn owner_map_points_rows_at_entries() {
 }
 
 #[test]
+fn command_receipts_keep_exact_retry_evidence_and_the_original_log_target() {
+    use super::super::composer::ComposerAction;
+    let mut receipt = TaskReceipt {
+        audit: Default::default(),
+        id: 7,
+        goal: "verify".into(),
+        elapsed: Duration::from_secs(3),
+        status: TaskStatus::Completed,
+        check: None,
+        changes: None,
+        undone: false,
+    };
+    let fault = "FAILED api.py:2 expected 30, got 15";
+    let run = |receipt: &mut TaskReceipt, command: &str, cwd: &str, code: i32, output: &str| {
+        // The provider can reuse a call ID or identical clipped labels.
+        receipt
+            .audit
+            .tool_started(receipt.id, "same", "run_command", "verify");
+        receipt
+            .audit
+            .tool_ended("same", "opaque model output", code != 0);
+        receipt.audit.record_command(
+            "same",
+            &crate::llm::CommandRecord {
+                code: Some(code),
+                stdout: output.into(),
+                command: command.into(),
+                cwd: cwd.into(),
+                ..Default::default()
+            },
+        );
+    };
+    run(&mut receipt, "verify", "root", 1, fault);
+    run(&mut receipt, "verify", "other", 0, "passed");
+    run(&mut receipt, "verify --version", "root", 0, "v1");
+    receipt
+        .audit
+        .tool_started(7, "skip", "run_command", "skipped");
+    receipt
+        .audit
+        .tool_ended("skip", "not started: cancelled", true);
+    assert!(receipt.command_warning());
+    assert_eq!(receipt.command_summary(), "1 command failed");
+    assert_eq!(receipt.command_log_target(), Some((7, 4, Some(fault))));
+    assert!(!receipt.interrupted());
+    assert_eq!(receipt.status, TaskStatus::Completed);
+    for width in [80, 120] {
+        let mut lines = Vec::new();
+        let actions = receipt.render(Theme::default(), width, 2, &mut lines, true);
+        let text = text_of(&lines);
+        assert!(
+            text.contains("1 command failed")
+                && text.contains("View output")
+                && text.contains(fault),
+            "{text}"
+        );
+        assert!(
+            !text.contains("✓ Task") && !text.contains("No check configured"),
+            "{text}"
+        );
+        assert!(lines.iter().all(|line| line.width() <= width));
+        assert!(actions.iter().any(|row| row
+            .hits
+            .iter()
+            .any(|hit| hit.2 == ComposerAction::CommandLog(7, 4))));
+    }
+    let saved = serde_json::to_vec(&receipt).unwrap();
+    let mut receipt: TaskReceipt = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(receipt.command_log_target(), Some((7, 4, Some(fault))));
+    receipt.id = 8;
+    run(&mut receipt, "verify", "root", 0, "passed");
+    assert!(!receipt.command_warning());
+    assert_eq!(receipt.command_summary(), "1 command recovered");
+    assert_eq!(receipt.command_log_target(), Some((7, 4, Some(fault))));
+    let detail = receipt.audit.tools[0].label();
+    assert!(
+        detail.contains(fault) && detail.contains("exit 1") && detail.contains("recovered"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn probe_exit_status_is_independent_of_check_configuration() {
+    let mut receipt = TaskReceipt {
+        audit: super::TaskAudit {
+            check_configured: true,
+            ..Default::default()
+        },
+        id: 9,
+        goal: "probe".into(),
+        elapsed: Duration::from_secs(1),
+        status: TaskStatus::Completed,
+        check: None,
+        changes: None,
+        undone: false,
+    };
+    receipt.audit.tool_started(9, "p", "run_command", "probe");
+    receipt.audit.tool_ended("p", "exit code: 1", true);
+    receipt.audit.record_command(
+        "p",
+        &crate::llm::CommandRecord {
+            code: Some(1),
+            stdout: "no matches".into(),
+            command: "probe".into(),
+            cwd: "root".into(),
+            ..Default::default()
+        },
+    );
+    for (passed, expected) in [
+        (None, "Check configured but not run"),
+        (Some(true), "Check passed"),
+        (Some(false), "Check failed"),
+    ] {
+        receipt.check = passed.map(|passed| TaskCheck {
+            command: "independent".into(),
+            passed,
+        });
+        let mut lines = Vec::new();
+        receipt.render(Theme::default(), 80, 2, &mut lines, true);
+        let text = text_of(&lines);
+        assert!(
+            text.contains("1 command · exit 1") && text.contains(expected),
+            "{text}"
+        );
+        assert!(
+            !text.contains("command failed") && !text.contains("✓ Task"),
+            "{text}"
+        );
+        assert_eq!(receipt.interrupted(), passed == Some(false));
+    }
+    receipt.audit.tool_started(9, "p2", "run_command", "probe");
+    receipt.audit.tool_ended("p2", "exit code: 0", false);
+    receipt.audit.record_command(
+        "p2",
+        &crate::llm::CommandRecord {
+            code: Some(0),
+            command: "probe".into(),
+            cwd: "root".into(),
+            ..Default::default()
+        },
+    );
+    assert!(!receipt.command_summary().contains("recovered"));
+    assert_eq!(receipt.command_log_target(), Some((9, 2, None)));
+}
+
+#[test]
 fn a_failed_check_offers_recovery_and_output_without_changes() {
     let mut t = Transcript::new();
     t.start_tool("read", "read_file", "src/lib.rs");
@@ -754,7 +900,8 @@ fn latest_changes_have_a_frozen_preview_and_undo_only_while_live() {
         "{text}"
     );
     assert!(text.contains("edited.txt") && text.contains("+1"), "{text}");
-    assert!(text.contains("No check configured"), "{text}");
+    assert!(!text.contains("No check configured"), "{text}");
+    assert_eq!(lines.len(), 3, "{text}");
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].row, lines.len() - 1);
     assert_eq!(

@@ -169,6 +169,7 @@ Code · rust · 1/1 · c copy · w unwrap
 === 60x20 · default · Changed file ===
    K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
 
+
      ▸ Read 7 files  1 failed
        ✗ Read note8.txt  failed
 
@@ -182,7 +183,6 @@ Code · rust · 1/1 · c copy · w unwrap
 
        ✓ Task #7 completed · 1 file changed · x.xs
          list.rs                                  +1 -1
-         No check configured
          › View diff   › Details   › Undo
 
   ╭─ ◎ deepseek-chat  Edit         ~6.5% ━──────┃── 60k ─╮

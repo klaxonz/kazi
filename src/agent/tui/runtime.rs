@@ -2012,6 +2012,13 @@ async fn tui_inner(
                                         if me.modifiers.contains(KeyModifiers::CONTROL){screen.click_transcript(position, me.modifiers);} else {copy_text(screen, &url);}
                                     }
                                     ComposerAction::Result(index) => screen.open_transcript_entry(index),
+                                    ComposerAction::CommandLog(id,back) => {
+                                        if let Some(index) = screen.transcript.command_log(id,back) {
+                                            screen.open_transcript_entry(index);
+                                        } else {
+                                            screen.open_task_receipt(Some(id));
+                                        }
+                                    }
                                     ComposerAction::Code { entry, block, copy } => {
                                         let action = screen.code_action(entry, block, copy);
                                         screen.apply_reader_action(action);

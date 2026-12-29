@@ -25,7 +25,22 @@ impl Screen {
             diff.reader.set_project_root(&self.cwd);
         }
         if let Some(view) = overlay.reader_mut() {
-            let _ = view.search(self.query());
+            // A closed search keeps its query for F3. Only an active hit
+            // or a parent reader's query should supersede a diagnostic.
+            if !view.at_diagnostic()
+                || self.selected_hit().is_some()
+                || matches!(
+                    self.overlay,
+                    Some(
+                        Overlay::Search(_)
+                            | Overlay::Output(_)
+                            | Overlay::Diff(_)
+                            | Overlay::Receipt(_)
+                    )
+                )
+            {
+                let _ = view.search(self.query());
+            }
         }
         self.push_overlay(overlay);
     }

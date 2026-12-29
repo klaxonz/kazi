@@ -236,6 +236,9 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
     // make matches past the preview impossible to open in the reader.
     for m in &msgs[start..] {
         match m.role {
+            // The check already has its own status in the receipt. Do not
+            // manufacture a new question between that receipt and its tools.
+            crate::llm::Role::User if m.check_feedback => continue,
             crate::llm::Role::User => {
                 screen
                     .transcript
@@ -643,6 +646,10 @@ pub(super) fn task_markdown(receipt: &TaskReceipt) -> String {
         receipt.id,
         receipt.outcome()
     );
+    let commands = receipt.command_summary();
+    if !commands.is_empty() {
+        let _ = writeln!(out, "## Commands\n\n{commands}\n");
+    }
     out.push_str("## Goal\n\n");
     literal(&mut out, "text", &receipt.goal);
     if receipt.audit.rewound {
@@ -670,7 +677,10 @@ pub(super) fn task_markdown(receipt: &TaskReceipt) -> String {
             let _ = writeln!(out, "## Check\n\nCheck {result}.\n");
             literal(&mut out, "sh", &check.command);
         }
-        None => out.push_str(&format!("## Check\n\n{}.\n\n", receipt.unrun_check())),
+        None if receipt.audit.check_configured => {
+            out.push_str(&format!("## Check\n\n{}.\n\n", receipt.unrun_check()))
+        }
+        None => {}
     }
     if let Some(failure) = receipt.status.failure() {
         out.push_str("## Failure\n\n");

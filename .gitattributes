@@ -11,3 +11,4 @@
 # The snapshot test verifies their exact dimensions.
 docs/tui/*-[0-9]*x[0-9]*.txt whitespace=-blank-at-eol,-blank-at-eof
 docs/tui-next/tests/audit/mixed-[0-9]*.txt whitespace=-blank-at-eof
+docs/tui-next/tests/diagnostics/failure-[0-9]*.txt whitespace=-blank-at-eof

@@ -222,6 +222,8 @@ impl TaskReceipt {
             } else {
                 "Restricted"
             }
+        } else if self.status == TaskStatus::Completed && self.command_warning() {
+            "Task finished"
         } else {
             self.status.label()
         }
@@ -234,6 +236,8 @@ impl TaskReceipt {
             || self.changes.is_some()
             || self.restricted() > 0
             || self.check_failed()
+            || self.command_warning()
+            || (latest && (self.audit.check_configured || self.command_log_target().is_some()))
             || (latest && self.audit.usage.is_some())
     }
 
@@ -307,6 +311,12 @@ impl TaskReceipt {
         }
         if let Some(check) = &self.check {
             let _ = write!(text, "\n{} · {}", check.label(), check.command);
+        } else if self.audit.check_configured {
+            let _ = write!(text, "\n{}", self.unrun_check());
+        }
+        let commands = self.command_summary();
+        if !commands.is_empty() {
+            let _ = write!(text, "\n{commands}");
         }
         if let Some(changes) = &self.changes {
             let _ = write!(text, "\n/diff task {}", changes.epoch);
@@ -339,15 +349,20 @@ impl TaskReceipt {
             " · "
         };
         let failure = self.status.failure();
+        let warning = self.command_warning();
+        let commands = self.command_summary();
         let expanded = latest && failure.is_some();
         let panel = latest
             && (failure.is_some()
                 || self.changes.is_some()
                 || self.status == TaskStatus::Cancelled
+                || warning
                 || self.check_failed());
         let top = out.len();
         let simple = self.status == TaskStatus::Completed
             && self.changes.is_none()
+            && commands.is_empty()
+            && !self.audit.check_configured
             && !self.check_failed()
             && self.restricted() == 0;
         if simple {
@@ -388,8 +403,12 @@ impl TaskReceipt {
                 format!("{} · {} denied/blocked", self.outcome(), self.restricted()),
                 Style::default().fg(theme.warn),
             )),
-            TaskStatus::Completed if changed.is_some() => {
-                let label = if self.check_failed() {
+            TaskStatus::Completed
+                if changed.is_some()
+                    || !commands.is_empty()
+                    || (latest && self.audit.check_configured) =>
+            {
+                let label = if self.check_failed() || warning {
                     format!("Task #{}", self.id)
                 } else {
                     format!("Task #{} completed", self.id)
@@ -424,6 +443,8 @@ impl TaskReceipt {
             .map(|_| Span::styled(self.changes_label(), dim));
         let (mark, color) = if expanded {
             (theme.glyphs.err, theme.err)
+        } else if warning || self.restricted() > 0 {
+            ("!", theme.warn)
         } else if changed.is_some() && self.status == TaskStatus::Completed && !self.check_failed()
         {
             (theme.glyphs.ok, theme.ok)
@@ -434,7 +455,8 @@ impl TaskReceipt {
             Span::raw(" ".repeat(indent)),
             Span::styled(format!("{mark} "), Style::default().fg(color)),
         ];
-        let elapsed = changed.map(|_| Span::styled(self.elapsed_label(), dim));
+        let elapsed = (changed.is_some() || !commands.is_empty() || self.audit.check_configured)
+            .then(|| Span::styled(self.elapsed_label(), dim));
         for (index, fact) in [status, http, check, changes, elapsed]
             .into_iter()
             .flatten()
@@ -445,7 +467,7 @@ impl TaskReceipt {
             }
             spans.push(fact);
         }
-        if changed.is_some() {
+        if changed.is_some() || !commands.is_empty() || self.audit.check_configured {
             if let Some(usage) = &self.audit.usage {
                 let remaining =
                     width.saturating_sub(super::text::spans_width(&spans) + separator.width());
@@ -484,6 +506,54 @@ impl TaskReceipt {
             }
         }
         out.push(Line::from(clip_spans(spans, width)));
+        if let Some((task, back, diagnostic)) = self.command_log_target() {
+            let pad = " ".repeat(indent + 2);
+            let mut row = Line::raw(pad.clone());
+            let mut hits = Vec::new();
+            let link = "View output";
+            let room = width.saturating_sub(pad.len() + link.len() + 3);
+            if room > 0 {
+                let ink = if warning {
+                    Style::default().fg(theme.warn)
+                } else {
+                    dim
+                };
+                row.push_span(Span::styled(theme.clip(&commands, room), ink));
+            }
+            if row.width() + 3 + link.len() <= width {
+                row.push_span("   ");
+                hits.push((
+                    row.width() as u16,
+                    link.len() as u16,
+                    ComposerAction::CommandLog(task, back),
+                ));
+                row.push_span(Span::styled(link, theme.key_style()));
+            }
+            if changed.is_none() && row.width() + 10 <= width {
+                row.push_span("   ");
+                hits.push((row.width() as u16, 7, ComposerAction::TaskDetails(self.id)));
+                row.push_span(Span::styled("Details", theme.key_style()));
+            }
+            if !hits.is_empty() {
+                actions.push(RowActions {
+                    row: out.len(),
+                    hits,
+                });
+            }
+            out.push(row);
+            if let Some(message) = diagnostic.filter(|_| latest && warning) {
+                let message = theme.clip(message, width.saturating_sub(pad.len()));
+                actions.push(RowActions {
+                    row: out.len(),
+                    hits: vec![(
+                        pad.len() as u16,
+                        message.width() as u16,
+                        ComposerAction::CommandLog(task, back),
+                    )],
+                });
+                out.push(Line::styled(format!("{pad}{message}"), theme.body()));
+            }
+        }
         if let Some(failure) = failure.filter(|_| latest) {
             let pad = " ".repeat(indent + 2);
             let available = width.saturating_sub(pad.len()).min(78);
@@ -501,6 +571,14 @@ impl TaskReceipt {
         }
         if let Some(changes) = changed {
             self.render_files(changes, theme, width, indent, out);
+        }
+        if latest
+            && (changed.is_some() || !self.check_failed())
+            && (self.check.is_some() || self.audit.check_configured)
+        {
+            self.render_check(theme, width, indent, out);
+        }
+        if let Some(changes) = changed {
             if let Some(row) = self.change_actions(changes, theme, width, indent, out) {
                 actions.push(row);
             }
@@ -543,7 +621,7 @@ impl TaskReceipt {
             }
             let bg = if expanded {
                 theme.color(super::super::ui::Role::DelBg)
-            } else if self.status == TaskStatus::Cancelled || self.check_failed() {
+            } else if self.status == TaskStatus::Cancelled || self.check_failed() || warning {
                 theme.color(super::super::ui::Role::WarnBg)
             } else {
                 theme.panel_bg
@@ -607,7 +685,17 @@ impl TaskReceipt {
                 width,
             )));
         }
-        let mut row = vec![Span::raw(format!("{pad}  "))];
+    }
+
+    fn render_check(
+        &self,
+        theme: Theme,
+        width: usize,
+        indent: usize,
+        out: &mut Vec<Line<'static>>,
+    ) {
+        let dim = Style::default().fg(theme.dim);
+        let mut row = vec![Span::raw(" ".repeat(indent + 2))];
         if let Some(check) = &self.check {
             let (mark, color) = if check.passed {
                 (theme.glyphs.ok, theme.ok)

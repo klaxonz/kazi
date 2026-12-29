@@ -233,6 +233,7 @@ Code · rust · 1/1 · c copy · w unwrap
 === 120x28 · default · Changed file ===
    K   reading                                                                                                      F1
 
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
      │   ↪    source stays intact", visible_actions);
      │ 3      println!("{}", summary);
      ╰ 4  }
@@ -253,7 +254,6 @@ Code · rust · 1/1 · c copy · w unwrap
 
        ✓ Task #7 completed · 1 file changed · x.xs
          list.rs                                                                                              +1 -1
-         No check configured
          › View diff   › Details   › Undo
 
 

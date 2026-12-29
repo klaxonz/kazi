@@ -26,6 +26,29 @@ pub(super) struct ToolEffect {
     name: String,
     description: String,
     result: String,
+    #[serde(default)]
+    task: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    command: Option<CommandFact>,
+}
+
+/// A small receipt survives even if the original tool card scrolls out of
+/// history. Never match retries on a clipped display name or model intent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CommandFact {
+    command: String,
+    cwd: String,
+    code: Option<i32>,
+    background: bool,
+    diagnostic: Option<String>,
+    failed: bool,
+    recovered: bool,
+}
+
+impl CommandFact {
+    fn unresolved(&self) -> bool {
+        !self.recovered && (self.failed || self.code.is_some_and(|n| n != 0))
+    }
 }
 
 impl ToolEffect {
@@ -51,17 +74,29 @@ impl ToolEffect {
     }
 
     pub(super) fn label(&self) -> String {
-        format!("{} · {} · {}", self.name, self.description, self.result)
+        let mut label = format!("{} · {} · {}", self.name, self.description, self.result);
+        if let Some(fact) = &self.command {
+            if fact.recovered {
+                label.push_str(" · recovered on retry");
+            }
+            if let Some(diagnostic) = &fact.diagnostic {
+                label.push_str("\n  ");
+                label.push_str(diagnostic);
+            }
+        }
+        label
     }
 }
 
 impl TaskAudit {
-    pub(super) fn tool_started(&mut self, id: &str, name: &str, summary: &str) {
+    pub(super) fn tool_started(&mut self, task: u64, id: &str, name: &str, summary: &str) {
         self.tools.push(ToolEffect {
             id: id.into(),
             name: name.into(),
             description: crate::tools::clip_line(&super::theme::sanitize_terminal(summary), 160),
             result: "result unknown".into(),
+            task,
+            command: None,
         });
     }
     pub(super) fn tool_ended(&mut self, id: &str, output: &str, error: bool) {
@@ -70,10 +105,75 @@ impl TaskAudit {
                 _ if !error => "completed",
                 _ if output.starts_with("not started:") => "not started",
                 _ if output.starts_with("cancelled while running:") => "result unknown",
+                _ if output.starts_with("the user declined")
+                    || output.starts_with("User denied ")
+                    || output.starts_with("User requests a revised plan")
+                    || output.starts_with(&format!("{} blocked by user", tool.name)) =>
+                {
+                    "denied"
+                }
                 _ => "failed",
             }
             .into();
         }
+    }
+
+    pub(super) fn record_command(&mut self, id: &str, record: &crate::llm::CommandRecord) {
+        let Some(index) = self
+            .tools
+            .iter()
+            .rposition(|tool| tool.name == "run_command" && tool.id == id)
+        else {
+            return;
+        };
+        let (previous, current) = self.tools.split_at_mut(index);
+        let tool = &mut current[0];
+        if record.code == Some(0)
+            && !record.background
+            && !record.command.is_empty()
+            && !record.cwd.is_empty()
+        {
+            for prior in previous.iter_mut().filter_map(|tool| tool.command.as_mut()) {
+                // A probe returning a nonzero status is not necessarily a
+                // failed validation. A later successful probe cannot prove
+                // that an earlier issue was fixed.
+                if prior.failed
+                    && prior.code.is_some_and(|code| code != 0)
+                    && !prior.background
+                    && prior.command == record.command
+                    && prior.cwd == record.cwd
+                {
+                    prior.recovered = true;
+                }
+            }
+        }
+        let diagnostic = super::transcript::first_diagnostic(record);
+        let failed = diagnostic.is_some_and(super::transcript::is_error_diagnostic)
+            || (record.code.is_none() && tool.result == "failed");
+        let diagnostic = diagnostic
+            .or_else(|| (failed && !record.notice.is_empty()).then_some(record.notice.as_str()))
+            .map(|line| {
+                crate::tools::clip_line(
+                    &super::theme::sanitize_terminal(line).replace('\n', " "),
+                    240,
+                )
+            });
+        tool.result = match record.code {
+            Some(0) => "completed · exit 0".into(),
+            Some(code) if failed => format!("failed · exit {code}"),
+            Some(code) => format!("exit {code}"),
+            None if record.background && !failed => "started in background".into(),
+            None => "failed to complete".into(),
+        };
+        tool.command = Some(CommandFact {
+            command: record.command.clone(),
+            cwd: record.cwd.clone(),
+            code: record.code,
+            background: record.background,
+            diagnostic,
+            failed,
+            recovered: false,
+        });
     }
 }
 
@@ -107,6 +207,91 @@ impl Turn {
 }
 
 impl TaskReceipt {
+    pub(super) fn command_warning(&self) -> bool {
+        self.audit
+            .tools
+            .iter()
+            .filter_map(|tool| tool.command.as_ref())
+            .any(CommandFact::unresolved)
+    }
+
+    /// Count actual executions only. An approval refusal, cancellation or
+    /// background launch has no exit status to infer from text.
+    pub(super) fn command_summary(&self) -> String {
+        let mut failed = 0;
+        let mut other = 0;
+        let mut recovered = 0;
+        let mut success = 0;
+        let mut background = 0;
+        let mut code = None;
+        for fact in self.audit.tools.iter().filter_map(|t| t.command.as_ref()) {
+            if fact.recovered {
+                recovered += 1;
+            } else if fact.failed {
+                failed += 1;
+            } else if fact.code == Some(0) {
+                success += 1;
+            } else if let Some(exit) = fact.code {
+                other += 1;
+                code.get_or_insert(exit);
+            } else if fact.background {
+                background += 1;
+            }
+        }
+        let mut summary = Vec::new();
+        let count = |n| {
+            if n == 1 {
+                "1 command".to_string()
+            } else {
+                format!("{n} commands")
+            }
+        };
+        if failed > 0 {
+            summary.push(format!("{} failed", count(failed)));
+        }
+        if let Some(exit) = code {
+            summary.push(if other == 1 {
+                format!("1 command · exit {exit}")
+            } else {
+                format!("{} · nonzero exits", count(other))
+            });
+        }
+        if recovered > 0 {
+            summary.push(format!("{} recovered", count(recovered)));
+        }
+        if success > 0 && summary.is_empty() {
+            summary.push(format!("{} · exit 0", count(success)));
+        }
+        if background > 0 {
+            summary.push(format!("{} started in background", count(background)));
+        }
+        summary.join(" · ")
+    }
+
+    /// Resolve the original call by reverse position within its own task.
+    /// Call IDs may repeat across rounds, and /retry continue inherits effects.
+    pub(super) fn command_log_target(&self) -> Option<(u64, usize, Option<&str>)> {
+        let (i, tool) = self
+            .audit
+            .tools
+            .iter()
+            .enumerate()
+            .filter(|(_, tool)| tool.command.is_some())
+            .min_by_key(|(_, tool)| {
+                let fact = tool.command.as_ref().unwrap();
+                (!fact.unresolved(), !fact.failed, !fact.recovered)
+            })?;
+        let back = self.audit.tools[i..]
+            .iter()
+            .filter(|t| t.task == tool.task && t.name == "run_command")
+            .count();
+        Some((
+            tool.task,
+            back,
+            tool.command.as_ref()?.diagnostic.as_deref(),
+        ))
+    }
+
     pub(super) fn interrupted(&self) -> bool {
         self.status != TaskStatus::Completed || self.check_failed()
     }

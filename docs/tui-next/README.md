@@ -104,6 +104,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 Windows 11 26300 上另用 WezTerm 20240203 的独立 mux 服务执行 `cli send-text`，三种换行均只插入草稿，主动提交后收到一条含中文、制表符和末尾换行的消息。终端须支持并发送括号粘贴标记，未标记的回车与用户主动按键无法可靠区分。
 
+[失败诊断回放](tests/diagnostics.py)在 [80 列](tests/diagnostics/failure-80.txt) 和 [120 列](tests/diagnostics/failure-120.txt) 保留命令运行、完成和全文定位三种状态。预览中的诊断行、回执的 `View output` 均可打开原文，`d` 回到首条诊断。回放核对原始输出、实际执行次数、同命令重试、独立检查及恢复后状态。
+
 [工具调用回放](tests/tools.py)用本地模型模拟服务驱动真实命令，记录 [80 列](tests/tools/pipeline-80.txt) 和 [120 列](tests/tools/pipeline-120.txt) 整屏。覆盖审批、排队、分段输出、十条连续命令、四种模式的异常状态、主动展开、回看和恢复。按 `Ctrl+O` 临时切换，按 `F2` 再按 `t` 保存默认展示方式。
 
 [Windows 宿主回放](tests/windows_composer.py)在独立窗口站和桌面运行 WezTerm GUI，拒绝使用当前桌面的剪贴板。Windows 11 26300、WezTerm 20240203 实测通过。测试让终端从系统剪贴板读取 CR、LF、CRLF 三组正文，再从 Windows 简体中文转换服务的 `zhongwen` 候选中选取“中文”，通过 `WM_IME_CHAR` 上屏。核对提交前的草稿、空队列、零请求和提交后唯一请求的完整原文。候选由程序选择，未操作可见候选窗或测试第三方输入法的快捷键。安装 WezTerm 后将 `KAZI_TEST_WEZTERM` 指向实际的 `wezterm-gui.exe`，避开包管理器的启动代理。
@@ -123,6 +125,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/m
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/waiting.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/tools.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/audit.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/diagnostics.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/compaction.py
 uv run --python 3.12 --with pywin32 --with winrt-Windows.Data.Text --with winrt-Windows.Foundation --with winrt-Windows.Foundation.Collections --with pywinpty --with pyte python -B docs/tui-next/tests/windows_composer.py
 ```

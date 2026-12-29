@@ -241,6 +241,7 @@ Code · rust · 1/1 · c copy · w unwrap
 === 160x29 · default · Changed file ===
    K   reading                                                                                                                                              F1
 
+     ╭─ rust  4 lines                                                                                                                            Open  Copy
      │ 1  fn report() {
      │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original source stays intact", visible_actions);
      │ 3      println!("{}", summary);
@@ -262,7 +263,6 @@ Code · rust · 1/1 · c copy · w unwrap
 
        ✓ Task #7 completed · 1 file changed · x.xs
          list.rs                                                                                                                                      +1 -1
-         No check configured
          › View diff   › Details   › Undo
 
 
@@ -271,14 +271,15 @@ Code · rust · 1/1 · c copy · w unwrap
 === 160x29 · default · Sidebar ===
    K   reading                                                                                                                                              F1
 
-     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original source
-     │   ↪     stays intact", visible_actions);                                                                             Workspace                 Ctrl+B
-     │ 3      println!("{}", summary);
-     ╰ 4  }                                                                                                                 ────────────────────────────────
-
-   › 检查文件                                                                                                               Changes  ▾                1 file
-
-     ▸ Read 7 files  1 failed                                                                                               list.rs                    +1 -1
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original source        Workspace                 Ctrl+B
+     │   ↪     stays intact", visible_actions);
+     │ 3      println!("{}", summary);                                                                                      ────────────────────────────────
+     ╰ 4  }
+                                                                                                                            Changes  ▾                1 file
+   › 检查文件
+                                                                                                                            list.rs                    +1 -1
+     ▸ Read 7 files  1 failed
        ✗ Read note8.txt  failed
 
      读完七份文件。最后一份不存在。
@@ -292,7 +293,6 @@ Code · rust · 1/1 · c copy · w unwrap
 
        ✓ Task #7 completed · 1 file changed · x.xs
          list.rs                                                                                               +1 -1
-         No check configured
          › View diff   › Details   › Undo
 
 

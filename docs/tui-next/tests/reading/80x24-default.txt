@@ -201,6 +201,7 @@ Code · rust · 1/1 · c copy · w unwrap
 === 80x24 · default · Changed file ===
    K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
 
+
    › 检查文件
 
      ▸ Read 7 files  1 failed
@@ -217,7 +218,6 @@ Code · rust · 1/1 · c copy · w unwrap
 
        ✓ Task #7 completed · 1 file changed · x.xs
          list.rs                                                      +1 -1
-         No check configured
          › View diff   › Details   › Undo
 
 

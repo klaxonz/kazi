@@ -51,6 +51,7 @@
 === 80x24 · mono · Changed file ===
    K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
 
+
    > 检查文件
 
      > Read 7 files  1 failed
@@ -67,7 +68,6 @@
 
        + Task #3 completed | 1 file changed | x.xs
          list.rs                                                      +1 -1
-         No check configured
          > View diff   > Details   > Undo
 
 

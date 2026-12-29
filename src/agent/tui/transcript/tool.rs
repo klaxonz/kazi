@@ -150,8 +150,13 @@ fn subject(card: &ToolCard, text: &str, room: usize, theme: Theme) -> String {
 }
 
 fn append_diagnostic(line: &mut Line<'static>, card: &ToolCard, theme: Theme, width: usize) {
-    let message = command::command_parts(card)
-        .map(|(_, out, err)| if err.is_empty() { out } else { err })
+    let message = card
+        .command_record
+        .as_deref()
+        .and_then(super::first_diagnostic)
+        .or_else(|| {
+            command::command_parts(card).map(|(_, out, err)| if err.is_empty() { out } else { err })
+        })
         .unwrap_or(&card.output)
         .lines()
         .find(|s| !s.trim().is_empty())

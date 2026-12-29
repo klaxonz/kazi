@@ -1,7 +1,7 @@
    K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
      Plan  2/4 done · patch the assertion                   
-     ╭─ ✗ cargo test --lib ────────────────── failed ─╮     
+     ╭─ ✗ cargo test --lib ────────── failed · 830ms ─╮     
      │   --> src/agent/context.rs:42:9                │     
      │    |                                           │     
      │ 42 |     let n = compact(&mut msgs);           │     

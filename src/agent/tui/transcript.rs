@@ -18,6 +18,8 @@ use std::cell::{Cell, RefCell};
 #[cfg(test)]
 use crate::tools::checkpoint::TaskChanges;
 
+mod diagnostic;
+pub(super) use diagnostic::{first_diagnostic, is_error_diagnostic};
 mod receipt;
 mod render;
 #[cfg(test)]
@@ -681,9 +683,12 @@ impl Transcript {
         }
     }
 
-    pub(super) fn restore_interruption(&mut self, messages: &[crate::llm::Message]) {
+    pub(super) fn restore_latest_receipt(&mut self, messages: &[crate::llm::Message]) {
         if self.archived.back().is_some_and(|r| {
-            r.interrupted()
+            (r.interrupted()
+                || r.check.is_some()
+                || r.audit.check_configured
+                || r.command_log_target().is_some())
                 && !r.audit.rewound
                 && !r.audit.superseded
                 && r.audit.turn.as_ref().is_some_and(|t| t.matches(messages))
@@ -1455,6 +1460,24 @@ impl Transcript {
             Entry::Assistant { text } => Some(text.as_str()),
             _ => None,
         })
+    }
+
+    /// Resolve within one task even when providers reuse call IDs.
+    pub(super) fn command_log(&self, task: u64, back: usize) -> Option<usize> {
+        let end = self
+            .entries
+            .iter()
+            .position(|e| matches!(e, Entry::TaskReceipt(r) if r.id == task))?;
+        self.entries[..end]
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, e)| !matches!(e, Entry::User { .. } | Entry::TaskReceipt(_)))
+            .filter_map(|(index, e)| match e {
+                Entry::Tool(card) if card.name == "run_command" => Some(index),
+                _ => None,
+            })
+            .nth(back.checked_sub(1)?)
     }
 
     /// Index of the newest tool card with a result (Ctrl+G opens it).

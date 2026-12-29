@@ -6,7 +6,7 @@
                                                                                                                         
      ✓ Command date /t & time /t  exit 0                                                                                
      ✓ Command powershell -NoProfile -Command "Get-Date -Format 'yyyy-MM-dd dddd HH:mm'"  exit 0                        
-     ╭─ ✗ wmic os get localdatetime ───────────────────────────────────────────────────────────────────── exit 1 ─╮     
+     ╭─ ✗ wmic os get localdatetime ────────────────────────────────────────────────────────────── exit 1 · 12ms ─╮     
      │ 'wmic' is not recognized as an internal or external command                                                │     
      ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯     
      ✓ Command chcp 65001 >nul & powershell -NoProfile -Command "$d=Get-Date; $d.ToString('yyyy-MM-dd')"  exit 0        

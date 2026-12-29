@@ -102,8 +102,8 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     x.xs
-
+     › Task #1 completed · x.xs
+       2 commands · exit 0   View output   Details
 
 
 
@@ -140,8 +140,8 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     x.xs
-
+     › Task #1 completed · x.xs
+       2 commands · exit 0   View output   Details
 
 
 
@@ -164,8 +164,8 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     x.xs
-
+     › Task #1 completed · x.xs
+       2 commands · exit 0   View output   Details
 
 
 
@@ -192,8 +192,8 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     x.xs
-
+     › Task #1 completed · x.xs
+       2 commands · exit 0   View output   Details
 
 
 
@@ -226,8 +226,8 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     x.xs
-
+     › Task #1 completed · x.xs
+       2 commands · exit 0   View output   Details
 
 
 

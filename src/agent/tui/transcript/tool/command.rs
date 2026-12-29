@@ -1,5 +1,6 @@
 //! A foreground command owns one place in the conversation throughout its
 //! lifetime. Keep the same title, output order and tail budget on completion.
+use super::super::diagnostic;
 use std::collections::VecDeque;
 
 use ratatui::style::{Modifier, Style};
@@ -129,7 +130,9 @@ fn clock(card: &ToolCard, details: bool) -> String {
             1..60 => format!("{seconds}s"),
             _ => format!("{}m {:02}s", seconds / 60, seconds % 60),
         }
-    } else if card.elapsed_ms >= 1000 || (details && card.elapsed_ms > 0) {
+    } else if card.elapsed_ms >= 1000
+        || ((details || card.state == ToolState::Error) && card.elapsed_ms > 0)
+    {
         elapsed(card.elapsed_ms)
     } else {
         String::new()
@@ -144,7 +147,8 @@ pub(in crate::agent::tui::transcript) fn render(
     indent: usize,
     details: bool,
     out: &mut Vec<Line<'static>>,
-) -> Option<RowActions> {
+) -> Vec<RowActions> {
+    let mut actions = Vec::new();
     let failed = card.state == ToolState::Error;
     let (code, stdout, stderr) = if let Some((out, err)) = &card.live_tail {
         (String::new(), out.as_str(), err.as_str())
@@ -233,15 +237,40 @@ pub(in crate::agent::tui::transcript) fn render(
     } else {
         5
     };
-    let (logs, n_logs) = tail(stdout, limit);
-    let (errors, n_errors) = tail(stderr, limit);
     let inside = panel.saturating_sub(4);
-    let (rows, shown) = preview(&logs, &errors, card, limit, inside);
-    let omitted = n_logs + n_errors - shown;
+    let (rows, omitted) = if failed && card.command_record.is_some() {
+        diagnostic::excerpt(stdout, stderr, limit, inside)
+    } else {
+        let (logs, n_logs) = tail(stdout, limit);
+        let (errors, n_errors) = tail(stderr, limit);
+        let (rows, shown) = preview(&logs, &errors, card, limit, inside);
+        (
+            rows.into_iter()
+                .map(|(text, stderr)| diagnostic::Row {
+                    text: text.to_owned(),
+                    stderr,
+                    diagnostic: false,
+                })
+                .collect(),
+            n_logs + n_errors - shown,
+        )
+    };
     let n_rows = rows.len();
-    for (i, (text, diagnostic)) in rows.into_iter().enumerate() {
-        let text = excerpt(text, inside, theme.glyphs.ellipsis);
-        let ink = if diagnostic {
+    for (i, row) in rows.into_iter().enumerate() {
+        let text = excerpt(&row.text, inside, theme.glyphs.ellipsis);
+        let ink = if row.diagnostic {
+            actions.push(RowActions {
+                row: out.len(),
+                hits: vec![(
+                    (indent + 2) as u16,
+                    text.width() as u16,
+                    ComposerAction::Result(index),
+                )],
+            });
+            Style::default()
+                .fg(theme.err)
+                .add_modifier(Modifier::UNDERLINED)
+        } else if row.stderr {
             Style::default().fg(if failed { theme.err } else { theme.warn })
         } else if i + 1 == n_rows || failed || card.expanded {
             theme.body()
@@ -262,15 +291,14 @@ pub(in crate::agent::tui::transcript) fn render(
         format!("{left}{}{h}", theme.glyphs.block_end),
         edge,
     )];
-    let mut action = None;
-    if card.expanded && card.has_result() {
+    if (card.expanded || (failed && card.command_record.is_some())) && card.has_result() {
         let label = excerpt(
             "Full output",
             panel.saturating_sub(6),
             theme.glyphs.ellipsis,
         );
         if !label.is_empty() {
-            action = Some(RowActions {
+            actions.push(RowActions {
                 row: out.len(),
                 hits: vec![(
                     (indent + 3) as u16,
@@ -305,5 +333,5 @@ pub(in crate::agent::tui::transcript) fn render(
     ));
     foot.push(Span::styled(theme.glyph("╯", "+"), edge));
     out.push(Line::from(clip_spans(foot, width)));
-    action
+    actions
 }

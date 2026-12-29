@@ -285,7 +285,7 @@ impl Screen {
                 }
                 self.current_task = receipts.back().map_or(0, |receipt| receipt.id);
                 self.transcript.restore_tasks(receipts);
-                self.transcript.restore_interruption(&agent.history.msgs);
+                self.transcript.restore_latest_receipt(&agent.history.msgs);
             }
             Ok(None) => (),
             other => {

@@ -918,7 +918,21 @@ impl Transcript {
                 ) {
                     tool::render_group_failure(card, theme, width, indent, out);
                 } else {
+                    let heading = out.len();
                     tool::render(card, theme, width, mode, branch, card_indent, out);
+                    if card.state == super::ToolState::Error
+                        && card.command_record.is_some()
+                        && card.output.trim().is_empty()
+                    {
+                        actions.push(RowActions {
+                            row: heading,
+                            hits: vec![(
+                                card_indent as u16,
+                                out[heading].width() as u16,
+                                super::super::composer::ComposerAction::Result(index),
+                            )],
+                        });
+                    }
                 }
                 if card.expanded {
                     actions.extend(tool::render_expanded(

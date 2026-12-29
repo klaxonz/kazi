@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                                📁 D:/tmp  ⑂ main  
                                                                                                                         
      Plan  2/4 done · patch the assertion                                                                               
-     ╭─ ✗ cargo test --lib ────────────────────────────────────────────────────────────────────────────── failed ─╮     
+     ╭─ ✗ cargo test --lib ────────────────────────────────────────────────────────────────────── failed · 830ms ─╮     
      │ error[E0308]: mismatched types                                                                             │     
      │   --> src/agent/context.rs:42:9                                                                            │     
      │    |                                                                                                       │     
