@@ -446,6 +446,50 @@ impl Agent {
         self.fallback_cfg = cfg.agent.auto_fallback.then_some(config);
     }
 
+    /// Re-discover instructions and skills and rebuild the sub-agent with the
+    /// same tool root. The UI owns the shared permission cell and reviewer.
+    pub(crate) fn for_project(
+        &self,
+        cfg: &crate::config::Config,
+        cwd: &std::path::Path,
+    ) -> anyhow::Result<Self> {
+        if !cwd.is_absolute() || !cwd.is_dir() {
+            anyhow::bail!("Project unavailable · {}", cwd.display());
+        }
+        std::fs::read_dir(cwd)?;
+        let mut ctx = crate::tools::tool_ctx(
+            &cfg.tools,
+            cwd,
+            self.ctx.approver.clone(),
+            self.ctx.permission.get(),
+        );
+        if let Some(root) = &ctx.sandbox_root {
+            if !cwd.canonicalize()?.starts_with(root.canonicalize()?)
+                && !root.canonicalize()?.starts_with(cwd.canonicalize()?)
+            {
+                anyhow::bail!(
+                    "Project outside configured file access root · {}",
+                    root.display()
+                );
+            }
+        }
+        ctx.permission = self.ctx.permission.clone();
+        ctx.reviewer = self.ctx.reviewer.clone();
+        ctx.checkpointing = self.ctx.checkpointing.clone();
+        let registry = self
+            .registry
+            .clone()
+            .replace_where(|name| name == "use_skill", Vec::new());
+        Ok(Self::assemble(
+            self.provider.clone(),
+            registry,
+            ctx,
+            cfg,
+            self.nick.clone(),
+            self.auth_hint.clone(),
+        ))
+    }
+
     /// Rebuild the provider locally, reusing the registered tools and session tool context.
     pub fn rebuilt_with(
         &self,

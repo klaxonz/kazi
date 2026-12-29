@@ -271,7 +271,7 @@ Chat and `run` share the same engine and sessions.
 - **Review follow-ups before they run.** Press `Alt+Up` to manage follow-ups without clearing your draft, click a preview or use `/queue`. The panel holds the queue while open. `Enter` edits or saves, `Ctrl+J` inserts a newline, `Shift+↑/↓` reorders and `Delete` removes. In the list, `Ctrl+Z` restores a removed item and its settings before you close the panel. Restoring an item or cancelling an edit with `Esc` pauses execution. Another `Esc` closes the panel. Press `p` in the list to pause or resume. With a paused queue and no running task, `Enter` sends the draft now and `Alt+Down` appends it to the queue.
   While a task runs or the queue is paused, `F10` puts a draft ahead of existing pending messages. Review an interrupted, failed or retargeted first item before inserting ahead of it. The queue editor shares the main editor's movement, undo, mouse placement, `F7` and `F8` controls. Type `@path` and press `Tab` to complete a file reference.
   When idle, `/queue next` runs just the first item. A failure, failed check or cancellation leaves the item at the front and pauses the queue. After stopping a task, `/retry edit` restores its prompt for editing without sending it. For an interrupted follow-up it opens the matching queue item. An edited or deleted follow-up cannot be resent from its old receipt.
-- **Continue in the current directory.** Use `kazi -c` or `kazi chat --continue` for the most recently saved chat in this folder. Use `kazi chat --resume <name>` for a specific session.
+- **Continue in the current directory.** Use `kazi -c` or `kazi chat --continue` for the most recently active unarchived chat in this folder. Use `kazi chat --resume <name>` for a specific session.
 - **Recover work after a restart.** Drafts and waiting messages stay in memory by default. `/queue persist on` saves the current and stashed drafts, their caret positions, waiting messages and running request on this device for this chat. The files are plaintext. `/queue persist off` removes the saved draft and queue. On normal exit Kazi flushes the latest edit. An abrupt shutdown can lose edits made before the last save.
 - **Review interrupted work.** Nothing runs automatically on reopen. In `/queue`, check the first item for partial work. Press `p` to retry just that interrupted or failed item, then review the remaining paused messages. When all remaining messages are pending, `p` resumes the queue. A changed model, reasoning level, output limit, permission or working directory pauses the queue. Press `t` to use current settings for the selected item. A follow-up enters input history when it starts.
 - **Scrolling up pauses automatic scrolling.** The status line shows how many new lines arrived. Click that count or press `Ctrl+End` to return to the latest output.
@@ -309,7 +309,7 @@ Hold `Shift` while dragging to select text natively.
 
 Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`, `/branch [name]`, `/branch --from`,
-`/resume [prefix]`, `/sessions [prefix]`, `/save`, `/rename [name]`,
+`/resume [prefix]`, `/sessions [prefix]`, `/save`, `/saveas <name>`, `/reload`, `/stay`, `/rename [name]`,
 `/provider [nick|#]`, `/model`, `/permission [mode]`, `/yolo`, `/allow [clear]`, `/status`,
 `/usage [models|reset]`, `/context`, `/plan`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
@@ -320,7 +320,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
 `/exit`.
 Chat saves after each task. If writing fails, click `Unsaved` or use `/save` to retry. `/export notes.md` saves a readable copy before you leave.
-`/undo [n]` restores files from the most recent checkpoints **across sessions**.
+`/undo [n]` previews files from this session’s latest checkpoints, including previous launches. Use `/undo --all [n]` to explicitly include other sessions. Check the session, paths and differences before pressing `y`. Use `/undo restore` to review and reverse the latest file restore in this chat.
 In the TUI, `/rewind` opens the questions in this chat, including saved turns
 from previous runs. Type to filter questions. Select a question, then choose a scope.
 **Chat only** keeps files intact. **Files only** preserves all messages.
@@ -331,12 +331,13 @@ Kazi cannot match the selected history to checkpoints safely.
 The selected question and later messages leave the active chat. Kazi saves
 the original conversation under a separate name in Ctrl+R. An empty composer
 can take the selected question as a draft. Pending work stays paused, and
-rewound tasks remain in `/tasks` as read-only records. The numeric shortcut
-`/rewind n` immediately rewinds up to n checkpointed tasks in the current
-chat and launch. Use the picker to preview a restore or keep a chat backup.
-`/init` scans the repo and
-writes `KAZI.md` conventions; `/rename` repoints autosave
-and keeps the old file. A taken name leaves the new name editable. While a task runs, the commands that only read the
+rewound tasks remain in `/tasks` as read-only records. `/rewind n` preselects
+the nth question from the end. Enter opens the review. Choose a scope and
+press Enter again to confirm. A changed preview requires a fresh review.
+Kazi backs up affected files before writing. If backup fails it stops.
+To recover the chat, open the named `-before-rewind` copy in Ctrl+R.
+
+`/init` scans the repo and writes `KAZI.md` conventions. While a task runs, the commands that only read the
 UI/transcript (`/help`, `/theme`, `/details`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
 `/plan`, `/agents`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/task`, `/tasks`, `/diff`,
 `/queue`, `/cost`, `/find`) act immediately instead of refusing the keystroke. `/copy` and
@@ -362,7 +363,7 @@ session or saves to your config. `KAZI_ASCII=1` uses ASCII glyphs for limited
 terminals.
 
 Every task run checkpoints the files it is about to modify (newest 20 kept),
-and `/undo` previews the latest checkpoints across chats and restarts. Review
+and `/undo` previews the latest checkpoints in this chat across restarts. Review
 the source session and every restore or removal before pressing `y`. Press
 `Esc` to cancel. Edits made after the original task can be overwritten.
 If a checkpoint, backup or target changes while the preview is open, start
@@ -406,8 +407,7 @@ how to enable editing. In the TUI, **`/rewind`** previews the affected paths
 for a selected question. Only changes recorded by checkpointed tools can be
 restored. Later manual edits to those files may be lost. Multiple file
 writes are not atomic. If a write fails, inspect the workspace before retrying.
-The chat is shortened only after file restoration succeeds. In plain mode
-`/rewind [n]` restores files and chat for the latest n tasks of this run.
+When both scopes are selected, Kazi shortens the chat only after file restoration succeeds.
 
 **Cost** is only ever shown when you configured a price: `/cost` splits the
 current task, this run, the cache-hit share and the per-task budget, `/status`
@@ -704,7 +704,7 @@ Saved conversations are visible and exportable:
 
 ```sh
 kazi chat "fix kproxy delay"  # TUI session named after the topic
-kazi chat --continue          # most recently saved chat in this folder
+kazi chat --continue          # most recently active unarchived chat in this folder
 kazi chat --resume deployment # named session
 /new refac-todo               # (typed in the TUI) switch sessions
 kazi sessions                 # list: name, message count, first message as topic
@@ -728,13 +728,13 @@ session and launch.
 
 `/branch` lets you choose the end of the chat or an earlier question.
 Press `Enter` to name the branch, then `Enter` to create it or `Esc` to go back.
-`/branch <name>` immediately copies the current conversation.
+`/branch <name>` pre-fills the name and asks for confirmation.
 The session browser shows its source and branch time. The new session starts
 without the source's draft, queue, approvals, favorites or task archive.
 
 In the TUI, press `Ctrl+R`, select a saved conversation and press `F4`.
-Use `/branch --from` for the current saved conversation. Select a question
-and press `Enter` to copy the turns before it and edit its text in the new
+For another project, Tab switches between the source and current folders before creation. Use `/branch --from` for the current saved conversation. Select a question
+and press `Enter` to name a branch. Confirm to copy earlier turns and edit the question in the new
 session. Nothing is sent until you submit it. Choose the last row to copy
 the entire conversation. Branches share the working directory. Creating
 one leaves the files on disk unchanged.
@@ -745,7 +745,18 @@ commands, paths and source code. `<name>.branch` stores provenance. These files
 are versioned separately from the conversation. Corrupt or unsupported state is
 left untouched on save. Review exports before sharing them.
 
-`--resume <prefix>` accepts any unambiguous name prefix.
+**Session identity and storage**
+
+- `/new [name]` starts a chat in the active project. Named empty chats are kept. Repeated names get consecutive suffixes. Generated chats use the first question as their list title. `/clear` hides the view and a second `/clear` restores it. Delete in Ctrl+R asks for confirmation.
+- `/rename <name>` changes the title while the file stem remains the stable ID. Checkpoints, tasks, favorites, draft and queue stay attached. `/saveas <name>` creates an independent chat copy in the current project. Pending tasks stay with the original.
+- `--resume` and `/resume` accept an exact ID, explicit title or unique prefix. An ambiguous prefix lists candidates. A missing name requires explicit creation. `--continue` and recent conversations sort by chat activity. Viewing a chat, saving unchanged history or changing its title does not move it to the top.
+- When another window changes the chat, tasks or persisted queue, Kazi stops the conflicting save. Review the local draft, use `/saveas <name>` to preserve your local version with its receipts and paused pending work, or confirm `/reload` to discard local changes. Esc cancels the reload.
+- Opening a different project shows both folders. Choose `o` for the saved project, `h` to copy the conversation here, `p` for a read-only preview or Esc to cancel. Noninteractive `run --resume` rejects a different or unknown root. Model, effort and output overrides apply to the window. Session approvals reset on switch, and automatic approval returns to Edit. More restrictive modes remain in effect.
+- While busy, Ctrl+R allows preview. On opening another chat, `w` waits for completion, `s` stops the task before switching, and Esc cancels. `/stay` cancels a pending switch.
+- The session list puts the current project first. F5 cycles through project, branches, archive and all projects. Tab filters stars. F6 renames, F7 archives or restores, and F8 exports a new Markdown file in the active project. Insert marks several rows for F7 or F8. F9 returns to the parent at the branch point and F10 shows child branches. F12 lists controls.
+- File recovery copies in `checkpoints/recovery` contain local file data. Keep them private. Multiple file writes are separate operations. On a partial failure, review the completed and outstanding paths and use `/undo restore` for recovery.
+
+On Windows, build with `cargo build` and run the isolated ConPTY scenarios with `uv run --python 3.12 --with pywinpty --with pyte python tests/session_lifecycle.py`. Append `Sessions.test_windows`, `Sessions.test_project` or `Sessions.test_rewind` to run one regression.
 
 Search defaults to literal text. `--regex` matches individual lines, ignoring
 case. The optional `search-v1.index` caches metadata and readable user and

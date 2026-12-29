@@ -57,7 +57,6 @@ impl Screen {
         if self.state.persist_queue {
             // Only the explicit persistence option authorizes a local save.
             // Flush the debounce window while the user can still cancel.
-            self.draft_changed();
             if self.persist_pending().is_err() {
                 losses.push("Could not save the latest draft and queue.".into());
             }

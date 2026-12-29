@@ -36,6 +36,7 @@ const SCOPES: [(Scope, &str, &str); 3] = [
 #[derive(Debug, Clone)]
 struct Review {
     paths: Vec<(String, bool)>,
+    diffs: Vec<String>,
     chat_disabled: Option<String>,
     files_disabled: Option<String>,
     cursor: usize,
@@ -112,6 +113,7 @@ impl Rewind {
                 .then(|| "No file changes to restore.".into())
         });
         self.review = Some(Review {
+            diffs: Vec::new(),
             paths: paths
                 .into_iter()
                 .map(|(path, remove)| (sanitize_terminal(&path).replace('\n', "\\n"), remove))
@@ -126,6 +128,11 @@ impl Rewind {
         self.error = None;
     }
 
+    pub fn set_diffs(&mut self, diffs: Vec<String>) {
+        if let Some(r) = &mut self.review {
+            r.diffs = diffs;
+        }
+    }
     pub fn select(&mut self, index: usize) {
         if let Some(review) = &mut self.review {
             review.cursor = index.min(SCOPES.len() - 1);
@@ -462,10 +469,11 @@ fn draw_review(
             .extend(source_rows(reason, width).map(|text| Line::styled(text.to_owned(), warning)));
     }
     let applies_files = scope != Scope::Chat && disabled.is_none() && panel.error.is_none();
-    for (path, remove) in review
+    for (index, (path, remove)) in review
         .paths
         .iter()
         .filter(|_| panel.error.is_none() && disabled.is_none())
+        .enumerate()
     {
         let style = if !applies_files {
             dim
@@ -485,6 +493,21 @@ fn draw_review(
                 "Restore"
             };
             details.push(Line::styled(format!("{action:<9}{text}"), style));
+        }
+        if applies_files {
+            if let Some(diff) = review.diffs.get(index) {
+                for line in diff.lines() {
+                    let style = if line.starts_with('-') || line.starts_with("Later edit") {
+                        warning
+                    } else {
+                        dim
+                    };
+                    details.extend(
+                        source_rows(&plain(line), width)
+                            .map(|s| Line::styled(s.to_string(), style)),
+                    );
+                }
+            }
         }
     }
     let question = format!(
@@ -552,7 +575,7 @@ fn draw_review(
             } else {
                 format!("Keep all {count} chat turns")
             },
-            "Later edits to these files will be lost",
+            "Later edits will be replaced · /undo restore for backup",
         )
     } else {
         (panel.kept(), "The original chat will be backed up")
@@ -569,7 +592,7 @@ fn draw_review(
         String::new()
     } else if applies_files && scope == Scope::Both {
         format!(
-            "{paths}{}Later edits to these files will be lost",
+            "{paths}{}Later edits will be replaced · /undo restore for backup",
             theme.separator()
         )
     } else if applies_files {

@@ -223,6 +223,18 @@ async fn launch_task(
         screen.push_notice(Level::Warn, BUSY_TEXT);
         return None;
     };
+    // Reserve the ID before the first task, including when persistence is
+    // enabled from the queue while the task owns the agent.
+    if screen.state.enabled && screen.state.snapshot.is_none() {
+        if let Err(e) = screen.save_now(&owned) {
+            slot.lock().await.replace(owned);
+            if screen.state.inflight.is_none() {
+                screen.input.set_text(task);
+            }
+            screen.push_notice(Level::Error, e);
+            return None;
+        }
+    }
     let retry_call = if let Some(index) = retry {
         match screen.workers.retry(index, &owned, id) {
             Ok(call) => Some(call),
@@ -304,12 +316,18 @@ pub async fn chat_loop_with(
     topic: Option<String>,
     resume: Option<String>,
 ) -> anyhow::Result<u8> {
+    let resume = resume
+        .as_deref()
+        .map(|raw| crate::agent::session::resolve_with(raw, Vec::new()))
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
     chat_loop_with_config(cfg, provider, model, mode, topic, resume, None).await
 }
 
 /// Same as [`chat_loop_with`], plus the config file behind `cfg` so `/theme`
 /// and `/details` can persist their `[ui]` choice. A library embedder without a
-/// file passes `None` and the settings stay session-only.
+/// file passes `None` and the settings stay session-only. Pass the exact
+/// resolved ID so a deleted selection can never fall back to a prefix.
 #[allow(clippy::too_many_arguments)]
 pub async fn chat_loop_with_config(
     cfg: crate::config::Config,
@@ -320,8 +338,8 @@ pub async fn chat_loop_with_config(
     resume: Option<String>,
     config_file: Option<std::path::PathBuf>,
 ) -> anyhow::Result<u8> {
-    let session_name = match resume.as_deref() {
-        Some(name) => crate::agent::session::resolve(name).unwrap_or_else(|| name.to_string()),
+    let mut session_name = match resume.as_deref() {
+        Some(name) => name.to_owned(),
         None => {
             let base = match topic
                 .as_deref()
@@ -354,36 +372,33 @@ pub async fn chat_loop_with_config(
     )?;
     let checkpointing = agent.ctx.checkpointing.clone();
     agent.ctx.reviewer = Some(Arc::new(TuiReviewer::new(review_tx)));
-    // stamp this conversation's epochs with its autosave name, so `/rewind`
-    // only ever replays tasks whose history lives in this window
+    use crate::agent::session as store;
+    let mut initial = None;
+    if resume.is_some() {
+        let file = store::load(&session_name)?;
+        if store::session_cwd(&file)
+            .is_some_and(|p| store::same_project(std::path::Path::new(&p), &agent.ctx.cwd))
+        {
+            agent.history.msgs = file.messages;
+        } else {
+            initial = Some(super::session::Switch::Project(
+                session_name,
+                store::session_cwd(&file).unwrap_or_else(|| "Unknown project".into()),
+            ));
+            session_name = store::default_name();
+            while store::name_exists(&session_name) {
+                session_name.push('x');
+            }
+        }
+    }
     if let Some(cp) = &checkpointing {
         cp.identify(&session_name);
     }
-
-    if let Some(name) = &resume {
-        match crate::agent::session::resolve(name) {
-            Some(n) => match crate::agent::session::load(&n) {
-                Ok(f) => {
-                    let sys = f.system.or_else(|| agent.history.system.clone());
-                    agent.history = crate::agent::context::History::new(sys);
-                    agent.history.msgs = f.messages;
-                }
-                Err(e) => anyhow::bail!("cannot resume `{n}`: {e}"),
-            },
-            None => eprintln!(
-                "no stored session matches `{name}` — starting a NEW session named `{name}`"
-            ),
-        }
+    if resume.is_none() && topic.is_some() {
+        store::save(&session_name, agent.history.system.as_deref(), &[])?;
     }
 
-    let save = |name: &str, agent: &Agent| {
-        if agent.history.msgs_len() == 0
-            && !crate::agent::session::state_dir(name).is_ok_and(|dir| dir.exists())
-        {
-            return Ok(());
-        }
-        super::session::save_history(name, agent)
-    };
+    let save = |_: &str, _: &Agent| Ok(());
     let mut sess = SessionState {
         cfg: cfg.clone(),
         provider: provider.clone(),
@@ -398,6 +413,7 @@ pub async fn chat_loop_with_config(
         session_name,
         save,
         true,
+        initial,
         ask_rx,
         &mut sess,
         session_allows,
@@ -446,6 +462,7 @@ pub async fn chat_loop_tui(
             Ok(())
         },
         false,
+        None,
         approval_rx,
         sess,
         session_allows,
@@ -461,6 +478,7 @@ async fn run_tui(
     session_name: String,
     on_session_save: impl Fn(&str, &Agent) -> Result<(), String>,
     local_storage: bool,
+    initial: Option<super::session::Switch>,
     mut approvals: tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
     sess: &mut SessionState,
     session_allows: SessionAllows,
@@ -534,6 +552,9 @@ async fn run_tui(
     if local_storage {
         screen.restore_state(&agent);
     }
+    if let Some(choice) = initial {
+        screen.ask_switch(choice);
+    }
 
     screen.mcp_status.extend(
         sess.cfg
@@ -598,11 +619,7 @@ async fn run_tui(
 
     let agent = res?;
     let saved = agent.as_ref().and_then(|agent| {
-        let result = screen.save_state().and(if screen.rewind_conflict {
-            Err("Chat changed elsewhere. Kazi left the saved version untouched".into())
-        } else {
-            on_session_save(&sess.session_name, agent)
-        });
+        let result = screen.autosave(agent, &on_session_save);
         (agent.history.msgs_len() > 0 || screen.state.persist_queue || result.is_err())
             .then_some(result)
     });
@@ -626,6 +643,69 @@ fn log_key_event(key: &ratatui::crossterm::event::KeyEvent) {
     }
 }
 
+async fn handle_switch_key(
+    screen: &mut Screen,
+    key: KeyEvent,
+    slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
+    sess: &mut SessionState,
+    allows: &SessionAllows,
+    cancel: Option<&AtomicBool>,
+) -> bool {
+    use super::session::{open_target, Switch};
+    let Some(Overlay::Output(view)) = &mut screen.overlay else {
+        return false;
+    };
+    let Some(choice) = view.switch.clone() else {
+        return false;
+    };
+    if key.kind != KeyEventKind::Press || !key.modifiers.is_empty() {
+        return true;
+    }
+    if key.code == KeyCode::Esc {
+        screen.close_overlay();
+        return true;
+    }
+    if screen.overlay_hit.get().is_none() {
+        return true;
+    }
+    let result = match (choice, key.code) {
+        (Switch::Project(id, _) | Switch::Busy(id), KeyCode::Char('p')) => {
+            screen.preview_chat(&id);
+            return true;
+        }
+        (Switch::Busy(id), KeyCode::Char(ch @ ('w' | 's'))) => {
+            screen.pending_switch = Some(id);
+            screen.queue_paused = true;
+            screen.close_all_overlays();
+            if ch == 's' && screen.busy {
+                handle_work_area_escape(screen, cancel);
+            }
+            screen.flash("Switch after task · /stay cancels");
+            return true;
+        }
+        (Switch::Project(id, root), KeyCode::Char(ch @ ('o' | 'h'))) => {
+            open_target(screen, slot, sess, &id, Some((&root, ch == 'h')), false).await
+        }
+        (Switch::Reload, KeyCode::Char('y')) => {
+            let id = screen.session_name.clone();
+            open_target(screen, slot, sess, &id, None, true).await
+        }
+        (_, KeyCode::PageDown | KeyCode::PageUp) => {
+            view.scroll_page(if key.code == KeyCode::PageDown { 1 } else { -1 });
+            return true;
+        }
+        _ => return true,
+    };
+    match result {
+        Ok(()) => {
+            screen.close_all_overlays();
+            allows.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        Err(e) => screen.report("Could not switch", e),
+    }
+    true
+}
+
 /// Inner loop: agent tasks run in a spawned tokio task and stream their events
 /// through an mpsc channel; the UI loop `select!`s between terminal input and
 /// incoming events, so the screen keeps redrawing (streaming deltas land live)
@@ -635,7 +715,7 @@ async fn tui_inner(
     terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     screen: &mut Screen,
     agent: Agent,
-    on_session_save: &(impl Fn(&str, &Agent) -> Result<(), String> + ?Sized),
+    on_session_save: &impl Fn(&str, &Agent) -> Result<(), String>,
     approvals: &mut tokio::sync::mpsc::UnboundedReceiver<ApprovalAsk>,
     permission: &crate::tools::Permission,
     sess: &mut SessionState,
@@ -713,6 +793,20 @@ async fn tui_inner(
                     .expect("an idle session owns its agent")
                     .install_mcp_tools(lifecycle.tools());
             }
+            if let Some(name) = screen.pending_switch.take() {
+                match super::session::open_target(screen, &shared_agent, sess, &name, None, false)
+                    .await
+                {
+                    Ok(()) => {
+                        session_allows
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear();
+                        screen.close_all_overlays();
+                    }
+                    Err(e) => screen.push_notice(Level::Warn, e),
+                }
+            }
             if let Some(next) = screen.next_queued_task() {
                 if let Some((handle, cancel)) =
                     launch_task(screen, &sess.cfg, &shared_agent, &tx, next, None).await
@@ -723,6 +817,9 @@ async fn tui_inner(
                     screen.finish_queued(&TaskStatus::Cancelled);
                 }
             }
+        }
+        if let Some(Overlay::Sessions(browser)) = &mut screen.overlay {
+            browser.running = screen.busy;
         }
         screen.jobs_running = sess.jobs.as_ref().map(|t| t.live()).unwrap_or(0);
         screen.sidebar_jobs.clear();
@@ -738,7 +835,7 @@ async fn tui_inner(
             panel.refresh_agents(&screen.workers, screen.busy);
             panel.refresh(&screen.todos, sess.jobs.as_deref());
         }
-        screen.mentions.refresh(&screen.input, bg_tx);
+        screen.mentions.refresh(&screen.cwd, &screen.input, bg_tx);
         screen.refresh_recent_sessions(bg_tx);
         pane.sync(screen.theme.canvas());
         let _ = terminal.draw(|f| screen.draw(f));
@@ -778,6 +875,7 @@ async fn tui_inner(
                         };
                         if let Some(browser) = browser {
                             if browser.finish(id, *ready) {
+                                browser.in_project(&screen.cwd,screen.busy);
                                 browser.include_local(&screen.session_name, local, parked, screen.previous_session.as_deref());
                             }
                         }
@@ -795,7 +893,7 @@ async fn tui_inner(
                                 let slot = shared_agent.lock().await;
                                 let agent = slot.as_ref().expect("the compaction returned its agent");
                                 screen.est_tokens = agent.calibrated_est_tokens();
-                                let saved=screen.save_if_current(|| on_session_save(&sess.session_name, agent));
+                                let saved=screen.autosave(agent,&on_session_save);
                                 screen.saved(saved);
                                 screen.push_notice(Level::Info, note);
                             }
@@ -985,7 +1083,7 @@ async fn tui_inner(
                     // agent waiting on a oneshot and a modal on screen.
                     screen.deny_pending_approvals("task already finished");
                     if let Some(agent) = shared_agent.lock().await.as_ref() {
-                        let saved = screen.save_state().and(screen.save_if_current(|| on_session_save(&sess.session_name, agent)));
+                        let saved = screen.autosave(agent,&on_session_save);
                         screen.saved(saved);
                     }
                     if screen.bell {
@@ -1028,6 +1126,9 @@ async fn tui_inner(
                         continue;
                     }
 
+                    if handle_switch_key(screen, key, &shared_agent, sess, session_allows, current_cancel.as_deref()).await {
+                        continue;
+                    }
                     // A palette choice borrows the composer until submit or Esc.
                     // Fall through to the same Enter handler as a typed command.
                     if let Some(Overlay::Palette(p)) = &screen.overlay {
@@ -1057,6 +1158,7 @@ async fn tui_inner(
                         let mut model_setting = None;
                         let mut resume = None;
                         let mut branch_source = None;
+                        let mut rename_target=None;
                         let mut branch_commit = false;
                         let mut submit_edit = false;
                         let mut companion = None;
@@ -1250,6 +1352,9 @@ async fn tui_inner(
                                     _ => panel.edit(key),
                                 },
                                 Overlay::Branch(panel) => match key.code {
+                                    KeyCode::Tab if key.kind==KeyEventKind::Press && key.modifiers.is_empty()=> {
+                                        if let Some(other)=&mut panel.alternative {std::mem::swap(&mut panel.project,other);}
+                                    }
                                     KeyCode::Esc => close = true,
                                     KeyCode::Up => panel.step(-1),
                                     KeyCode::Down => panel.step(1),
@@ -1278,6 +1383,8 @@ async fn tui_inner(
                                         }
                                     }
                                     branch_source=s.branch_request.take();
+                                    rename_target=s.rename.take();
+                                    if let Some(jump)=s.parent_jump.take(){resume=Some(jump);}
                                     if let Some(name) = s.deleted.take() {
                                         screen.parked.remove(&name);
                                         screen.reading_marks.remove(&name);
@@ -1316,6 +1423,12 @@ async fn tui_inner(
                             if let Some(agent)=guard.as_ref() { screen.apply_file_restore(agent); }
                             continue;
                         }
+                        if let Some(target)=rename_target {
+                            if screen.busy {screen.flash(BUSY_TEXT);continue;}
+                            let mut editor=overlay::Editor::new(overlay::Field::Rename);
+                            editor.target=Some(target);
+                            screen.push_overlay(Overlay::Edit(editor));continue;
+                        }
                         if let Some(source)=branch_source {
                             screen.choose_branch_point(&source);
                             continue;
@@ -1329,15 +1442,7 @@ async fn tui_inner(
                             continue;
                         }
                         if branch_commit {
-                            if matches!(&screen.overlay, Some(Overlay::Branch(panel)) if panel.live) {
-                                screen.push_overlay(Overlay::Edit(overlay::Editor::new(overlay::Field::Branch)));
-                                continue;
-                            }
-                            if let Err(error)=screen.create_history_branch(&shared_agent,sess,session_allows, None).await {
-                                if let Some(Overlay::Branch(panel))=&mut screen.overlay {
-                                    panel.error=Some(theme::sanitize_terminal(&error));
-                                }
-                            }
+                            screen.push_overlay(Overlay::Edit(overlay::Editor::new(overlay::Field::Branch)));
                             continue;
                         }
                         if let Some(action) = history_action {
@@ -1430,39 +1535,16 @@ async fn tui_inner(
                                 }
                             }
                         }
-                        if let Some(epoch) = undo_epoch {
-                            let guard = shared_agent.lock().await;
-                            let result = match (guard.as_ref(), screen.transcript.task_result(Some(epoch))) {
-                                (Some(agent), Some(changes)) => crate::agent::console::undo_task_changes(agent, changes),
-                                _ => Err("This task is unavailable for undo".to_string()),
-                            };
-                            drop(guard);
-                            match result {
-                                Ok(outcome) if outcome.failed.is_empty() => {
-                                    screen.transcript.mark_task_undone(epoch);
-                                    if let Some(Overlay::Receipt(panel)) = screen.overlay_parents.last_mut() {
-                                        if let Some(receipt) = screen.transcript.task_receipt(panel.id) {
-                                            panel.refresh(receipt);
-                                        }
-                                    }
-                                    screen.state.dirty = true;
-                                    if let Err(error) = screen.save_state() { screen.saved(Err(error)); }
-                                    let task = screen.transcript.task_receipt_for_epoch(Some(epoch))
-                                        .map_or_else(|| format!("Checkpoint {epoch}"), |receipt| format!("Task {}", receipt.id));
-                                    screen.push_notice(Level::Success, format!("{task} undone · {} restored · {} removed", outcome.restored.len(), outcome.removed.len()));
-                                    close = true;
-                                }
-                                Ok(outcome) => {
-                                    if let Some(Overlay::Diff(d)) = &mut screen.overlay {
-                                        d.undo_notice = Some(format!("{} restored · {} removed · {} files could not be undone", outcome.restored.len(), outcome.removed.len(), outcome.failed.len()));
-                                    }
-                                }
-                                Err(error) => {
-                                    if let Some(Overlay::Diff(d)) = &mut screen.overlay {
-                                        d.undo_notice = Some(error);
-                                    }
-                                }
+                        if let Some(epoch)=undo_epoch {
+                            let guard=shared_agent.lock().await;
+                            let preview=guard.as_ref().and_then(|a|a.ctx.checkpointing.as_ref())
+                                .ok_or_else(||"No checkpoint available".to_string())
+                                .and_then(|cp|cp.preview_history_undo(&[epoch]).map_err(|e|e.to_string()));
+                            match preview {
+                                Ok(p)=>screen.push_overlay(Overlay::Undo(overlay::UndoReview::new(p))),
+                                Err(error)=>if let Some(Overlay::Diff(d))=&mut screen.overlay { d.undo_notice=Some(error); }
                             }
+                            continue;
                         }
                         if close {
                             screen.close_overlay();
@@ -1507,11 +1589,7 @@ async fn tui_inner(
                         }
                         if let Some((prefix, found)) = resume {
                             let previous = sess.session_name.clone();
-                            let result = if screen.busy {
-                                Err(BUSY_TEXT.to_string())
-                            } else {
-                                resume_session(screen, &shared_agent, sess, &prefix).await
-                            };
+                            let result=resume_session(screen,&shared_agent,sess,&prefix).await;
                             match result {
                                 Ok(()) => {
                                     if previous != sess.session_name {

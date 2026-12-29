@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::llm::Message;
 pub(crate) mod catalog;
+mod storage;
+pub(crate) use storage::*;
 mod rewind;
 pub(crate) use rewind::{commit_rewind, prepare_rewind};
 
@@ -20,6 +22,8 @@ pub(crate) const SESSION_VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SessionFile {
+    #[serde(default)]
+    pub meta: Metadata,
     pub version: u32,
     pub name: String,
     pub system: Option<String>,
@@ -90,20 +94,43 @@ pub fn save(
     system: Option<&str>,
     messages: &[Message],
 ) -> Result<PathBuf, SessionError> {
+    let _lock = lock()?;
     validate_name(name)?;
     let dir = sessions_dir()?;
-    std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{name}.json"));
-    // Never replace a file this build cannot read (future/corrupt format):
-    // the browser keeps listing it, but resume/save leave it untouched.
     ensure_overwritable(&path)?;
-    let json = session_json(&path, name, system, messages)?;
-    replace_file(&path, &json)?;
-    // Opt-in index: when the user has built one, keep the row for this
-    // session current without reparsing any other session file. A missing,
-    // corrupt or unknown-version index is left untouched (read-only fallback).
+    let bytes = session_json(&path, name, system, messages)?;
+    create_new_file(&path, &bytes)?;
     let _ = catalog::touch(&dir, name);
     Ok(path)
+}
+
+/// Replace only the exact document the caller opened. Creation uses save().
+pub fn save_checked(
+    expected: &SessionFile,
+    system: Option<&str>,
+    messages: &[Message],
+) -> Result<(), SessionError> {
+    let _lock = lock()?;
+    let name = &expected.name;
+    let file = load(name)?;
+    if encode(&file).map_err(std::io::Error::other)?
+        != encode(expected).map_err(std::io::Error::other)?
+    {
+        return Err(std::io::Error::other("Session changed on disk").into());
+    }
+    let mut file = file;
+    file.messages = messages.to_vec();
+    file.system = system.map(str::to_owned);
+    file.saved_at = now_secs();
+    file.meta.active = activity_time();
+    let bytes = encode(&file).map_err(std::io::Error::other)?;
+    commit(
+        name,
+        vec![(sessions_dir()?.join(format!("{name}.json")), bytes)],
+    )
+    .map_err(std::io::Error::other)?;
+    Ok(())
 }
 
 fn session_json(
@@ -112,54 +139,20 @@ fn session_json(
     system: Option<&str>,
     messages: &[Message],
 ) -> Result<Vec<u8>, SessionError> {
-    let file = SessionFile {
+    let mut file = SessionFile {
+        meta: Metadata {
+            active: activity_time(),
+            ..Default::default()
+        },
         version: SESSION_VERSION,
         name: name.to_string(),
         system: system.map(str::to_string),
         messages: messages.to_vec(),
         saved_at: now_secs(),
     };
+    file.meta.project = session_cwd(&file);
     serde_json::to_vec_pretty(&file)
         .map_err(|e| SessionError::Malformed(path.to_owned(), e.to_string()))
-}
-
-/// Save the live conversation under a fresh name, retaining the original
-/// file and provenance. Drafts and receipts stay under TUI state management.
-pub(crate) fn save_as_new(
-    source: &str,
-    name: &str,
-    system: Option<&str>,
-    messages: &[Message],
-) -> Result<(), SessionError> {
-    validate_name(source)?;
-    validate_name(name)?;
-    let dir = sessions_dir()?;
-    std::fs::create_dir_all(&dir)?;
-    if source == name || occupied(&dir, name)? {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            format!("Session {name} already exists. Choose another name."),
-        )
-        .into());
-    }
-    // Preserve opaque sidecars byte for byte, including newer versions.
-    let read = |extension: &str| -> std::io::Result<Option<Vec<u8>>> {
-        let path = dir.join(format!("{source}.{extension}"));
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_file() => std::fs::read(path).map(Some),
-            Ok(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Expected a file at {}", path.display()),
-            )),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    };
-    let branch = read("branch")?;
-    let favorite = read("favorite")?;
-    let json = session_json(&dir.join(format!("{name}.json")), name, system, messages)?;
-    publish_session(&dir, name, &json, branch.as_deref(), favorite.as_deref())?;
-    Ok(())
 }
 
 /// Also count dangling links and queue-only sessions as occupied.
@@ -339,17 +332,7 @@ pub fn branch_info(name: &str) -> Option<BranchInfo> {
 /// `requested` is an explicit new name: an existing session is an error (no
 /// clobber). Without it the name is `<source>-branch`, then `-2`, `-3`, …
 pub fn branch(source: &str, requested: Option<&str>) -> Result<Branch, SessionError> {
-    branch_in(&sessions_dir()?, source, requested, &[], None)
-}
-
-/// Like [`branch`], but also skips names held by in-memory parked sessions
-/// (draft/queue only) that have no state file yet.
-pub(crate) fn branch_avoiding(
-    source: &str,
-    requested: Option<&str>,
-    reserved: &[String],
-) -> Result<Branch, SessionError> {
-    branch_in(&sessions_dir()?, source, requested, reserved, None)
+    branch_in(&sessions_dir()?, source, requested, &[], None, None)
 }
 
 /// Fork at the end or immediately before a zero-based user turn. The caller retains the
@@ -361,6 +344,7 @@ pub(crate) fn branch_snapshot(
     requested: Option<&str>,
     reserved: &[String],
     expected: &[Message],
+    project: Option<(&Path, Option<&str>)>,
 ) -> Result<Branch, SessionError> {
     branch_in(
         &sessions_dir()?,
@@ -368,6 +352,7 @@ pub(crate) fn branch_snapshot(
         requested,
         reserved,
         Some((before_user, expected)),
+        project,
     )
 }
 
@@ -407,21 +392,13 @@ fn branch_in(
     requested: Option<&str>,
     reserved: &[String],
     cut: Option<(Option<usize>, &[Message])>,
+    project: Option<(&Path, Option<&str>)>,
 ) -> Result<Branch, SessionError> {
+    let _lock = lock()?;
     validate_name(source)?;
     let source_path = dir.join(format!("{source}.json"));
     let bytes = std::fs::read(&source_path)?;
-    let mut file: SessionFile = serde_json::from_slice(&bytes)
-        .map_err(|error| SessionError::Malformed(source_path.clone(), error.to_string()))?;
-    if file.version != SESSION_VERSION {
-        return Err(SessionError::Malformed(
-            source_path,
-            format!(
-                "unknown session version {}; refusing to branch it",
-                file.version
-            ),
-        ));
-    }
+    let mut file = parse_session(&source_path, &bytes)?;
     if let Some((before_user, expected)) = cut {
         if file.messages.as_slice() != expected {
             return Err(SessionError::Io(std::io::Error::new(
@@ -454,6 +431,10 @@ fn branch_in(
         }
         file.messages.truncate(end);
     }
+    if let Some((root, system)) = project {
+        file.meta.project = Some(root.display().to_string());
+        file.system = system.map(str::to_owned);
+    }
     let name = pick_branch_name(dir, source, requested, reserved, "-branch")?;
     publish_branch(dir, source, name, file).map(|(branch, _)| branch)
 }
@@ -470,6 +451,11 @@ fn publish_branch(
     let parent_saved_at = file.saved_at;
     let parent_messages = file.messages.len();
     let copy = SessionFile {
+        meta: Metadata {
+            project: session_cwd(&file),
+            active: activity_time(),
+            ..Default::default()
+        },
         version: SESSION_VERSION,
         name: name.clone(),
         system: file.system,
@@ -501,7 +487,11 @@ fn pick_branch_name(
     base_suffix: &str,
 ) -> Result<String, SessionError> {
     let taken = |name: &str| -> std::io::Result<bool> {
-        Ok(reserved.iter().any(|held| held == name) || occupied(dir, name)?)
+        Ok(reserved.iter().any(|held| held == name)
+            || occupied(dir, name)?
+            || list_summaries()
+                .iter()
+                .any(|r| r.meta.title.as_deref() == Some(name)))
     };
     match requested {
         Some(name) => {
@@ -550,6 +540,12 @@ pub fn load(name: &str) -> Result<SessionFile, SessionError> {
 fn parse_session(path: &Path, bytes: &[u8]) -> Result<SessionFile, SessionError> {
     let file: SessionFile = serde_json::from_slice(bytes)
         .map_err(|error| SessionError::Malformed(path.to_owned(), error.to_string()))?;
+    if path.file_stem() != Some(std::ffi::OsStr::new(&file.name)) {
+        return Err(SessionError::Malformed(
+            path.to_owned(),
+            "Mismatched session ID".into(),
+        ));
+    }
     if file.version != SESSION_VERSION {
         return Err(SessionError::Malformed(
             path.to_owned(),
@@ -644,6 +640,8 @@ pub fn list() -> Vec<String> {
 /// One row of `kazi sessions`. `topic` = first user message (a quick scan hint).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
+    #[serde(default)]
+    pub meta: Metadata,
     pub name: String,
     pub messages: usize,
     pub saved_at: u64,
@@ -656,6 +654,9 @@ pub struct SessionSummary {
 /// Sessions are per-directory, so this is how a user tells two `chat-*`
 /// sessions apart.
 pub fn session_cwd(f: &SessionFile) -> Option<String> {
+    if let Some(root) = &f.meta.project {
+        return Some(root.clone());
+    }
     let sys = f.system.as_deref()?;
     let line = sys.lines().find(|l| l.starts_with("Working directory:"))?;
     let dir = line.trim_start_matches("Working directory:").trim();
@@ -680,18 +681,7 @@ pub fn list_summaries() -> Vec<SessionSummary> {
 /// Resolve a (possibly partial) session name: exact wins, then a unique
 /// prefix among stored sessions. `None` = not found / ambiguous.
 pub fn resolve(name: &str) -> Option<String> {
-    if sessions_dir()
-        .map(|d| d.join(format!("{name}.json")).exists())
-        .unwrap_or(false)
-    {
-        return Some(name.to_string());
-    }
-    let matches: Vec<String> = list().into_iter().filter(|n| n.starts_with(name)).collect();
-    if matches.len() == 1 {
-        matches.into_iter().next()
-    } else {
-        None
-    }
+    resolve_with(name, Vec::new()).ok()
 }
 
 /// Delete a stored session file. Resolves prefixes like [`resolve`].
@@ -709,12 +699,39 @@ pub fn delete(name: &str) -> Result<Option<String>, SessionError> {
 
 pub(crate) fn delete_exact(name: &str) -> Result<(), SessionError> {
     validate_name(name)?;
+    let _lock = lock()?;
     let dir = sessions_dir()?;
+    load(name)?;
+    // Never remove the discoverable chat first and then discover an
+    // unfamiliar document that belongs to it.
+    let branch = branch_path(&dir, name);
+    if branch.try_exists()? && read_branch_file(&branch).is_none() {
+        return Err(SessionError::Malformed(
+            branch,
+            "Unrecognized branch data. Nothing deleted.".into(),
+        ));
+    }
+    let state = state_dir(name)?;
+    if state.try_exists()? {
+        if !std::fs::symlink_metadata(&state)?.is_dir() {
+            return Err(SessionError::Malformed(
+                state,
+                "Expected a state directory. Nothing deleted.".into(),
+            ));
+        }
+        super::tui::validate_saved_state(&state).map_err(|e| {
+            SessionError::Malformed(state.clone(), format!("{e}. Nothing deleted."))
+        })?;
+    }
     std::fs::remove_file(dir.join(format!("{name}.json")))?;
     // Only this row: deleting one session must not force a full reindex.
     let _ = catalog::forget(&dir, name);
     let _ = std::fs::remove_file(dir.join(format!("{name}.favorite")));
     let _ = std::fs::remove_file(branch_path(&dir, name));
+    let viewed = dir.join(format!("{name}.viewed"));
+    if std::fs::read_to_string(&viewed).is_ok_and(|s| s.parse::<u64>().is_ok()) {
+        let _ = std::fs::remove_file(viewed);
+    }
     // Known per-session sidecars only; unknown files keep the directory.
     if let Ok(state) = state_dir(name) {
         // A linked state directory could point at another session.
@@ -761,6 +778,13 @@ pub(crate) fn set_favorite(name: &str, enabled: bool) -> Result<(), SessionError
         }
     }
     Ok(())
+}
+
+pub(crate) fn export_new(id: &str, root: &Path) -> Result<(), String> {
+    let file = load(id).map_err(|e| e.to_string())?;
+    let path = root.join(format!("{id}.md"));
+    create_new_file(&path, export_markdown(&file).as_bytes())
+        .map_err(|e| format!("{} · {e}", path.display()))
 }
 
 /// Render a saved session as readable markdown:
@@ -938,6 +962,7 @@ mod tests {
     #[test]
     fn session_cwd_reads_the_system_prompt() {
         let f = SessionFile {
+            meta: Default::default(),
             version: 1,
             name: "cwd-test".into(),
             system: Some("You are kazi.\nWorking directory: D:/Code/init/kazi.\n".into()),
@@ -964,6 +989,7 @@ mod tests {
             Message::tool_result("t1", "file.rs\nfile2.rs", false),
         ];
         let f = SessionFile {
+            meta: Default::default(),
             version: 1,
             name: "export-test".into(),
             system: Some("sys".into()),
@@ -990,8 +1016,24 @@ mod tests {
         }
     }
 
+    fn save_as_new(
+        source: &str,
+        target: &str,
+        system: Option<&str>,
+        messages: &[Message],
+    ) -> Result<String, String> {
+        copy_chat(
+            source,
+            Some(target),
+            &std::env::temp_dir(),
+            system,
+            messages,
+            &[],
+        )
+    }
+
     #[test]
-    fn save_as_new_retains_source_provenance_and_favorite_but_uses_live_history() {
+    fn copy_has_its_own_provenance_and_keeps_source_favorite_and_live_history() {
         let parent = format!("rename-parent-{}-{}", std::process::id(), now_secs());
         save(&parent, Some("initial"), &[Message::user("original")]).unwrap();
         let source = branch(&parent, None).unwrap().name;
@@ -1012,10 +1054,10 @@ mod tests {
         assert_eq!(copy.system.as_deref(), Some("current"));
         assert_eq!(copy.name, target);
         assert_eq!(std::fs::read(&old_file).unwrap(), old);
-        for name in [&source, &target] {
-            assert_eq!(std::fs::read(branch_path(&dir, name)).unwrap(), metadata);
-            assert!(favorites().contains(name));
-        }
+        assert_eq!(std::fs::read(branch_path(&dir, &source)).unwrap(), metadata);
+        assert!(favorites().contains(&source));
+        assert!(!favorites().contains(&target));
+        assert_eq!(branch_info(&target).unwrap().parent, source);
         assert!(!state_dir(&target).unwrap().exists());
         delete_exact(&target).unwrap();
         assert!(favorites().contains(&source));
@@ -1046,7 +1088,8 @@ mod tests {
         save_as_new(&source, &target, None, &[Message::user("hello")]).unwrap();
         assert_eq!(load(&target).unwrap().messages[0].text(), "hello");
         assert!(!occupied(&dir, &source).unwrap());
-        assert!(branch_info(&target).is_none() && !favorites().contains(&target));
+        assert_eq!(branch_info(&target).unwrap().parent, source);
+        assert!(!favorites().contains(&target));
         delete_exact(&target).unwrap();
     }
 
@@ -1103,7 +1146,12 @@ mod tests {
         assert!(branch_info(&source).is_none());
 
         // autosave rewrites the session JSON; the sidecar provenance stays
-        save(&branched.name, Some("sys"), &[Message::user("later")]).unwrap();
+        save_checked(
+            &load(&branched.name).unwrap(),
+            Some("sys"),
+            &[Message::user("later")],
+        )
+        .unwrap();
         let after = branch_info(&branched.name).unwrap();
         assert_eq!(after.parent, source);
         assert_eq!(after.branched_at, branched.info.branched_at);
@@ -1193,7 +1241,7 @@ mod tests {
             Message::tool_result("a", "first only", false),
             Message::user("later"),
         ];
-        save(&name, None, &invalid).unwrap();
+        save_checked(&load(&name).unwrap(), None, &invalid).unwrap();
         let original = std::fs::read(path).unwrap();
         for keep in [0, 3] {
             assert!(prepare_rewind(&name, &invalid, keep, &[])
@@ -1225,13 +1273,18 @@ mod tests {
 
         let prepared = prepare_rewind(&name, &messages, 0, &[]).unwrap();
         let second = prepared.backup.clone();
-        save(&second, None, &[Message::user("other work")]).unwrap();
+        save_checked(
+            &load(&second).unwrap(),
+            None,
+            &[Message::user("other work")],
+        )
+        .unwrap();
         assert!(commit_rewind(prepared).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
 
         let prepared = prepare_rewind(&name, &messages, 0, &[]).unwrap();
         let third = prepared.backup.clone();
-        save(&name, Some("new system"), &messages).unwrap();
+        save_checked(&load(&name).unwrap(), Some("new system"), &messages).unwrap();
         let changed = std::fs::read(&path).unwrap();
         assert!(commit_rewind(prepared).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), changed);
@@ -1255,7 +1308,7 @@ mod tests {
         let original = std::fs::read(&path).unwrap();
         set_favorite(&source, true).unwrap();
         let reserved = vec![format!("{source}-branch")];
-        let fork = branch_snapshot(&source, Some(1), None, &reserved, &messages).unwrap();
+        let fork = branch_snapshot(&source, Some(1), None, &reserved, &messages, None).unwrap();
         assert_eq!(fork.name, format!("{source}-branch-2"));
         let copy = load(&fork.name).unwrap();
         assert_eq!(copy.messages, messages[..5]);
@@ -1266,7 +1319,7 @@ mod tests {
         assert_eq!(branch_info(&fork.name), Some(fork.info));
         assert!(!favorites().contains(&fork.name));
 
-        let first = branch_snapshot(&source, Some(0), None, &[], &messages).unwrap();
+        let first = branch_snapshot(&source, Some(0), None, &[], &messages, None).unwrap();
         assert!(load(&first.name).unwrap().messages.is_empty());
         assert_eq!(first.info.parent_messages, 0);
         set_favorite(&first.name, true).unwrap();
@@ -1292,20 +1345,21 @@ mod tests {
         let path = save(&source, None, &current).unwrap();
         let original = std::fs::read(&path).unwrap();
         let attempt = |i, snapshot: &[Message]| {
-            branch_snapshot(&source, Some(i), Some(&target), &[], snapshot)
+            branch_snapshot(&source, Some(i), Some(&target), &[], snapshot, None)
         };
         assert!(attempt(0, &expected)
             .unwrap_err()
             .to_string()
             .contains("changed"));
         assert!(attempt(1, &current).is_err());
-        assert!(branch_snapshot(&source, Some(0), Some(&source), &[], &current).is_err());
+        assert!(branch_snapshot(&source, Some(0), Some(&source), &[], &current, None).is_err());
         assert!(branch_snapshot(
             &source,
             Some(0),
             Some(&target),
             std::slice::from_ref(&target),
-            &current
+            &current,
+            None
         )
         .is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -1325,7 +1379,7 @@ mod tests {
             let mut messages = vec![Message::user("first")];
             messages.extend(batch);
             messages.push(Message::user("second"));
-            save(&source, None, &messages).unwrap();
+            save_checked(&load(&source).unwrap(), None, &messages).unwrap();
             assert!(attempt(1, &messages)
                 .unwrap_err()
                 .to_string()
@@ -1359,7 +1413,15 @@ mod tests {
             "a queue-only session must occupy its name"
         );
         let reserved = vec![format!("{source}-branch-4")];
-        let avoiding = branch_avoiding(&source, None, &reserved).unwrap();
+        let avoiding = branch_in(
+            &sessions_dir().unwrap(),
+            &source,
+            None,
+            &reserved,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(avoiding.name, format!("{source}-branch-5"));
 
         let error = branch(&source, Some(&taken)).unwrap_err();
@@ -1400,7 +1462,9 @@ mod tests {
         assert!(save(&name, None, &[Message::user("clobber")]).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), future, "save is read-only");
         assert!(branch(&name, None).is_err());
-        assert!(branch_snapshot(&name, Some(0), None, &[], &[Message::user("current")]).is_err());
+        assert!(
+            branch_snapshot(&name, Some(0), None, &[], &[Message::user("current")], None).is_err()
+        );
         let dir = sessions_dir().unwrap();
         assert!(!dir.join(format!("{name}-branch.json")).exists());
         assert!(!dir.join(format!("{name}-branch.branch")).exists());
@@ -1428,8 +1492,19 @@ mod tests {
         let state = state_dir(&name).unwrap();
         assert_eq!(state, sessions_dir().unwrap().join(format!("{name}.state")));
         std::fs::create_dir_all(&state).unwrap();
-        std::fs::write(state.join("tasks.json"), "[]").unwrap();
-        std::fs::write(state.join("queue.json"), "[]").unwrap();
+        let tasks = br#"{"version":1,"data":[]}"#;
+        let unknown = br#"{"version":42,"data":[]}"#;
+        std::fs::write(state.join("tasks.json"), tasks).unwrap();
+        std::fs::write(state.join("queue.json"), unknown).unwrap();
+        assert!(delete_exact(&name).is_err());
+        assert!(load(&name).is_ok());
+        assert_eq!(std::fs::read(state.join("tasks.json")).unwrap(), tasks);
+        assert_eq!(std::fs::read(state.join("queue.json")).unwrap(), unknown);
+        std::fs::write(
+            state.join("queue.json"),
+            br#"{"version":1,"data":{"items":[],"draft":"","cursor":0}}"#,
+        )
+        .unwrap();
         std::fs::write(state.join("notes.txt"), "mine").unwrap();
 
         delete_exact(&name).unwrap();
@@ -1457,6 +1532,8 @@ mod tests {
 
         std::fs::write(&sidecar, b"not json").unwrap();
         assert!(branch_info(&name).is_none());
+        assert!(delete_exact(&name).is_err());
+        assert!(path.exists());
         assert_eq!(std::fs::read(&sidecar).unwrap(), b"not json".to_vec());
 
         std::fs::remove_file(path).unwrap();

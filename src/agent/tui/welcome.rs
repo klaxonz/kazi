@@ -44,8 +44,9 @@ impl RecentSessions {
         use std::path::Path;
         rows.into_iter()
             .filter(|row| {
-                row.name != current
-                    && row.messages > 0
+                !row.meta.archived
+                    && row.name != current
+                    && (row.messages > 0 || row.meta.active != 0)
                     && row
                         .cwd
                         .as_deref()
@@ -53,9 +54,19 @@ impl RecentSessions {
             })
             .take(3)
             .map(|row| Recent {
-                age: super::overlay::age(row.saved_at),
-                topic: super::theme::sanitize_terminal(row.topic.as_deref().unwrap_or_default())
-                    .replace('\n', " "),
+                age: super::overlay::age(if row.meta.active > 0 {
+                    row.meta.active / 1_000_000_000
+                } else {
+                    row.saved_at
+                }),
+                topic: super::theme::sanitize_terminal(
+                    row.meta
+                        .title
+                        .as_deref()
+                        .or(row.topic.as_deref())
+                        .unwrap_or_default(),
+                )
+                .replace('\n', " "),
                 favorite: favorites.contains(&row.name),
                 name: row.name,
             })
@@ -311,6 +322,7 @@ mod tests {
     #[test]
     fn recent_rows_are_local_nonempty_bounded_and_safe_to_render() {
         let summary = |name: &str, messages, cwd: Option<&str>| SessionSummary {
+            meta: Default::default(),
             name: name.into(),
             messages,
             cwd: cwd.map(str::to_owned),

@@ -99,6 +99,7 @@ pub(crate) struct UndoEpoch {
     pub same_launch: bool,
     pub same_session: bool,
     pub paths: Vec<PathBuf>,
+    pub diffs: Vec<String>,
     entries: Vec<Entry>,
     files: Vec<undo::FileCheck>,
 }
@@ -799,6 +800,10 @@ impl Checkpointing {
                 });
             }
         }
+        // Retain completion fingerprints across launches so undo can distinguish
+        // a later manual edit from the original task output.
+        let after: Vec<_> = files.iter().map(|file| (&file.path, &file.after)).collect();
+        std::fs::write(dir.join("after.json"), serde_json::to_vec(&after)?)?;
         if files.is_empty() {
             let mut empty = self
                 .empty_receipts

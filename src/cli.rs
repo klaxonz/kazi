@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
-use crate::agent::{console, context::History, session, tui, Agent, AgentError, AgentEvent};
+use crate::agent::{console, session, tui, Agent, AgentError, AgentEvent};
 use crate::config;
 use crate::tools::ToolRegistry;
 
@@ -35,7 +35,7 @@ pub struct Cli {
     /// works without naming the subcommand.
     #[command(flatten)]
     pub engine: EngineArgs,
-    /// Resume the most recently saved chat in this directory
+    /// Resume the most recently active unarchived chat in this directory
     #[arg(long = "continue", short = 'c', conflicts_with = "resume")]
     pub continue_chat: bool,
     #[command(subcommand)]
@@ -51,7 +51,7 @@ pub struct EngineArgs {
     /// Model override for the selected provider
     #[arg(long)]
     pub model: Option<String>,
-    /// Load a previously saved session by name
+    /// Resume by exact ID, title or unique prefix. Chat asks before changing project
     #[arg(long)]
     pub resume: Option<String>,
     /// Auto-approve run_command without asking (dangerous)
@@ -73,7 +73,7 @@ pub enum Command {
     Chat {
         /// Topic to name the new session after (slugified; bare = timestamp)
         topic: Option<String>,
-        /// Resume the most recently saved chat in this directory
+        /// Resume the most recently active unarchived chat in this directory
         #[arg(long = "continue", short = 'c', conflicts_with_all = ["topic", "resume"])]
         continue_chat: bool,
         #[command(flatten)]
@@ -219,9 +219,11 @@ pub async fn execute(cli: Cli) -> anyhow::Result<u8> {
 fn recent_chat(cwd: &Path, rows: &[session::SessionSummary]) -> Option<String> {
     rows.iter()
         .find(|row| {
-            row.cwd
-                .as_deref()
-                .is_some_and(|saved| Path::new(saved) == cwd)
+            !row.meta.archived
+                && row
+                    .cwd
+                    .as_deref()
+                    .is_some_and(|saved| Path::new(saved) == cwd)
         })
         .map(|row| row.name.clone())
 }
@@ -232,6 +234,13 @@ async fn chat(
     continue_chat: bool,
     cfg_path: Option<&Path>,
 ) -> anyhow::Result<u8> {
+    // Resolve before onboarding or terminal setup so a typo has no side effects.
+    let requested = args
+        .resume
+        .as_deref()
+        .map(|raw| session::resolve_with(raw, Vec::new()))
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
     // chat is the full-screen TUI and needs a real terminal; pipes and
     // scripts go through `kazi run`, which needs none.
     let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
@@ -309,7 +318,7 @@ async fn chat(
             "No saved chat in this folder. Use kazi sessions to choose a chat or kazi chat to start one."
         ))?)
     } else {
-        args.resume.clone()
+        requested
     };
     tui::chat_loop_with_config(
         cfg,
@@ -483,6 +492,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, dir)| session::SessionSummary {
+                meta: Default::default(),
                 name: format!("chat-{i}"),
                 cwd: Some(dir.to_string()),
                 messages: 0,
@@ -1111,36 +1121,21 @@ async fn run_once(
     let agent =
         Agent::default_cli_mode(&cfg, args.provider.as_deref(), args.model.as_deref(), mode)
             .await?;
-    let mut agent = if let Some(raw) = &args.resume {
-        match session::resolve(raw) {
-            Some(name) => match session::load(&name) {
-                Ok(f) => {
-                    let sys = f.system.or_else(|| agent.history.system.clone());
-                    let mut a = agent;
-                    a.history = History::new(sys);
-                    a.history.msgs = f.messages;
-                    if fmt == OutputFmt::Text {
-                        println!(
-                            "resumed `{n}` ({count} messages)",
-                            n = name,
-                            count = a.history.msgs_len()
-                        );
-                    }
-                    a
-                }
-                Err(e) => {
-                    eprintln!("cannot resume `{name}`: {e}");
-                    agent
-                }
-            },
-            None => {
-                eprintln!("no stored session matches `{raw}`");
-                agent
-            }
+    let mut agent = agent;
+    if let Some(raw) = &args.resume {
+        let name = session::resolve_with(raw, Vec::new()).map_err(anyhow::Error::msg)?;
+        let file = session::load(&name)?;
+        let cwd = std::env::current_dir()?;
+        if !session::session_cwd(&file)
+            .is_some_and(|root| session::same_project(Path::new(&root), &cwd))
+        {
+            anyhow::bail!("Session {name} belongs to {}. Current project is {}. Choose a project with kazi chat --resume {name}.",session::session_cwd(&file).unwrap_or_else(||"unknown".into()),cwd.display());
         }
-    } else {
-        agent
-    };
+        agent.history.msgs = file.messages;
+        if fmt == OutputFmt::Text {
+            println!("resumed {name} ({} messages)", agent.history.msgs_len());
+        }
+    }
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     // `kazi run "/review src/main.rs"` uses the project's own command, same
@@ -1699,11 +1694,12 @@ fn sessions_cmd(find: Option<&str>, regex: bool, reindex: bool) -> anyhow::Resul
         } else {
             ""
         };
-        let topic: String = s
-            .topic
-            .unwrap_or_else(|| "-".into())
-            .replace(['\n', '\r'], " ");
-        let age = age_label(s.saved_at);
+        let topic: String = s.topic.as_deref().unwrap_or("-").replace(['\n', '\r'], " ");
+        let age = age_label(if s.meta.active > 0 {
+            s.meta.active / 1_000_000_000
+        } else {
+            s.saved_at
+        });
         let cwd = s
             .cwd
             .as_deref()
@@ -1711,7 +1707,12 @@ fn sessions_cmd(find: Option<&str>, regex: bool, reindex: bool) -> anyhow::Resul
             .unwrap_or_default();
         println!(
             "{marker}{CYAN}{:<24}{RESET} {:>3} msgs  {DIM}{age:>4}{RESET}  {topic}{cwd}",
-            s.name, s.messages
+            if s.title() == s.name {
+                s.name.clone()
+            } else {
+                format!("{} ({})", s.title(), s.name)
+            },
+            s.messages
         );
     }
     Ok(0)

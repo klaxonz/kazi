@@ -139,13 +139,25 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, theme: Theme, panel: &Review) ->
                 format!("{action}  {path}"),
                 if remove { warning } else { theme.body() },
             );
+            if let Some(diff) = task.diffs.get(i) {
+                for line in diff.lines() {
+                    row(
+                        sanitize_terminal(line),
+                        if line.starts_with('-') || line.starts_with("Later edit") {
+                            warning
+                        } else {
+                            dim
+                        },
+                    );
+                }
+            }
             count += 1;
         }
     }
     let hint = if count == 0 {
         "Skip these checkpoints. Chats stay unchanged."
     } else {
-        "Later edits may be lost. Chats stay unchanged."
+        "Files backed up first · /undo restore reverses this · chats unchanged."
     };
     let notes: Vec<_> = super::super::source_rows(hint, width).collect();
     let capacity = usize::from(screen.height.saturating_sub(6))

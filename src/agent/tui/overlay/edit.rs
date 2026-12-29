@@ -24,6 +24,7 @@ pub struct Editor {
     pub input: Input,
     pub error: Option<String>,
     pub maximum: Option<u32>,
+    pub target: Option<String>,
 }
 
 impl Editor {
@@ -33,6 +34,7 @@ impl Editor {
             input: Input::default(),
             error: None,
             maximum: None,
+            target: None,
         }
     }
 
@@ -94,8 +96,11 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, panel: &Editor) -> 
     let (title, context, hint) = match panel.field {
         Field::Rename => (
             "Rename session",
-            format!("Current name · {}", ui.session_name),
-            "Enter a new name. The old session is kept.",
+            format!(
+                "Session ID · {}",
+                panel.target.as_ref().unwrap_or(&ui.session_name)
+            ),
+            "Keep this session, its checkpoints, tasks and queue.",
         ),
         Field::Branch => {
             let Some(super::Overlay::Branch(branch)) = ui.overlay_parents.last() else {
@@ -107,8 +112,8 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, panel: &Editor) -> 
             };
             (
                 "New branch",
-                start,
-                "Enter a new session name. The source stays unchanged.",
+                format!("{} · {start}", branch.project),
+                "Chat only · shares the project files · no file restore.",
             )
         }
         Field::Output => {

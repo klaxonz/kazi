@@ -113,7 +113,12 @@ async fn disk_sessions_keep_private_drafts_separate_from_saved_queues_and_deleti
     screen.input.set_text("only in memory".into());
     let mut sess = session_view(&screen);
     let slot = Arc::new(tokio::sync::Mutex::new(Some(agent)));
-    session::save(&saved, None, &[]).unwrap();
+    session::save(
+        &saved,
+        Some(&format!("Working directory: {}.", screen.cwd)),
+        &[],
+    )
+    .unwrap();
     resume_session(&mut screen, &slot, &mut sess, &saved)
         .await
         .unwrap();
@@ -267,7 +272,8 @@ async fn saved_queue_restores_paused_with_draft_and_retries_failed_head() {
     recovered.busy = false;
     recovered.save_state().unwrap();
     let mut retry = named("saved-pending");
-    retry.restore_state(&stub_agent());
+    let agent = slot.lock().await.take().unwrap();
+    retry.restore_state(&agent);
     assert_eq!(retry.queued[0].progress, Progress::Failed);
     assert_eq!(retry.queued[1].text, "later");
     assert!(retry.next_queued_task().is_none());
@@ -276,7 +282,7 @@ async fn saved_queue_restores_paused_with_draft_and_retries_failed_head() {
     retry.save_state().unwrap();
     assert!(retry.next_queued_task().is_none());
     let mut after = named("saved-pending");
-    after.restore_state(&stub_agent());
+    after.restore_state(&agent);
     assert_eq!(after.queued.len(), 1);
     assert_eq!(after.queued[0].text, "later");
     after.set_persistence(false).unwrap();
@@ -448,6 +454,7 @@ fn queue_save_failure_leaves_first_item_paused_before_execution() {
     screen.restore_state(&stub_agent());
     screen.set_persistence(true).unwrap();
     let path = screen.state_path("queue.json").unwrap();
+    let original = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     screen.enqueue("must not run".into());
@@ -456,6 +463,11 @@ fn queue_save_failure_leaves_first_item_paused_before_execution() {
     assert_eq!(screen.queued.front().unwrap().text, "must not run");
     assert_eq!(screen.queued[0].progress, Progress::Pending);
     std::fs::remove_dir(&path).unwrap();
+    assert!(
+        screen.save_state().is_err(),
+        "a deleted queue must not be silently recreated"
+    );
+    std::fs::write(&path, original).unwrap();
     screen.save_state().unwrap();
     let mut after = named("unwritable-queue");
     after.restore_state(&stub_agent());
@@ -721,4 +733,59 @@ fn prepend_preserves_pause_and_cannot_skip_a_required_review() {
     assert_eq!(s.queued[0].text, "urgent");
     assert_eq!(s.queued[1].text, "waiting");
     assert!(s.input.text.is_empty() && s.queue_paused && s.next_queued_task().is_none());
+}
+
+#[test]
+fn stale_bundle_cannot_publish_receipts_or_queue_before_conflict_detection() {
+    use crate::llm::Message;
+    let mut first = named("writers");
+    let mut a = stub_agent();
+    first.restore_state(&a);
+    a.history.push(Message::user("first"));
+    first.save_now(&a).unwrap();
+    first.set_persistence(true).unwrap();
+    let mut old = named("writers");
+    let mut b = stub_agent();
+    b.history.msgs = a.history.msgs.clone();
+    old.restore_state(&b);
+    a.history.push(Message::user("winner"));
+    first.current_task = 1;
+    first.last_task = Some("winner".into());
+    first.show_task_result(TaskStatus::Completed, None);
+    first.input.set_text("winner draft".into());
+    first.enqueue("winner queued".into());
+    first.save_now(&a).unwrap();
+    let files = [
+        first.state_path("tasks.json").unwrap(),
+        first.state_path("queue.json").unwrap(),
+        session::sessions_dir()
+            .unwrap()
+            .join(format!("{}.json", first.session_name)),
+    ];
+    let snapshot = || files.each_ref().map(|path| std::fs::read(path).unwrap());
+    let expected = snapshot();
+    old.autosave(&b, &|_, _| unreachable!()).unwrap();
+    assert_eq!(expected, snapshot());
+    b.history.push(Message::user("local"));
+    old.current_task = 1;
+    old.last_task = Some("local".into());
+    old.show_task_result(TaskStatus::Completed, None);
+    old.input.set_text("local draft".into());
+    old.enqueue("local queued".into());
+    assert!(old.autosave(&b, &|_, _| unreachable!()).is_err());
+    assert!(old.save_now(&b).is_err());
+    assert_eq!(expected, snapshot());
+    assert!(old.queue_paused);
+    assert_eq!(old.input.text, "local draft");
+    assert_eq!(old.queued[0].text, "local queued");
+    let mut reopened = named("writers");
+    reopened.restore_state(&a);
+    assert_eq!(reopened.input.text, "winner draft");
+    assert_eq!(reopened.queued[0].text, "winner queued");
+    assert_eq!(
+        reopened.transcript.last_task_receipt().unwrap().goal,
+        "winner"
+    );
+    assert!(reopened.next_queued_task().is_none());
+    session::delete_exact(&first.session_name).unwrap();
 }

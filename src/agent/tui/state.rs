@@ -17,6 +17,9 @@ mod tests;
 #[derive(Default)]
 pub(super) struct State {
     pub enabled: bool,
+    pub snapshot: Option<Vec<u8>>,
+    invalid_snapshot: bool,
+    pub title: Option<String>,
     pub persist_queue: bool,
     pub pending_history: Option<crate::agent::context::History>,
     pub inflight: Option<FollowUp>,
@@ -28,12 +31,23 @@ pub(super) struct State {
     queue_readonly: bool,
     task_revision: Option<u64>,
     queue_revision: Option<u64>,
+    queue_baseline: Option<u64>,
     queue_dirty: bool,
     draft_due: Option<Instant>,
     last_error: Option<String>,
 }
 
 impl State {
+    pub(super) fn adopt_copy(&mut self, name: &str) {
+        *self = Self {
+            enabled: self.enabled,
+            persist_queue: self.persist_queue,
+            dirty: true,
+            queue_dirty: self.persist_queue,
+            snapshot: session::snapshot(name).ok().flatten(),
+            ..Default::default()
+        };
+    }
     pub(super) fn reset_for_switch(&mut self) {
         *self = Self {
             enabled: self.enabled,
@@ -117,7 +131,7 @@ fn revision(bytes: &[u8]) -> u64 {
 
 fn check_revision(path: &Path, expected: Option<u64>) -> Result<(), String> {
     match std::fs::read(path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && expected.is_none() => Ok(()),
         Err(e) => Err(e.to_string()),
         Ok(bytes) if expected == Some(revision(&bytes)) => Ok(()),
         Ok(_) => Err(format!(
@@ -144,13 +158,16 @@ fn load<T: serde::de::DeserializeOwned>(
     Ok(Some(doc.data))
 }
 
-fn save(path: &Path, data: impl Serialize, stamp: &mut Option<u64>) -> Result<(), String> {
-    let bytes = serde_json::to_vec(&Document { version: 1, data }).map_err(|e| e.to_string())?;
-    check_revision(path, *stamp)?;
-    std::fs::create_dir_all(path.parent().expect("state directory"))
-        .and_then(|_| session::replace_file(path, &bytes))
-        .map_err(|e| format!("{} · {e}", path.display()))?;
-    *stamp = Some(revision(&bytes));
+fn document(data: impl Serialize) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&Document { version: 1, data }).map_err(|e| e.to_string())
+}
+
+/// Deletion must recognize the same document versions and payloads as resume.
+pub(in crate::agent) fn validate_saved_state(dir: &Path) -> Result<(), String> {
+    type Queue = SavedQueue<VecDeque<FollowUp>, String, FollowUp>;
+    load::<VecDeque<TaskReceipt>>(&dir.join("tasks.json"), &mut None)
+        .map_err(|e| format!("tasks.json · {e}"))?;
+    load::<Queue>(&dir.join("queue.json"), &mut None).map_err(|e| format!("queue.json · {e}"))?;
     Ok(())
 }
 
@@ -183,13 +200,65 @@ impl Screen {
     }
 
     pub(super) fn restore_state(&mut self, agent: &Agent) {
+        let _guard = match session::lock() {
+            Ok(lock) => lock,
+            Err(e) => {
+                self.save_failed = true;
+                self.rewind_conflict = true;
+                self.push_notice(Level::Error, e.to_string());
+                return;
+            }
+        };
+        self.restore_state_locked(agent);
+    }
+
+    /// Keep the selected conversation and its task/queue versions together.
+    pub(super) fn restore_state_locked(&mut self, agent: &Agent) {
         let private =
             !self.state.persist_queue && (!self.queued.is_empty() || self.input.has_unsent());
+        self.cwd = agent.ctx.cwd.display().to_string();
         self.current_task = 0;
         self.state = State {
             enabled: true,
             ..State::default()
         };
+        match session::snapshot(&self.session_name) {
+            Ok(snapshot) => {
+                if let Some(file) = snapshot
+                    .as_deref()
+                    .and_then(|bytes| session::decode(bytes).ok())
+                {
+                    self.state.title = file.meta.title;
+                    if agent.history.msgs != file.messages
+                        || file
+                            .meta
+                            .project
+                            .as_deref()
+                            .is_some_and(|p| !session::same_project(Path::new(p), &agent.ctx.cwd))
+                    {
+                        self.state.invalid_snapshot = true;
+                        self.rewind_conflict = true;
+                        self.push_notice(Level::Warn, super::rewind::CHANGED);
+                    }
+                    let path = session::sessions_dir()
+                        .unwrap()
+                        .join(format!("{}.viewed", self.session_name));
+                    if !path.exists()
+                        || std::fs::read_to_string(&path).is_ok_and(|s| s.parse::<u64>().is_ok())
+                    {
+                        let _ = session::replace_file(
+                            &path,
+                            session::now_secs().to_string().as_bytes(),
+                        );
+                    }
+                }
+                self.state.snapshot = snapshot;
+            }
+            Err(error) => {
+                self.rewind_conflict = true;
+                self.push_notice(Level::Error, error);
+            }
+        }
         let tasks = self
             .state_path("tasks.json")
             .and_then(|path| load::<VecDeque<TaskReceipt>>(&path, &mut self.state.task_revision));
@@ -269,6 +338,10 @@ impl Screen {
                 self.input.text = saved.draft;
                 self.input.set_cursor(saved.cursor);
                 self.input.load_stash(saved.stashed);
+                // The in-memory interrupted form differs from an on-disk
+                // running record. Navigation alone must never publish it.
+                self.state.queue_baseline =
+                    self.queue_document().ok().map(|bytes| revision(&bytes));
                 if !self.input.text.is_empty() || self.queue_paused {
                     self.show_restored_queue();
                     self.state.recovery_stamp = self.transcript.last_notice_stamp();
@@ -333,24 +406,161 @@ impl Screen {
         }
     }
 
+    pub(super) fn check_current(&mut self) -> Result<(), String> {
+        if self.state.invalid_snapshot
+            || session::snapshot(&self.session_name)? != self.state.snapshot
+            || (!self.state.tasks_readonly
+                && check_revision(&self.state_path("tasks.json")?, self.state.task_revision)
+                    .is_err())
+            || (!self.state.queue_readonly
+                && check_revision(&self.state_path("queue.json")?, self.state.queue_revision)
+                    .is_err())
+        {
+            self.rewind_conflict = true;
+            self.queue_paused |= !self.queued.is_empty();
+            self.save_failed = true;
+            return Err(super::rewind::CHANGED.into());
+        }
+        self.rewind_conflict = false;
+        Ok(())
+    }
+
     pub(super) fn save_state(&mut self) -> Result<(), String> {
         if !self.state.enabled {
             return Ok(());
         }
-        let queue = self.persist_pending();
-        if self.state.dirty && !self.state.tasks_readonly {
-            let mut tasks: Vec<_> = self.transcript.task_receipts().take(MAX_ENTRIES).collect();
-            tasks.reverse();
-            if !tasks.is_empty() {
-                save(
-                    &self.state_path("tasks.json")?,
-                    tasks,
-                    &mut self.state.task_revision,
-                )?;
+        self.write_bundle(None, false)
+    }
+
+    fn queue_document(&self) -> Result<Vec<u8>, String> {
+        let (draft, cursor) = self.input.saved_draft();
+        document(SavedQueue {
+            items: &self.queued,
+            draft,
+            stashed: self.input.stashed_draft(),
+            cursor,
+            running: self.state.inflight.as_ref().or(self.state.direct.as_ref()),
+        })
+    }
+
+    // Before writing anything, validate all three versions under the same
+    // process-independent lock. An untouched view never becomes a writer.
+    pub(super) fn write_bundle(
+        &mut self,
+        agent: Option<&Agent>,
+        force: bool,
+    ) -> Result<(), String> {
+        let tasks = self.state.dirty && !self.state.tasks_readonly;
+        let queue =
+            self.state.persist_queue && (self.state.queue_dirty || self.state.draft_due.is_some());
+        let queue_bytes = if queue {
+            let bytes = self.queue_document()?;
+            if Some(revision(&bytes)) == self.state.queue_baseline {
+                self.state.queue_dirty = false;
+                self.state.draft_due = None;
+                None
+            } else {
+                Some(bytes)
             }
+        } else {
+            None
+        };
+        if agent.is_none() && !tasks && queue_bytes.is_none() {
+            return Ok(());
+        }
+        let previous = self
+            .state
+            .snapshot
+            .as_deref()
+            .map(session::decode)
+            .transpose()?;
+        let chat = agent.is_some_and(|a| match &previous {
+            Some(f) => f.messages != a.history.msgs || f.meta.title != self.state.title,
+            None => force || !a.history.msgs.is_empty() || self.state.persist_queue || tasks,
+        });
+        if !chat && !tasks && queue_bytes.is_none() && !force {
+            return Ok(());
+        }
+        let _guard = session::lock().map_err(|e| e.to_string())?;
+        self.check_current()?;
+        let id = &self.session_name;
+        let mut changes = Vec::new();
+        let mut task_revision = None;
+        let mut queue_revision = None;
+        let mut snapshot = None;
+        if tasks {
+            let mut receipts: Vec<_> = self.transcript.task_receipts().take(MAX_ENTRIES).collect();
+            receipts.reverse();
+            if !receipts.is_empty() {
+                let bytes = document(receipts)?;
+                task_revision = Some(revision(&bytes));
+                changes.push((self.state_path("tasks.json")?, bytes));
+            }
+        }
+        if let Some(bytes) = queue_bytes {
+            queue_revision = Some(revision(&bytes));
+            changes.push((self.state_path("queue.json")?, bytes));
+        }
+        if chat {
+            let a = agent.unwrap();
+            let mut meta = previous
+                .as_ref()
+                .map(|f| f.meta.clone())
+                .unwrap_or_default();
+            if previous
+                .as_ref()
+                .is_none_or(|f| f.messages != a.history.msgs)
+            {
+                meta.active = session::activity_time();
+            }
+            if self.state.title != meta.title
+                && self
+                    .state
+                    .title
+                    .as_deref()
+                    .is_some_and(session::name_exists)
+            {
+                return Err("Name in use · choose another".into());
+            }
+            meta.title = self.state.title.clone();
+            meta.project = Some(a.ctx.cwd.display().to_string());
+            let bytes = session::encode(&session::SessionFile {
+                version: session::SESSION_VERSION,
+                name: id.clone(),
+                meta,
+                system: a.history.system.clone(),
+                messages: a.history.msgs.clone(),
+                saved_at: session::now_secs(),
+            })?;
+            snapshot = Some(bytes.clone());
+            changes.push((
+                session::sessions_dir()
+                    .map_err(|e| e.to_string())?
+                    .join(format!("{id}.json")),
+                bytes,
+            ));
+        }
+        if !changes.is_empty() {
+            session::commit(id, changes)?;
+        }
+        if tasks {
             self.state.dirty = false;
         }
-        queue
+        if queue {
+            self.state.queue_dirty = false;
+            self.state.draft_due = None;
+        }
+        if task_revision.is_some() {
+            self.state.task_revision = task_revision;
+        }
+        if queue_revision.is_some() {
+            self.state.queue_revision = queue_revision;
+            self.state.queue_baseline = queue_revision;
+        }
+        if snapshot.is_some() {
+            self.state.snapshot = snapshot;
+        }
+        Ok(())
     }
 
     pub(super) fn set_persistence(&mut self, on: bool) -> Result<(), String> {
@@ -371,6 +581,8 @@ impl Screen {
                 return Err(error);
             }
         } else {
+            let _guard = session::lock().map_err(|e| e.to_string())?;
+            self.check_current()?;
             let path = self.state_path("queue.json")?;
             check_revision(&path, self.state.queue_revision)?;
             match std::fs::remove_file(path) {
@@ -380,6 +592,7 @@ impl Screen {
             }
             self.state.persist_queue = false;
             self.state.queue_revision = None;
+            self.state.queue_baseline = None;
             self.state.queue_dirty = false;
             self.state.draft_due = None;
         }
@@ -387,22 +600,11 @@ impl Screen {
     }
 
     pub(super) fn persist_pending(&mut self) -> Result<(), String> {
+        if self.state.persist_queue && self.state.queue_revision.is_none() {
+            self.state.queue_dirty = true;
+        }
         if self.state.persist_queue && (self.state.queue_dirty || self.state.draft_due.is_some()) {
-            let (draft, cursor) = self.input.saved_draft();
-            let queue = SavedQueue {
-                items: &self.queued,
-                draft,
-                stashed: self.input.stashed_draft(),
-                cursor,
-                running: self.state.inflight.as_ref().or(self.state.direct.as_ref()),
-            };
-            save(
-                &self.state_path("queue.json")?,
-                queue,
-                &mut self.state.queue_revision,
-            )?;
-            self.state.queue_dirty = false;
-            self.state.draft_due = None;
+            self.write_bundle(None, false)?;
         }
         Ok(())
     }

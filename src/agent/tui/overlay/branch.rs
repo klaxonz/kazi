@@ -16,6 +16,8 @@ use crate::llm::{Message, Role};
 pub struct BranchPoint {
     pub source: String,
     pub live: bool,
+    pub project: String,
+    pub alternative: Option<String>,
     pub messages: Vec<Message>,
     prompts: Vec<usize>,
     cursor: usize,
@@ -33,6 +35,8 @@ impl BranchPoint {
         Self {
             source,
             live: false,
+            project: String::new(),
+            alternative: None,
             messages,
             prompts,
             cursor,
@@ -54,7 +58,9 @@ impl BranchPoint {
     }
 
     fn keys(&self, width: u16) -> &'static str {
-        if self.live {
+        if self.alternative.is_some() {
+            "Tab project · Enter name branch · Esc cancel"
+        } else if self.live || !self.project.is_empty() {
             "Enter name branch · Esc cancel"
         } else if width < 49 {
             "Enter branch · Esc back"
@@ -152,7 +158,7 @@ pub(super) fn draw(
     let detail = panel
         .error
         .as_deref()
-        .unwrap_or("Original chat and files stay unchanged.");
+        .unwrap_or("Shared project files · no file restore or queue copy.");
     let color = if panel.error.is_some() {
         theme.err
     } else {
@@ -161,7 +167,17 @@ pub(super) fn draw(
     let mut lines = vec![
         Line::styled(summary, theme.heading_style()),
         Line::styled(detail, Style::default().fg(color)),
+        Line::styled(
+            format!("Target · {}", sanitize_terminal(&panel.project)),
+            theme.body(),
+        ),
     ];
+    if let Some(other) = &panel.alternative {
+        lines.push(Line::styled(
+            format!("Tab to use {}", sanitize_terminal(other)),
+            Style::default().fg(theme.warn),
+        ));
+    }
     if let Some((_, text)) = panel.before().filter(|_| page.split) {
         lines.push(Line::default());
         lines.push(Line::styled(sanitize_terminal(text), theme.body()));

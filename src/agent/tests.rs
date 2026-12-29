@@ -826,6 +826,7 @@ async fn tool_attachments_survive_history_without_entering_event_text() {
         assert!(!serde_json::to_string(&events).unwrap().contains("JVBERi0="));
         if vision {
             let file = super::session::SessionFile {
+                meta: Default::default(),
                 version: 1,
                 name: "attachment".into(),
                 saved_at: 0,

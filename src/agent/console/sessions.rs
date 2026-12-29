@@ -75,7 +75,15 @@ pub async fn resume_text(agent: &mut Agent, prefix: &str) -> (Option<String>, St
 pub(crate) fn resume_exact(agent: &mut Agent, name: &str) -> (Option<String>, String) {
     match session::load(name) {
         Ok(file) => {
-            let sys = file.system.or_else(|| agent.history.system.clone());
+            if session::session_cwd(&file).is_some_and(|root| {
+                !session::same_project(std::path::Path::new(&root), &agent.ctx.cwd)
+            }) {
+                return (
+                    None,
+                    "Different project. Open with kazi chat --resume to choose a directory.".into(),
+                );
+            }
+            let sys = agent.history.system.clone();
             agent.history = History::new(sys);
             agent.history.msgs = file.messages;
             let count = agent.history.msgs_len();
@@ -129,9 +137,9 @@ fn pick_session_name(topic: Option<&str>) -> String {
     };
     let mut name = base.clone();
     let mut n = 2;
-    while session::load(&name).is_ok() {
+    while session::name_exists(&name) {
         name = format!("{base}-{n}");
-        n += 2;
+        n += 1;
     }
     name
 }
@@ -247,11 +255,7 @@ pub fn undo_text(agent: &Agent, tasks: usize) -> String {
 pub(in crate::agent) enum RewindOutcome {
     NoCheckpoint,
     Failed(String),
-    Rewound {
-        oldest_epoch: u64,
-        summary: String,
-        report: String,
-    },
+    Rewound { report: String },
 }
 
 pub fn rewind_text(agent: &mut Agent, tasks: usize) -> String {
@@ -317,7 +321,7 @@ pub(in crate::agent) fn rewind_session(agent: &mut Agent, tasks: usize) -> Rewin
     // through whatever the context budget dropped from the head since.
     // Within one launch the translation is exact; anything older never
     // reaches this point (the launch id in the meta filters it out).
-    let (oldest_epoch, oldest, _) = replayed.last().expect("checked non-empty");
+    let (_, oldest, _) = replayed.last().expect("checked non-empty");
     let boundary = oldest.boundary.saturating_sub(
         agent
             .history
@@ -329,20 +333,7 @@ pub(in crate::agent) fn rewind_session(agent: &mut Agent, tasks: usize) -> Rewin
     out.push_str(&format!(
         "\nconversation cut back {cut} message(s) — the next round no longer knows the rewound tasks"
     ));
-    let count = replayed.len();
-    let noun = if count == 1 { "task" } else { "tasks" };
-    let mut summary = format!("Rewound {count} {noun}");
-    for (number, action) in [(restored, "restored"), (removed, "removed")] {
-        if number > 0 {
-            let noun = if number == 1 { "file" } else { "files" };
-            summary.push_str(&format!(" · {number} {noun} {action}"));
-        }
-    }
-    RewindOutcome::Rewound {
-        oldest_epoch: *oldest_epoch,
-        summary,
-        report: out,
-    }
+    RewindOutcome::Rewound { report: out }
 }
 
 #[cfg(test)]

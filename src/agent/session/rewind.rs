@@ -77,6 +77,7 @@ pub(crate) fn commit_rewind(prepared: PreparedRewind) -> Result<(), SessionError
     let mut file = parse_session(&path, &original)?;
     file.messages.truncate(keep);
     file.saved_at = now_secs();
+    file.meta.active = super::activity_time();
     let json = serde_json::to_vec_pretty(&file)
         .map_err(|e| SessionError::Malformed(path.clone(), e.to_string()))?;
     // Compare after the temporary file has been flushed, immediately before

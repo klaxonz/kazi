@@ -6,6 +6,8 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Selection {
     Latest(usize),
+    Recovery(u64),
+    Current(usize),
     History(Vec<u64>),
 }
 
@@ -138,6 +140,102 @@ impl FileCheck {
 }
 
 impl Checkpointing {
+    pub(crate) fn preview_current(&self, tasks: usize) -> io::Result<UndoPreview> {
+        let _guard = self
+            .store
+            .write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.inspect_undo(Selection::Current(tasks))
+    }
+
+    fn recoveries(&self) -> Checkpoints {
+        Checkpoints::new(self.store.root.join("recovery"))
+    }
+
+    pub(crate) fn preview_recovery(&self) -> io::Result<UndoPreview> {
+        let store = self.recoveries();
+        let id = store
+            .pending_epochs()
+            .into_iter()
+            .find(|&id| {
+                store
+                    .epoch_meta(id)
+                    .is_some_and(|m| m.session == self.session_label())
+            })
+            .ok_or_else(|| io::Error::other("No file recovery for this chat."))?;
+        self.inspect_undo(Selection::Recovery(id))
+    }
+
+    // Recovery snapshots are never part of normal /undo selection or pruning.
+    fn backup_targets(&self, preview: &UndoPreview) -> io::Result<()> {
+        use std::fs;
+        let store = self.recoveries();
+        let mut seen = HashSet::new();
+        let targets: Vec<_> = preview
+            .epochs
+            .iter()
+            .flat_map(|e| &e.entries)
+            .filter(|e| seen.insert(path_key(e.target())))
+            .collect();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(&store.root)?;
+        let mut id = store.latest_epoch().unwrap_or(0) + 1;
+        loop {
+            match fs::create_dir(store.epoch_dir(id)) {
+                Ok(()) => break,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => id += 1,
+                Err(e) => return Err(e),
+            }
+        }
+        let dir = store.epoch_dir(id);
+        let mut manifest = fs::File::create(dir.join("manifest.jsonl"))?;
+        let mut originals = Vec::new();
+        for (index, entry) in targets.iter().enumerate() {
+            let target =
+                resolved_file_path(&entry.path).ok_or_else(|| io::Error::other("File moved"))?;
+            let state = read_task_file(&target, 0)?.0;
+            let existed = state != FileState::Missing;
+            let backup = if existed {
+                let rel = PathBuf::from(index.to_string());
+                let copy = dir.join(&rel);
+                fs::copy(&target, &copy)?;
+                fs::File::options().write(true).open(&copy)?.sync_all()?;
+                if read_task_file(&copy, 0)?.0 != state {
+                    return Err(io::Error::other("File backup verification failed"));
+                }
+                Some(rel)
+            } else {
+                None
+            };
+            originals.push((entry.path.clone(), state));
+            let row = Entry {
+                path: entry.path.clone(),
+                receipt_path: Some(target),
+                existed,
+                backup,
+            };
+            writeln!(manifest, "{}", serde_json::to_string(&row)?)?;
+        }
+        manifest.sync_all()?;
+        let mut checks = fs::File::create(dir.join("original.json"))?;
+        checks.write_all(&serde_json::to_vec(&originals)?)?;
+        checks.sync_all()?;
+        let meta = EpochMeta {
+            task: format!("Before file restore #{id}"),
+            boundary: 0,
+            head_dropped: 0,
+            time: now_secs(),
+            session: self.session_label(),
+            launch: self.launch,
+        };
+        let mut marker = fs::File::create(dir.join(META_FILE))?;
+        marker.write_all(&serde_json::to_vec(&meta)?)?;
+        marker.sync_all()
+    }
+
     /// Preview exactly the global selection used by rewind, including empty
     /// epochs and legacy records with no conversation metadata.
     pub(crate) fn preview_undo(&self, tasks: usize) -> io::Result<UndoPreview> {
@@ -175,7 +273,27 @@ impl Checkpointing {
     fn inspect_undo(&self, selection: Selection) -> io::Result<UndoPreview> {
         let session = self.session_label();
         let history = matches!(selection, Selection::History(_));
+        let recovery = self.recoveries();
+        let store = if matches!(selection, Selection::Recovery(_)) {
+            &recovery
+        } else {
+            &self.store
+        };
         let ids = match &selection {
+            Selection::Recovery(id) => vec![*id],
+            Selection::Current(tasks) => self
+                .store
+                .pending_epochs()
+                .into_iter()
+                .filter(|id| {
+                    session.is_some()
+                        && self
+                            .store
+                            .epoch_meta(*id)
+                            .is_some_and(|m| m.session == session)
+                })
+                .take(*tasks)
+                .collect(),
             Selection::Latest(tasks) => self
                 .store
                 .pending_epochs()
@@ -206,11 +324,11 @@ impl Checkpointing {
         };
         let mut epochs = Vec::new();
         for epoch in ids {
-            let path = self.store.epoch_dir(epoch);
-            let meta = self.store.epoch_meta(epoch);
+            let path = store.epoch_dir(epoch);
+            let meta = store.epoch_meta(epoch);
             let same_session =
                 session.is_some() && meta.as_ref().is_some_and(|m| m.session == session);
-            if history {
+            if history || matches!(selection, Selection::Current(_) | Selection::Recovery(_)) {
                 if !same_session || !std::fs::symlink_metadata(&path)?.is_dir() {
                     return Err(io::Error::other(format!(
                         "Checkpoint {epoch} is missing or belongs to a different conversation."
@@ -221,11 +339,7 @@ impl Checkpointing {
                 }
             }
             let dir = path.canonicalize()?;
-            let entries = if history {
-                self.store.history_entries(epoch)?
-            } else {
-                self.store.undo_entries(epoch)?
-            };
+            let entries = store.history_entries(epoch)?;
             let files = entries
                 .iter()
                 .map(|entry| FileCheck::inspect(&dir, entry))
@@ -234,13 +348,14 @@ impl Checkpointing {
                 epoch,
                 same_launch: meta.as_ref().is_some_and(|m| m.launch == self.launch),
                 same_session,
+                diffs: Vec::new(),
                 meta,
                 paths: entries.iter().map(|entry| entry.path.clone()).collect(),
                 entries,
                 files,
             });
         }
-        if history {
+        if history || matches!(selection, Selection::Current(_)) {
             let selected = epochs.iter().map(|item| item.epoch).collect::<Vec<_>>();
             self.store.protect_later_edits(&selected, None)?;
             // One final write per file. Preserve all FileChecks privately so
@@ -257,6 +372,57 @@ impl Checkpointing {
                     .iter()
                     .map(|entry| entry.path.clone())
                     .collect();
+            }
+        }
+        let mut budget = MAX_RECEIPT_TEXT_BYTES;
+        let mut finished = HashMap::new();
+        for item in &mut epochs {
+            let dir = store.epoch_dir(item.epoch);
+            if let Ok(data) = std::fs::read(dir.join("after.json")) {
+                for (path, state) in serde_json::from_slice::<Vec<(PathBuf, FileState)>>(&data)? {
+                    finished.entry(path).or_insert(state);
+                }
+            }
+            if matches!(selection, Selection::Recovery(_)) {
+                let saved: Vec<(PathBuf, FileState)> =
+                    serde_json::from_slice(&std::fs::read(dir.join("original.json"))?)?;
+                if saved.len() != item.files.len()
+                    || saved.iter().any(|(path, state)| {
+                        !item
+                            .entries
+                            .iter()
+                            .zip(&item.files)
+                            .any(|(e, f)| e.path == *path && f.backup == *state)
+                    })
+                {
+                    return Err(io::Error::other("Damaged recovery backup."));
+                }
+            }
+            for entry in &item.entries {
+                let (before, old) = read_task_file(entry.target(), budget)?;
+                let (after, new) = if let Some(rel) = &entry.backup {
+                    read_task_file(&dir.join(rel), budget)?
+                } else {
+                    (FileState::Missing, Some(String::new()))
+                };
+                let label = match finished.get(&entry.path) {
+                    Some(expected) if *expected != before => "Later edit will be overwritten",
+                    Some(_) => "Current file → restored file",
+                    None => "Review current contents · later edits may be overwritten",
+                };
+                let diff = if let Some((old, new)) = old.zip(new) {
+                    budget = budget.saturating_sub(old.len() + new.len());
+                    crate::diff::unified(&old, &new, &entry.path.display().to_string(), 3)
+                        .map(|d| d.text)
+                        .unwrap_or_default()
+                } else {
+                    format!(
+                        "Binary or large file · {} → {}",
+                        before.description(),
+                        after.description()
+                    )
+                };
+                item.diffs.push(format!("{label}\n{diff}"));
             }
         }
         Ok(UndoPreview {
@@ -283,32 +449,47 @@ impl Checkpointing {
                 "The checkpoints or files changed. Run /undo again to review them."
             }));
         }
+        self.backup_targets(preview)
+            .map_err(|e| io::Error::other(format!("Backup failed · no files changed · {e}")))?;
+        if self.inspect_undo(preview.selection.clone())? != *preview {
+            return Err(io::Error::other(
+                "Files changed during backup. Review again.",
+            ));
+        }
+        let recovery = self.recoveries();
+        let store = if matches!(preview.selection, Selection::Recovery(_)) {
+            &recovery
+        } else {
+            &self.store
+        };
         let mut replayed = Vec::new();
         for item in &preview.epochs {
-            let done = self.store.replay_entries(item.epoch, &item.entries);
+            let done = store.replay_entries(item.epoch, &item.entries);
             let failed = !done.failed.is_empty();
             replayed.push((item.epoch, done));
-            // Do not roll an older task back past a failed newer one. Its
-            // retry could otherwise put newer contents back on disk.
             if failed {
-                if history {
-                    return Err(io::Error::other(format!(
-                        "Checkpoint {} could not be restored completely. Review the files before retrying.",
-                        item.epoch
-                    )));
-                }
-                break;
-            }
-            if !history {
-                std::fs::write(self.store.epoch_dir(item.epoch).join(UNDONE_MARKER), b"")?;
+                let completed: Vec<_> = replayed
+                    .iter()
+                    .flat_map(|(_, d)| d.restored.iter().chain(&d.removed))
+                    .collect();
+                let remaining: Vec<_> = preview
+                    .epochs
+                    .iter()
+                    .flat_map(|e| &e.paths)
+                    .filter(|path| !completed.contains(path))
+                    .collect();
+                return Err(io::Error::other(format!(
+                    "Completed {completed:?} · Failed or pending {remaining:?} · /undo restore"
+                )));
             }
         }
-        // Intermediate snapshots were folded away. Only mark these tasks
-        // complete after every final write succeeded.
-        if history {
-            for item in &preview.epochs {
-                std::fs::write(self.store.epoch_dir(item.epoch).join(UNDONE_MARKER), b"")?;
-            }
+        for item in &preview.epochs {
+            std::fs::write(store.epoch_dir(item.epoch).join(UNDONE_MARKER), b"").map_err(|e| {
+                io::Error::other(format!(
+                    "Files restored, checkpoint {} marker failed · {e} · /undo restore",
+                    item.epoch
+                ))
+            })?;
         }
         Ok(replayed)
     }

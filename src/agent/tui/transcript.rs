@@ -15,6 +15,7 @@
 
 use std::cell::{Cell, RefCell};
 
+#[cfg(test)]
 use crate::tools::checkpoint::TaskChanges;
 
 mod receipt;
@@ -563,26 +564,6 @@ impl Transcript {
         self.archived = receipts;
     }
 
-    /// Keep the audit trail and its stable task numbers. Anything at or past
-    /// the cut is no longer part of the live conversation, even if it did
-    /// not write a file or its changes had already been undone separately.
-    pub(super) fn archive_rewound(&mut self, oldest_epoch: u64) {
-        self.clear_view();
-        for receipt in self.archived.iter_mut().rev() {
-            let epoch = receipt
-                .audit
-                .epoch
-                .or_else(|| receipt.changes.as_ref().map(|change| change.epoch));
-            if epoch.is_some_and(|epoch| epoch < oldest_epoch) {
-                break;
-            }
-            receipt.audit.rewound = true;
-            if epoch == Some(oldest_epoch) {
-                break;
-            }
-        }
-    }
-
     /// If older receipts have no boundary they cannot safely be retried.
     pub(super) fn archive_history_cut(&mut self, cut: usize) {
         self.clear_view();
@@ -603,6 +584,7 @@ impl Transcript {
         self.bump();
     }
 
+    #[cfg(test)]
     pub(super) fn task_result(&self, epoch: Option<u64>) -> Option<&TaskChanges> {
         self.task_receipt_for_epoch(epoch)?.changes.as_ref()
     }

@@ -382,7 +382,9 @@ impl Screen {
         }
         bar.gap(2);
         let clean = |s: &str| super::theme::sanitize_terminal(s).replace('\n', " ");
-        let title = if self.has_generated_name() || self.session_name.is_empty() {
+        let title = if let Some(name) = &self.state.title {
+            clean(name)
+        } else if self.has_generated_name() || self.session_name.is_empty() {
             if home {
                 "New session".into()
             } else {
@@ -809,10 +811,18 @@ impl Screen {
         if self.save_failed {
             bar.place(
                 Line::styled(
-                    format!("Unsaved{}/save", theme.separator()),
+                    if self.rewind_conflict {
+                        "Conflict · /saveas NAME · /reload".to_owned()
+                    } else {
+                        format!("Unsaved{}/save", theme.separator())
+                    },
                     Style::default().fg(theme.warn),
                 ),
-                Some(Action::Command("save")),
+                Some(Action::Command(if self.rewind_conflict {
+                    "saveas"
+                } else {
+                    "save"
+                })),
                 true,
             );
         } else if let Some(message) = self.feedback_text() {
@@ -886,7 +896,14 @@ impl Screen {
                     bar.place(
                         Line::styled(
                             format!(
-                                "Includes other sessions and previous runs{}keeps chat history",
+                                "{}{}keeps chat history",
+                                if cmd.starts_with("/undo --all") {
+                                    "All sessions"
+                                } else if cmd == "/undo restore" {
+                                    "Reverse last file restore"
+                                } else {
+                                    "Current chat only"
+                                },
                                 theme.separator()
                             ),
                             dim,
@@ -901,15 +918,15 @@ impl Screen {
                     let label = if arg.is_empty() {
                         "Choose a question, then review chat and file changes".into()
                     } else if arg == "1" {
-                        "Restore files and remove the last task from this run".into()
+                        "Preselect the last question for review".into()
                     } else if arg.parse::<usize>().is_ok_and(|n| n > 1) {
-                        format!("Restore files and remove the last {arg} tasks from this run")
+                        format!("Preselect {arg} questions back for review")
                     } else {
                         "Use /rewind or /rewind <positive count>".into()
                     };
                     bar.shortcut(
                         "Enter",
-                        if arg.is_empty() { "choose" } else { "rewind" },
+                        if arg.is_empty() { "choose" } else { "review" },
                         enter,
                         false,
                     );
@@ -930,11 +947,11 @@ impl Screen {
                 if cmd == "/rename" || cmd.starts_with("/rename ") {
                     let arg = cmd.trim_start_matches("/rename").trim();
                     let hint = if arg.is_empty() {
-                        format!("Current name{}{}", theme.separator(), self.session_name)
+                        format!("Session ID{}{}", theme.separator(), self.session_name)
                     } else {
                         let name = crate::agent::console::slugify(arg);
                         format!(
-                            "Save as {name}{}keep {}",
+                            "Rename to {name}{}same ID {}",
                             theme.separator(),
                             self.session_name
                         )

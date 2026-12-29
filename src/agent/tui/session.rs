@@ -2,8 +2,68 @@ use std::sync::Arc;
 
 use super::commands::BUSY_TEXT;
 use super::transcript::{Level, TaskReceipt};
+use super::{overlay::OutputView, Overlay};
 use super::{Agent, Screen};
 use crate::agent::context::History;
+use crate::agent::session as store;
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub(super) enum Switch {
+    Busy(String),
+    Project(String, String),
+    Reload,
+}
+
+impl Switch {
+    pub(super) fn keys(&self) -> &'static str {
+        match self {
+            Self::Busy(_) => "w wait · s stop and switch · p preview · Esc cancel",
+            Self::Project(..) => "o original · h copy here · p preview · Esc cancel",
+            Self::Reload => "y reload · Esc keep local",
+        }
+    }
+}
+
+impl Screen {
+    pub(super) fn ask_switch(&mut self, choice: Switch) {
+        let text = match &choice {
+            Switch::Busy(id) => format!("Task running. Switch to {id}?\n\nw  Wait for completion\ns  Stop this task, then switch\np  Read-only preview\nEsc  Cancel"),
+            Switch::Project(id, root) => format!("Open {id}\n\nCurrent project   {}\nSaved project     {root}\n\no  Continue in the saved project\nh  Copy chat into the current project\np  Read-only preview\nEsc  Cancel\n\nNo files or queued tasks are copied. Automatic approval resets.",self.cwd),
+            Switch::Reload => "Reload from disk and discard local changes to this chat, draft and queue?\nUse /saveas NAME to keep a separate copy first.".to_string(),
+        };
+        let mut view = OutputView::report("Switch session", text);
+        view.switch = Some(choice);
+        self.push_overlay(Overlay::Output(view));
+    }
+    pub(super) fn preview_chat(&mut self, id: &str) {
+        match store::load(id) {
+            Ok(file) => self.report("Read-only preview", store::export_markdown(&file)),
+            Err(e) => self.flash(e.to_string()),
+        }
+    }
+    pub(super) fn enter_project(&mut self, a: &Agent, sess: &mut SessionState) {
+        use crate::tools::PermissionMode;
+        if let Some(jobs) = &sess.jobs {
+            jobs.stop_all();
+        }
+        sess.jobs = a.ctx.jobs.clone();
+        self.mode = a.ctx.permission.get().min(PermissionMode::Edit);
+        a.ctx.permission.set(self.mode);
+        self.cwd = a.ctx.cwd.display().to_string();
+        self.git_branch = None;
+        self.customs = crate::agent::custom::discover(&a.ctx.cwd);
+        self.mentions = Default::default();
+        self.recent_sessions = Default::default();
+        self.hidden_chat = false;
+        self.pending_switch = None;
+        self.todos.clear();
+        self.last_task = None;
+        if let Some(cp) = &a.ctx.checkpointing {
+            cp.identify(&self.session_name);
+        }
+    }
+}
 
 /// Keep unsent content out of both conversation files and the search index.
 /// Only a session without a backing file needs its history kept here too.
@@ -11,6 +71,7 @@ pub(super) struct ParkedSession {
     queued: std::collections::VecDeque<super::state::FollowUp>,
     input: super::Input,
     history: Option<History>,
+    root: String,
 }
 
 fn stored(name: &str) -> bool {
@@ -22,18 +83,8 @@ fn stored(name: &str) -> bool {
 #[cfg(test)]
 use super::transcript::{TaskCheck, TaskStatus};
 
-pub(super) fn save_history(name: &str, agent: &Agent) -> Result<(), String> {
-    crate::agent::session::save(name, agent.history.system.as_deref(), &agent.history.msgs)
-        .map(|_| ())
-        .map_err(|error| format!("Could not save {name}. {error}"))
-}
-
 pub(super) fn name_taken(name: &str) -> bool {
-    crate::agent::session::sessions_dir().is_ok_and(|dir| {
-        ["json", "branch", "state"]
-            .iter()
-            .any(|ext| dir.join(format!("{name}.{ext}")).exists())
-    })
+    crate::agent::session::name_exists(name)
 }
 
 fn retry_hint(error: String) -> String {
@@ -42,9 +93,8 @@ fn retry_hint(error: String) -> String {
 
 impl Screen {
     pub(super) fn save_now(&mut self, agent: &Agent) -> Result<(), String> {
-        let result = self
-            .save_if_current(|| save_history(&self.session_name, agent))
-            .and(self.save_state());
+        self.cwd = agent.ctx.cwd.display().to_string();
+        let result = self.write_bundle(Some(agent), true);
         self.save_failed = result.is_err();
         if self.rewind_conflict {
             result
@@ -53,56 +103,20 @@ impl Screen {
         }
     }
 
-    pub(super) fn rewind_session(&mut self, agent: &mut Agent, tasks: usize) {
-        use crate::agent::console::{rewind_session, RewindOutcome};
-
-        match rewind_session(agent, tasks) {
-            RewindOutcome::NoCheckpoint => self.push_notice(
-                Level::Info,
-                "No tasks to rewind in this chat since launch. Use /undo to review files from other runs or chats. Ctrl+R then F4 branches from a saved question.",
-            ),
-            RewindOutcome::Failed(error) => {
-                // A multi-task restore may have applied some epochs before
-                // encountering an unreadable manifest or a locked file.
-                self.sync_undo(agent);
-                self.push_notice(Level::Error, error);
-                if let Err(error) = self.save_state() {
-                    self.saved(Err(error));
-                }
-            }
-            RewindOutcome::Rewound { oldest_epoch, summary, .. } => {
-                self.sync_undo(agent);
-                let draft = self.transcript.task_receipts()
-                    .find(|r| r.audit.epoch == Some(oldest_epoch) && !r.audit.queued && !r.audit.rewound)
-                    .map(|r| r.goal.clone());
-                self.transcript.archive_rewound(oldest_epoch);
-                self.state.dirty = true;
-                self.state.step = false;
-                self.last_task = None;
-                self.last_elapsed.set(None);
-                self.todos.clear();
-                if let Some(plan) = &agent.ctx.todos {
-                    plan.replace(Vec::new());
-                }
-                self.change_session(self.session_name.clone());
-                self.est_tokens = agent.history.estimate_tokens();
-                replay_history(self, agent);
-                if self.input.text.is_empty() && self.input.saved_draft().0.is_empty() {
-                    if let Some(text) = draft {
-                        self.input.set_text(text);
-                        self.draft_changed();
-                    }
-                }
-                self.push_notice(Level::Success, summary);
-                if let Err(error) = self.save_now(agent) {
-                    self.push_notice(Level::Warn, error);
-                }
-            }
+    pub(super) fn autosave(
+        &mut self,
+        agent: &Agent,
+        external: &impl Fn(&str, &Agent) -> Result<(), String>,
+    ) -> Result<(), String> {
+        if self.state.enabled {
+            self.write_bundle(Some(agent), false)
+        } else {
+            external(&self.session_name, agent)
         }
     }
 
     pub(super) fn ensure_saved(&mut self, agent: &Agent) -> Result<(), String> {
-        if self.save_failed && !self.rewind_conflict {
+        if self.save_failed || self.rewind_conflict {
             self.save_now(agent)?;
         }
         self.save_state()?;
@@ -127,7 +141,9 @@ impl Screen {
         let failed = result.is_err();
         if let Err(error) = result {
             self.queue_paused |= !self.queued.is_empty();
-            if !self.save_failed {
+            if self.rewind_conflict {
+                self.push_notice(Level::Warn, error);
+            } else if !self.save_failed {
                 self.push_notice(Level::Warn, retry_hint(error));
             }
         } else if self.save_failed {
@@ -154,6 +170,7 @@ impl Screen {
                 self.parked.insert(
                     old,
                     ParkedSession {
+                        root: self.cwd.clone(),
                         queued: pending,
                         input: draft,
                         history: self.state.pending_history.take(),
@@ -368,25 +385,10 @@ fn resume_target(screen: &Screen, prefix: &str) -> Result<String, String> {
     if matches!(screen.overlay, Some(super::Overlay::Sessions(_)))
         || prefix == screen.session_name
         || screen.parked.contains_key(prefix)
-        || stored(prefix)
     {
         return Ok(prefix.to_owned());
     }
-    let mut matches = crate::agent::session::list()
-        .into_iter()
-        .chain(screen.memory_sessions())
-        .filter(|name| name.starts_with(prefix));
-    let Some(name) = matches.next() else {
-        return Err(format!(
-            "No session matches {prefix}. Use /resume to choose one."
-        ));
-    };
-    if matches.any(|other| other != name) {
-        return Err(format!(
-            "More than one session matches {prefix}. Use the full name."
-        ));
-    }
-    Ok(name)
+    store::resolve_with(prefix, screen.memory_sessions())
 }
 
 pub(super) async fn resume_session(
@@ -399,40 +401,102 @@ pub(super) async fn resume_session(
     if name == screen.session_name {
         return Ok(());
     }
+    if screen.busy {
+        screen.ask_switch(Switch::Busy(name));
+        return Err("Choose when to switch".into());
+    }
+    open_target(screen, slot, sess, &name, None, false).await
+}
+
+pub(super) async fn open_target(
+    screen: &mut Screen,
+    slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
+    sess: &mut SessionState,
+    id: &str,
+    choice: Option<(&str, bool)>,
+    reload: bool,
+) -> Result<(), String> {
     let mut guard = slot.lock().await;
     let a = guard.as_mut().ok_or_else(|| BUSY_TEXT.to_string())?;
-    screen.ensure_saved(a)?;
-    if let Some(history) = screen
-        .parked
-        .get_mut(&name)
-        .and_then(|state| state.history.as_mut())
-    {
-        if stored(&name) {
+    let parked = screen.parked.get(id).and_then(|s| s.history.as_ref());
+    let from_memory = parked.is_some();
+    let (messages, project) = if let Some(history) = parked {
+        if stored(id) {
             return Err(format!(
-                "A saved session now uses {name}. Your local draft is still in memory."
+                "A saved session now uses {id}. Your local draft is still in memory."
             ));
         }
-        std::mem::swap(&mut a.history, history);
-    } else if let (None, error) = crate::agent::console::resume_exact(a, &name) {
-        return Err(error);
+        (history.msgs.clone(), Some(screen.parked[id].root.clone()))
+    } else {
+        let file = store::load(id).map_err(|e| format!("resume failed: {e}"))?;
+        let project = store::session_cwd(&file);
+        (file.messages, project)
+    };
+    let origin = project.as_deref().unwrap_or("Unknown project");
+    let different = project
+        .as_deref()
+        .is_none_or(|p| !store::same_project(Path::new(p), &a.ctx.cwd));
+    if different && choice.is_none() {
+        screen.ask_switch(Switch::Project(id.to_owned(), origin.into()));
+        return Err("Choose a project".into());
     }
-    if let Some(cp) = &a.ctx.checkpointing {
-        cp.identify(&name);
+    if choice.is_some_and(|(root, _)| root != origin) {
+        return Err("Project changed. Reopen the session.".into());
     }
-    a.reset_context_ledger();
-    if let Some(jobs) = &sess.jobs {
-        jobs.stop_all();
+    let copy = choice.is_some_and(|(_, copy)| copy);
+    let root = if copy || !different {
+        a.ctx.cwd.as_path()
+    } else {
+        Path::new(origin)
+    };
+    let mut next = a.for_project(&sess.cfg, root).map_err(|e| e.to_string())?;
+    next.history.msgs = messages;
+    if !reload {
+        screen.ensure_saved(a)?;
     }
+    let name = if copy {
+        store::copy_chat(
+            id,
+            None,
+            &next.ctx.cwd,
+            next.history.system.as_deref(),
+            &next.history.msgs,
+            &screen.parked.keys().cloned().collect::<Vec<_>>(),
+        )?
+    } else {
+        id.to_owned()
+    };
+    // Recheck after building the project context, before dropping the old view.
+    let _lock = store::lock().map_err(|e| e.to_string())?;
+    if from_memory && !copy {
+        if stored(&name) {
+            return Err("This ID was just taken. Your draft is still in memory.".into());
+        }
+    } else {
+        let current = store::load(&name).map_err(|e| e.to_string())?;
+        if current.messages != next.history.msgs
+            || store::session_cwd(&current)
+                .is_none_or(|p| !store::same_project(Path::new(&p), &next.ctx.cwd))
+        {
+            return Err("Session changed. Reopen it to review the latest conversation.".into());
+        }
+    }
+    if reload {
+        screen.input = super::Input::with_history(crate::agent::console::load_entries());
+        screen.queued.clear();
+        screen.state.reset_for_switch();
+        screen.save_failed = false;
+    }
+    *a = next;
     sess.session_name = name.clone();
     screen.change_session(name);
+    screen.enter_project(a, sess);
     screen.est_tokens = a.history.estimate_tokens();
     screen.transcript.clear();
-    screen.last_task = None;
     replay_history(screen, a);
     if screen.state.enabled {
-        screen.restore_state(a);
+        screen.restore_state_locked(a);
     }
-    drop(guard);
     screen.restore_reading_position();
     Ok(())
 }
@@ -440,6 +504,7 @@ pub(super) async fn resume_session(
 /// Export the live conversation as markdown (same shape as `kazi export`).
 pub(super) fn export_session(agent: &Agent, sess: &SessionState, arg: &str) -> String {
     let file = crate::agent::session::SessionFile {
+        meta: Default::default(),
         version: 1,
         name: sess.session_name.clone(),
         system: agent.history.system.clone(),
@@ -452,6 +517,7 @@ pub(super) fn export_session(agent: &Agent, sess: &SessionState, arg: &str) -> S
     } else {
         std::path::PathBuf::from(arg)
     };
+    let path = agent.ctx.cwd.join(path);
     match std::fs::write(&path, md) {
         Ok(()) => format!("exported session to {}", path.display()),
         Err(e) => format!("export failed: {e}"),
@@ -489,6 +555,7 @@ pub(super) fn export_task(screen: &Screen, arg: &str) -> String {
     } else {
         std::path::PathBuf::from(path)
     };
+    let path = Path::new(&screen.cwd).join(path);
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     #[cfg(unix)]
@@ -619,12 +686,43 @@ mod tests {
             screen.current_task = id;
             screen.last_task = Some(goal.into());
             screen.audit.epoch = Some(epoch);
+            screen.audit.boundary = Some((id as usize - 1, 0));
             screen.transcript.push_user(goal);
             screen.show_task_result(TaskStatus::Completed, None);
         }
         screen.input.set_text("unsent".into());
         screen.search.query = "removed".into();
-        screen.rewind_session(&mut agent, 1);
+        screen.save_now(&agent).unwrap();
+        let mut session = SessionState {
+            cfg: Default::default(),
+            model: None,
+            provider: None,
+            session_name: name.clone(),
+            config_file: None,
+            jobs: None,
+        };
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let slot = Arc::new(tokio::sync::Mutex::new(Some(agent)));
+        run_command(
+            "rewind 1",
+            &mut screen,
+            &slot,
+            &mut session,
+            &Default::default(),
+            &Default::default(),
+            &tx,
+        )
+        .await;
+        let mut agent = slot.lock().await.take().unwrap();
+        assert_eq!(agent.history.msgs_len(), 2);
+        use super::super::overlay::rewind::{Action, Scope};
+        screen.handle_history_action(&mut agent, Action::Review(1), &Default::default(), &session);
+        screen.handle_history_action(
+            &mut agent,
+            Action::Apply(1, Scope::Chat),
+            &Default::default(),
+            &session,
+        );
         assert_eq!(agent.history.msgs_len(), 1);
         assert!(screen_text(&screen).contains("keep me"));
         assert!(!screen_text(&screen).contains("removed prompt"));
@@ -679,8 +777,9 @@ mod tests {
         screen.transcript.push_user("original");
         screen.last_task = Some("original".into());
         screen.input.set_text("my draft".into());
-        screen.rewind_session(&mut agent, 1);
-        assert!(screen_text(&screen).contains("Ctrl+R") && screen_text(&screen).contains("F4"));
+        screen.open_history_review(&agent);
+        assert!(matches!(screen.overlay, Some(Overlay::Rewind(_))));
+        screen.close_overlay();
         let root = std::env::temp_dir().join(format!(
             "rewind-failure-{}-{}",
             std::process::id(),
@@ -697,8 +796,9 @@ mod tests {
         // This directory cannot be removed by the checkpoint's file restore.
         std::fs::create_dir(&path).unwrap();
         agent.ctx.checkpointing = Some(cp);
-        screen.rewind_session(&mut agent, 1);
-        assert!(screen_text(&screen).contains("Rewind incomplete"));
+        screen.open_history_review(&agent);
+        screen.close_overlay();
+        assert!(path.is_dir());
         assert!(screen_text(&screen).contains("original"));
         assert_eq!(agent.history.msgs_len(), 1);
         assert_eq!(screen.input.text, "my draft");

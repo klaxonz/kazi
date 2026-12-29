@@ -69,6 +69,16 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
             ("F5 /tasks", "task history, changes and details"),
             ("/queue", "edit, reorder, remove or pause follow-ups"),
             ("/save", "retry saving this conversation"),
+            (
+                "/saveas",
+                "save an independent copy · /reload reads the disk copy",
+            ),
+            ("/clear", "hide or restore the chat view"),
+            (
+                "F12 in sessions",
+                "manage names, branches, exports and archives",
+            ),
+            ("/undo restore", "review the most recent file recovery"),
             ("Ctrl+C", "stop the current task or quit when idle"),
             ("Ctrl+D", "delete forward or quit on empty input"),
         ],

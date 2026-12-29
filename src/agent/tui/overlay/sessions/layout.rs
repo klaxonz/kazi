@@ -92,6 +92,29 @@ fn preview(s: &Sessions, width: usize, height: usize, theme: Theme) -> Vec<Line<
         .into_iter()
         .map(|name| Line::styled(name, theme.heading_style()))
         .collect();
+    if s.project.is_some() && !s.is_memory_only(&row.name) {
+        let active = if row.meta.active > 0 {
+            row.meta.active / 1_000_000_000
+        } else {
+            row.saved_at
+        };
+        let viewed = s
+            .viewed
+            .get(&row.name)
+            .map(|t| age(*t))
+            .unwrap_or_else(|| "never".into());
+        lines.push(Line::styled(
+            theme.clip(
+                &format!(
+                    "Active {} · viewed {viewed} · saved {}",
+                    age(active),
+                    age(row.saved_at)
+                ),
+                width,
+            ),
+            dim,
+        ));
+    }
     if s.is_memory_only(&row.name) {
         lines.push(Line::default());
         for line in wrap_identifier("Unsent work is kept in this window only.", width, 2) {
@@ -314,11 +337,7 @@ pub(super) fn draw(
                 format!("{} of {count}{suffix}", s.cursor + 1)
             })
         });
-    let title = if s.favorites_only {
-        "Starred sessions"
-    } else {
-        "Sessions"
-    };
+    let title = s.group_label();
     let page = ui::Collection::draw(
         f,
         screen,
@@ -378,7 +397,7 @@ pub(super) fn draw(
     let rows: Vec<_> = s.matching_rows().skip(start).take(shown).collect();
     let names: Vec<_> = rows
         .iter()
-        .map(|row| sanitize_terminal(&row.name))
+        .map(|row| sanitize_terminal(row.title()).replace(['\n', '\r'], " "))
         .collect();
     let name_w = names
         .iter()
@@ -391,7 +410,13 @@ pub(super) fn draw(
     let labels = labels(&names, name_w, theme.glyphs.ellipsis);
     for (i, (row, short)) in rows.iter().zip(labels).enumerate() {
         let selected = start + i == s.cursor;
-        let marker = if selected { theme.glyphs.prompt } else { " " };
+        let marker = if s.marked.contains(&row.name) {
+            "+"
+        } else if selected {
+            theme.glyphs.prompt
+        } else {
+            " "
+        };
         let star = if s.favorites.contains(&row.name) && !s.is_memory_only(&row.name) {
             if ascii {
                 "*"
@@ -410,7 +435,7 @@ pub(super) fn draw(
         line.push_span(" ".repeat(pad));
         let unsent = s.parked.contains(&row.name) || s.is_memory_only(&row.name);
         if row.name == s.current {
-            line.push_span("Current  ");
+            line.push_span(if s.running { "Running  " } else { "Current  " });
         }
         if let Some(&label) = s
             .pending
@@ -428,6 +453,15 @@ pub(super) fn draw(
             ));
         } else if unsent && line.width() + 6 < usize::from(list.width) {
             line.push_span("Unsent  ");
+        }
+        if row.meta.archived {
+            line.push_span("Archived  ");
+        }
+        if let Some(branch) = s.branches.get(&row.name) {
+            line.push_span(format!(
+                "From {}  ",
+                theme.clip(&sanitize_terminal(&branch.parent), 12)
+            ));
         }
         let room = usize::from(list.width).saturating_sub(line.width() + 1);
         if let Some(hit) = s.snippets.get(&row.name) {

@@ -120,12 +120,17 @@ pub(super) fn runs_on_selection(verb: &str) -> bool {
 }
 
 impl Screen {
-    fn review_file_restore(&mut self, agent: &Agent, tasks: usize) {
+    fn review_file_restore(&mut self, agent: &Agent, tasks: usize, scope: &str) {
         let Some(cp) = &agent.ctx.checkpointing else {
             self.push_notice(Level::Info, "No checkpoints · nothing to undo");
             return;
         };
-        match cp.preview_undo(tasks) {
+        let result = match scope {
+            "--all" => cp.preview_undo(tasks),
+            "restore" => cp.preview_recovery(),
+            _ => cp.preview_current(tasks),
+        };
+        match result {
             Err(error) => self.push_notice(
                 Level::Error,
                 format!("Cannot preview file changes · {error}"),
@@ -147,7 +152,14 @@ impl Screen {
         let Some(cp) = &agent.ctx.checkpointing else {
             return;
         };
-        let result = cp.apply_undo(&panel.preview);
+        let preview = panel.preview.clone();
+        let result = (|| {
+            let _guard = crate::agent::session::lock()?;
+            if self.state.enabled {
+                self.check_current().map_err(std::io::Error::other)?;
+            }
+            cp.apply_undo(&preview)
+        })();
         self.close_overlay();
         let changes = match result {
             Err(error) => {
@@ -180,13 +192,20 @@ impl Screen {
             summary.push("Skipped empty checkpoints".into());
         }
         summary.extend(failures);
-        summary.push("Chat history unchanged".into());
+        summary.push("Chat history unchanged · /undo restore to reverse file changes".into());
         if summary.len() > 5 {
             self.report("Undo file changes", summary.join("\n"));
         } else {
             self.push_notice(level, summary.join(" · "));
         }
         self.sync_undo(agent);
+        for panel in self.overlay.iter_mut().chain(&mut self.overlay_parents) {
+            if let Overlay::Receipt(panel) = panel {
+                if let Some(receipt) = self.transcript.task_receipt(panel.id) {
+                    panel.refresh(receipt);
+                }
+            }
+        }
         if let Err(error) = self.save_state() {
             self.saved(Err(error));
         }
@@ -211,48 +230,14 @@ impl Screen {
         sess: &mut SessionState,
         name: String,
     ) -> Result<(), String> {
-        self.save_state()?;
-        let old = sess.session_name.clone();
-        let kept = super::session::name_taken(&old);
-        if kept
-            || agent.history.msgs_len() > 0
-            || self.state.persist_queue
-            || self.transcript.last_task_receipt().is_some()
-        {
-            if let Err(e) = crate::agent::session::save_as_new(
-                &old,
-                &name,
-                agent.history.system.as_deref(),
-                &agent.history.msgs,
-            ) {
-                return Err(format!("Still saving as {old} · {e}"));
-            }
+        let old = self.state.title.replace(name.clone());
+        if let Err(e) = self.save_now(agent) {
+            self.state.title = old;
+            return Err(e);
         }
-        if let Some(cp) = agent.ctx.checkpointing.as_ref() {
-            cp.identify(&name);
-        }
-        sess.session_name.clone_from(&name);
-        self.transcript.rename_heading(&old, &name);
-        if kept {
-            self.previous_session = Some(old.clone());
-        }
-        self.session_name.clone_from(&name);
-        self.rewind_conflict = false;
-        let persist_queue = self.state.persist_queue;
-        self.state.reset_for_switch();
-        self.state.persist_queue = persist_queue;
-        self.state.dirty = true;
-        self.queue_changed();
-        self.save_failed = false;
-        if let Err(error) = self.save_state() {
-            self.saved(Err(error));
-            return Ok(());
-        }
-        self.flash(if kept {
-            format!("Saving as {name} · kept {old}")
-        } else {
-            format!("Saving as {name}")
-        });
+        self.transcript
+            .rename_heading(old.as_deref().unwrap_or(&sess.session_name), &name);
+        self.flash(format!("Renamed to {name}"));
         Ok(())
     }
 
@@ -279,6 +264,16 @@ impl Screen {
         if value.replace(' ', "-") != name {
             return Err("Use up to 32 characters without filename punctuation".into());
         }
+        if let Some(id) = panel.target.clone().filter(|id| id != &self.session_name) {
+            crate::agent::session::update_meta(&id, |meta| meta.title = Some(name.clone()))?;
+            self.close_overlay();
+            if let Some(Overlay::Sessions(browser)) = &mut self.overlay {
+                if let Some(row) = browser.rows.iter_mut().find(|r| r.name == id) {
+                    row.meta.title = Some(name);
+                }
+            }
+            return Ok(());
+        }
         if panel.field == Field::Branch {
             return self
                 .create_history_branch(slot, sess, session_allows, Some(&name))
@@ -287,7 +282,7 @@ impl Screen {
         let guard = slot.lock().await;
         let agent = guard.as_ref().ok_or_else(|| BUSY_TEXT.to_owned())?;
         self.rename_session(agent, sess, name)?;
-        self.close_overlay();
+        self.close_all_overlays();
         Ok(())
     }
 
@@ -299,10 +294,19 @@ impl Screen {
                 .map_err(|error| format!("Cannot open {source} · {error}"))
         };
         match snapshot {
-            Ok(file) => self.push_overlay(Overlay::Branch(overlay::BranchPoint::new(
-                source.into(),
-                file.messages,
-            ))),
+            Ok(file) => {
+                let project = crate::agent::session::session_cwd(&file)
+                    .unwrap_or_else(|| "Unknown project".into());
+                let mut panel = overlay::BranchPoint::new(source.into(), file.messages);
+                if !crate::agent::session::same_project(
+                    std::path::Path::new(&project),
+                    std::path::Path::new(&self.cwd),
+                ) {
+                    panel.alternative = Some(self.cwd.clone());
+                }
+                panel.project = project;
+                self.push_overlay(Overlay::Branch(panel));
+            }
             Err(error) => {
                 if let Some(Overlay::Sessions(browser)) = &mut self.overlay {
                     browser.show_error(error);
@@ -331,10 +335,12 @@ impl Screen {
                 let Some(Overlay::Branch(panel)) = self.overlay_parents.last() else {
                     return Ok(());
                 };
-                if panel.source != self.session_name || agent.history.msgs != panel.messages {
-                    return Err("Conversation changed · reopen the branch picker".into());
+                if panel.live {
+                    if panel.source != self.session_name || agent.history.msgs != panel.messages {
+                        return Err("Conversation changed · reopen the branch picker".into());
+                    }
+                    self.save_now(agent)?;
                 }
-                self.save_now(agent)?;
             }
             self.ensure_saved(agent)?;
         }
@@ -350,17 +356,34 @@ impl Screen {
         reserved.push(self.session_name.clone());
         let selection = panel.before();
         let draft = selection.map(|(_, text)| text.to_owned());
+        let project = panel.project.clone();
+        let root = std::path::Path::new(&project);
+        let target = slot
+            .lock()
+            .await
+            .as_ref()
+            .ok_or(BUSY_TEXT)?
+            .for_project(&sess.cfg, root)
+            .map_err(|e| e.to_string())?;
         let branch = crate::agent::session::branch_snapshot(
             &panel.source,
             selection.map(|(index, _)| index),
             requested,
             &reserved,
             &panel.messages,
+            Some((root, target.history.system.as_deref())),
         );
         let branch = branch.map_err(|e| format!("Could not branch · {e}"))?;
-        resume_session(self, slot, sess, &branch.name)
-            .await
-            .map_err(|e| format!("Saved {} · {e}", branch.name))?;
+        super::session::open_target(
+            self,
+            slot,
+            sess,
+            &branch.name,
+            Some((&project, false)),
+            false,
+        )
+        .await
+        .map_err(|e| format!("Saved {} · {e}", branch.name))?;
         session_allows
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -394,7 +417,15 @@ pub(super) async fn run_command(
     if screen.busy
         && matches!(
             verb_key.as_str(),
-            "model" | "provider" | "retry" | "compact" | "output" | "rename" | "branch"
+            "model"
+                | "provider"
+                | "retry"
+                | "compact"
+                | "output"
+                | "rename"
+                | "branch"
+                | "reload"
+                | "saveas"
         )
     {
         screen.push_notice(Level::Warn, BUSY_TEXT);
@@ -571,26 +602,117 @@ pub(super) async fn run_command(
             screen.set_preference(sess, Preference::Sidebar(next));
         }
         "exit" | "quit" => screen.request_exit(),
-        "new" | "clear" => {
-            let topic = if verb_key == "new" && !arg.is_empty() {
-                Some(arg)
+        "clear" => {
+            let guard = slot.lock().await;
+            let Some(a) = guard.as_ref() else {
+                screen.flash(BUSY_TEXT);
+                return None;
+            };
+            screen.transcript.clear_view();
+            screen.hidden_chat = !screen.hidden_chat;
+            if screen.hidden_chat {
+                screen.flash("View cleared · /clear restores chat");
             } else {
-                None
+                super::session::replay_history(screen, a);
+            }
+            screen.scroll_to_bottom();
+        }
+        "stay" => {
+            screen.pending_switch = None;
+            screen.flash("Switch cancelled");
+        }
+        "reload" => screen.ask_switch(super::session::Switch::Reload),
+        "saveas" => {
+            let name = match screen.available_name(arg) {
+                Ok(n) => n,
+                Err(e) => {
+                    screen.flash(e);
+                    return None;
+                }
             };
             let mut guard = slot.lock().await;
             let Some(a) = guard.as_mut() else {
-                drop(guard);
-                screen.show_text(BUSY_TEXT);
+                screen.flash(BUSY_TEXT);
                 return None;
             };
-            if let Err(error) = screen.ensure_saved(a) {
-                screen.push_notice(Level::Warn, error);
+            let next = match a.for_project(&sess.cfg, &a.ctx.cwd) {
+                Ok(mut n) => {
+                    n.history.msgs = a.history.msgs.clone();
+                    n
+                }
+                Err(e) => {
+                    screen.flash(e.to_string());
+                    return None;
+                }
+            };
+            let conflict = screen.rewind_conflict;
+            if !conflict {
+                if let Err(e) = screen.ensure_saved(a) {
+                    screen.push_notice(Level::Warn, e);
+                    return None;
+                }
+            }
+            let result = crate::agent::session::copy_chat(
+                &screen.session_name,
+                Some(&name),
+                &a.ctx.cwd,
+                next.history.system.as_deref(),
+                &a.history.msgs,
+                &[],
+            );
+            if let Err(e) = result {
+                screen.push_notice(Level::Warn, e);
                 return None;
             }
-            if let Some(jobs) = &sess.jobs {
-                jobs.stop_all();
+            *a = next;
+            sess.session_name = name.clone();
+            if conflict {
+                screen.session_name = name;
+                screen.rewind_conflict = false;
+                screen.save_failed = false;
+                screen.state.adopt_copy(&screen.session_name);
+                screen.queue_paused = true;
+                if let Err(e) = screen.save_state() {
+                    screen.saved(Err(e));
+                }
+            } else {
+                screen.change_session(name);
+                screen.transcript.clear();
+                super::session::replay_history(screen, a);
+                if screen.state.enabled {
+                    screen.restore_state(a);
+                }
             }
-            let (base, _) = console::start_new_session(a, topic);
+            screen.enter_project(a, sess);
+            session_allows
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+            screen.flash("Independent copy saved · original kept");
+        }
+        "new" => {
+            let mut guard = slot.lock().await;
+            let Some(a) = guard.as_mut() else {
+                screen.flash(BUSY_TEXT);
+                return None;
+            };
+            let next = match a.for_project(&sess.cfg, &a.ctx.cwd) {
+                Ok(a) => a,
+                Err(e) => {
+                    screen.flash(e.to_string());
+                    return None;
+                }
+            };
+            if let Err(e) = screen.ensure_saved(a) {
+                screen.push_notice(Level::Warn, e);
+                return None;
+            }
+            let topic = console::slugify(arg);
+            let base = if topic.is_empty() {
+                crate::agent::session::default_name()
+            } else {
+                topic
+            };
             let mut name = base.clone();
             let mut suffix = 2;
             while name == screen.session_name
@@ -600,12 +722,19 @@ pub(super) async fn run_command(
                 name = format!("{base}-{suffix}");
                 suffix += 1;
             }
-            if let Some(cp) = &a.ctx.checkpointing {
-                cp.identify(&name);
+            if !arg.is_empty() && screen.state.enabled {
+                if let Err(e) =
+                    crate::agent::session::save(&name, next.history.system.as_deref(), &[])
+                {
+                    screen.push_notice(Level::Error, e.to_string());
+                    return None;
+                }
             }
-            screen.est_tokens = a.history.estimate_tokens();
+            *a = next;
             sess.session_name = name.clone();
             screen.change_session(name);
+            screen.enter_project(a, sess);
+            screen.est_tokens = a.history.estimate_tokens();
             screen.transcript.clear();
             session_allows
                 .lock()
@@ -614,8 +743,6 @@ pub(super) async fn run_command(
             if screen.state.enabled {
                 screen.restore_state(a);
             }
-            drop(guard);
-            screen.last_task = None;
             screen.scroll_to_bottom();
         }
         "save" => {
@@ -663,76 +790,20 @@ pub(super) async fn run_command(
             return None;
         }
         "branch" => {
-            if arg == "--from" {
-                screen.choose_branch_point(&sess.session_name);
+            let guard = slot.lock().await;
+            let Some(agent) = guard.as_ref() else {
+                screen.flash(BUSY_TEXT);
                 return None;
-            }
-            if arg.is_empty() {
-                let guard = slot.lock().await;
-                let Some(agent) = guard.as_ref() else {
-                    screen.flash(BUSY_TEXT);
-                    return None;
-                };
-                let mut panel = overlay::BranchPoint::new(
-                    sess.session_name.clone(),
-                    agent.history.msgs.clone(),
-                );
-                panel.live = true;
-                screen.push_overlay(Overlay::Branch(panel));
-                return None;
-            }
-            let requested = console::slugify(arg);
-            if requested.is_empty() {
-                screen.show_text("that name has no usable characters — try letters or digits");
-                return None;
-            }
-            let source = {
-                let mut guard = slot.lock().await;
-                let Some(a) = guard.as_mut() else {
-                    drop(guard);
-                    screen.show_text(BUSY_TEXT);
-                    return None;
-                };
-                // The branch must copy exactly what is on screen, so force a
-                // snapshot even when autosave has not run since the last turn.
-                if let Err(error) = screen.save_now(a) {
-                    drop(guard);
-                    screen.push_notice(Level::Warn, error);
-                    return None;
-                }
-                sess.session_name.clone()
             };
-            let reserved: Vec<String> = screen.parked.keys().cloned().collect();
-            let info = match crate::agent::session::branch_avoiding(
-                &source,
-                Some(&requested),
-                &reserved,
-            ) {
-                Ok(info) => info,
-                Err(error) => {
-                    screen
-                        .push_notice(Level::Warn, format!("Could not branch `{source}`. {error}"));
-                    return None;
-                }
-            };
-            let name = info.name.clone();
-            match resume_session(screen, slot, sess, &name).await {
-                Ok(()) => {
-                    // a branch is a different conversation: approvals granted
-                    // in the source must not carry over
-                    session_allows
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .clear();
-                    screen.flash(format!("Branched from {source}"));
-                }
-                Err(error) => {
-                    screen.push_notice(Level::Error, error);
-                    screen.push_notice(
-                        Level::Info,
-                        format!("branch `{name}` is saved; /resume {name} opens it"),
-                    );
-                }
+            let mut panel =
+                overlay::BranchPoint::new(sess.session_name.clone(), agent.history.msgs.clone());
+            panel.live = true;
+            panel.project = agent.ctx.cwd.display().to_string();
+            screen.push_overlay(Overlay::Branch(panel));
+            if !arg.is_empty() && arg != "--from" {
+                let mut editor = Editor::new(Field::Branch);
+                editor.paste(arg);
+                screen.push_overlay(Overlay::Edit(editor));
             }
         }
         "compact" => {
@@ -758,7 +829,9 @@ pub(super) async fn run_command(
             if arg.is_empty() {
                 screen.open_sessions(bg_tx, "");
             } else if let Err(error) = resume_session(screen, slot, sess, arg).await {
-                screen.push_notice(Level::Error, error);
+                if !matches!(screen.overlay, Some(Overlay::Output(_))) {
+                    screen.push_notice(Level::Error, error);
+                }
             } else if previous != sess.session_name {
                 session_allows
                     .lock()
@@ -912,6 +985,11 @@ pub(super) async fn run_command(
             }
         }
         "undo" => {
+            let (scope, arg) = match arg.split_once(' ').unwrap_or((arg, "")) {
+                ("--all", rest) => ("--all", rest),
+                ("restore", "") => ("restore", ""),
+                _ => ("", arg),
+            };
             let tasks = if arg.is_empty() {
                 1
             } else {
@@ -925,7 +1003,7 @@ pub(super) async fn run_command(
             };
             let guard = slot.lock().await;
             if let Some(agent) = guard.as_ref() {
-                screen.review_file_restore(agent, tasks);
+                screen.review_file_restore(agent, tasks, scope);
             } else {
                 screen.flash(BUSY_TEXT);
             }
@@ -948,12 +1026,19 @@ pub(super) async fn run_command(
                 screen.show_text(BUSY_TEXT);
                 return None;
             };
-            if screen.rewind_conflict && tasks.is_some() {
-                screen.push_notice(Level::Warn, super::rewind::CHANGED);
-            } else if let Some(n) = tasks {
-                screen.rewind_session(a, n);
+            let count = a
+                .history
+                .msgs
+                .iter()
+                .filter(|m| m.role == crate::llm::Role::User)
+                .count();
+            if tasks.is_some_and(|n| n > count) {
+                screen.flash(format!("Only {count} questions in this chat"));
             } else {
                 screen.open_history_review(a);
+                if let (Some(n), Some(Overlay::Rewind(review))) = (tasks, &mut screen.overlay) {
+                    review.panel.select(count - n);
+                }
             }
         }
         "init" => {
@@ -1144,21 +1229,7 @@ pub(super) async fn run_command(
                 }
             } else if matches!(lower.as_str(), "persist on" | "persist off") {
                 let on = lower == "persist on";
-                if on
-                    && screen.state.enabled
-                    && screen.busy
-                    && !crate::agent::session::sessions_dir()
-                        .is_ok_and(|dir| dir.join(format!("{}.json", screen.session_name)).exists())
-                {
-                    if let Err(error) = crate::agent::session::save(&screen.session_name, None, &[])
-                    {
-                        screen.push_notice(
-                            Level::Warn,
-                            format!("Could not create a session for the queue. {error}"),
-                        );
-                        return None;
-                    }
-                } else if on && screen.state.enabled && !screen.busy {
+                if on && screen.state.enabled && !screen.busy {
                     let guard = slot.lock().await;
                     if let Some(agent) = guard.as_ref() {
                         if let Err(error) = screen.save_now(agent) {

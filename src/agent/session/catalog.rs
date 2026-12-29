@@ -29,6 +29,16 @@ pub(crate) struct Record {
 }
 
 impl Record {
+    fn activity(&self) -> u128 {
+        if self.summary.meta.active > 0 {
+            self.summary.meta.active as u128
+        } else {
+            self.modified
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        }
+    }
     fn read(path: &Path, name: String, modified: SystemTime, size: u64) -> Self {
         let file = std::fs::read(path)
             .ok()
@@ -39,6 +49,7 @@ impl Record {
         let unreadable = file.is_none();
         let mut turns = Vec::new();
         let mut summary = SessionSummary {
+            meta: Default::default(),
             name,
             messages: 0,
             saved_at: modified
@@ -51,6 +62,8 @@ impl Record {
         let branch = read_branch_file(&path.with_extension("branch"));
         if let Some(file) = file {
             summary.cwd = session_cwd(&file);
+            summary.meta = file.meta.clone();
+            summary.saved_at = file.saved_at;
             summary.messages = file.messages.len();
             for message in file.messages {
                 if matches!(message.role, Role::User | Role::Assistant) {
@@ -125,8 +138,8 @@ fn mutate(dir: &Path, edit: impl FnOnce(&mut Vec<Record>)) -> Result<(), Session
 fn sort_rows(rows: &mut [Record]) {
     rows.sort_unstable_by(|left, right| {
         right
-            .modified
-            .cmp(&left.modified)
+            .activity()
+            .cmp(&left.activity())
             .then_with(|| left.summary.name.cmp(&right.summary.name))
     });
 }
@@ -269,6 +282,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("test.json");
         let mut file = SessionFile {
+            meta: Default::default(),
             version: 1,
             name: "test".into(),
             saved_at: 0,
@@ -297,6 +311,7 @@ mod tests {
 
     fn session(dir: &Path, name: &str, user: &str) {
         let file = SessionFile {
+            meta: Default::default(),
             version: 1,
             name: name.into(),
             saved_at: 0,
@@ -429,6 +444,7 @@ mod tests {
         // a parseable but unknown future format is listed without indexing
         // its messages (resume/save/branch refuse it elsewhere)
         let future_file = SessionFile {
+            meta: Default::default(),
             version: 1,
             name: "alpha".into(),
             saved_at: 0,

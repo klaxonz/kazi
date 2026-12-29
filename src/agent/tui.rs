@@ -36,6 +36,7 @@ mod session;
 mod settings;
 mod shortcuts;
 mod state;
+pub(super) use state::validate_saved_state;
 mod theme;
 mod transcript;
 mod ui;
@@ -206,6 +207,8 @@ struct Screen {
     queue_paused: bool,
     parked: BTreeMap<String, session::ParkedSession>,
     previous_session: Option<String>,
+    pending_switch: Option<String>,
+    hidden_chat: bool,
     reading_marks: BTreeMap<String, session::ReadingMark>,
     state: state::State,
     audit: transcript::TaskAudit,
@@ -377,6 +380,8 @@ impl Screen {
             queue_paused: false,
             parked: BTreeMap::new(),
             previous_session: None,
+            pending_switch: None,
+            hidden_chat: false,
             reading_marks: BTreeMap::new(),
             state: state::State::default(),
             audit: transcript::TaskAudit::default(),
@@ -1070,7 +1075,10 @@ impl Screen {
         match super::console::pending_command(&self.input.text) {
             Some(token) => {
                 let rows = overlay::command_rows(token, &self.customs);
-                if rows.len() == 1 && rows[0].0.split_whitespace().next() == Some(token) {
+                if rows
+                    .iter()
+                    .any(|(row, _)| row.split_whitespace().next() == Some(token))
+                {
                     Vec::new()
                 } else {
                     rows

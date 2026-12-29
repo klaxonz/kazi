@@ -26,7 +26,7 @@ struct Selection {
 }
 
 pub(super) const CHANGED: &str =
-    "Saved chat changed. Use /rename <new-name> to keep your local copy.";
+    "Session changed on disk. /saveas NAME keeps local work · /reload discards local changes · Esc cancels.";
 const UNMATCHED: &str = "No matching file history for these turns. You can still rewind the chat.";
 
 impl HistoryReview {
@@ -93,6 +93,14 @@ impl HistoryReview {
             Err(reason) => (None, Some(reason)),
         };
         self.panel.set_review(paths, None, disabled);
+        if let Some(p) = &preview {
+            self.panel.set_diffs(
+                p.epochs
+                    .iter()
+                    .flat_map(|e| e.diffs.iter().cloned())
+                    .collect(),
+            );
+        }
         self.selection = Some(Selection {
             index,
             cut,
@@ -105,17 +113,6 @@ impl HistoryReview {
 }
 
 impl Screen {
-    pub(super) fn save_if_current(
-        &self,
-        save: impl FnOnce() -> Result<(), String>,
-    ) -> Result<(), String> {
-        if self.rewind_conflict {
-            Err(CHANGED.into())
-        } else {
-            save()
-        }
-    }
-
     pub(super) fn open_history_review(&mut self, agent: &Agent) {
         let messages = &agent.history.msgs;
         let questions: Vec<_> = messages
@@ -224,6 +221,8 @@ impl Screen {
             None
         };
         self.save_state()?;
+        let guard = session::lock().map_err(|e| e.to_string())?;
+        self.check_current()?;
         // Avoid creating a recovery copy for a preview that is already stale.
         // apply_undo rechecks after the backup is durable, under its write lock.
         if let (Scope::Both, Some((cp, preview))) = (scope, files) {
@@ -265,6 +264,7 @@ impl Screen {
             if let Some(cp) = &agent.ctx.checkpointing {
                 cp.exclude_from_rewind(&s.epochs);
             }
+            self.state.snapshot = session::snapshot(&self.session_name)?;
             agent.history.truncate_to(s.cut);
             agent.reset_context_ledger();
             self.transcript.archive_history_cut(s.cut);
@@ -289,7 +289,15 @@ impl Screen {
         } else {
             format!("{summary} · Chat unchanged")
         };
-        self.push_notice(Level::Success, note);
+        drop(guard);
+        self.push_notice(
+            Level::Success,
+            if restored > 0 {
+                format!("{note} · /undo restore for files")
+            } else {
+                note
+            },
+        );
         if let Err(error) = self.save_state() {
             self.saved(Err(error));
         }
@@ -328,6 +336,9 @@ mod tests {
                 let cp = Arc::new(Checkpointing::new(root.join("store")));
                 cp.identify(&name);
                 agent.ctx.checkpointing = Some(cp.clone());
+                if let Ok(file) = session::load(&name) {
+                    agent.history.msgs = file.messages;
+                }
                 screen.restore_state(&agent);
                 (screen, agent, cp)
             };
@@ -480,6 +491,22 @@ mod tests {
     }
 
     #[test]
+    fn failed_recovery_storage_preserves_both_chat_and_manual_edits() {
+        let mut case = Case::restart("backup-error");
+        let path = case.root.join("notes");
+        fs::write(&path, "later independent edit").unwrap();
+        fs::write(case.root.join("store/recovery"), "unavailable").unwrap();
+        case.select(1);
+        case.act(Action::Apply(1, Scope::Both));
+        assert_eq!(case.saved_len(), 6);
+        assert_eq!(case.file(), "later independent edit");
+        assert!(
+            matches!(&case.screen.overlay,Some(Overlay::Rewind(r)) if r.panel.error.as_deref().is_some_and(|s|s.contains("Backup failed")))
+        );
+        assert_eq!(session::load(&case.backup()).unwrap().messages.len(), 6);
+    }
+
+    #[test]
     fn stale_workspace_or_chat_never_trims_the_chat_or_overwrites_external_changes() {
         let mut case = Case::restart("changed-file");
         case.select(1);
@@ -492,7 +519,12 @@ mod tests {
         assert!(case.screen.overlay.is_some());
         let mut case = Case::restart("changed-chat");
         case.select(1);
-        session::save(&case.sess.session_name, None, &[Message::user("new")]).unwrap();
+        session::save_checked(
+            &session::load(&case.sess.session_name).unwrap(),
+            None,
+            &[Message::user("new")],
+        )
+        .unwrap();
         case.act(Action::Apply(1, Scope::Files));
         assert_eq!(case.file(), "modified");
         assert!(case.screen.save_now(&case.agent).is_err());

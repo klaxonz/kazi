@@ -32,6 +32,9 @@ fn command_tab_completes_unique_prefix_to_the_real_name() {
 #[test]
 fn command_selection_only_submits_views() {
     let mut s = test_screen();
+    s.input.set_text("/save".into());
+    assert!(!s.accept_suggestion());
+    assert_eq!(s.input.submit().as_deref(), Some("/save"));
     for (prefix, verb) in [
         ("/res", "/resume"),
         ("/mo", "/model"),
@@ -457,6 +460,13 @@ async fn tui_commands_cover_the_shared_command_set() {
     ] {
         let before = screen_text(&screen);
         let follow = run_command(cmd, &mut screen, &slot, &mut sess, &allows, &perm, &bg_tx).await;
+        if cmd == "resume" {
+            // The list loads independently of the later compaction task.
+            assert!(matches!(
+                bg_rx.recv().await,
+                Some(BackgroundEvent::SessionsReady(..))
+            ));
+        }
         if cmd == "tasks context" {
             assert!(matches!(screen.overlay.take(), Some(Overlay::Tasks(_))));
             assert_eq!(screen_text(&screen), before);
@@ -754,7 +764,7 @@ fn history_branch_moves_first_question_to_draft_and_keeps_source() {
 }
 
 #[test]
-fn rename_repoints_autosave_and_keeps_the_old_file() {
+fn rename_preserves_identity_and_has_only_one_file() {
     let rt = tokio::runtime::Runtime::new().unwrap();
     rt.block_on(async {
         let slot = Arc::new(tokio::sync::Mutex::new(Some(stub_agent())));
@@ -774,6 +784,9 @@ fn rename_repoints_autosave_and_keeps_the_old_file() {
         let allows = SessionAllows::default();
         let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
         let new_name = format!("rename-test-{}", std::process::id());
+        sess.session_name = format!("immutable-{}", std::process::id());
+        screen.session_name = sess.session_name.clone();
+        let id = sess.session_name.clone();
 
         run_command(
             &format!("rename {new_name}"),
@@ -785,15 +798,16 @@ fn rename_repoints_autosave_and_keeps_the_old_file() {
             &bg_tx,
         )
         .await;
-        assert_eq!(sess.session_name, new_name);
-        assert_eq!(screen.session_name, new_name);
+        assert_eq!(sess.session_name, id);
+        assert_eq!(screen.session_name, id);
         assert_eq!(
             screen.feedback_text(),
-            Some(format!("Saving as {new_name}").as_str())
+            Some(format!("Renamed to {new_name}").as_str())
         );
         assert!(!screen_text(&screen).contains(".json"));
         assert!(
-            crate::agent::session::load(&new_name).is_ok(),
+            crate::agent::session::load(&id).unwrap().meta.title == Some(new_name.clone())
+                && crate::agent::session::load(&new_name).is_err(),
             "conversation snapshot written"
         );
         let _ = crate::agent::session::delete(&new_name);
@@ -810,7 +824,7 @@ fn rename_repoints_autosave_and_keeps_the_old_file() {
         .await;
         assert!(matches!(screen.overlay, Some(Overlay::Edit(_))));
         assert!(screen.input.text.is_empty());
-        assert_eq!(screen.session_name, new_name);
+        assert_eq!(screen.session_name, id);
     });
 }
 
@@ -1245,9 +1259,20 @@ async fn cross_launch_undo_requires_visible_preview_and_rechecks_file() {
     };
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut term = Terminal::new(TestBackend::new(210, 57)).unwrap();
+    run_command(
+        "undo",
+        &mut screen,
+        &slot,
+        &mut sess,
+        &Default::default(),
+        &Default::default(),
+        &tx,
+    )
+    .await;
+    assert!(screen.overlay.is_none());
     for i in 0..2 {
         run_command(
-            "undo",
+            "undo --all",
             &mut screen,
             &slot,
             &mut sess,

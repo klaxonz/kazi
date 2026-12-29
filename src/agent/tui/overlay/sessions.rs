@@ -66,10 +66,151 @@ pub struct Sessions {
     favorites: BTreeSet<String>,
     branches: BTreeMap<String, session::BranchInfo>,
     favorites_only: bool,
+    project: Option<String>,
+    scope: Scope,
+    pub(in crate::agent::tui) running: bool,
+    pub(in crate::agent::tui) rename: Option<String>,
+    pub(in crate::agent::tui) parent_jump: Option<(String, Option<(usize, String)>)>,
+    marked: BTreeSet<String>,
+    viewed: BTreeMap<String, u64>,
     pub(in crate::agent::tui) expanded: Option<Box<OutputView>>,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+enum Scope {
+    Project,
+    #[default]
+    All,
+    Branches,
+    Archived,
+    Children(String),
+}
+
 impl Sessions {
+    pub(in crate::agent::tui) fn in_project(&mut self, cwd: &str, busy: bool) {
+        self.running = busy;
+        self.project = Some(cwd.into());
+        self.rows.sort_by_key(|row| row.cwd.as_deref() != Some(cwd));
+        self.filter_changed();
+    }
+
+    fn group_label(&self) -> &str {
+        if self.running {
+            return "Task running · preview or choose when to switch";
+        }
+        if self.favorites_only {
+            return "Starred sessions";
+        }
+        match &self.scope {
+            Scope::Project => "Current project",
+            Scope::All => "Sessions",
+            Scope::Branches => "Branches",
+            Scope::Archived => "Archived sessions",
+            Scope::Children(_) => "Child branches",
+        }
+    }
+
+    fn manage(&mut self, key: u8) {
+        let Some(row) = self.selected() else { return };
+        let id = row.name.clone();
+        let archive = !row.meta.archived;
+        let Some(cwd) = self.project.clone() else {
+            return;
+        };
+        if key == 12 {
+            self.expanded=Some(Box::new(OutputView::report("Manage sessions",format!(
+                "F5   Cycle project, branches, archive and all projects\nTab  Starred sessions\nF2   Star or unstar\nF3   Read-only preview\nF4   Branch from a question\nF6   Rename\nF7   Archive or restore\nF8   Export Markdown to {cwd}\nF9   Return to parent at branch point\nF10  List child branches\nInsert   Mark for batch archive or export\nDelete   Review deletion of selected session\nEsc  Back"
+            ))));
+            return;
+        }
+        if key == 10 {
+            self.scope = Scope::Children(id);
+            self.filter.clear();
+            self.favorites_only = false;
+            self.filter_changed();
+            return;
+        }
+        if key == 9 {
+            let Some(info) = self.branches.get(&id) else {
+                self.show_error("This chat has no parent".into());
+                return;
+            };
+            let turn = session::load(&info.parent).ok().and_then(|source| {
+                let message = source.messages.get(info.parent_messages)?;
+                if message.role != crate::llm::Role::User {
+                    return None;
+                }
+                let index = source.messages[..info.parent_messages]
+                    .iter()
+                    .filter(|m| {
+                        matches!(m.role, crate::llm::Role::User | crate::llm::Role::Assistant)
+                            && !m.text().is_empty()
+                    })
+                    .count();
+                Some((index, message.text().to_string()))
+            });
+            self.parent_jump = Some((info.parent.clone(), turn));
+            return;
+        }
+        if !self.turns.contains_key(&id) {
+            self.show_error("Select a readable saved session".into());
+            return;
+        }
+        if key == 6 {
+            self.rename = Some(id);
+            return;
+        }
+        if key == 0 {
+            if !self.marked.remove(&id) {
+                self.marked.insert(id);
+            }
+            self.notice = Some(format!(
+                "{} marked · F7 archive/restore · F8 export",
+                self.marked.len()
+            ));
+            return;
+        }
+        let ids = if self.marked.is_empty() {
+            BTreeSet::from([id])
+        } else {
+            self.marked.clone()
+        };
+        let mut done = 0;
+        for target in ids {
+            let result = if key == 7 {
+                if target == self.current {
+                    Err("Switch away before archiving the active session".into())
+                } else {
+                    session::update_meta(&target, |m| m.archived = archive).map(|()| {
+                        if let Some(r) = self.rows.iter_mut().find(|r| r.name == target) {
+                            r.meta.archived = archive;
+                        }
+                    })
+                }
+            } else {
+                session::export_new(&target, std::path::Path::new(&cwd))
+            };
+            if let Err(e) = result {
+                self.show_error(format!("{done} completed · {target} · {e}"));
+                return;
+            }
+            done += 1;
+            self.marked.remove(&target);
+        }
+        let action = if key == 8 {
+            "Exported"
+        } else if archive {
+            "Archived"
+        } else {
+            "Restored"
+        };
+        self.select(
+            self.cursor
+                .min(self.matching_rows().count().saturating_sub(1)),
+        );
+        self.notice = Some(format!("{action} {done}"));
+    }
+
     #[cfg(test)]
     pub fn sample() -> Self {
         let mut browser = Self::default();
@@ -91,6 +232,7 @@ impl Sessions {
             ),
         ] {
             let file = session::SessionFile {
+                meta: Default::default(),
                 version: 1,
                 name: name.into(),
                 system: Some("Working directory: D:/Code/kazi.".into()),
@@ -101,6 +243,7 @@ impl Sessions {
                 saved_at: 0,
             };
             browser.rows.push(session::SessionSummary {
+                meta: Default::default(),
                 name: name.into(),
                 messages: 2,
                 topic: Some(topic.into()),
@@ -174,6 +317,7 @@ impl Sessions {
         if !self.memory_only.is_empty() {
             self.rows
                 .extend(self.memory_only.iter().map(|name| session::SessionSummary {
+                    meta: Default::default(),
                     name: name.clone(),
                     messages: 0,
                     topic: None,
@@ -244,7 +388,9 @@ impl Sessions {
         let mut second = Vec::new();
         let selected = self.selected();
         if let Some(row) = selected {
-            first.push(if self.snippets.contains_key(&row.name) {
+            first.push(if self.running {
+                "Enter options"
+            } else if self.snippets.contains_key(&row.name) {
                 "Enter jump"
             } else if row.name == self.current {
                 "Enter return"
@@ -281,6 +427,10 @@ impl Sessions {
             } else {
                 "Delete remove"
             });
+        }
+        if self.project.is_some() {
+            first.push("F12 manage");
+            first.push("F5 filter");
         }
         first.push("Esc close");
         let primary = first.join(" · ");
@@ -330,6 +480,17 @@ impl Sessions {
                 for row in &browser.rows {
                     if let Some(label) = super::super::state::pending_label(&row.name) {
                         browser.pending.insert(row.name.clone(), label);
+                    }
+                }
+                if let Ok(dir) = session::sessions_dir() {
+                    for row in &browser.rows {
+                        if let Some(time) =
+                            std::fs::read_to_string(dir.join(format!("{}.viewed", row.name)))
+                                .ok()
+                                .and_then(|s| s.parse().ok())
+                        {
+                            browser.viewed.insert(row.name.clone(), time);
+                        }
                     }
                 }
                 browser
@@ -418,6 +579,7 @@ impl Sessions {
                         if let Some(snippet) = snippet {
                             self.snippets.insert(row.name.clone(), snippet);
                         } else if !matcher.matches(&row.name)
+                            && !matcher.matches(row.title())
                             && !row
                                 .cwd
                                 .as_deref()
@@ -514,6 +676,24 @@ impl Sessions {
                 self.filter.clear();
                 self.filter_changed();
                 self.restore_selection(active.as_deref());
+            }
+            KeyCode::F(5) if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+                self.scope = match self.scope {
+                    Scope::All => Scope::Project,
+                    Scope::Project => Scope::Branches,
+                    Scope::Branches => Scope::Archived,
+                    _ => Scope::All,
+                };
+                self.favorites_only = false;
+                self.select(0);
+            }
+            KeyCode::Insert if key.kind == KeyEventKind::Press && key.modifiers.is_empty() => {
+                self.manage(0)
+            }
+            KeyCode::F(n @ (12 | 6..=10))
+                if key.kind == KeyEventKind::Press && key.modifiers.is_empty() =>
+            {
+                self.manage(n)
             }
             KeyCode::Home => self.select(0),
             KeyCode::End => {
@@ -630,8 +810,22 @@ impl Sessions {
         (0..indices.map_or(self.rows.len(), |items| items.len()))
             .map(move |index| &self.rows[indices.map_or(index, |items| items[index])])
             .filter(|row| {
-                !self.favorites_only
-                    || (self.favorites.contains(&row.name) && !self.is_memory_only(&row.name))
+                if self.favorites_only {
+                    return self.favorites.contains(&row.name) && !self.is_memory_only(&row.name);
+                }
+                match &self.scope {
+                    Scope::Project => {
+                        !row.meta.archived
+                            && (self.is_memory_only(&row.name) || row.cwd == self.project)
+                    }
+                    Scope::All => !row.meta.archived,
+                    Scope::Archived => row.meta.archived,
+                    Scope::Branches => self.branches.contains_key(&row.name),
+                    Scope::Children(parent) => self
+                        .branches
+                        .get(&row.name)
+                        .is_some_and(|info| &info.parent == parent),
+                }
             })
     }
 
@@ -888,6 +1082,7 @@ mod tests {
 
     fn summary(name: &str) -> session::SessionSummary {
         session::SessionSummary {
+            meta: Default::default(),
             name: name.into(),
             messages: 0,
             saved_at: 0,
@@ -1161,6 +1356,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         let mut file = session::SessionFile {
+            meta: Default::default(),
             version: 1,
             name: String::new(),
             system: Some("Working directory: D:/work/kazi.".into()),
@@ -1524,8 +1720,13 @@ mod tests {
         assert_eq!(browser.selected().unwrap().name, second);
         assert!(browser.preview.contains(&format!("you: {expected}")));
 
-        session::delete_exact(&older).unwrap();
-        session::delete_exact(&newer).unwrap();
+        assert!(session::delete_exact(&second).is_err());
+        assert_eq!(
+            std::fs::read(dir.join(format!("{second}.json"))).unwrap(),
+            b"unreadable now"
+        );
+        std::fs::remove_file(dir.join(format!("{second}.json"))).unwrap();
+        session::delete_exact(if second == older { &newer } else { &older }).unwrap();
     }
 
     #[test]

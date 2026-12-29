@@ -495,6 +495,7 @@ pub(in crate::agent::tui) enum Action {
 #[derive(Debug, Clone)]
 pub(in crate::agent::tui) struct OutputView {
     // Keep heading parts separate so ASCII mode never rewrites the payload.
+    pub(in crate::agent::tui) switch: Option<crate::agent::tui::session::Switch>,
     title: Vec<String>,
     kind: Kind,
     language: Lang,
@@ -576,6 +577,7 @@ impl OutputView {
             }
         }
         Self {
+            switch: None,
             title: vec![sanitize_terminal(&title)],
             language: Lang::Plain,
             kind,
@@ -1022,6 +1024,9 @@ impl OutputView {
     }
 
     pub(in crate::agent::tui) fn shortcuts(&self) -> &'static str {
+        if let Some(choice) = &self.switch {
+            return choice.keys();
+        }
         match self.kind {
             Kind::Diagnostic => "c copy raw · Ctrl+F find · F3 next · PgUp/PgDn · Esc back",
             Kind::Tool if self.column.is_some() => {

@@ -49,8 +49,8 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/undo",
-        args: "[n]",
-        help: "restore files from the last n tasks",
+        args: "[n|--all [n]|restore]",
+        help: "preview and restore files from this chat, all chats or a backup",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -86,7 +86,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/clear",
         args: "",
-        help: "clear chat and start a new session",
+        help: "hide or restore this view without changing the chat",
         arg: ArgKind::No,
     },
     CmdSpec {
@@ -264,6 +264,24 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Session,
     },
     CmdSpec {
+        name: "/saveas",
+        args: "<name>",
+        help: "keep an independent copy of this chat",
+        arg: ArgKind::Topic,
+    },
+    CmdSpec {
+        name: "/reload",
+        args: "",
+        help: "review reloading the saved session",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
+        name: "/stay",
+        args: "",
+        help: "cancel a pending session switch",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
         name: "/save",
         args: "",
         help: "retry saving this session",
@@ -284,7 +302,7 @@ const COMMANDS: &[CmdSpec] = &[
     CmdSpec {
         name: "/rename",
         args: "[name]",
-        help: "keep the old session and save under a new name",
+        help: "change the title and keep the same ID, tasks and queue",
         arg: ArgKind::Topic,
     },
     CmdSpec {
@@ -665,6 +683,8 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/usage"
             | "/context"
             | "/sessions"
+            | "/resume"
+            | "/stay"
             | "/copy"
             | "/diff"
             | "/queue"

@@ -38,8 +38,8 @@ fn directory(raw: &str) -> &str {
     &path[..path.rfind(std::path::is_separator).map_or(0, |i| i + 1)]
 }
 
-fn entries(dir: &str) -> Vec<String> {
-    let Ok(root) = std::env::current_dir().and_then(std::fs::canonicalize) else {
+fn entries(cwd: &str, dir: &str) -> Vec<String> {
+    let Ok(root) = Path::new(cwd).canonicalize() else {
         return Vec::new();
     };
     let Ok(base) = root.join(dir).canonicalize() else {
@@ -81,7 +81,12 @@ impl Mentions {
         );
     }
 
-    pub(super) fn refresh(&mut self, input: &Input, tx: &UnboundedSender<BackgroundEvent>) {
+    pub(super) fn refresh(
+        &mut self,
+        cwd: &str,
+        input: &Input,
+        tx: &UnboundedSender<BackgroundEvent>,
+    ) {
         let Some(raw) = token(input) else {
             if self.directory.take().is_some() {
                 self.entries.clear();
@@ -103,9 +108,10 @@ impl Mentions {
             self.matches.clear();
             let id = self.generation;
             let dir = dir.to_owned();
+            let cwd = cwd.to_owned();
             let tx = tx.clone();
             tokio::task::spawn_blocking(move || {
-                let _ = tx.send(BackgroundEvent::DirectoryRead(id, entries(&dir)));
+                let _ = tx.send(BackgroundEvent::DirectoryRead(id, entries(&cwd, &dir)));
             });
         } else {
             self.filter();
@@ -151,10 +157,11 @@ mod tests {
     #[tokio::test]
     async fn reference_selection_is_inline_and_preserves_unicode_drafts() {
         let mut s = test_screen();
+        s.cwd = std::env::current_dir().unwrap().display().to_string();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         s.input.set_text("检查　@ca now".into());
         s.input.cursor -= 4;
-        s.mentions.refresh(&s.input, &tx);
+        s.mentions.refresh(&s.cwd, &s.input, &tx);
         let Some(BackgroundEvent::DirectoryRead(id, names)) = rx.recv().await else {
             panic!()
         };
@@ -174,7 +181,7 @@ mod tests {
         assert_eq!(s.input.text, "检查　@ca now");
         assert_eq!(s.input.cursor, 6);
         s.input.set_text("read @Cargo.toml".into());
-        s.mentions.refresh(&s.input, &tx);
+        s.mentions.refresh(&s.cwd, &s.input, &tx);
         assert!(s.command_hints().is_empty());
     }
 
