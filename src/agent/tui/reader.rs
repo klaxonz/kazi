@@ -142,7 +142,13 @@ impl Screen {
         if copy {
             ReaderAction::Copy(code.to_owned())
         } else {
-            ReaderAction::Code(Box::new(OutputView::code(lang, code, block, blocks.len())))
+            ReaderAction::Code(Box::new(OutputView::code_in(
+                &clean,
+                lang,
+                code,
+                block,
+                blocks.len(),
+            )))
         }
     }
 

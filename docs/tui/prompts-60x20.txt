@@ -1,10 +1,10 @@
    K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
                                                             
+     ╭─ ✓ cargo test --lib pinned ────────────────────╮     
      │ test agent::context::tests::pinned ... ok      │     
      ╰────────────────────────────────────────────────╯     
                                                             
      The pinned message test passed.                        
-                                                            
                                                             
    › What happens when the window shrinks?                  
                                                             

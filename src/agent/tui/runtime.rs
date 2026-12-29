@@ -275,6 +275,7 @@ async fn launch_task(
         screen.record_direct_task(&goal);
     }
     screen.begin_task(if continuing { "Continue" } else { &task });
+    screen.audit.check_configured = cfg.agent.feedback_command.is_some();
     screen.last_task = Some(goal);
     screen.audit.retry_of = parent;
     if continuing {
@@ -1096,7 +1097,7 @@ async fn tui_inner(
                         }
                     };
                     for row in permission.finish(){
-                        if row.starts_with("Auto ·") || row.starts_with("Shell ·"){
+                        if (row.starts_with("Auto ·") && !row.contains(" mode · ")) || row.starts_with("Shell ·"){
                             screen.push_notice(Level::Info,super::theme::sanitize_terminal(&row));
                         }
                         screen.audit.notes.push(format!("Permission · {row}"));
@@ -2048,7 +2049,9 @@ async fn tui_inner(
                     epoch,
                 } => {
                     for row in permission.finish() {
-                        if row.starts_with("Auto ·") || row.starts_with("Shell ·") {
+                        if (row.starts_with("Auto ·") && !row.contains(" mode · "))
+                            || row.starts_with("Shell ·")
+                        {
                             screen.push_notice(Level::Info, super::theme::sanitize_terminal(&row));
                         }
                         screen.audit.notes.push(format!("Permission · {row}"));
@@ -2107,7 +2110,11 @@ impl Screen {
         if self.group_headers.borrow().contains(&row) {
             self.toggle_tools(index);
         } else if modifiers.contains(KeyModifiers::CONTROL) {
+            let source = self.transcript.assistant_at(index).is_some();
             self.open_transcript_entry(index);
+            if source {
+                self.reader_key(KeyCode::Char('m').into());
+            }
         } else if self.transcript.is_interactable_at(index) {
             self.activate_result(index);
         }
@@ -2328,7 +2335,15 @@ pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&Atomi
         } else {
             screen.transcript.last_interactable()
         };
-        screen.focus.set(focus);
+        screen.focus.set(focus.or_else(|| {
+            screen
+                .hit_owner
+                .borrow()
+                .iter()
+                .rev()
+                .copied()
+                .find(|&i| screen.transcript.assistant_at(i).is_some())
+        }));
     }
 }
 
@@ -2362,6 +2377,35 @@ pub(super) fn handle_browse(screen: &mut Screen, key: &ratatui::crossterm::event
         }
         K::Char('i') => {
             screen.focus_input();
+        }
+        K::Char(ch @ ('[' | ']' | 'a')) => {
+            let current = focus
+                .filter(|i| screen.hit_owner.borrow().contains(i))
+                .or_else(|| {
+                    screen
+                        .hit_owner
+                        .borrow()
+                        .iter()
+                        .copied()
+                        .find(|&i| i < screen.transcript.entries_len())
+                })
+                .unwrap_or_else(|| screen.transcript.entries_len().saturating_sub(1));
+            let direction = match ch {
+                '[' => -1,
+                ']' => 1,
+                _ => 0,
+            };
+            if let Some(index) = screen.transcript.turn_target(current, direction) {
+                screen.highlight.set(None);
+                screen.focus.set(Some(index));
+                screen.scroll_to_entry(index);
+            } else {
+                screen.flash(match direction {
+                    -1 => "First turn",
+                    1 => "Latest turn",
+                    _ => "No answer in this turn",
+                });
+            }
         }
         K::Char('j') | K::Down => {
             let next = screen.transcript.step_focus(focus, 1);

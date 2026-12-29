@@ -136,6 +136,8 @@ pub(in crate::agent::tui) struct TaskAudit {
     #[serde(default)]
     pub rewound: bool,
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub check_configured: bool,
     pub boundary: Option<(usize, usize)>,
     pub epoch: Option<u64>,
     pub queued: bool,
@@ -233,6 +235,14 @@ impl TaskReceipt {
             || self.restricted() > 0
             || self.check_failed()
             || (latest && self.audit.usage.is_some())
+    }
+
+    pub(in crate::agent::tui) fn unrun_check(&self) -> &'static str {
+        if self.audit.check_configured {
+            "Check configured but not run"
+        } else {
+            "No check configured"
+        }
     }
 
     pub(in crate::agent::tui) fn check_failed(&self) -> bool {
@@ -611,7 +621,7 @@ impl TaskReceipt {
             let command = sanitize_terminal(&check.command).replace('\n', " ");
             row.push(Span::styled(format!("  {command}"), dim));
         } else {
-            row.push(Span::styled("No configured check ran", dim));
+            row.push(Span::styled(self.unrun_check(), dim));
         }
         out.push(Line::from(clip_spans(row, width)));
     }

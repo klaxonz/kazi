@@ -22,6 +22,7 @@ use super::super::ui::{
 };
 use super::draw_shortcuts;
 use crate::agent::session::catalog::Query;
+mod answer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::agent::tui) enum Kind {
@@ -32,6 +33,7 @@ pub(in crate::agent::tui) enum Kind {
     Session,
     Task,
     Answer,
+    Table,
     Code,
     Diff,
 }
@@ -50,6 +52,7 @@ struct Layout {
     height: usize,
     rows: Vec<Row>,
     columns: Option<Projection>,
+    rich: Option<answer::Rendered>,
 }
 
 impl Layout {
@@ -68,6 +71,17 @@ impl Layout {
     }
 
     fn top(&self, offset: usize) -> usize {
+        // A rule or an empty rendered line may share its source byte with
+        // another visual row. Keep the exact row while the layout is stable.
+        if let Some(index) = self.rich.as_ref().and_then(|r| r.scroll_row) {
+            if self
+                .rows
+                .get(index)
+                .is_some_and(|r| r.bytes.start == offset)
+            {
+                return index.min(self.len().saturating_sub(self.height));
+            }
+        }
         let source = self
             .rows
             .partition_point(|row| row.bytes.start <= offset)
@@ -103,6 +117,7 @@ impl Layout {
         headers: &[FileHeader],
         comparison: Option<&[usize]>,
     ) {
+        self.rich = None;
         if self.width == width
             && self.wrap == wrap
             && self.columns.is_some() == comparison.is_some()
@@ -114,7 +129,10 @@ impl Layout {
         self.rows.clear();
         let mut start = 0;
         let limit = if wrap { width } else { usize::MAX };
-        let words = matches!(kind, Kind::Report | Kind::Context | Kind::Task);
+        let words = matches!(
+            kind,
+            Kind::Report | Kind::Context | Kind::Task | Kind::Answer
+        );
         let mut folded = headers.iter().filter(|h| !h.expanded).peekable();
         for (index, line) in text.lines().enumerate() {
             // A folded pair occupies one row but keeps both original byte ranges.
@@ -127,6 +145,28 @@ impl Layout {
                     });
                 } else {
                     folded.next();
+                }
+                start += line.len() + 1;
+                continue;
+            }
+            if wrap && kind == Kind::Code && !line.is_empty() {
+                let indent = code_indent(line, width);
+                let mut from = 0;
+                while from < line.len() {
+                    let space = if from == 0 {
+                        width
+                    } else {
+                        width.saturating_sub(indent)
+                    };
+                    let rest = &line[from..];
+                    let len = markdown::code_break(rest, space.max(1))
+                        .max(rest.chars().next().unwrap().len_utf8());
+                    self.rows.push(Row {
+                        bytes: start + from..start + from + len,
+                        line_start: start,
+                        number: index + 1,
+                    });
+                    from += len;
                 }
                 start += line.len() + 1;
                 continue;
@@ -159,6 +199,13 @@ impl Layout {
             })
         });
     }
+}
+
+fn code_indent(line: &str, width: usize) -> usize {
+    line.bytes()
+        .take(width / 3)
+        .take_while(|b| *b == b' ')
+        .count()
 }
 
 #[derive(Debug, Clone)]
@@ -337,15 +384,18 @@ fn gutter_label(
     digits: usize,
     theme: Theme,
     target: bool,
+    continuation: &'static str,
 ) -> Span<'static> {
     let first = row.line_start == row.bytes.start;
     let number = numbers.get(row.number - 1).copied().unwrap_or(row.number);
-    let label = if first && number > 0 {
+    let label = if number > 0 && (first || !numbers.is_empty()) {
         number.to_string()
     } else {
         String::new()
     };
-    let marker = if first && target {
+    let marker = if !first {
+        continuation
+    } else if target {
         theme.glyphs.prompt
     } else {
         " "
@@ -359,6 +409,14 @@ fn gutter_label(
         format!("{marker}{label:>digits$} {} ", theme.glyphs.vbar),
         style,
     )
+}
+
+fn continuation(source: &str, theme: Theme, diff: bool) -> &'static str {
+    match (diff, source.as_bytes().first()) {
+        (true, Some(b'+')) => "+",
+        (true, Some(b'-')) => "-",
+        _ => theme.glyph("↪", ">"),
+    }
 }
 
 fn diff_style(source: &str, number: usize, theme: Theme) -> Style {
@@ -467,7 +525,14 @@ impl PatchPreview {
                 } else {
                     &self.numbers
                 };
-                line.push_span(gutter_label(row, nums, self.digits, theme, false));
+                line.push_span(gutter_label(
+                    row,
+                    nums,
+                    self.digits,
+                    theme,
+                    false,
+                    continuation(&text[row.line_start..], theme, true),
+                ));
             }
             line.push_span(Span::styled(&text[row.bytes.clone()], style));
             f.render_widget(line.style(style), rect);
@@ -503,7 +568,7 @@ pub(in crate::agent::tui) struct OutputView {
     raw: String,
     display: Option<String>,
     offset: usize,
-    /// Only unwrapped tool output has a horizontal scroll position.
+    /// Horizontal scroll position in logs, source files or full tables.
     column: Option<usize>,
     columns: usize,
     numbers: bool,
@@ -516,6 +581,8 @@ pub(in crate::agent::tui) struct OutputView {
     sections: Vec<usize>,
     headers: Vec<FileHeader>,
     hunks: Vec<usize>,
+    source_mode: bool,
+    toc: Option<usize>,
     body: Cell<Rect>,
 }
 
@@ -523,7 +590,10 @@ impl OutputView {
     /// Keep the terminal's line length in raw logs and source files. A
     /// decorative gutter would introduce extra wraps in fixed-width data.
     pub(in crate::agent::tui) fn full_width(&self) -> bool {
-        matches!(self.kind, Kind::Tool | Kind::Code | Kind::Diagnostic)
+        matches!(
+            self.kind,
+            Kind::Tool | Kind::Code | Kind::Table | Kind::Diagnostic
+        )
     }
 
     pub(in crate::agent::tui) fn report(title: &str, text: String) -> Self {
@@ -556,7 +626,7 @@ impl OutputView {
             before,
             files: mut sections,
             headers,
-            hunks,
+            mut hunks,
             mut digits,
         } = if kind == Kind::Diff {
             diff_index(text)
@@ -564,15 +634,17 @@ impl OutputView {
             DiffIndex::default()
         };
         let mut columns = 0;
-        if kind == Kind::Tool {
+        if matches!(kind, Kind::Tool | Kind::Code) {
             columns = text
                 .lines()
                 .map(UnicodeWidthStr::width)
                 .max()
                 .unwrap_or_default();
-        } else if kind == Kind::Code {
+        }
+        if kind == Kind::Code {
             digits = text.lines().count().to_string().len().max(2);
         } else if kind == Kind::Answer {
+            hunks = answer::headings(text);
             for (_, code) in markdown::fenced_blocks(text) {
                 sections.push(code.as_ptr() as usize - text.as_ptr() as usize);
             }
@@ -598,6 +670,8 @@ impl OutputView {
             sections,
             headers,
             hunks,
+            toc: None,
+            source_mode: false,
             body: Cell::default(),
         }
     }
@@ -658,8 +732,14 @@ impl OutputView {
     }
 
     pub(in crate::agent::tui) fn scroll_rows(&mut self, delta: isize) {
+        if let Some(selected) = self.toc.as_mut() {
+            *selected = selected
+                .saturating_add_signed(delta)
+                .min(self.hunks.len() - 1);
+            return;
+        }
         self.jump_target = None;
-        let layout = self.layout.borrow();
+        let layout = self.layout.get_mut();
         let max = layout.len().saturating_sub(layout.height);
         let next = layout
             .top(self.offset)
@@ -667,6 +747,9 @@ impl OutputView {
             .min(max);
         if let Some(row) = layout.at(next) {
             self.offset = row.bytes.start;
+            if let Some(rich) = layout.rich.as_mut() {
+                rich.scroll_row = Some(next);
+            }
         }
     }
 
@@ -785,7 +868,7 @@ impl OutputView {
         let Some(&(lang, code)) = blocks.get(index) else {
             return Action::Pass;
         };
-        let mut view = Self::code(lang, code, index, blocks.len());
+        let mut view = Self::code_in(&self.raw, lang, code, index, blocks.len());
         if view.search(&self.find.query).is_ok() && !view.find.hits.is_empty() {
             let relative = self.offset.saturating_sub(self.sections[index]);
             if let Ok(hit) = view
@@ -801,6 +884,9 @@ impl OutputView {
 
     pub(in crate::agent::tui) fn key(&mut self, key: KeyEvent) -> Action {
         use KeyCode as K;
+        if self.toc.is_some() {
+            return self.index_key(key.code);
+        }
         if let Some(draft) = &mut self.find.editing {
             match key.code {
                 K::Esc => self.find.editing = None,
@@ -839,7 +925,9 @@ impl OutputView {
             K::End if !task => self.scroll_rows(isize::MAX),
             K::Up if !task => self.scroll_rows(-1),
             K::Down if !task => self.scroll_rows(1),
-            K::Char('w') if self.kind == Kind::Tool && key.modifiers.is_empty() => {
+            K::Char('w')
+                if matches!(self.kind, Kind::Tool | Kind::Code) && key.modifiers.is_empty() =>
+            {
                 self.column = self
                     .column
                     .is_none()
@@ -852,6 +940,9 @@ impl OutputView {
             }
             K::Char('b') if self.kind == Kind::Answer && key.modifiers.is_empty() => {
                 return self.open_code()
+            }
+            K::Char(ch @ ('m' | 'p' | 'i' | 't' | 'j' | 'k')) if self.kind == Kind::Answer => {
+                return self.answer_key(ch);
             }
             K::Char(ch @ ('[' | ']' | '{' | '}')) => {
                 let starts = if matches!(ch, '[' | ']') {
@@ -867,7 +958,7 @@ impl OutputView {
                             % starts.len()
                     };
                     self.offset = starts[index];
-                    if self.kind == Kind::Diff {
+                    if matches!(self.kind, Kind::Diff | Kind::Answer) {
                         self.jump_target = Some(self.offset);
                     }
                 }
@@ -918,6 +1009,11 @@ impl OutputView {
     ) -> Line<'a> {
         let mut line = Line::default();
         let style = self.style(row, theme);
+        let marker = continuation(
+            &self.text()[row.line_start..],
+            theme,
+            self.kind == Kind::Diff,
+        );
         if gutter > 0 {
             let target = self.jump_target == Some(row.line_start);
             if self.numbers && gutter > 1 {
@@ -931,12 +1027,20 @@ impl OutputView {
                     self.digits,
                     theme,
                     target,
+                    marker,
                 ));
+            } else if row.bytes.start != row.line_start
+                && matches!(self.kind, Kind::Diff | Kind::Code)
+            {
+                line.push_span(Span::styled(marker, theme.key_style()));
             } else if target && row.bytes.start == row.line_start {
                 line.push_span(Span::styled(theme.glyphs.prompt, theme.key_style()));
             } else {
                 line.push_span(" ");
             }
+        }
+        if self.kind == Kind::Code && row.line_start != row.bytes.start {
+            line.push_span(" ".repeat(code_indent(&self.text()[row.line_start..], width)));
         }
         if !self.headers.is_empty() && self.text()[row.bytes.clone()].contains('\n') {
             if let Ok(i) = self
@@ -1038,10 +1142,12 @@ impl OutputView {
                 "w wrap · Left/Right · Ctrl+F find · c copy · F3 next · Esc back"
             }
             Kind::Tool => "w unwrap · Ctrl+F find · c copy · F3 next · PgUp/PgDn · Esc back",
-            Kind::Code => "c copy · n numbers · Ctrl+F find · F3 next · PgUp/PgDn · Esc back",
-            Kind::Answer if !self.sections.is_empty() => {
-                "b code · [/] block · Ctrl+F find · c copy · F3 next · Esc back"
-            }
+            Kind::Code if self.column.is_some() => "c copy · w wrap · Left/Right · Esc back · n numbers · Ctrl+F find · F3 next",
+            Kind::Code => "c copy · w unwrap · n numbers · Esc back · Ctrl+F find · F3 next",
+            Kind::Table => "c copy table · Left/Right · Esc back · Ctrl+F find · F3 next",
+            Kind::Answer if self.toc.is_some() => "Up/Down select · Enter jump · Esc back",
+            Kind::Answer if self.source_mode => "m render · c copy · i contents · b code · t table · Esc back · p paragraph · Ctrl+F find · j/k block",
+            Kind::Answer => "m source · c copy · i contents · b code · t table · Esc back · p paragraph · Ctrl+F find · j/k block · [/] code · {/} heading",
             Kind::Session => "Enter resume · Ctrl+F find · c copy · F3 next · Esc back",
             _ => "c copy · Ctrl+F find · F3 next · PgUp/PgDn · Esc back",
         }
@@ -1091,6 +1197,11 @@ impl OutputView {
         notice: Option<&str>,
     ) -> (Rect, Rect) {
         let ahead = if screen.height >= 12 { 2 } else { 1 };
+        let keys = if self.toc.is_some() {
+            self.shortcuts()
+        } else {
+            keys
+        };
         let footer = ui::bottom(screen, u16::from(self.editing() || !keys.is_empty()));
         let actions = actions.min(screen.height.saturating_sub(ahead + footer.height + 1));
         let notices = notice.map_or_else(Vec::new, |s| {
@@ -1131,22 +1242,38 @@ impl OutputView {
         };
         let width = comparison::content_width(body.width, dual, gutter);
         let mut layout = self.layout.borrow_mut();
-        layout.reflow(
-            self.text(),
-            width,
-            self.column.is_none(),
-            self.kind,
-            &self.headers,
-            dual.then_some(self.source_numbers.as_slice()),
-        );
+        if self.kind == Kind::Answer && !self.source_mode {
+            layout.render_answer(self.text(), width, theme);
+        } else {
+            layout.reflow(
+                self.text(),
+                width,
+                self.column.is_none(),
+                self.kind,
+                &self.headers,
+                dual.then_some(self.source_numbers.as_slice()),
+            );
+        }
         let total = layout.len();
         self.body.set(body);
         layout.height = body.height as usize;
         let top = layout.top(self.offset);
         let end = (top + layout.height).min(total);
         let sep = theme.separator();
-        let badge = if let Some(target) = self.jump_target {
+        let badge = if self.toc.is_some() {
+            format!("{} headings", self.hunks.len())
+        } else if let Some(target) = self.jump_target {
             match self.hunks.binary_search(&target) {
+                Ok(heading) if self.kind == Kind::Answer => {
+                    format!("heading {}/{}", heading + 1, self.hunks.len())
+                }
+                Err(_)
+                    if self.kind == Kind::Answer
+                        && self.sections.binary_search(&target).is_ok() =>
+                {
+                    format!("code {}/{}", self.section() + 1, self.sections.len())
+                }
+                Err(_) if self.kind == Kind::Answer => "p copy paragraph".into(),
                 Ok(hunk) => format!("hunk {}/{}", hunk + 1, self.hunks.len()),
                 Err(_) => format!("file {}/{}", self.section() + 1, self.sections.len()),
             }
@@ -1167,13 +1294,31 @@ impl OutputView {
         } else {
             String::new()
         };
-        let title = self.title.join(sep);
+        let mut title = self.title.join(sep);
+        if self.toc.is_some() {
+            title = "Contents".into();
+        } else if self.source_mode {
+            title.push_str(&format!("{sep}Markdown source"));
+        } else if keys.is_empty() && self.kind == Kind::Code {
+            let wrap = if self.column.is_some() {
+                "w wrap"
+            } else {
+                "w unwrap"
+            };
+            title.push_str(&format!("{sep}c copy{sep}{wrap}"));
+        } else if keys.is_empty() && self.kind == Kind::Table {
+            title.push_str(&format!("{sep}c copy{sep}Left/Right"));
+        }
         let title = self
             .diff_title(screen, &badge, theme, &title)
             .unwrap_or(title);
         ui::section(f, ui::row(screen, 0), theme, &title, &badge);
         let list = Rect::new(panel.x, panel.bottom(), panel.width, actions);
-        if !body.is_empty() {
+        if let Some(selected) = self.toc {
+            self.draw_index(f, body, theme, selected);
+        } else if layout.rich.is_some() {
+            self.draw_answer(f, body, theme, &layout, top);
+        } else if !body.is_empty() {
             let mut lexer = Highlighter::new(self.language);
             layout.paint(body, top, |rect, row, side| {
                 let budget = usize::from(rect.width).saturating_sub(gutter).max(1);
@@ -1248,7 +1393,7 @@ mod diff_tests {
         assert!(rows[2].starts_with(" 70 │ +x"));
         preview.scroll_rows(1);
         assert_eq!(preview.range(), (2, 4, 4));
-        assert!(draw(&mut preview, 0, &text)[2].starts_with("    │ x"));
+        assert!(draw(&mut preview, 0, &text)[2].starts_with("+70 │ x"));
         preview.page(-1);
         assert_eq!(preview.range(), (1, 3, 4));
         preview.page(1);

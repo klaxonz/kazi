@@ -1,0 +1,125 @@
+=== 80x24 · ascii · Summary ===
+   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+
+   > 测试概览
+
+     通过：18 项
+     失败：2 项
+     跳过：3 项
+
+     名称  状态    耗时
+     ----  ------  ----
+     核心  已通过  0.2s
+     界面  失败    1.8s
+
+     x.xs
+
+
+
+
+
+
+
+
+  +- default deepseek-chat  Edit                    3.5% =------------- 60k -+
+  +-                                                                        -+
+=== 80x24 · ascii · Grouped tools ===
+   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+
+   > 测试概览
+
+     通过：18 项
+     失败：2 项
+     跳过：3 项
+
+     名称  状态    耗时
+     ----  ------  ----
+     核心  已通过  0.2s
+     界面  失败    1.8s
+
+   > 检查文件
+
+     > Read 7 files  1 failed
+       x Read note8.txt  failed
+
+     读完七份文件。最后一份不存在。
+
+     x.xs
+
+  +- default deepseek-chat  Edit                    4.7% =------------- 60k -+
+  +-                                                                        -+
+=== 80x24 · ascii · Changed file ===
+   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+
+   > 检查文件
+
+     > Read 7 files  1 failed
+       x Read note8.txt  failed
+
+     读完七份文件。最后一份不存在。
+
+   > 更新数组
+
+     + Write list.rs (149B)
+
+     数组已更新。
+
+
+       + Task #3 completed | 1 file changed | x.xs
+         list.rs                                                      +1 -1
+         No check configured
+         > View diff   > Details   > Undo
+
+
+  +- default deepseek-chat  Edit                    5.1% =------------- 60k -+
+  +-                                                                        -+
+=== 80x24 · ascii · Patch ===
+   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+
+  diff | write_file list.rs (149B)                                         7/7
+
+        | @@ -1,1 +1,1 @@
+      1 | -let original = ["old0", "old1", "old2", "old3", "old4", "old5", "
+    - 1 | old6", "old7", "old8", "old9", "old10", "old11", "old12", "old13",
+    - 1 |  "old14", "old15"];
+      1 | +let updated = ["new0", "new1", "new2", "new3", "new4", "new5", "n
+    + 1 | ew6", "new7", "new8", "new9", "new10", "new11", "new12", "new13",
+    + 1 | "new14", "new15"];
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== 80x24 · ascii · Request failure ===
+   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+
+     读完七份文件。最后一份不存在。
+
+   > 更新数组
+
+     + Write list.rs (149B)
+
+     数组已更新。
+
+     > 1 file changed
+
+   > 继续
+
+
+       x Request rejected | HTTP 400
+         Invalid parameter
+         Review the error details, then edit the prompt or request settings.
+         Before first answer
+         /retry  /retry edit  Details  More
+
+
+  +- default deepseek-chat  Edit                    5.1% =------------- 60k -+
+  +-                                                                        -+

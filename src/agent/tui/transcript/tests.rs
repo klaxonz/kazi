@@ -57,14 +57,22 @@ fn wide_user_text_and_notices_wrap_without_losing_columns() {
 }
 
 #[test]
-fn wide_user_messages_and_notices_use_the_remaining_columns() {
+fn questions_keep_a_readable_measure_while_notices_use_the_full_area() {
     let mut t = Transcript::new();
     let text = "文".repeat(120);
     t.push_user(&text);
     t.push_notice(Level::Warn, &text);
     let rendered = t.rendered(Theme::default(), 269);
     let visible = text_of(&rendered.lines);
-    assert_eq!(visible.matches(&text).count(), 2);
+    assert_eq!(visible.matches('文').count(), 240);
+    assert_eq!(
+        rendered
+            .lines
+            .iter()
+            .map(|row| row.to_string().matches('文').count())
+            .collect::<Vec<_>>(),
+        [50, 50, 20, 0, 120]
+    );
     assert!(rendered.lines.iter().all(|line| line.width() <= 269));
 }
 
@@ -695,7 +703,7 @@ fn latest_changes_have_a_frozen_preview_and_undo_only_while_live() {
         "{text}"
     );
     assert!(text.contains("edited.txt") && text.contains("+1"), "{text}");
-    assert!(text.contains("No configured check ran"), "{text}");
+    assert!(text.contains("No check configured"), "{text}");
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].row, lines.len() - 1);
     assert_eq!(
@@ -1165,7 +1173,16 @@ fn user_and_notice_wrap_at_word_boundaries_as_the_terminal_resizes() {
         let widths: Vec<_> = r.lines.iter().map(prose_width).collect();
         assert!(widths.iter().all(|&used| used <= limit), "{widths:?}");
         assert!(
-            widths.iter().filter(|&&used| used >= limit - 7).count() >= 2,
+            widths
+                .iter()
+                .take_while(|&&used| used > 0)
+                .all(|&used| used <= limit.min(102))
+                && widths
+                    .iter()
+                    .filter(|&&used| used >= limit.min(102) - 7)
+                    .count()
+                    >= 2
+                && widths.iter().any(|&used| used >= limit - 7),
             "{widths:?}"
         );
         let visible = text_of(&r.lines);
@@ -1787,4 +1804,87 @@ fn review_distinguishes_unselected_files_from_disk_failures() {
         t.finish_tool(&id, "apply_patch", true, message, None, 2);
         assert_eq!(super::ToolOutcome::of(t.tool_at(index).unwrap()), expected);
     }
+}
+
+#[test]
+fn a_new_model_round_separates_reads_even_without_assistant_prose() {
+    let mut t = Transcript::new();
+    t.push_user("inspect");
+    for round in 0..2 {
+        t.start_round();
+        for i in 0..8 {
+            let id = format!("{round}-{i}");
+            t.start_tool(&id, "read_file", format!("{i}.rs"));
+        }
+        for i in (0..8).rev() {
+            let id = format!("{round}-{i}");
+            t.finish_tool(&id, "read_file", i == 5, format!("response {id}"), None, 4);
+        }
+    }
+    for head in [1, 9] {
+        let summary = t.group_summary(head).unwrap();
+        assert_eq!((summary.done, summary.failed), (7, 1));
+        assert!(!t.entry_visible(head + 1));
+        assert!(t.entry_visible(head + 5));
+        assert!(t.toggle_group(head));
+        assert!(t.entry_visible(head + 1));
+        for i in 0..8 {
+            assert_eq!(t.tool_at(head + i).unwrap().summary, format!("{i}.rs"));
+        }
+    }
+    t.push_assistant("one");
+    t.push_user("next");
+    t.push_assistant("part 1");
+    t.push_assistant("part 2");
+    assert_eq!(t.turn_target(20, -1), Some(0));
+    assert_eq!(t.turn_target(0, 1), Some(18));
+    assert_eq!(t.turn_target(18, 0), Some(20));
+    assert_eq!(t.turn_label(20).as_deref(), Some("Turn 2"));
+}
+
+#[test]
+fn a_completed_edit_has_one_set_of_counts_and_the_original_patch_is_reachable() {
+    let root = std::env::temp_dir().join(format!(
+        "kazi-summary-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("edit-14.txt");
+    let store = crate::tools::checkpoint::Checkpointing::new(root.join("backup"));
+    let epoch = store.open_task_epoch("edit", 0, 0);
+    store.snapshot(&path);
+    std::fs::write(&path, "hello\n").unwrap();
+    let changes = store.task_changes(epoch).unwrap().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    let mut t = Transcript::new();
+    t.push_user("Please edit");
+    t.start_tool("id", "write_file", "edit-14.txt");
+    let patch = "--- a/edit-14.txt\n+++ b/edit-14.txt\n@@ -0,0 +1 @@\n+hello\n";
+    t.finish_tool("id", "write_file", false, "changed", Some(patch.into()), 1);
+    assert!(text_of(&t.rendered(Theme::default(), 80).lines).contains("hello"));
+    t.push_assistant("Your file is ready.");
+    t.push_task_receipt(TaskReceipt {
+        id: 1,
+        goal: "Please edit".into(),
+        audit: super::TaskAudit {
+            check_configured: true,
+            ..Default::default()
+        },
+        elapsed: Duration::from_secs(1),
+        status: TaskStatus::Completed,
+        check: None,
+        changes: Some(changes),
+        undone: false,
+    });
+    let lines = text_of(&t.rendered(Theme::default(), 80).lines);
+    assert_eq!(lines.matches("+1").count(), 1, "{lines}");
+    assert!(!lines.contains("hello"));
+    assert!(lines.contains("Check configured but not run"));
+    assert_eq!(t.diff_card(1).unwrap().2, patch);
+    t.set_details(true);
+    assert!(text_of(&t.rendered(Theme::default(), 80).lines).contains("hello"));
 }

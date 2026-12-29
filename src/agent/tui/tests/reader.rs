@@ -45,6 +45,129 @@ fn copy_payload(screen: &mut Screen) -> String {
 }
 
 #[test]
+fn answer_reader_switches_source_and_preserves_raw_blocks_and_heading_selection() {
+    let mut s = test_screen();
+    let raw = format!(
+        "# Overview\n\n**原始内容**\n第二行\n\n~~~rust src/lib.rs\n# hidden heading\n~~~\n\n{}\n## Results\n\nlast **marker**\n",
+        "段落内容\n\n".repeat(100)
+    );
+    s.transcript.push_assistant(raw.clone());
+    s.open_transcript_entry(0);
+    let rendered = draw(&s, 80);
+    assert!(
+        rendered.contains("原始内容") && !rendered.contains("**原始内容**"),
+        "{rendered}"
+    );
+    s.reader_key(key(K::Char('j')));
+    let reader = s.overlay.as_mut().unwrap().reader_mut().unwrap();
+    let ReaderAction::Copy(paragraph) = reader.key(key(K::Char('p'))) else {
+        panic!()
+    };
+    assert_eq!(paragraph, "**原始内容**\n第二行");
+    assert_eq!(copy_payload(&mut s), raw);
+    s.reader_key(key(K::Char('m')));
+    assert!(draw(&s, 60).contains("**原始内容**"));
+    s.reader_key(key(K::Char('i')));
+    let toc = draw(&s, 60);
+    assert!(
+        toc.contains("2 headings") && !toc.contains("hidden heading"),
+        "{toc}"
+    );
+    s.reader_key(key(K::Down));
+    s.reader_key(key(K::Enter));
+    assert!(draw(&s, 60).contains("## Results"));
+    s.reader_key(key(K::Char('m')));
+    for width in [60, 80, 120, 160] {
+        let frame = draw(&s, width);
+        assert!(
+            frame.contains("last marker") && frame.contains("heading 2/2"),
+            "{frame}"
+        );
+    }
+    s.reader_key(key(K::Char('{')));
+    assert!(draw(&s, 80).contains("Overview"));
+    s.reader_key(key(K::Char('b')));
+    assert!(draw(&s, 80).contains("src/lib.rs"));
+    assert_eq!(copy_payload(&mut s), "# hidden heading");
+}
+
+#[test]
+fn answer_rendered_matches_follow_the_source_occurrence_and_esc_restores_position() {
+    use ratatui::style::Modifier;
+    let mut s = test_screen();
+    s.transcript.push_assistant(format!(
+        "## 开头\n\n**needle** and needle\n\n## 下一节\n\n{}",
+        "正文\n\n".repeat(80)
+    ));
+    s.open_transcript_entry(0);
+    find(&mut s, "needle");
+    s.reader_key(key(K::F(3)));
+    for width in [60, 80, 120, 160] {
+        let mut term = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let rows = frame_rows(&term);
+        let (y, row) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| row.contains("needle and needle"))
+            .unwrap();
+        let x = row[..row.find("needle").unwrap()].width();
+        let first = &term.backend().buffer()[(x as u16, y as u16)];
+        let second = &term.backend().buffer()[((x + 11) as u16, y as u16)];
+        assert!(first.modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(second.bg, s.theme.sel_bg);
+        let before = draw(&s, width);
+        s.reader_key(key(K::Char('i')));
+        s.reader_key(key(K::Down));
+        s.reader_key(key(K::Esc));
+        assert_eq!(draw(&s, width), before);
+    }
+}
+
+#[test]
+fn answer_reader_full_tables_and_code_pan_without_copying_decorations() {
+    let table = format!(
+        "名称 | 状态 | 耗时\n--- | --- | ---:\n核心 | {} | 0.2s\n界面 | 失败 | 1.8s",
+        "详情".repeat(28)
+    );
+    let code = format!(
+        "    let workspace = {} + Workspace_final;",
+        "value + ".repeat(20)
+    );
+    let mut s = test_screen();
+    s.transcript
+        .push_assistant(format!("{table}\n\n~~~rust example.rs\n{code}\n~~~"));
+    s.open_transcript_entry(0);
+    draw(&s, 60);
+    s.reader_key(key(K::Char('t')));
+    let first = draw(&s, 60);
+    assert!(
+        first.contains("Table") && first.contains("核心") && !first.contains("1.8s"),
+        "{first}"
+    );
+    for _ in 0..14 {
+        s.reader_key(key(K::Right));
+    }
+    let last = draw(&s, 60);
+    assert!(last.contains("0.2s") && last.contains("1.8s"), "{last}");
+    assert_eq!(copy_payload(&mut s), table);
+    s.reader_key(key(K::Esc));
+    s.reader_key(key(K::Char('b')));
+    let wrapped = draw(&s, 60);
+    assert!(
+        wrapped.contains("Workspace_final;") && wrapped.contains("↪"),
+        "{wrapped}"
+    );
+    s.reader_key(key(K::Char('w')));
+    assert!(!draw(&s, 60).contains("Workspace_final;"));
+    for _ in 0..32 {
+        s.reader_key(key(K::Right));
+    }
+    assert!(draw(&s, 60).contains("Workspace_final;"));
+    assert_eq!(copy_payload(&mut s), code);
+}
+
+#[test]
 fn reader_tracks_each_occurrence_and_returns_to_the_original_search_and_draft() {
     let mut s = test_screen();
     for i in 0..50 {
@@ -264,6 +387,9 @@ fn enter_on_a_streaming_search_hit_jumps_in_place_and_leaves_source_optional() {
     assert!((first..=first + 3).contains(&target), "{page}");
     assert!(!page.contains("**live target**"));
     s.open_transcript_entry(s.selected_hit().unwrap());
+    let rendered = draw(&s, 80);
+    assert!(rendered.contains("live target") && !rendered.contains("**live target**"));
+    s.reader_key(key(K::Char('m')));
     assert!(draw(&s, 80).contains("**live target**"));
     s.reader_key(key(K::Esc));
     assert_eq!(draw(&s, 80), page);

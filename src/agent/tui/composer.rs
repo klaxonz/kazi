@@ -860,6 +860,23 @@ impl Screen {
             } else {
                 bar.shortcut("PgUp", "scroll", Action::key(KeyCode::PageUp), false);
             }
+            let here = self
+                .focus
+                .get()
+                .filter(|i| self.hit_owner.borrow().contains(i))
+                .or_else(|| {
+                    self.hit_owner
+                        .borrow()
+                        .iter()
+                        .copied()
+                        .find(|&i| i < self.transcript.entries_len())
+                });
+            if let Some(label) = here.and_then(|index| self.transcript.turn_label(index)) {
+                bar.place(Line::styled(label, dim), None, false);
+            }
+            bar.shortcut("a", "answer", key('a'), false);
+            bar.shortcut("[", "prev", key('['), false);
+            bar.shortcut("]", "next", key(']'), false);
             return;
         }
         if self.selected_suggestion().is_some() {

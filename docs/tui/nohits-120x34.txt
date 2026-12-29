@@ -4,7 +4,6 @@
                                                                                                                         
      The context tests run with cargo test --lib.                                                                       
                                                                                                                         
-                                                                                                                        
    › Run the pinned message tests                                                                                       
                                                                                                                         
      ╭─ ✓ cargo test --lib pinned ────────────────────────────────────────────────────────────────────────────────╮     
@@ -13,10 +12,11 @@
                                                                                                                         
      The pinned message test passed.                                                                                    
                                                                                                                         
-                                                                                                                        
    › What happens when the window shrinks?                                                                              
                                                                                                                         
      Pinned messages stay in the context.                                                                               
+                                                                                                                        
+                                                                                                                        
                                                                                                                         
                                                                                                                         
                                                                                                                         

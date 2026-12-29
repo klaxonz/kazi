@@ -1,0 +1,319 @@
+=== 120x28 · default · Summary ===
+   K   reading                                                                                                      F1
+
+   › 测试概览
+
+     通过：18 项
+     失败：2 项
+     跳过：3 项
+
+     名称  状态    耗时
+     ────  ──────  ────
+     核心  已通过  0.2s
+     界面  失败    1.8s
+
+     x.xs
+
+
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      3.5% ━──────────────── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x28 · default · Four columns ===
+   K   reading                                                                                                      F1
+
+   › 测试概览
+
+     通过：18 项
+     失败：2 项
+     跳过：3 项
+
+     名称  状态    耗时
+     ────  ──────  ────
+     核心  已通过  0.2s
+     界面  失败    1.8s
+
+   › 按模块
+
+     模块  内容                结果   用时
+     ────  ──────────────────  ────  ─────
+     渲染  显示窗口中的内容    通过  120ms
+     消息  保存中文和 English  失败   75ms
+
+     x.xs
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      3.6% ━──────────────── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x28 · default · Six columns ===
+   K   reading                                                                                                      F1
+
+     失败：2 项
+     跳过：3 项
+
+     名称  状态    耗时
+     ────  ──────  ────
+     核心  已通过  0.2s
+     界面  失败    1.8s
+
+   › 按模块
+
+     模块  内容                结果   用时
+     ────  ──────────────────  ────  ─────
+     渲染  显示窗口中的内容    通过  120ms
+     消息  保存中文和 English  失败   75ms
+
+   › 展开记录
+
+     阶段  工作区        请求  失败  结果   耗时
+     ────  ────────────  ────  ────  ────  ─────
+     渲染  Windows 终端    28     0  通过   50ms
+     恢复  临时工作区      15     1  失败  129ms
+
+     x.xs
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      3.8% ━──────────────── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x28 · default · Table reader ===
+ K   reading                                                   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Table · 1/1 · c copy · Left/Right
+
+   阶段  工作区        请求  失败  结果   耗时
+   ────  ────────────  ────  ────  ────  ─────
+   渲染  Windows 终端    28     0  通过   50ms
+   恢复  临时工作区      15     1  失败  129ms
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== 120x28 · default · Prose ===
+   K   reading                                                                                                      F1
+
+     消息  保存中文和 English  失败   75ms
+
+   › 展开记录
+
+     阶段  工作区        请求  失败  结果   耗时
+     ────  ────────────  ────  ────  ────  ─────
+     渲染  Windows 终端    28     0  通过   50ms
+     恢复  临时工作区      15     1  失败  129ms
+
+   › 审阅结果
+
+     主要结论
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和
+     English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
+
+     复核方法
+       ▎ 引用内容
+
+       • 先检查源文件
+       • 再确认 测试结果
+
+     x.xs
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      3.9% ━──────────────── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x28 · default · Code ===
+   K   reading                                                                                                      F1
+
+   › 审阅结果
+
+     主要结论
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和
+     English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
+
+     复核方法
+       ▎ 引用内容
+
+       • 先检查源文件
+       • 再确认 测试结果
+
+   › 显示代码
+
+     ╭─ rust  4 lines                                                                                    Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
+     │   ↪    source stays intact", visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+     x.xs
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      4.1% ━──────────────── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x28 · default · Code reader ===
+ K   reading                                                   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Code · rust · 1/1 · c copy · w unwrap
+
+    1 │ fn report() {
+    2 │     let summary = render_report(session, commands, location, Workspace::new("stage"), "the original source
+  ↪   │     stays intact", visible_actions);
+    3 │     println!("{}", summary);
+    4 │ }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== 120x28 · default · Grouped tools ===
+   K   reading                                                                                                      F1
+
+     复核方法
+       ▎ 引用内容
+
+       • 先检查源文件
+       • 再确认 测试结果
+
+   › 显示代码
+
+     ╭─ rust  4 lines                                                                                    Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
+     │   ↪    source stays intact", visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+   › 检查文件
+
+     ▸ Read 7 files  1 failed
+       ✗ Read note8.txt  failed
+
+     读完七份文件。最后一份不存在。
+
+     x.xs
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      5.4% ━──────────────── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x28 · default · Changed file ===
+   K   reading                                                                                                      F1
+
+     │   ↪    source stays intact", visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+   › 检查文件
+
+     ▸ Read 7 files  1 failed
+       ✗ Read note8.txt  failed
+
+     读完七份文件。最后一份不存在。
+
+   › 更新数组
+
+     ✓ Write list.rs (149B)
+
+     数组已更新。
+
+
+       ✓ Task #7 completed · 1 file changed · x.xs
+         list.rs                                                                                              +1 -1
+         No check configured
+         › View diff   › Details   › Undo
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      5.8% ━──────────────── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 120x28 · default · Patch ===
+   K   reading                                               📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  diff · write_file list.rs (149B)                                                                                 5/5
+
+        │ @@ -1,1 +1,1 @@
+      1 │ -let original = ["old0", "old1", "old2", "old3", "old4", "old5", "old6", "old7", "old8", "old9", "old10",
+    - 1 │ "old11", "old12", "old13", "old14", "old15"];
+      1 │ +let updated = ["new0", "new1", "new2", "new3", "new4", "new5", "new6", "new7", "new8", "new9", "new10", "
+    + 1 │ new11", "new12", "new13", "new14", "new15"];
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=== 120x28 · default · Request failure ===
+   K   reading                                                                                                      F1
+
+
+     ▸ Read 7 files  1 failed
+       ✗ Read note8.txt  failed
+
+     读完七份文件。最后一份不存在。
+
+   › 更新数组
+
+     ✓ Write list.rs (149B)
+
+     数组已更新。
+
+     › 1 file changed
+
+   › 继续
+
+
+       ✗ Request rejected · HTTP 400
+         Invalid parameter
+         Review the error details, then edit the prompt or request settings.
+         Before first answer
+         /retry  /retry edit  Details  More
+
+
+  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      5.8% ━──────────────── 60k ─╮
+  ╰─                                                                                                                ─╯

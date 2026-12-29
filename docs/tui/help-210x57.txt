@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                                                                                                                      📁 D:/tmp  ⑂ main  F1  
   ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                                                                   
-  Commands                                                                                                                                                                                                 51/51  
+  Commands                                                                                                                                                                                                 52/52  
                                                                                                                                                                                                                   
     /help [command]          show commands and shortcuts                                                                                                                                                          
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                                                                                                  
@@ -29,6 +29,7 @@
     /hooks                   inspect project hooks and policies                                                                                                                                                   
     /status                  show session details and usage                                                                                                                                                       
     /usage [models|reset]    compare model performance or reset usage                                                                                                                                             
+    /answer                  read the latest answer, Markdown, code and tables                                                                                                                                    
     /last [n]                open a recent tool result                                                                                                                                                            
     /diff [n|task [epoch]]   review changes by tool or task                                                                                                                                                       
     /task [id]               review or rerun a finished task                                                                                                                                                      
@@ -54,4 +55,3 @@
     /cost [reset]            show token usage and configured costs                                                                                                                                                
     /pin [n|off]             list or pin messages to keep in context                                                                                                                                              
     /find [--regex] [text]   search saved sessions by text or pattern                                                                                                                                             
-                                                                                                                                                                                                                  

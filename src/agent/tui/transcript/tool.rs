@@ -41,7 +41,7 @@ pub(super) fn render(
 ) {
     let outcome = ToolOutcome::of(card);
     let (summary, preview) = describe_output(card);
-    let compact = branch.is_some() && !details;
+    let compact = (branch.is_some() || card.summarized) && !details;
     out.push(tool_heading(
         card,
         theme,
@@ -276,7 +276,9 @@ fn tool_heading(
         }
     }
     let mut facts = Vec::new();
-    if let Some(diff) = card.diff.as_ref().filter(|_| !failed) {
+    if card.summarized && !details && !card.expanded {
+        // File counts live on the receipt until details are requested.
+    } else if let Some(diff) = card.diff.as_ref().filter(|_| !failed) {
         let (added, removed) = crate::diff::UnifiedDiff::counts(diff);
         if added > 0 {
             facts.push(Span::styled(

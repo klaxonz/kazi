@@ -144,7 +144,7 @@ impl ReceiptPanel {
             let status = if check.passed { "Passed" } else { "Failed" };
             let _ = write!(text, "{status} · {}", check.command);
         } else {
-            text.push_str("No configured check ran");
+            text.push_str(receipt.unrun_check());
         }
         if let Some(parent) = receipt.audit.retry_of {
             let _ = write!(text, "\nPrevious attempt · /task {parent}");

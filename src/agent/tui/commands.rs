@@ -1154,6 +1154,17 @@ pub(super) async fn run_command(
             };
             screen.show_text(text);
         }
+        "answer" => {
+            if let Some(text) = screen.transcript.last_assistant() {
+                screen.open_reader(Overlay::Output(overlay::OutputView::document(
+                    "Answer".into(),
+                    text.to_owned(),
+                    overlay::ReaderKind::Answer,
+                )));
+            } else {
+                screen.flash("No answer yet");
+            }
+        }
         "last" => {
             let Some(back) = console::parse_back(arg) else {
                 screen.show_text(console::usage_for("/last"));

@@ -246,6 +246,7 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
                     })
             }
             crate::llm::Role::Assistant => {
+                screen.transcript.start_round();
                 if !m.text().trim().is_empty() {
                     screen.transcript.push_assistant(m.text());
                 }
@@ -630,7 +631,7 @@ pub(super) fn task_markdown(receipt: &TaskReceipt) -> String {
             let _ = writeln!(out, "## Check\n\nCheck {result}.\n");
             literal(&mut out, "sh", &check.command);
         }
-        None => out.push_str("## Check\n\nNo configured check ran.\n\n"),
+        None => out.push_str(&format!("## Check\n\n{}.\n\n", receipt.unrun_check())),
     }
     if let Some(failure) = receipt.status.failure() {
         out.push_str("## Failure\n\n");

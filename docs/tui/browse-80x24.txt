@@ -1,5 +1,7 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
+     Answer 7.                                                                  
+                                                                                
      The compact() helper drops the pinned tail when the budget is tight, so    
      the model loses the instructions it got at the start.                      
                                                                                 
@@ -10,15 +12,13 @@
      │ test result: ok. 12 passed; 0 failed                               │     
      ╰────────────────────────────────────────────────────────────────────╯     
                                                                                 
-                                                                                
    › question 8: why does the test fail?                                        
-                                                                                
+                                                                              │ 
      Answer 8.                                                                │ 
                                                                               │ 
-     The compact() helper drops the pinned tail when the budget is tight, so  │ 
+     The compact() helper drops the pinned tail when the budget is tight, so    
      the model loses the instructions it got at the start.                      
                                                                                 
-     ╭─ rust                                                     Open  Copy     
-     i edit  Enter preview  y copy                                 ↓ 42 new     
+     i edit  Enter preview  y copy  Turn 8  a answer  [ prev       ↓ 42 new     
   ╭─ ◎ deepseek-chat  Edit                         96.6% ━━━━━━━━━━━━━─ 60k ─╮  
   ╰─                                                                        ─╯  

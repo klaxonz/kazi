@@ -581,11 +581,55 @@ impl Screen {
         let offset = if id < base {
             0
         } else if changed && pos.rows != rows {
-            pos.offset.saturating_mul(rows) / pos.rows
+            t.assistant_at(entry)
+                .and_then(|text| self.reflow_answer(text, entry, pos, width, rows))
+                .unwrap_or_else(|| pos.offset.saturating_mul(rows) / pos.rows)
         } else {
             pos.offset
         };
         (entry, offset.min(rows - 1))
+    }
+
+    /// A table can grow by dozens of rows when it stacks. Locate the
+    /// original Markdown block first, scaling only within that block.
+    fn reflow_answer(
+        &self,
+        text: &str,
+        entry: usize,
+        pos: ReadingPosition,
+        width: u16,
+        rows: usize,
+    ) -> Option<usize> {
+        let gap = self.transcript.content_offset(entry);
+        if pos.offset <= gap {
+            return Some(pos.offset);
+        }
+        if pos.width == width && pos.ascii == (self.theme.glyphs.prompt == ">") {
+            return None;
+        }
+        let index = |w: u16| {
+            super::markdown::preview_index(text, self.theme, usize::from(w.saturating_sub(2)))
+        };
+        let before = index(pos.width);
+        let after = index(width);
+        let block = before
+            .partition_point(|&(_, top)| top + gap <= pos.offset)
+            .checked_sub(1)?;
+        let (src, old_top) = before[block];
+        let target = after
+            .partition_point(|&(line, _)| line <= src)
+            .checked_sub(1)?;
+        let new_top = after[target].1;
+        let height = |map: &[(usize, usize)], i: usize, total: usize| {
+            let end = map.get(i + 1).map_or(total, |&(_, row)| row + gap);
+            end.saturating_sub(map[i].1 + gap).max(1)
+        };
+        let offset = pos.offset - (gap + old_top);
+        Some(
+            gap + new_top
+                + offset.saturating_mul(height(&after, target, rows))
+                    / height(&before, block, pos.rows),
+        )
     }
 
     fn draw_command_hints(&self, f: &mut Frame, menu: ui::Menu, mut hints: Vec<(String, String)>) {
@@ -916,14 +960,12 @@ mod tests {
         assert_eq!((area.x, area.width), (3, 264));
         let rows = frame_rows(&term);
         let bottom = usize::from(area.bottom());
-        // Two outer cells, a margin and the prompt offset on each line
-        // leave 262 cells, or 131 wide characters, in both kinds of answer.
-        for end in [bottom, bottom - 5] {
-            for row in &rows[end - 4..end - 1] {
+        // Live and completed prose keep the same 100-column measure.
+        for end in [bottom, bottom - 11] {
+            for row in &rows[end - 10..end] {
                 assert_eq!(row.find("界"), Some(usize::from(area.x + 2)));
-                assert_eq!(row.matches('界').count(), 131);
+                assert_eq!(row.matches('界').count(), 50);
             }
-            assert_eq!(rows[end - 1].matches('界').count(), 107);
         }
         assert!(thumb(&term, area.right() + 1, area.bottom()).is_empty());
         hover(&s, area.right() + 1, area.y);
@@ -1119,6 +1161,44 @@ mod tests {
             // The anchor stays put on the next frame too.
             resized.draw(|frame| screen.draw(frame)).unwrap();
             assert_eq!(screen.reading.get().unwrap().entry, anchor);
+            assert_eq!(screen.new_lines.get(), 0);
+        }
+    }
+
+    #[test]
+    fn changing_table_height_does_not_lose_the_next_section_or_inflate_output() {
+        let mut screen = test_screen();
+        let mut message = String::from(
+            "Name | Project | Result | Notes | Reviewer | Date\n---|---|---|---|---|---\n",
+        );
+        for i in 0..30 {
+            message.push_str(&format!(
+                "Group {i} | 中文排版回归 | 成功 | 核对不同尺寸下的内容和输出 | Li | 2026-01-01\n"
+            ));
+        }
+        message.push_str("\n## Anchor-23\n\n");
+        message.push_str(&"This is a separate paragraph.\n\n".repeat(60));
+        screen.transcript.push_user("Inspect the report");
+        screen.transcript.push_assistant(message);
+        let _ = draw(&screen, 160, 29);
+        let width = screen.body_width.get();
+        let row = screen
+            .transcript
+            .match_row(
+                screen.theme,
+                width,
+                1,
+                &crate::agent::session::catalog::Query::new("Anchor-23", false).unwrap(),
+            )
+            .unwrap();
+        screen.position_row(1, row, 0);
+        for (width, height) in [(160, 29), (60, 20), (120, 28), (80, 24), (160, 29)] {
+            let term = draw(&screen, width, height);
+            let lines = viewport(&screen, &term);
+            assert!(
+                lines.iter().take(3).any(|s| s.contains("Anchor-23")),
+                "{width} {lines:?}"
+            );
             assert_eq!(screen.new_lines.get(), 0);
         }
     }

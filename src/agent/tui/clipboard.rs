@@ -33,6 +33,10 @@ fn osc52_enabled() -> bool {
 /// terminal's OSC 52 escape as a remote-friendly fallback. Returns how it
 /// succeeded, or an error listing what was tried.
 pub(super) fn copy_to_clipboard(text: &str) -> Result<String, String> {
+    if std::env::var_os("KAZI_OSC52").as_deref() == Some(std::ffi::OsStr::new("only")) {
+        return osc52_copy(text).then(||"the terminal's OSC 52 clipboard".into())
+            .ok_or_else(||"KAZI_OSC52=only requires a terminal clipboard and a nonempty payload of at most 100000 bytes".into());
+    }
     use std::process::{Command, Stdio};
     let mut candidates: Vec<(&str, Vec<&str>)> = Vec::new();
     if cfg!(windows) {

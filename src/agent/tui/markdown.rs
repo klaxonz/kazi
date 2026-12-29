@@ -10,7 +10,7 @@
 //! arithmetic can count real screen rows. Unknown constructs degrade to plain
 //! text — never dropped.
 //!
-//! All blocks use the available transcript width. A table that cannot fit
+//! Prose has a stable left edge and a reading width. A table that cannot fit
 //! its columns stacks one field per line instead of squeezing them.
 
 use std::sync::Arc;
@@ -102,9 +102,40 @@ pub(super) fn render(
     text: &str,
     theme: Theme,
     width: usize,
+    on_code: impl FnMut(CodeHeader),
+) -> (Vec<Line<'static>>, Vec<LinkHit>) {
+    render_document(text, theme, width, on_code, None, true)
+}
+
+type BlockStarts = Vec<(usize, usize)>;
+
+/// The full reader uses zero-based source and output block starts on resize.
+pub(super) fn render_full(
+    text: &str,
+    theme: Theme,
+    width: usize,
+) -> (Vec<Line<'static>>, BlockStarts) {
+    let mut starts = Vec::new();
+    let (lines, _) = render_document(text, theme, width, |_| {}, Some(&mut starts), false);
+    (lines, starts)
+}
+
+pub(super) fn preview_index(text: &str, theme: Theme, width: usize) -> Vec<(usize, usize)> {
+    let mut starts = Vec::new();
+    render_document(text, theme, width, |_| {}, Some(&mut starts), true);
+    starts
+}
+
+fn render_document(
+    text: &str,
+    theme: Theme,
+    width: usize,
     mut on_code: impl FnMut(CodeHeader),
+    mut starts: Option<&mut BlockStarts>,
+    preview: bool,
 ) -> (Vec<Line<'static>>, Vec<LinkHit>) {
     let width = width.max(12);
+    let prose = width.min(100);
     let mut links = LinkTargets::default();
     // never let a stray control byte (ANSI colour from a pasted log, CRLF...)
     // reach the terminal unescaped
@@ -120,6 +151,11 @@ pub(super) fn render(
         let raw = src[i];
         let trimmed = raw.trim_end();
         let t = trimmed.trim_start();
+        if !t.is_empty() {
+            if let Some(index) = starts.as_mut() {
+                index.push((i, out.len()));
+            }
+        }
 
         // ---- fenced code -------------------------------------------------
         if let Some((marker, info)) = fence_parts(t) {
@@ -130,9 +166,15 @@ pub(super) fn render(
             }
             let closed = i < src.len();
             let row = out.len();
-            if let Some((open, copy)) =
-                render_code(&mut out, &src[start..i], info, closed, theme, width)
-            {
+            if let Some((open, copy)) = render_code(
+                &mut out,
+                &src[start..i],
+                info,
+                closed,
+                theme,
+                width,
+                preview,
+            ) {
                 on_code(CodeHeader {
                     row,
                     block,
@@ -169,8 +211,7 @@ pub(super) fn render(
             let heading = theme.heading_style();
             let (mark, style) = match level {
                 1 => ("", heading.add_modifier(Modifier::UNDERLINED)),
-                2 if out.is_empty() => ("", heading),
-                2 => (theme.glyphs.user_bar, heading),
+                2 => ("", heading),
                 3 => (theme.glyphs.open, theme.body().add_modifier(Modifier::BOLD)),
                 _ => (
                     theme.glyphs.open,
@@ -186,7 +227,7 @@ pub(super) fn render(
                 )
             };
             out.extend(wrap_inline(
-                title, theme, width, style, first, rest, &mut links,
+                title, theme, prose, style, first, rest, &mut links,
             ));
             if level == 1 {
                 out.push(Line::default());
@@ -199,7 +240,7 @@ pub(super) fn render(
             continue;
         }
         // ---- table -------------------------------------------------------
-        if i + 1 < src.len() && is_table_row(t) && is_table_rule(src[i + 1]) {
+        if starts_table(&src[i..]) {
             let (rendered, consumed) = render_table(&src[i..], theme, width, &mut links);
             out.extend(rendered);
             i += consumed;
@@ -210,13 +251,13 @@ pub(super) fn render(
             if previous_item.is_some() {
                 out.push(Line::default());
             }
-            i += render_quote(&src[i..], &mut out, theme, width, &mut links);
+            i += render_quote(&src[i..], &mut out, theme, prose, &mut links);
             continue;
         }
         // ---- list item ---------------------------------------------------
         if let Some(item) = list_item(t) {
             let item_indent = leading_spaces(raw);
-            let depth = (item_indent / 2).min(list_depth_cap(width));
+            let depth = (item_indent / 2).min(list_depth_cap(prose));
             let mut body = item.text;
             i += 1;
             // Indented continuation lines belong to the same item, but never
@@ -231,7 +272,7 @@ pub(super) fn render(
                 && !is_rule(src[i].trim())
                 && !is_table_row(src[i].trim())
             {
-                join_prose(&mut body, src[i].trim());
+                append_line(&mut body, src[i - 1], src[i].trim());
                 i += 1;
             }
             let indent = "  ".repeat(depth + 1);
@@ -266,7 +307,7 @@ pub(super) fn render(
             let lines = wrap_inline(
                 &body,
                 theme,
-                width,
+                prose,
                 style,
                 vec![bullet],
                 cont_prefix,
@@ -296,9 +337,15 @@ pub(super) fn render(
             {
                 break;
             }
+            if !body.is_empty() && (semantic_line(t) || semantic_line(src[i - 1].trim())) {
+                break;
+            }
             join_prose(&mut body, t);
             i += 1;
-            if line.ends_with("  ") {
+            if i < src.len() && hard_break(line) {
+                if line.ends_with('\\') {
+                    body.pop();
+                }
                 break;
             }
         }
@@ -310,7 +357,7 @@ pub(super) fn render(
         out.extend(wrap_inline(
             &body,
             theme,
-            width,
+            prose,
             theme.body(),
             Vec::new(),
             Vec::new(),
@@ -326,7 +373,7 @@ pub(super) fn render(
 }
 
 /// Keep the full marker. A four-backtick example may contain triple fences.
-fn fence_parts(t: &str) -> Option<(&str, &str)> {
+pub(super) fn fence_parts(t: &str) -> Option<(&str, &str)> {
     let marker = t.chars().next()?;
     if marker != '`' && marker != '~' {
         return None;
@@ -338,7 +385,7 @@ fn fence_parts(t: &str) -> Option<(&str, &str)> {
     Some((&t[..run], t[run..].trim()))
 }
 
-fn is_fence_close(t: &str, fence: &str) -> bool {
+pub(super) fn is_fence_close(t: &str, fence: &str) -> bool {
     t.starts_with(fence) && t.as_bytes().iter().all(|&b| b == fence.as_bytes()[0])
 }
 
@@ -421,7 +468,7 @@ fn is_rule(t: &str) -> bool {
     compact.len() >= 3 && compact.chars().all(|c| c == '-' || c == '*' || c == '_')
 }
 
-fn heading(t: &str) -> Option<(usize, &str)> {
+pub(super) fn heading(t: &str) -> Option<(usize, &str)> {
     let level = t.chars().take_while(|c| *c == '#').count();
     if level == 0 || level > 6 {
         return None;
@@ -510,7 +557,11 @@ fn render_quote(
                 out.push(Line::from(rail.clone()));
                 gap = false;
             }
-            join_prose(&mut body, text);
+            if body.is_empty() {
+                body.push_str(text);
+            } else {
+                append_line(&mut body, src[i - 1].trim_start()[1..].trim_start(), text);
+            }
         }
         i += 1;
     }
@@ -535,6 +586,7 @@ fn render_code(
     closed: bool,
     theme: Theme,
     width: usize,
+    preview: bool,
 ) -> Option<(usize, usize)> {
     let tag = info.split_whitespace().next().unwrap_or("text");
     let lang = Lang::parse(tag);
@@ -542,7 +594,7 @@ fn render_code(
     let edge = Style::default().fg(theme.border_active);
     let buttons = closed && width >= 24 && code.iter().any(|line| !line.trim().is_empty());
     let right = if buttons { width - 12 } else { width - 1 };
-    let name = clip_label(tag, right - 4, theme);
+    let name = clip_label(if info.is_empty() { tag } else { info }, right - 4, theme);
     let mut head = vec![
         Span::styled(
             format!("{}{} ", theme.glyphs.rail_top, theme.glyphs.hbar),
@@ -578,14 +630,25 @@ fn render_code(
     let gutter = if digits == 0 { 2 } else { digits + 4 };
     let inner = width - gutter - 2;
     let mut hl = highlight::Highlighter::new(lang);
+    let collapse = preview && buttons && code.len() > 20;
     for (index, line) in code.iter().enumerate() {
+        if collapse && index == 16 {
+            let hint = format!(
+                "{} {} more lines · Open",
+                theme.glyphs.block_end,
+                code.len() - 16
+            );
+            out.push(Line::styled(clip_label(&hint, width, theme), edge));
+            break;
+        }
         let surface = Style::default().bg(theme.code_bg);
         let style = if lang == Lang::Diff {
             surface.patch(theme.diff_row_style(line))
         } else {
             surface
         };
-        let chunks = split_spans(hl.line(line, &theme), inner);
+        let indent = leading_spaces(line).min(inner / 3);
+        let chunks = split_spans(hl.line(line, &theme), inner, indent);
         let last = chunks.len() - 1;
         for (part, mut chunk) in chunks.into_iter().enumerate() {
             let end = closed && index + 1 == code.len() && part == last;
@@ -596,7 +659,17 @@ fn render_code(
             };
             let mut row = Vec::with_capacity(chunk.len() + 3);
             row.push(Span::styled(rail, edge));
-            let prefix = if digits > 0 && part == 0 {
+            let prefix = if part > 0 {
+                let sign = if lang == Lang::Diff && line.starts_with(['+', '-']) {
+                    &line[..1]
+                } else {
+                    theme.glyph("↪", ">")
+                };
+                Span::styled(
+                    format!("{}{}{}", " ".repeat(gutter - 2), sign, " ".repeat(indent)),
+                    style.fg(theme.dim),
+                )
+            } else if digits > 0 {
                 Span::styled(
                     format!(" {:>digits$}  ", index + 1),
                     surface.fg(theme.faint),
@@ -605,7 +678,7 @@ fn render_code(
                 Span::styled(" ".repeat(gutter - 1), surface)
             };
             row.push(prefix);
-            let pad = (inner + 1).saturating_sub(spans_width(&chunk));
+            let pad = (width - 1).saturating_sub(spans_width(&chunk) + spans_width(&row));
             for span in &mut chunk {
                 span.style = style.patch(span.style);
             }
@@ -640,51 +713,69 @@ fn clip_label(name: &str, max: usize, theme: Theme) -> String {
     out
 }
 
-/// Split styled spans into rows no wider than `width` (code lines wrap rather
-/// than being clipped, so nothing silently disappears).
-fn split_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
-    let width = width.max(1);
-    let mut rows: Vec<Vec<Span<'static>>> = Vec::new();
-    let mut row: Vec<Span<'static>> = Vec::new();
-    let mut w = 0usize;
-    let mut buf = String::new();
-    let mut buf_style: Option<Style> = None;
-
-    macro_rules! flush {
-        () => {
-            if !buf.is_empty() {
-                row.push(Span::styled(
-                    std::mem::take(&mut buf),
-                    buf_style.unwrap_or_default(),
-                ));
+/// Return a byte offset and keep separators on the preceding line. If
+/// the following token cannot fit even on a fresh row, hard-wrap it.
+pub(super) fn code_break(text: &str, width: usize) -> usize {
+    let mut boundary = 0;
+    let mut used = 0;
+    let mut prev = 'a';
+    for (i, ch) in text.char_indices() {
+        let size = ch.width().unwrap_or(0);
+        if used + size > width {
+            if boundary > 0
+                && !text[..boundary].trim().is_empty()
+                && ((prev.is_ascii_alphanumeric() || prev == '_')
+                    && (ch.is_ascii_alphanumeric() || ch == '_')
+                    || (ch == '"' || ch == '\'' || ch == ')' || ch == ']')
+                        && used.saturating_sub(text[..boundary].width()) <= width / 2)
+                && text[boundary..]
+                    .bytes()
+                    .take(width + 1)
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count()
+                    <= width
+            {
+                return boundary;
             }
-        };
-    }
-    macro_rules! newline {
-        () => {{
-            flush!();
-            rows.push(std::mem::take(&mut row));
-            w = 0;
-        }};
-    }
-
-    for span in spans {
-        for ch in span.content.chars() {
-            let cw = ch.width().unwrap_or(0);
-            if w + cw > width && w > 0 {
-                newline!();
-            }
-            if buf_style != Some(span.style) {
-                flush!();
-                buf_style = Some(span.style);
-            }
-            buf.push(ch);
-            w += cw;
+            return if i == 0 { ch.len_utf8() } else { i };
         }
+        used += size;
+        if ch.is_whitespace() || ",;=+-*/|&.([{".contains(ch) {
+            boundary = i + ch.len_utf8();
+        }
+        prev = ch;
     }
-    flush!();
-    if !row.is_empty() || rows.is_empty() {
+    text.len()
+}
+
+/// Choose the breaks on plain source, then slice the original highlight
+/// spans. Token boundaries and highlighter style changes are independent.
+fn split_spans(spans: Vec<Span<'static>>, width: usize, indent: usize) -> Vec<Vec<Span<'static>>> {
+    if spans_width(&spans) <= width {
+        return vec![spans];
+    }
+    let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+    let mut rows = Vec::new();
+    let (mut pos, mut span_start, mut index) = (0, 0, 0);
+    while pos < text.len() {
+        let available = if pos == 0 { width } else { width - indent };
+        let end = pos + code_break(&text[pos..], available);
+        let mut row = Vec::new();
+        while let Some(span) = spans.get(index) {
+            let span_end = span_start + span.content.len();
+            let from = pos.max(span_start);
+            let to = end.min(span_end);
+            if from < to {
+                row.push(Span::styled(text[from..to].to_owned(), span.style));
+            }
+            if span_end > end {
+                break;
+            }
+            index += 1;
+            span_start = span_end;
+        }
         rows.push(row);
+        pos = end;
     }
     rows
 }
@@ -741,42 +832,141 @@ fn list_item(t: &str) -> Option<Item> {
 }
 
 fn is_table_row(t: &str) -> bool {
-    t.starts_with('|') && t.ends_with('|') && t.matches('|').count() >= 2
+    t.contains('|') && fence_parts(t.trim()).is_none()
 }
 
-fn is_table_rule(t: &str) -> bool {
-    let t = t.trim();
-    if !t.starts_with('|') || !t.ends_with('|') {
+fn starts_table(src: &[&str]) -> bool {
+    let [head, rule, ..] = src else {
+        return false;
+    };
+    if !is_table_row(head)
+        || !rule.contains('|')
+        || !rule
+            .chars()
+            .all(|c| c.is_whitespace() || matches!(c, '|' | ':' | '-'))
+    {
         return false;
     }
-    t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' ' | '+')) && t.contains('-')
+    let rules = table_cells(rule, 0);
+    (rules.len() >= 2 || (rule.trim().starts_with('|') && rule.trim().ends_with('|')))
+        && rules.iter().all(|s| {
+            let inner = s.strip_prefix(':').unwrap_or(s);
+            let inner = inner.strip_suffix(':').unwrap_or(inner);
+            !inner.is_empty() && inner.bytes().all(|b| b == b'-')
+        })
+        && table_cells(head, rules.len()).len() == rules.len()
 }
 
-fn table_cells(line: &str) -> Vec<String> {
-    // Strip exactly the two frame pipes. Empty edge cells still own columns.
+/// Skip pipes inside paired inline code, links and escaped text. Empty edge
+/// fields are data when there is no extra pipe for the optional frame.
+fn table_cells(line: &str, expected: usize) -> Vec<String> {
     let line = line.trim();
-    let mut rest = &line[1..line.len() - 1];
-    let mut cells = Vec::new();
+    let chars: Vec<_> = line.chars().collect();
+    let mut cuts = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => {
+                i += 2;
+                continue;
+            }
+            '\x60' => {
+                if let Some(end) = find_closing(&chars, i, chars[i]) {
+                    i = end + 1;
+                    continue;
+                }
+            }
+            '[' => {
+                if let Some((_, _, end)) = parse_link(&chars, i) {
+                    i = end;
+                    continue;
+                }
+            }
+            '|' => cuts.push(i),
+            _ => (),
+        }
+        i += 1;
+    }
     let mut start = 0;
-    while let Some(pos) = rest[start..].find('|') {
-        let end = start + pos;
-        if rest[..end]
-            .bytes()
-            .rev()
-            .take_while(|&b| b == b'\\')
-            .count()
-            % 2
-            == 1
-        {
-            start = end + 1;
+    if cuts.first() == Some(&0) && cuts.len() + 1 > expected {
+        cuts.remove(0);
+        start = 1;
+    }
+    if cuts.last().is_some_and(|&end| end + 1 == chars.len()) && cuts.len() + 1 > expected {
+        cuts.pop();
+    } else {
+        cuts.push(chars.len());
+    }
+    let mut result = Vec::new();
+    for end in cuts {
+        result.push(
+            chars[start..end]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .replace("\\|", "|"),
+        );
+        start = end + 1;
+    }
+    if start < chars.len() {
+        result.push(
+            chars[start..chars.len() - 1]
+                .iter()
+                .collect::<String>()
+                .trim()
+                .replace("\\|", "|"),
+        );
+    }
+    result
+}
+
+fn table_len(src: &[&str], cols: usize) -> usize {
+    let mut end = 2;
+    while end < src.len() && is_table_row(src[end]) && table_cells(src[end], cols).len() == cols {
+        end += 1;
+    }
+    end
+}
+
+/// Borrow the exact Markdown including pipe escapes, indentation and CRLF.
+pub(super) fn table_blocks(text: &str) -> Vec<&str> {
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    let mut blocks = Vec::new();
+    let mut fence = None;
+    let mut offset = 0;
+    let mut i = 0;
+    while i < lines.len() {
+        let t = lines[i].trim();
+        if let Some(marker) = fence {
+            if is_fence_close(t, marker) {
+                fence = None;
+            }
+        } else if let Some((marker, _)) = fence_parts(t) {
+            fence = Some(marker);
+        } else if starts_table(&lines[i..]) {
+            let end = i + table_len(&lines[i..], table_cells(lines[i + 1], 0).len());
+            let start = offset;
+            offset += lines[i..end].iter().map(|line| line.len()).sum::<usize>();
+            blocks.push(text[start..offset].trim_end_matches(['\n', '\r']));
+            i = end;
             continue;
         }
-        cells.push(rest[..end].trim().replace("\\|", "|"));
-        rest = &rest[end + 1..];
-        start = 0;
+        offset += lines[i].len();
+        i += 1;
     }
-    cells.push(rest.trim().replace("\\|", "|"));
-    cells
+    blocks
+}
+
+pub(super) fn render_wide_table(text: &str, theme: Theme) -> Vec<Line<'static>> {
+    let clean = super::theme::sanitize_terminal(text);
+    let src: Vec<_> = clean.lines().collect();
+    if !starts_table(&src) {
+        return src.iter().map(|line| Line::raw(line.to_string())).collect();
+    }
+    let mut links = LinkTargets::default();
+    let (mut lines, _) = render_table(&src, theme, usize::MAX, &mut links);
+    links.finish(&mut lines);
+    lines
 }
 
 type CellSpans = Vec<Span<'static>>;
@@ -815,6 +1005,10 @@ fn table_widths(
     for (c, label) in header.iter().enumerate() {
         let mut sizes: Vec<_> = body.iter().map(|row| spans_width(&row[c])).collect();
         let mut natural = sizes.iter().copied().max().unwrap_or(0);
+        if width == usize::MAX {
+            widths.push(natural.max(spans_width(label)).clamp(1, 4096));
+            continue;
+        }
         if !numeric[c] && sizes.len() >= 6 {
             let index = (sizes.len() - 1) * 9 / 10;
             let typical = *sizes.select_nth_unstable(index).1;
@@ -824,13 +1018,17 @@ fn table_widths(
         widths.push(preferred);
         minimums.push(preferred.min(if numeric[c] { 14 } else { 10 }));
     }
+    if width == usize::MAX {
+        return Some(widths);
+    }
     let minimum: usize = minimums.iter().sum();
     let mut spare = budget.checked_sub(minimum)?;
     let mut demand = widths.iter().sum::<usize>() - minimum;
     if demand > spare {
         // Divide remaining space in proportion to the extra text in each
         // column, carrying any rounding remainder to the next column.
-        for (size, floor) in widths.iter_mut().zip(minimums) {
+        let preferred = widths.clone();
+        for (size, &floor) in widths.iter_mut().zip(&minimums) {
             let extra = *size - floor;
             if extra > 0 {
                 let share = spare * extra / demand;
@@ -839,8 +1037,88 @@ fn table_widths(
                 demand -= extra;
             }
         }
+        // Try redistributing a few cells between neighbours in budget.
+        // An extra column is useful only if it actually removes a wrap.
+        if (4..=12).contains(&header.len()) {
+            let sample: Vec<Vec<String>> = body
+                .iter()
+                .take(16)
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| cell.iter().map(|s| s.content.as_ref()).collect())
+                        .collect()
+                })
+                .collect();
+            let score = |col: usize, w: usize| {
+                sample
+                    .iter()
+                    .map(|row| wrap_cost(&row[col], w))
+                    .sum::<usize>()
+            };
+            let mut costs: Vec<_> = widths
+                .iter()
+                .enumerate()
+                .map(|(c, &w)| score(c, w))
+                .collect();
+            for dest in 0..widths.len() {
+                if costs[dest] == 0 {
+                    continue;
+                }
+                for delta in 1..=(preferred[dest] - widths[dest]).min(4) {
+                    let reduced = score(dest, widths[dest] + delta);
+                    if reduced >= costs[dest] {
+                        continue;
+                    }
+                    let donor = (0..widths.len())
+                        .filter(|&c| c != dest && widths[c] >= minimums[c] + delta)
+                        .map(|c| (c, score(c, widths[c] - delta)))
+                        .min_by_key(|&(c, cost)| cost.saturating_sub(costs[c]));
+                    if let Some((c, cost)) =
+                        donor.filter(|&(c, cost)| cost + reduced < costs[dest] + costs[c])
+                    {
+                        widths[c] -= delta;
+                        widths[dest] += delta;
+                        costs[c] = cost;
+                        costs[dest] = reduced;
+                        break;
+                    }
+                }
+            }
+            // Dense tables read better as named fields when most records
+            // would otherwise wrap in several columns at once.
+            let crowded = sample
+                .iter()
+                .filter(|row| {
+                    row.iter()
+                        .zip(&widths)
+                        .filter(|(text, w)| wrap_cost(text, **w) > 0)
+                        .count()
+                        * 2
+                        >= header.len()
+                })
+                .count();
+            if crowded * 2 > sample.len() {
+                return None;
+            }
+        }
     }
     Some(widths)
+}
+
+fn wrap_cost(mut text: &str, width: usize) -> usize {
+    let mut cost = 0;
+    while !text.is_empty() && cost < 8 {
+        let end = line_end(text, width);
+        if end == text.len() {
+            if cost > 0 && text.width() <= 2 {
+                cost += 3;
+            }
+            break;
+        }
+        cost += 1;
+        text = text[end..].trim_start();
+    }
+    cost
 }
 
 /// Only stack records when even the minimum useful columns cannot fit.
@@ -850,13 +1128,13 @@ fn render_table(
     width: usize,
     links: &mut LinkTargets,
 ) -> (Vec<Line<'static>>, usize) {
-    let header = table_cells(src[0]);
-    let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut i = 2;
-    while i < src.len() && is_table_row(src[i].trim()) {
-        rows.push(table_cells(src[i]));
-        i += 1;
-    }
+    let rules = table_cells(src[1], 0);
+    let header = table_cells(src[0], rules.len());
+    let i = table_len(src, header.len());
+    let rows: Vec<_> = src[2..i]
+        .iter()
+        .map(|line| table_cells(line, header.len()))
+        .collect();
     let cols = header
         .len()
         .max(rows.iter().map(Vec::len).max().unwrap_or(0));
@@ -908,7 +1186,6 @@ fn render_table(
         return (stacked_table(&header, &rows, theme, width, links), i);
     };
 
-    let rules = table_cells(src[1]);
     let alignments: Vec<_> = (0..cols)
         .map(|c| {
             let rule = rules.get(c).map_or("", String::as_str);
@@ -936,7 +1213,8 @@ fn render_table(
         .collect::<Vec<_>>()
         .join("  ");
     out.push(Line::styled(rule, Style::default().fg(theme.border)));
-    for (mut cells, source) in body_spans.into_iter().zip(&rows) {
+    let mut previous_wrapped = false;
+    for (index, (mut cells, source)) in body_spans.into_iter().zip(&rows).enumerate() {
         // Keep repeated indices and measurements subordinate to the text.
         for (cell, is_number) in cells.iter_mut().zip(&numeric) {
             if *is_number {
@@ -945,7 +1223,7 @@ fn render_table(
                 }
             }
         }
-        out.extend(grid_row(
+        let record = grid_row(
             cells,
             source,
             &widths,
@@ -953,7 +1231,12 @@ fn render_table(
             theme,
             theme.body(),
             links,
-        ));
+        );
+        if index > 0 && cols >= 4 && (previous_wrapped || record.len() > 1) {
+            out.push(Line::default());
+        }
+        previous_wrapped = record.len() > 1;
+        out.extend(record);
     }
     (out, i)
 }
@@ -1113,6 +1396,75 @@ fn stacked_table(
 fn east_asian(c: char) -> bool {
     matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}'
         | '\u{ff01}'..='\u{ff60}' | '\u{20000}'..='\u{323af}' | '“' | '”' | '‘' | '’' | '…')
+}
+
+fn hard_break(line: &str) -> bool {
+    line.ends_with("  ") || line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
+}
+
+/// Wrapped prose may be reflowed. A record, path or instruction needs its
+/// own line even when the model omitted Markdown's explicit hard break.
+fn semantic_line(text: &str) -> bool {
+    if text.contains('|')
+        || text.starts_with("$ ")
+        || (text.starts_with('\x60') && text.ends_with('\x60'))
+    {
+        return true;
+    }
+    if let Some((key, _)) = text.split_once(['：', ':', '=']) {
+        if !key.is_empty() && key.width() <= 48 && !key.contains(['。', '，', '！', '？', ','])
+        {
+            return true;
+        }
+    }
+    let mut parts = text.split_whitespace();
+    let first = parts.next().unwrap_or("");
+    let next = parts.next();
+    first.contains(['/', '\\'])
+        || first.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty() && !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        || next.is_some_and(|word| word.starts_with('-') || word.contains(['/', '\\']))
+        || matches!(
+            first,
+            "git"
+                | "cargo"
+                | "npm"
+                | "pnpm"
+                | "yarn"
+                | "python"
+                | "python3"
+                | "node"
+                | "go"
+                | "make"
+                | "cmake"
+                | "cd"
+                | "ls"
+                | "cat"
+                | "rg"
+                | "echo"
+                | "curl"
+                | "docker"
+                | "kubectl"
+                | "kazi"
+                | "pip"
+                | "sh"
+                | "bash"
+                | "pwsh"
+                | "PS"
+        )
+}
+
+fn append_line(body: &mut String, previous: &str, next: &str) {
+    if hard_break(previous) || semantic_line(previous.trim()) || semantic_line(next) {
+        if hard_break(previous) && previous.ends_with('\\') {
+            body.pop();
+        }
+        body.push('\n');
+        body.push_str(next);
+    } else {
+        join_prose(body, next);
+    }
 }
 
 fn join_prose(body: &mut String, next: &str) {
@@ -1312,6 +1664,7 @@ fn parse_link(chars: &[char], start: usize) -> Option<(String, String, usize)> {
 fn line_end(text: &str, room: usize) -> usize {
     let mut used = 0;
     let mut boundary = 0;
+    let mut prior = 0;
     let mut prev = ' ';
     for (i, ch) in text.char_indices() {
         let cols = ch.width().unwrap_or(0);
@@ -1322,10 +1675,30 @@ fn line_end(text: &str, room: usize) -> usize {
                 && !"（【《〈「『〔［“‘([{".contains(prev)
                 && !"，。！？、；：）】》〉」』〕］”’…,.!?;:)]}%".contains(ch))
         {
+            prior = boundary;
             boundary = i;
         }
         if used + cols > room {
+            if boundary == 0 && "，。！？、；：）】》〉」』〕］”’…,.!?;:)]}%".contains(ch)
+            {
+                // A token as wide as the entire row leaves punctuation alone.
+                if let Some((last, _)) = text[..i]
+                    .char_indices()
+                    .next_back()
+                    .filter(|(idx, _)| *idx > 0)
+                {
+                    return last;
+                }
+            }
             if boundary != 0 {
+                // Keep a final Chinese character with its neighbour.
+                if prior > 0
+                    && east_asian(ch)
+                    && text[boundary..].chars().nth(1).is_none()
+                    && text[prior..].width() <= room
+                {
+                    return prior;
+                }
                 return boundary;
             }
             // An unbroken URL may fill the entire row. Always consume one
@@ -1349,6 +1722,20 @@ fn wrap_inline(
     cont_prefix: Vec<Span<'static>>,
     links: &mut LinkTargets,
 ) -> Vec<Line<'static>> {
+    if text.contains('\n') {
+        return text
+            .split('\n')
+            .enumerate()
+            .flat_map(|(idx, line)| {
+                let prefix = if idx == 0 {
+                    first_prefix.clone()
+                } else {
+                    cont_prefix.clone()
+                };
+                wrap_inline(line, theme, width, base, prefix, cont_prefix.clone(), links)
+            })
+            .collect();
+    }
     let spans = inline_spans(text, base, &theme, links);
     let first_room = width.saturating_sub(spans_width(&first_prefix));
     if spans_width(&spans) <= first_room {
@@ -1431,6 +1818,110 @@ mod tests {
     }
 
     #[test]
+    fn semantic_lines_survive_reflow_streaming_and_restore() {
+        let records="通过：18 项\n失败：2 项\n跳过：3 项\nStatus: OK\nsrc/main.rs:123\nC:\\工作\\kazi.rs:9\ncargo build\ncargo test --locked";
+        for width in [60, 80, 120, 160] {
+            for (index, _) in records.char_indices() {
+                let _ = render(&records[..index], Theme::default(), width);
+            }
+            let lines = render(records, Theme::default(), width);
+            assert_eq!(all_text(&lines), records);
+            let (full, anchors) = render_full(records, Theme::default(), width);
+            assert_eq!(plain(&full), plain(&lines));
+            assert_eq!(anchors, (0..8).map(|i| (i, i)).collect::<Vec<_>>());
+            assert_eq!(
+                plain(&render(
+                    "普通\n段落  \nnew\\\nline\n\n结论",
+                    Theme::default(),
+                    width
+                )),
+                ["普通段落", "new", "line", "", "结论"]
+            );
+        }
+    }
+
+    #[test]
+    fn optional_table_pipes_preserve_columns_links_and_raw_copy() {
+        let theme = Theme::default();
+        let rows =
+            "名称 | 状态 | 耗时\r\n--- | --- | ---:\r\n核心 | 已通过 | 0.2s\r\n界面 | 失败 | 1.8s";
+        let framed = rows
+            .lines()
+            .map(|row| format!("| {row} |"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mixed="ID | Label | Link\n---|---|---\n | \x60a|b\x60 | [x|y](https://example.org/one)\n2 | x\\|y |";
+        for width in [60, 80, 120, 160] {
+            let table = render(rows, theme, width);
+            assert_eq!(plain(&table), plain(&render(&framed, theme, width)));
+            assert_eq!(table.len(), 4);
+            assert_eq!(table[2].width(), table[3].width());
+            let (out, hits) = super::render(mixed, theme, width, |_| {});
+            assert_eq!(out.len(), 4);
+            assert_eq!(hits.len(), 1);
+            assert!(plain(&out)[2].contains("a|b"));
+            assert_eq!(all_text(&out).matches("x|y").count(), 2);
+        }
+        let response = format!("intro\n~~~md\n{rows}\n~~~\n{rows}\r\n\n{mixed}\n");
+        assert_eq!(table_blocks(&response), [rows, mixed]);
+        assert_eq!(render_wide_table(rows, theme).len(), 4);
+        for text in [
+            "甲 | 乙\n丙 | 丁",
+            "a | b\n--- | something\n1 | 2",
+            "未完成 | 名称\n--- |",
+        ] {
+            assert_eq!(all_text(&render(text, theme, 80)), text);
+            assert!(table_blocks(text).is_empty());
+        }
+    }
+
+    #[test]
+    fn code_wrap_preserves_identifiers_and_full_blocks() {
+        let text = format!("    {} + Workspace.open(file)", "prefix".repeat(10));
+        let source = format!(
+            "~~~ts src/example.ts\n{text}\n{}~~~",
+            "keep();\n".repeat(25)
+        );
+        let preview = plain(&render(&source, Theme::default(), 80));
+        assert!(preview[0].contains("src/example.ts"));
+        assert!(preview[2].contains("Workspace"));
+        assert!(preview[2].contains("↪    "));
+        assert!(preview.last().unwrap().contains("more lines"));
+        let (full, _) = render_full(&source, Theme::default(), 80);
+        assert_eq!(all_text(&full).matches("keep();").count(), 25);
+        assert_eq!(fenced_blocks(&source)[0].1.matches("keep();").count(), 25);
+    }
+
+    #[test]
+    fn dense_chinese_tables_and_prose_avoid_orphan_cells() {
+        let theme = Theme::default();
+        let four="模块 | 接口 | 状态 | 备注\n---|---|---|---\n核心路径选择器全名 | 仅显目录内容说明 | 全部检查通过记录 | 对照复现结果列表\n前端应用程序名称 | 全部请求失败数量 | 重新发送请求统计 | 已保存结果记录数";
+        let six="模块 | 内容 | 状态 | 情况 | 备注 | 位置\n---|---|---|---|---|---\n核心路径选择器 | 列出文件夹内容 | 全部检查通过记录 | 重新发送请求统计 | 对照复现结果列表 | 导航菜单缺失详情\n前端应用程序名称 | 全部请求失败数量 | 重新发送请求统计 | 已保存结果记录数 | 侧边菜单缺失 | 导航菜单缺失";
+        for (text, width) in [(four, 60), (six, 80)] {
+            let lines = render(text, theme, width);
+            assert!(lines.iter().all(|l| l.width() <= width));
+            let rows = plain(&lines);
+            for row in &rows {
+                for cell in row.split_whitespace() {
+                    assert!(cell.chars().count() != 1, "{rows:?}");
+                }
+            }
+            assert!(all_text(&lines).contains("模块:"));
+            assert_eq!(all_text(&lines).matches("模块:").count(), 2);
+        }
+        for width in 12..=100 {
+            let text = format!("{}，{}", "X".repeat(width), "测".repeat(width / 2 + 1));
+            let rows = plain(&render(&text, theme, width));
+            assert!(rows
+                .iter()
+                .all(|line| !line.starts_with('，') && line.width() <= width));
+            assert_eq!(rows.concat(), text);
+            let chinese = plain(&render(&"甲".repeat(width / 2 + 1), theme, width));
+            assert!(chinese.iter().all(|line| line.chars().count() > 1));
+        }
+    }
+
+    #[test]
     fn heading_is_styled_and_marker_dropped() {
         let theme = Theme::default();
         let out = render("## Hello **world**", theme, 40);
@@ -1500,8 +1991,8 @@ mod tests {
             |_| {},
         );
         assert_eq!(
-            plain(&out),
-            ["https://example.org/a https://example.org/b https://example.org/c code (src/lib.rs) mail (mailto:x@y.org)"]
+            plain(&out).join(" "),
+            "https://example.org/a https://example.org/b https://example.org/c code (src/lib.rs) mail (mailto:x@y.org)"
         );
         assert_eq!(hits[0].url.as_ref(), "https://example.org/a");
         assert_eq!(hits[1].url.as_ref(), "https://example.org/b");
@@ -1752,13 +2243,13 @@ mod tests {
     }
 
     #[test]
-    fn long_blocks_fill_the_available_columns_without_clipping() {
+    fn wide_prose_caps_the_reading_measure_without_clipping() {
         let text = "中文".repeat(150);
         for width in [60, 100, 120, 139, 140, 141, 160, 180, 270] {
             for prefix in ["", "- ", "> ", "## "] {
                 let rows = render(&format!("{prefix}{text}"), Theme::default(), width);
                 assert!(
-                    rows[0].width().abs_diff(width) <= 1,
+                    rows[0].width().abs_diff(width.min(100)) <= 1,
                     "{prefix:?} at {width}"
                 );
                 assert!(rows.iter().all(|row| row.width() <= width));
@@ -2026,7 +2517,7 @@ mod tests {
                     super::render(md, Theme::for_name(name), width, |h| headers.push(h));
                 assert!(lines.iter().all(|line| line.width() <= width));
                 let text = all_text(&lines);
-                let body = text.replace(['│', '|', '\n', ' '], "");
+                let body = text.replace(['│', '|', '↪', '>', '\n', ' '], "");
                 assert!(body.ends_with("echopending"), "{text}");
                 assert_eq!(text.matches("Copy").count(), usize::from(width >= 24));
                 assert_eq!(headers.len(), usize::from(width >= 24));
@@ -2046,7 +2537,7 @@ mod tests {
         let rows = plain(&lines);
         assert!(rows[0].contains("typescript") && rows[0].contains("2 lines"));
         assert!(rows[1].starts_with("│ 1  界"));
-        assert!(rows[2].starts_with("│    界"));
+        assert!(rows[2].starts_with("│   ↪界"));
         assert!(rows.last().unwrap().starts_with("╰ 2  return item;"));
         assert_eq!(rows.concat().matches('界').count(), 40);
         let diff = render(

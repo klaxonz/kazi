@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                                                📁 D:/tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                             
-  Commands                                                                                                                           35/51  
+  Commands                                                                                                                           35/52  
                                                                                                                                             
     /help [command]          show commands and shortcuts                                                                                    
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                            
@@ -29,6 +29,7 @@
     /hooks                   inspect project hooks and policies                                                                             
     /status                  show session details and usage                                                                                 
     /usage [models|reset]    compare model performance or reset usage                                                                       
+    /answer                  read the latest answer, Markdown, code and tables                                                              
     /last [n]                open a recent tool result                                                                                      
     /diff [n|task [epoch]]   review changes by tool or task                                                                                 
     /task [id]               review or rerun a finished task                                                                                
@@ -37,4 +38,3 @@
     /auth                    check the active API key source                                                                                
     /settings                change settings (F2)                                                                                           
     /theme [name]            preview a colour theme                                                                                         
-    /details [on|off]        toggle tool preview detail (Ctrl+O)                                                                            

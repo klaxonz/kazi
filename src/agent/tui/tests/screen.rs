@@ -3418,8 +3418,9 @@ fn long_conversation_keeps_turn_boundaries_and_jumps_to_the_matched_words() {
         assert!(rows[pos + 1].trim().is_empty());
         assert!(rows[pos + 2].contains(&format!("Answer {i}")));
         if let Some(last) = previous {
-            assert_eq!(pos, last + 5);
-            assert!(rows[pos - 2..pos].iter().all(|r| r.trim().is_empty()));
+            assert_eq!(pos, last + 4);
+            assert!(rows[pos - 1].trim().is_empty());
+            assert!(rows[pos - 2].contains("Answer"));
         }
         previous = Some(pos);
     }

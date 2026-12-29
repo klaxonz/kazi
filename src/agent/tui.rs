@@ -667,6 +667,7 @@ impl Screen {
                 latency_ms,
                 ttft_ms,
             } => {
+                self.transcript.start_round();
                 self.workers.preparing = 0;
                 self.task_progress = true;
                 if round == 1 {

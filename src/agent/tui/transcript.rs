@@ -72,6 +72,7 @@ pub struct TouchedFile {
 pub struct ToolCard {
     pub id: String,
     pub name: String,
+    summarized: bool,
     pub summary: String,
     /// A producer-supplied one-line result digest for the conversation view.
     /// It is deliberately separate from the full output, which belongs in the
@@ -141,18 +142,21 @@ impl ToolOutcome {
         // Review failures include a path before the verdict. Only explicit
         // deselection or Esc is a denial. A preflight or disk error remains
         // a failure even though all three cases say "NOT written".
-        let declined_edit = matches!(card.name.as_str(), "write_file" | "apply_patch")
+        let declined_edit = crate::tools::is_edit_tool(&card.name)
             && text
                 .strip_prefix("NOT written: ")
                 .and_then(|body| body.rsplit_once(" — "))
                 .is_some_and(|(_, reason)| {
-                    reason.starts_with("rejected by the user. Keep the rest")
+                    reason.starts_with("rejected by the user.")
                         || reason
                             .starts_with("rejected by the user (the user discarded the changeset")
                 });
         if text.starts_with("not started") {
             Self::NotStarted
         } else if declined_edit
+            || text.starts_with("User denied ")
+            || text.starts_with("User requests a revised plan")
+            || text.starts_with(&format!("{} blocked by user", card.name))
             || text.starts_with("the user declined")
             || text.starts_with("rejected by the user")
         {
@@ -333,6 +337,7 @@ pub struct Transcript {
     /// member carries the same value, so a run is found without scanning the
     /// whole group while the viewport moves through it.
     run_starts: Vec<usize>,
+    round_boundary: bool,
     // Older and resumed receipts are addressable via /task without adding
     // synthetic rows to the replayed conversation.
     archived: std::collections::VecDeque<TaskReceipt>,
@@ -367,6 +372,7 @@ impl Default for Transcript {
         Self {
             entries: Vec::new(),
             run_starts: Vec::new(),
+            round_boundary: false,
             archived: Default::default(),
             stamps: Vec::new(),
             next_stamp: 0,
@@ -475,10 +481,11 @@ impl Transcript {
         self.appended = self.appended.saturating_add(1);
         let newest = matches!(entry, Entry::User { .. } | Entry::TaskReceipt(_));
         let index = self.entries.len();
-        let run_start = if self
-            .entries
-            .last()
-            .is_some_and(|last| entry.continues(last))
+        let run_start = if !std::mem::take(&mut self.round_boundary)
+            && self
+                .entries
+                .last()
+                .is_some_and(|last| entry.continues(last))
         {
             self.run_starts[index - 1]
         } else {
@@ -517,6 +524,10 @@ impl Transcript {
         self.bump();
     }
 
+    pub(super) fn start_round(&mut self) {
+        self.round_boundary = true;
+    }
+
     pub fn push_user(&mut self, text: impl Into<String>) {
         self.push_entry(Entry::User { text: text.into() });
     }
@@ -526,6 +537,23 @@ impl Transcript {
     }
 
     pub(super) fn push_task_receipt(&mut self, receipt: TaskReceipt) {
+        // Once the final receipt owns the counts and patch links, keep each
+        // completed action discoverable without repeating the patch inline.
+        if receipt.changes.is_some() {
+            let revision = self.alloc_stamp();
+            for (entry, stamp) in self.entries.iter_mut().zip(&mut self.stamps).rev() {
+                match entry {
+                    Entry::Tool(c)
+                        if c.state == ToolState::Ok && crate::tools::is_edit_tool(&c.name) =>
+                    {
+                        c.summarized = true;
+                        *stamp = revision;
+                    }
+                    Entry::User { .. } | Entry::TaskReceipt(_) => break,
+                    _ => {}
+                }
+            }
+        }
         self.push_entry(Entry::TaskReceipt(receipt));
     }
 
@@ -770,6 +798,7 @@ impl Transcript {
             }
         }
         self.push_entry(Entry::Tool(ToolCard {
+            summarized: false,
             id,
             name,
             summary,
@@ -884,6 +913,7 @@ impl Transcript {
         }
         // no start observed (e.g. replayed events): append a finished card
         self.push_entry(Entry::Tool(ToolCard {
+            summarized: false,
             id: id.to_string(),
             name: name.to_string(),
             summary: String::new(),
@@ -1177,6 +1207,46 @@ impl Transcript {
         self.streaming.clear();
         self.invalidate_layout();
         self.bump();
+    }
+
+    /// Tools and notices stay in the turn opened by the preceding question.
+    fn turn_bounds(&self, index: usize) -> Option<(usize, usize)> {
+        let entry = index.min(self.entries.len().checked_sub(1)?);
+        let start = self.entries[..=entry]
+            .iter()
+            .rposition(|e| matches!(e, Entry::User { .. }))
+            .unwrap_or(0);
+        let end = self.entries[entry + 1..]
+            .iter()
+            .position(|e| matches!(e, Entry::User { .. }))
+            .map_or(self.entries.len(), |n| entry + 1 + n);
+        Some((start, end))
+    }
+
+    pub(super) fn turn_target(&self, index: usize, direction: isize) -> Option<usize> {
+        let (start, end) = self.turn_bounds(index)?;
+        match direction {
+            -1 => self.entries[..start]
+                .iter()
+                .rposition(|e| matches!(e, Entry::User { .. })),
+            1 => (end < self.entries.len()).then_some(end),
+            _ => (start..end).rfind(|&i| self.assistant_at(i).is_some()),
+        }
+    }
+
+    pub(super) fn turn_label(&self, index: usize) -> Option<String> {
+        let (start, end) = self.turn_bounds(index)?;
+        if let Some(task) = self.entries[start..end]
+            .iter()
+            .find_map(Entry::task_receipt)
+        {
+            return Some(format!("Task #{}", task.id));
+        }
+        let number = self.entries[..=start]
+            .iter()
+            .filter(|e| matches!(e, Entry::User { .. }))
+            .count();
+        (number > 0).then(|| format!("Turn {number}"))
     }
 
     /// Text of the newest assistant answer (for `/copy`).

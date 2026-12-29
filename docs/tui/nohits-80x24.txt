@@ -1,5 +1,6 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
+     The context tests run with cargo test --lib.                               
                                                                                 
    › Run the pinned message tests                                               
                                                                                 
@@ -8,7 +9,6 @@
      ╰────────────────────────────────────────────────────────────────────╯     
                                                                                 
      The pinned message test passed.                                            
-                                                                                
                                                                                 
    › What happens when the window shrinks?                                      
                                                                                 

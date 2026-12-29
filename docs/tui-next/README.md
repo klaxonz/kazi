@@ -84,6 +84,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [快捷键回放](tests/shortcuts.py)核对编辑、候选和浏览焦点，检查权限预览、审批、变更审阅和退出保护。模型列表在 40×16 下逐字节比较取消前后的配置，核对重试与测试请求的次数、模型和内容。Windows 独立 ConPTY 已验证上述按键和中文字符输入。测试直接发送字符与转义序列，未覆盖中文输入法组字和选词、终端宿主截获按键，也未验证 macOS、Linux 或 tmux。如果组合键被拦截，可使用命令或点击界面入口。
 
+[阅读回放](tests/reading.py)覆盖流式 Markdown、复制、工具归组、四档窗口、不同主题和 200 轮历史。`--compare` 对照[终端文本快照](tests/reading/)，`--record` 更新快照。脚本只在隔离的 ConPTY 里捕获 OSC 52，不接触桌面剪贴板。
+
 [权限回放](tests/permissions.py)用隔离仓库验证命令执行次数、输入焦点、分段审阅、子代理、模型收到的约束及磁盘内容。可在命令末尾加 `Permissions.test_file_draft` 等名称独立运行。
 
 [恢复回放](tests/recovery.py)用本机模型服务控制流式中断、只读和写入工具、审批、命令、检查及队列失败。核对真实请求、文件、归档和重启结果，并在 40×16 的终端检查重试后的问题只出现一次。
@@ -100,6 +102,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/a
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/commands.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/shortcuts.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/composer.py
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/reading.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/permissions.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/recovery.py
 uv run --python 3.12 --with pywin32 --with winrt-Windows.Data.Text --with winrt-Windows.Foundation --with winrt-Windows.Foundation.Collections --with pywinpty --with pyte python -B docs/tui-next/tests/windows_composer.py

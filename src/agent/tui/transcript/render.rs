@@ -725,7 +725,7 @@ impl Transcript {
         };
         let prev = &self.entries[previous];
         match &self.entries[index] {
-            Entry::User { .. } => 2,
+            Entry::User { .. } => 1,
             Entry::Tool(_) => usize::from(
                 matches!(prev, Entry::Assistant { .. } | Entry::User { .. })
                     || (matches!(prev, Entry::Tool(_))
@@ -834,7 +834,7 @@ fn question(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
     wrap_plain(
         text,
         theme.body().add_modifier(Modifier::BOLD),
-        width,
+        width.min(102),
         vec![mark],
         vec![Span::raw("  ")],
     )

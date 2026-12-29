@@ -228,6 +228,20 @@ Chat and `run` share the same engine and sessions.
   An unfinished message returns with its caret when you run the command or
   press `Esc`. If suggestions are visible, `Esc` hides them first.
 - **Switch conversations.** Press `Ctrl+R` or click the session switcher. The previous conversation is selected when available. Search by name, folder or message, then use `F3` to preview or `Enter` to open the matching passage. The list marks unsent work and distinguishes saved drafts, paused queues and interrupted requests. It never searches draft or queue text. Switching back restores the draft and caret, pauses any queued work and returns to the reading position when the message still matches. By default drafts live only in this window. Use `/queue persist on` for local storage across restarts.
+- **Read an answer.** `/answer` opens the latest answer. At idle, press
+  `Esc` to browse the conversation, `[` or `]` for the previous or next turn,
+  `a` for the answer and `e` for the reader. `Ctrl+click` on the answer opens
+  its source. In the reader, `m` switches between Markdown and the formatted
+  answer. Use `i` for the outline, `{` and `}` for headings, `j` and `k` for
+  paragraphs, `p` to copy the current paragraph and `c` for the original
+  answer. `b` opens code and `t` opens a table. Use `w` in code to switch
+  wrapping, the horizontal arrows to pan and `c` to copy the source.
+  `Esc` returns one level without losing the draft or search.
+- **Scan the result.** Consecutive reads group within a model round and stay
+  in request order. A completed change moves its counts to the task summary.
+  Expand the tool, turn on details with `Ctrl+O` or open `/diff` to inspect
+  individual patches. The summary distinguishes unconfigured checks from
+  configured checks that did not run.
 - **Find a passage.** Press `Ctrl+F` to browse recent prompts or type to search
   the transcript. On a question, press `Tab` to insert it at the current caret without sending. Press `Ctrl+R` in Find to search saved sessions for the same text. Clear the query with `Ctrl+U` to return to the prompt list.
   Matches are underlined, including inside long paths. Press `Enter` to jump to
@@ -239,7 +253,7 @@ Chat and `run` share the same engine and sessions.
 - **Change the next request.** Click the directory in the header for its full
   path. Click a setting above the draft, press `Enter` to apply a permission
   or effort change, or `Esc` to cancel. Model and effort changes are available
-  while idle. When an approval arrives while you type, press `Tab` to focus it.
+  while idle. When an approval arrives while you type, press `F2` to focus it.
 - **Follow the workspace.** Chat starts in a single column unless you have a saved sidebar preference. Use `Ctrl+B` or `/sidebar on` to enable the workspace. It appears at 116 columns and 15 rows or more when there is a plan, an edited file, a live job, a delegated task or a queued message. The sidebar ends above the full-width editor. Click an arrow to fold a section, a file for its latest result or a section label to open its list. With one column the plan sits above the conversation and the queue above the prompt.
 - **Follow a sub-agent.** Press `F4`, click Agents, or run `/agents`. Use `↑↓` to switch between live workers. The preview shows the model, elapsed time, recent tools and retry activity. `Enter` opens a searchable snapshot. `Esc` returns to the live list or chat.
 - **Retry one failed agent.** Once the parent task finishes, select a failed read-only agent and press `r`. Kazi checks that its original request is still in history and its model remains approved. The new attempt returns its own report without rerunning the parent or siblings. Writable agents require a fresh request. The list covers the latest delegation task in the current open chat and resets on session change.

@@ -198,6 +198,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Flag,
     },
     CmdSpec {
+        name: "/answer",
+        args: "",
+        help: "read the latest answer, Markdown, code and tables",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
         name: "/last",
         args: "[n]",
         help: "open a recent tool result",
@@ -680,6 +686,7 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/permission"
             | "/yolo"
             | "/allow"
+            | "/answer"
             | "/agents"
             | "/plan"
             | "/status"
