@@ -31,7 +31,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.3% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 Cells (1-based column,row)  marker(4,15) c3cace/181b1e  user(6,15) eff2f1/181b1e  answer(6,17) eff2f1/101214
 Panel row 3  columns 4-117
@@ -71,7 +71,7 @@ Panel row 15  columns 4-117
 
      同步失败，已重试三次。
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.3% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.7% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 Cells (1-based column,row)  marker(4,25) c3cace/181b1e  user(6,25) eff2f1/181b1e  answer(6,31) eff2f1/101214  h3(6,18) c0f876/101214 bold
 Panel row 5  columns 4-117

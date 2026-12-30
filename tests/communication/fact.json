@@ -1,0 +1,25 @@
+{
+  "case": "fact",
+  "params": {
+    "temperature": 0,
+    "top_p": 1,
+    "stream": false,
+    "tool_choice": "none"
+  },
+  "project": "\n\n# Project instructions\nThe user keeps these files in the repository as durable guidance for you.\nFollow them. When two files disagree, the one listed LAST wins (it is the\nclosest to the working directory).\n\n## /work/sync/AGENTS.md\n用中文回复。不要重启服务。测试仅使用临时目录。\n本次回放只能依据已经给出的记录作答，不可再调用工具。\n",
+  "messages": [
+    {
+      "role": "user",
+      "content": "同步配置是 timeout = 30，单位为秒。超时是多少？"
+    }
+  ],
+  "model": "remote-magpie/auto/deepseek-v4.1-flash-free",
+  "before": {
+    "model": "remote-magpie/auto/deepseek-v4.1-flash-free",
+    "text": "30 秒。"
+  },
+  "after": {
+    "model": "remote-magpie/auto/deepseek-v4.1-flash-free",
+    "text": "30 秒。"
+  }
+}

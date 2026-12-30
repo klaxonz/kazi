@@ -21,7 +21,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.6% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.9% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x24 · dark · Completed plan ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -46,7 +46,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.5% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.8% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Collapsed ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -71,7 +71,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.5% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.8% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Detailed ===
    K   Turn 1  把 sync.txt 的同步超时改成 30 秒。   Alt+P Back to question  F1
@@ -96,7 +96,7 @@
 
      › sync.txt  +1 -1   View diff   Details   Undo
 
-  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit        ~5.5% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit        ~5.8% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Follow-up ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -121,7 +121,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.6% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.9% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Successful command ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -146,7 +146,7 @@
      › python -u verify.py · exit 0   View output   Details
 
 
-  ╭─ ◎ deepseek-chat  Edit                           ~6% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.3% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Resumed ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -171,5 +171,5 @@
 
      › python -u verify.py · exit 0   View output   Details
 
-  ╭─ ◎ deepseek-chat  Edit                           ~6% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.3% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯

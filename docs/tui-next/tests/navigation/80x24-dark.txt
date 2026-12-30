@@ -21,7 +21,7 @@
 
      同步失败，已重试三次。
 
-  ╭─ ◎ deepseek-chat  Edit                         ~6.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Single turn ===
    K   Turn 5  整理一下同步异常的处理方案…          Alt+P Back to question  F1
@@ -46,7 +46,7 @@
      • 步骤5-5：保留本地副本，记录冲突原因。
      • 步骤5-6：保留本地副本，记录冲突原因。
                                                                    ↓ Latest
-  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit        ~6.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit        ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Back to question ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -71,7 +71,7 @@
      • 步骤2-3：保留本地副本，记录冲突原因。
      • 步骤2-4：保留本地副本，记录冲突原因。
      Turn 5/7  i edit  z fold turn  Enter open  y copy  a answer   ↓ Latest
-  ╭─ ◎ deepseek-chat  Edit                         ~6.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Browse ===
    K   Turn 5  整理一下同步异常的处理方案…              p Back to question  F1
@@ -96,7 +96,7 @@
      • 步骤5-5：保留本地副本，记录冲突原因。
      • 步骤5-6：保留本地副本，记录冲突原因。
      Turn 5/7  i edit  z fold turn  Enter open  y copy  a answer   ↓ Latest
-  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit        ~6.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit        ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · dark · Folded ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -121,5 +121,5 @@
 
      同步失败，已重试三次。
      Turn 5/7  i edit  z expand turn  Enter expand  y copy  a answer
-  ╭─ ◎ deepseek-chat  Edit                         ~6.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯

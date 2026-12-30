@@ -21,7 +21,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                           ~5% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.3% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 Cells (1-based column,row)  marker(4,15) d2deec/2c3443  user(6,15) f2f6ff/2c3443  answer(6,17) f2f6ff/242b38
 Panel row 3  columns 4-77
@@ -51,7 +51,7 @@ Panel row 15  columns 4-77
 
      同步失败，已重试三次。
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.3% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.7% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 Cells (1-based column,row)  marker(4,15) d2deec/2c3443  user(6,15) f2f6ff/2c3443  answer(6,21) f2f6ff/242b38  h3(6,8) 94e8fc/242b38 bold
 Panel row 3  columns 4-77

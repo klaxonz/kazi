@@ -33,5 +33,5 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~7.1% ━━───────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~7.4% ━━───────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯

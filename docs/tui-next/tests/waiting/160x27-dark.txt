@@ -24,7 +24,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~4.5% ━─────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~4.8% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                      ■ ─╯
 === 160x27 · dark · First text ===
    K   reading                                                                                                                                              F1
@@ -52,7 +52,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~4.5% ━─────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~4.8% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                      ■ ─╯
 === 160x27 · dark · Streaming ===
    K   reading                                                                                                                                              F1
@@ -80,7 +80,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~4.5% ━─────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~4.8% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                      ■ ─╯
 === 160x27 · dark · Completed ===
    K   reading                                                                                                                                              F1
@@ -108,5 +108,5 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~4.7% ━─────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                              ~5% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯

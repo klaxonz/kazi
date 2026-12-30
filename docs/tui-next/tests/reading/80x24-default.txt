@@ -21,7 +21,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.7% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                           ~5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Four columns ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -46,7 +46,7 @@
      ──────┼────────────────────┼──────┼───────
       消息 │ 保存中文和 English │ 失败 │  75ms
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.8% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.1% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Six columns ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -71,7 +71,7 @@
      ──────┼──────────────┼──────┼──────┼──────┼───────
       恢复 │ 临时工作区   │   15 │    1 │ 失败 │ 129ms
 
-  ╭─ ◎ deepseek-chat  Edit                           ~5% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.3% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Table reader ===
  K   reading                                                 📁 kazi  ⑂ main  F1
@@ -121,7 +121,7 @@ Table · 1/1 · c copy · Left/Right
      • 先检查源文件
      • 再确认 测试结果
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.2% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Code ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -146,7 +146,7 @@ Table · 1/1 · c copy · Left/Right
      │ 3      println!("{}", summary);
      ╰ 4  }
 
-  ╭─ ◎ deepseek-chat  Edit                         ~5.4% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.7% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Code reader ===
  K   reading                                                 📁 kazi  ⑂ main  F1
@@ -196,7 +196,7 @@ Code · rust · 1/1 · c copy · w unwrap
 
      读完七份文件。最后一份不存在。
 
-  ╭─ ◎ deepseek-chat  Edit                         ~6.6% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.9% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Changed file ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -221,7 +221,7 @@ Code · rust · 1/1 · c copy · w unwrap
 
      › list.rs  +1 -1   View diff   Details   Undo
 
-  ╭─ ◎ deepseek-chat  Edit                           ~7% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~7.3% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x24 · default · Patch ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -271,5 +271,5 @@ Code · rust · 1/1 · c copy · w unwrap
          /retry  /retry edit  Details  More
 
 
-  ╭─ ◎ deepseek-chat  Edit                           ~7% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~7.3% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯

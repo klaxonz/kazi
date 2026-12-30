@@ -21,7 +21,7 @@
 
      已完成第15项
 
-  ╭─ ◎ deepseek-chat  Edit                         ~6.2% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 120x34 · normal · off ===
    K   reading                                                                                                      F1
@@ -56,7 +56,7 @@
 
      已完成第15项
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 80x24 · normal · brief ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -81,7 +81,7 @@
 
      已完成第15项
 
-  ╭─ ◎ deepseek-chat  Edit                         ~6.2% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 120x34 · normal · brief ===
    K   reading                                                                                                      F1
@@ -116,7 +116,7 @@
 
      已完成第15项
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 80x24 · normal · full ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -141,7 +141,7 @@
 
      已完成第15项                                     2025-01-01 00:00:01 UTC
 
-  ╭─ ◎ deepseek-chat  Edit                         ~6.2% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 120x34 · normal · full ===
    K   reading                                                                                                      F1
@@ -176,7 +176,7 @@
 
      已完成第15项                                                                             2025-01-01 00:00:01 UTC
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 80x24 · compact · off ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -201,7 +201,7 @@
    › 检查第15项
      已完成第15项
 
-  ╭─ ◎ deepseek-chat  Edit                         ~6.2% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 120x34 · compact · off ===
    K   reading                                                                                                      F1
@@ -236,7 +236,7 @@
    › 检查第15项
      已完成第15项
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 80x24 · compact · brief ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -261,7 +261,7 @@
    › 检查第15项                                          2025-01-01 00:00 UTC
      已完成第15项
 
-  ╭─ ◎ deepseek-chat  Edit                         ~6.2% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 120x34 · compact · brief ===
    K   reading                                                                                                      F1
@@ -296,7 +296,7 @@
    › 检查第15项                                                                                  2025-01-01 00:00 UTC
      已完成第15项
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 80x24 · compact · full ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -321,7 +321,7 @@
    › 检查第15项                                       2025-01-01 00:00:00 UTC
      已完成第15项                                     2025-01-01 00:00:01 UTC
 
-  ╭─ ◎ deepseek-chat  Edit                         ~6.2% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~6.5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 120x34 · compact · full ===
    K   reading                                                                                                      F1
@@ -356,6 +356,6 @@
    › 检查第15项                                                                               2025-01-01 00:00:00 UTC
      已完成第15项                                                                             2025-01-01 00:00:01 UTC
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === End ===

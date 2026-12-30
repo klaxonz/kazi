@@ -39,7 +39,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.8% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.1% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x42 · light · Reader ===
    K   reading                                                                                     📁 kazi  ⑂ main  F1

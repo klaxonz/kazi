@@ -21,7 +21,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.8% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · mono · Summary before read ===
    K   reading                                              kazi  git main  F1
@@ -46,7 +46,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.8% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · mono · Summary after read ===
    K   reading                                              kazi  git main  F1
@@ -71,7 +71,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.6% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.9% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · mono · Answer starts ===
    K   reading                                              kazi  git main  F1
@@ -96,7 +96,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.6% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~4.9% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · mono · Completed ===
    K   reading                                              kazi  git main  F1
@@ -121,7 +121,7 @@
 
 
 
-  +- default deepseek-chat  Edit                   ~4.8% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~5.2% #---------|--- 60k -+
   +-                                                                        -+
 === 80x24 · mono · Follow-up without summary ===
    K   reading                                              kazi  git main  F1
@@ -146,5 +146,5 @@
 
 
 
-  +- default deepseek-chat  Edit                     ~5% #---------|--- 60k -+
+  +- default deepseek-chat  Edit                   ~5.3% #---------|--- 60k -+
   +-                                                                        -+

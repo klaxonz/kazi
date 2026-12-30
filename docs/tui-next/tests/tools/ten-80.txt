@@ -27,5 +27,5 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~7.1% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~7.4% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯

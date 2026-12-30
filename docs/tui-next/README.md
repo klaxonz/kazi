@@ -94,6 +94,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [Markdown 回放](tests/markdown.py)用同一篇中英混排回答核对主对话和阅读器。可查看 [80 列](tests/markdown/80x42-dark.txt)、[120 列](tests/markdown/120x42-dark.txt) 和 [212 列](tests/markdown/212x42-dark.txt)，每份末尾记录终端样式。另测浅色、单色、ASCII、窄屏、侧栏切换和分段流式输出。复制回答、表格和代码时与原文逐字比对。
 
+[回答对照](../../tests/communication/)保留九组模型生成的前后样例。[终端回放](tests/replies.py)把存档的短答和实际文件工具放在同一屏，并核对长答复制无损。
+
 [任务回执回放](tests/receipts.py)在临时项目改写同步超时、追问并运行验证命令。[整屏记录](tests/receipts/)对照 80 × 24 和 120 × 34 下的进度、完成、收起、详细模式和历史恢复。用 `/last` 核对被收起的每次工具结果。
 
 [阅读设置回放](tests/appearance.py)在 80 × 24 和 120 × 34 比较常规和紧凑布局，分别关闭时间、显示简略时间及显示完整时间。[整屏记录](tests/appearance/)覆盖跨日问答、缺少时间的旧消息、中文段落、代码、表格及工具调用。流式测试还会核对首段到达时间、重开、复制和请求正文。
@@ -135,6 +137,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/c
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/reading.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/appearance.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/receipts.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/replies.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/markdown.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/turns.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/navigation.py --compare

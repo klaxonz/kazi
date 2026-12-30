@@ -27,7 +27,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                         ~4.6% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~4.9% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x30 · default · Completed ===
    K   reading                                             📁 kazi  ⑂ main  F1
@@ -58,7 +58,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat  Edit                           ~5% ━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat  Edit                         ~5.3% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · Approval history ===
    K   reading                                             📁 kazi  ⑂ main  F1

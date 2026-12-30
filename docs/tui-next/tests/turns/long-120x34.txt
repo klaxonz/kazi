@@ -31,7 +31,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.7% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 Background 181b1e  rows 3-5  columns 4-117
 === 120x34 · dark · Expanded ===
@@ -67,7 +67,7 @@ Background 181b1e  rows 3-5  columns 4-117
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.7% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 Background 181b1e  rows 3-16  columns 4-117
 === 120x34 · dark · Selected ===
@@ -103,7 +103,7 @@ Background 181b1e  rows 3-16  columns 4-117
 
 
      Turn 1/1    i edit    Enter collapse    e full    y copy    a answer    [ prev    ] next
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.7% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 Background 2a3426  rows 3-16  columns 4-117
 === 120x34 · dark · Search hit ===
@@ -139,6 +139,6 @@ Background 2a3426  rows 3-16  columns 4-117
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.7% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 Background 2a3426  row 14  columns 6-13

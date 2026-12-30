@@ -70,7 +70,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.6% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.9% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x36 · default · Next response ===
    K   reading                                                                                                      F1
@@ -107,7 +107,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.6% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.9% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x36 · default · Completed ===
    K   reading                                                                                                      F1
@@ -144,7 +144,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Detailed ===
    K   reading                                                                                                      F1
@@ -181,7 +181,7 @@
 
 
                                                                                                    Tools · Detailed
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Compact ===
    K   reading                                                                                                      F1
@@ -218,7 +218,7 @@
 
 
                                                                                                     Tools · Compact
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Hidden ===
    K   reading                                                                                                      F1
@@ -255,7 +255,7 @@
 
 
                                                                                                      Tools · Hidden
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Smart ===
    K   reading                                                                                                      F1
@@ -292,5 +292,5 @@
 
 
                                                                                                       Tools · Smart
-  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯

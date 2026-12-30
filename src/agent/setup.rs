@@ -265,8 +265,9 @@ fn system_prompt_with(cwd: &std::path::Path, instructions: Option<&str>) -> Stri
            commands for pure inspection.\n\
          - If a tool fails, adjust its inputs or take another approach — never\n\
            repeat a failing call unchanged.\n\
-         - Answer in the user's language. Keep replies tight; no filler.",
-        cwd.display()
+         {}",
+        cwd.display(),
+        include_str!("communication.md").trim()
     );
     if let Some(block) = instructions {
         out.push_str(block);
@@ -582,6 +583,24 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::{Agent, ContextBudget, DEFAULT_MAX_CONTEXT_TOKENS};
+
+    #[test]
+    fn communication_replay_only_changes_the_reporting_rules() {
+        let before = include_str!("../../tests/communication/before.txt");
+        let unchanged = before
+            .trim_end()
+            .strip_suffix("- Answer in the user's language. Keep replies tight; no filler.")
+            .unwrap();
+        let rules = include_str!("communication.md").trim();
+        let expected = format!("{unchanged}{rules}");
+        let cwd = std::path::Path::new("/work/sync");
+        assert_eq!(super::system_prompt_with(cwd, None), expected);
+        let project = "\n\n# Project instructions\n请提供详细操作步骤与原始输出。";
+        assert_eq!(
+            super::system_prompt_with(cwd, Some(project)),
+            format!("{expected}{project}")
+        );
+    }
 
     #[tokio::test]
     async fn project_selection_reloads_instructions_and_never_broadens_file_access() {

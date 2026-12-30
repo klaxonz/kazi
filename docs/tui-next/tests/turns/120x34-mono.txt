@@ -31,7 +31,7 @@
 
 
 
-  +- default deepseek-chat   kazi  git main   Edit                                   ~5% #----------------|---- 60k -+
+  +- default deepseek-chat   kazi  git main   Edit                                 ~5.3% #----------------|---- 60k -+
   +-                                                                                                                -+
 Cells (1-based column,row)  marker(4,15) default/default  user(6,15) default/default  answer(6,17) default/default
 === 120x34 · mono · Headings and pasted log ===
@@ -67,6 +67,6 @@ Cells (1-based column,row)  marker(4,15) default/default  user(6,15) default/def
 
      同步失败，已重试三次。
 
-  +- default deepseek-chat   kazi  git main   Edit                                 ~5.3% #----------------|---- 60k -+
+  +- default deepseek-chat   kazi  git main   Edit                                 ~5.7% #----------------|---- 60k -+
   +-                                                                                                                -+
 Cells (1-based column,row)  marker(4,25) default/default  user(6,25) default/default  answer(6,31) default/default  h3(6,18) default/default bold
