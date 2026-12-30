@@ -56,6 +56,7 @@ struct Item {
 }
 #[derive(Default, Clone)]
 pub(super) struct Review {
+    pub(super) literal: bool,
     pub(super) shots: Vec<Slot<Picture>>,
     files: Vec<Item>,
     source: String,
@@ -185,7 +186,7 @@ impl Review {
         let mut images = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut refs = Vec::new();
-        for r in references(text)? {
+        for r in references(if self.literal { "" } else { text })? {
             if refs.iter().any(|p| same(p, &r)) {
                 continue;
             }
@@ -270,7 +271,14 @@ impl Screen {
             }
             _ => return,
         };
-        let text = if input.is_command() { "" } else { &input.text };
+        if input.text.is_empty() {
+            input.attachments.literal = false
+        }
+        let text = if input.is_command() || input.attachments.literal {
+            ""
+        } else {
+            &input.text
+        };
         input.attachments.sync(&self.cwd, text, tx);
         if input.attachments.len() == 0 {
             self.attach.open = false
@@ -282,7 +290,7 @@ impl Screen {
     }
     pub(super) fn submit_draft(&mut self) -> Option<String> {
         let review = &self.input.attachments;
-        if review.len() > 0 {
+        if review.len() > 0 || review.literal {
             if let Err(e) = review.check(self.attach.vision) {
                 self.flash(e);
                 return None;

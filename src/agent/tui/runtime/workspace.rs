@@ -172,7 +172,7 @@ fn snapshot(id: u64, screen: &Screen, pinned: bool) -> Row {
         || screen.planning.review.is_some()
     {
         State::Waiting
-    } else if screen.busy || screen.jobs_running > 0 {
+    } else if screen.shell.running() || screen.busy || screen.jobs_running > 0 {
         State::Running
     } else if let Some(r) = receipt {
         match r.status {
@@ -209,7 +209,9 @@ fn snapshot(id: u64, screen: &Screen, pinned: bool) -> Row {
     } else {
         t.streaming()
     });
-    let mut activity = if let Some(question) = &screen.question {
+    let mut activity = if screen.shell.running() {
+        "Running user command".into()
+    } else if let Some(question) = &screen.question {
         format!("Question · {}", question.title())
     } else if screen.planning.review.is_some() {
         format!("Review plan v{} in chat", screen.planning.book.latest())

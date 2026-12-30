@@ -30,6 +30,9 @@ pub(super) struct Mentions {
 /// An unfinished quoted path may contain spaces. A closed quote or a range
 /// means the user is done choosing the file. Leave validation to the reader.
 pub(super) fn token(input: &Input) -> Option<&str> {
+    if input.attachments.literal {
+        return None;
+    }
     if !input.text.contains('@') || input.is_command() {
         return None;
     }

@@ -1,0 +1,100 @@
+=== 80x24 · dark · Command ===
+     User command · Next message · Edit
+     ──────────────────────────────────────────────────────────────────────
+     cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+     Command, cwd, status and limited output go with your next message.
+     Direct execution · Changes may not be undoable.
+     ! python -u verify.py
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+     Enter Review   Esc Send as text   Local only   Ctrl+C Cancel
+=== 80x24 · dark · Confirmation ===
+     Run this command? · Next message · Edit
+     ──────────────────────────────────────────────────────────────────────
+     cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+     Command, cwd, status and limited output go with your next message.
+     Direct execution · Changes may not be undoable.
+     $ python -u verify.py
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+     y Run once   Esc Edit   Ctrl+C Cancel
+=== 80x24 · dark · Completed ===
+   K   reading                                             📁 kazi  ⑂ main  F1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+     You ran #1 · exit 0 · Next message                     Alt+J Output
+     $ python -u verify.py
+     3 tests passed
+
+
+  ╭─ ◎ deepseek-chat  Edit                         ~4.8% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+=== 80x24 · dark · Output ===
+  User command #1                                                 Next message
+  exit 0 · xx ms                                                         1 / 1
+  Command  python -u verify.py
+  cwd      C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+  ────────────────────────────────────────────────────────────────────────────
+  ❯ stdout 1  3 tests passed
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────
+                                                                    Line 1 / 1
+  Enter Insert to draft    r Recall                                  Esc Close
+  Space Mark    ↑ Up    ↓ Down    PgUp Prev    PgDn Next

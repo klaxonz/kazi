@@ -706,6 +706,7 @@ impl Input {
 
     pub(super) fn is_command(&self) -> bool {
         self.retry_id.is_none()
+            && !self.attachments.literal
             && !self.text.contains('\n')
             && self.text.trim_start().starts_with('/')
     }

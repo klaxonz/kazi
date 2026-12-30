@@ -49,17 +49,28 @@ fn begin_tail() -> Option<tokio::sync::watch::Sender<PipeTails>> {
 }
 
 async fn capture_pipe(
-    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    pipe: impl tokio::io::AsyncRead + Unpin,
     tail: &tokio::sync::watch::Sender<PipeTails>,
     stderr: bool,
 ) -> std::io::Result<Vec<u8>> {
+    let mut output = Vec::new();
+    capture_into(pipe, tail, stderr, &mut output).await?;
+    Ok(output)
+}
+
+/// Keep the caller's buffer intact if a stopped process cannot close a pipe.
+pub(crate) async fn capture_into(
+    mut pipe: impl tokio::io::AsyncRead + Unpin,
+    tail: &tokio::sync::watch::Sender<PipeTails>,
+    stderr: bool,
+    output: &mut Vec<u8>,
+) -> std::io::Result<()> {
     use tokio::io::AsyncReadExt;
     const LIMIT: usize = 4096;
-    let mut output = Vec::new();
     loop {
         let start = output.len();
-        if pipe.read_buf(&mut output).await? == 0 {
-            return Ok(output);
+        if pipe.read_buf(output).await? == 0 {
+            return Ok(());
         }
         // Bound each stream independently. An active stdout must not evict stderr.
         let chunk = &output[start.max(output.len().saturating_sub(LIMIT))..];
@@ -328,17 +339,35 @@ pub(crate) async fn wait_for_output(
     wait_with_tail(child, None).await
 }
 
+/// Also used by the user shell. Arm this before handing a child to a task
+/// so shutdown before the task's first poll still stops its descendants.
+pub(crate) struct ProcessTree(Option<u32>);
+
+impl ProcessTree {
+    pub(crate) fn new(child: &tokio::process::Child) -> Self {
+        Self(child.id())
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.0 = None;
+    }
+
+    pub(crate) fn stop(&mut self) {
+        super::jobs::kill_process_tree(self.0.take());
+    }
+}
+
+impl Drop for ProcessTree {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 async fn wait_with_tail(
     mut child: tokio::process::Child,
     tail: Option<tokio::sync::watch::Sender<PipeTails>>,
 ) -> std::io::Result<std::process::Output> {
-    struct Tree(Option<u32>);
-    impl Drop for Tree {
-        fn drop(&mut self) {
-            super::jobs::kill_process_tree(self.0);
-        }
-    }
-    let pid = child.id();
+    let tree = ProcessTree::new(&child);
     let wait = std::pin::pin!(async move {
         let Some(tail) = tail else {
             return child.wait_with_output().await;
@@ -362,10 +391,10 @@ async fn wait_with_tail(
             stderr,
         })
     });
-    let mut tree = Tree(pid);
+    let mut tree = tree;
     let result = wait.await;
     if result.is_ok() {
-        tree.0 = None;
+        tree.disarm();
     }
     result
 }

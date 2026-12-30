@@ -225,6 +225,7 @@ async fn launch_task(
     });
     let launched = spawn_task(screen, cfg, slot, tx, task, retry, goal_launch).await;
     screen.attach.outgoing = Default::default();
+    screen.shell.send_next = false;
     if launched.is_none() {
         if let Some((text, review, cursor)) = backup {
             if screen.input.text.is_empty() || screen.input.text == text {
@@ -293,7 +294,7 @@ async fn spawn_task(
     };
     // Generated content must never be interpreted as permission to read a file.
     screen.attach.direct_images = screen.attach.outgoing.shots.len();
-    let (expanded, images) = if (goal_launch
+    let (mut expanded, images) = if (goal_launch
         && task.starts_with("Continue this goal from the recorded progress."))
         || screen.planning.generated
         || task.starts_with("BTW question:\n")
@@ -354,6 +355,7 @@ async fn spawn_task(
             return None;
         }
     }
+    screen.shell.add_to_message(&mut expanded);
     screen.goal_active = goal_launch;
     screen.goal_interrupt = false;
     if goal_launch {
@@ -979,6 +981,7 @@ async fn tui_inner(
     let mut maintenance = super::maintenance::Maintenance::default();
     let mut refresh_agent = false;
     while !screen.quit {
+        screen.shell.poll();
         if discovery.sync(screen, sess, bg_tx) {
             refresh_agent = true;
             let updated = Arc::new(sess.cfg.clone());
@@ -1024,7 +1027,11 @@ async fn tui_inner(
         {
             screen.show_plan_review(permission);
         }
-        if !screen.busy && screen.planning.review.is_none() && screen.doctor.is_none() {
+        if !screen.busy
+            && !screen.shell.modal()
+            && screen.planning.review.is_none()
+            && screen.doctor.is_none()
+        {
             if let Some(lifecycle) = mcp.filter(|_| std::mem::take(&mut pending_mcp)) {
                 let mut slot = shared_agent.lock().await;
                 slot.as_mut()
@@ -1103,6 +1110,7 @@ async fn tui_inner(
                     Control::Refresh => {}
                     Control::Notice(note) => screen.flash(note),
                     Control::Close => {screen.quit=true;}
+                    Control::Stop if screen.shell.running()=>screen.shell.stop(),
                     Control::Stop if screen.busy => {
                         stop_current_task(screen, current_cancel.as_deref());
                     }
@@ -1123,7 +1131,7 @@ async fn tui_inner(
                         if let Err(e)=result { port.feedback(e); }
                     }
                     Control::Reply(text) => {
-                        if screen.planning.review.is_some() || screen.planning.opening {
+                        if screen.shell.modal() || screen.planning.review.is_some() || screen.planning.opening {
                             screen.queue_paused=true;
                             screen.enqueue(text);
                         } else if screen.busy || !screen.queued.is_empty() {
@@ -1133,7 +1141,7 @@ async fn tui_inner(
                         } else { port.feedback("Could not start task. Open the chat for details."); }
                     }
                     Control::Retry => {
-                        if !screen.busy && screen.planning.review.is_none() && screen.doctor.is_none() {
+                        if !screen.busy && !screen.shell.modal() && screen.planning.review.is_none() && screen.doctor.is_none() {
                             let id=screen.transcript.last_task_receipt().map(|t|t.id);
                             if let Some(text)=id.and_then(|id|screen.retry_task(id,false)) {
                                 if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
@@ -1186,7 +1194,7 @@ async fn tui_inner(
                 }
             }
             _ = jobs_tick.tick(), if !screen.busy && screen.jobs_running > 0 => {}
-            _ = ticker.tick(), if screen.busy || screen.btw.pending() || screen.feedback.is_some() || screen.draft_pending() || screen.planning.deadline.is_some() => {
+            _ = ticker.tick(), if screen.busy || screen.shell.running() || screen.btw.pending() || screen.feedback.is_some() || screen.draft_pending() || screen.planning.deadline.is_some() => {
                 screen.planning.expire(std::time::Instant::now());
                 screen.feedback.take_if(|(_, until)| *until <= std::time::Instant::now());
                 screen.spinner.set(screen.spinner.get().wrapping_add(1));
@@ -1472,6 +1480,10 @@ async fn tui_inner(
                 if let Some(panel)=screen.doctor.as_mut() {
                     if panel.event(event,&screen.keymap,screen.theme) { screen.doctor=None; }
                     return CtEvent::FocusGained;
+                }
+                if matches!(&event,CtEvent::Key(_)|CtEvent::Mouse(_)|CtEvent::Paste(_)) {
+                    let slot=shared_agent.try_lock().ok();
+                    if screen.shell_event(&event,slot.as_deref().and_then(Option::as_ref).map(|a|&a.ctx)){return CtEvent::FocusGained;}
                 }
                 if screen.attachment_event(&event,bg_tx){return CtEvent::FocusGained;}
                 let escape=matches!(&event,CtEvent::Key(k) if k.code==KeyCode::Esc && k.kind==KeyEventKind::Press);
@@ -2263,6 +2275,7 @@ async fn tui_inner(
                                 }
                                 None
                             } else {
+                                screen.shell.send_next=true;
                                 Some(text)
                             };
                             if let Some(task) = task {

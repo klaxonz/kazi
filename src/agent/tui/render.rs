@@ -168,6 +168,11 @@ impl Screen {
             panel.draw(f, f.area(), self.theme);
             return;
         }
+        if self.shell.modal() {
+            self.shell
+                .draw(f, self.theme, &self.cwd, &format!("{:?}", self.mode));
+            return;
+        }
         self.draw_workspace(f);
         self.draw_attachments(f);
         if self.contextual_keys {
@@ -271,7 +276,8 @@ impl Screen {
                 .as_ref()
                 .is_some_and(overlay::Overlay::is_docked);
         let plan_visible = self.plan_visible();
-        let home = !self.input.expanded
+        let home = self.shell.rows(&self.input.text) == 0
+            && !self.input.expanded
             && self.transcript.is_empty()
             && !self.busy
             && !self.has_approval()
@@ -367,7 +373,18 @@ impl Screen {
         } else {
             0
         };
-        let dock_rows = queue_rows + delivery_rows + aside_rows;
+        let shell_rows = if approval.is_none()
+            && self.overlay.is_none()
+            && !self.btw.open()
+            && area.height >= 10
+        {
+            self.shell
+                .rows(&self.input.text)
+                .min(available.saturating_sub(queue_rows + delivery_rows + aside_rows + 3))
+        } else {
+            0
+        };
+        let dock_rows = queue_rows + delivery_rows + aside_rows + shell_rows;
         let input_rows = desired
             .min(available.saturating_sub(dock_rows))
             .max(u16::from(!dock));
@@ -387,6 +404,8 @@ impl Screen {
             },
             queue_rows,
         );
+        let (shell, editor) = ui::layout::split(editor, shell_rows);
+        self.shell.receipt(f, shell, self.theme, &self.input.text);
         let (aside, editor) = ui::layout::split(editor, aside_rows);
         let (route, editor) = ui::layout::split(editor, delivery_rows);
         let (status, mut input) = ui::layout::split(editor, footer_rows);

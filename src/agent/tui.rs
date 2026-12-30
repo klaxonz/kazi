@@ -50,6 +50,7 @@ mod session;
 mod settings;
 mod shortcuts;
 mod state;
+mod user_shell;
 mod worktree;
 pub(super) use state::validate_saved_state;
 mod theme;
@@ -325,6 +326,7 @@ struct Screen {
     hints_hidden: bool,
     mentions: mentions::Mentions,
     attach: attach::Panel,
+    shell: user_shell::Shell,
     /// Whether the adaptive right-hand workspace sidebar is enabled on wide screens.
     sidebar: bool,
     sidebar_folds: render::SidebarFolds,
@@ -476,6 +478,7 @@ impl Screen {
             hints_hidden: false,
             mentions: Default::default(),
             attach: Default::default(),
+            shell: Default::default(),
             sidebar: false,
             sidebar_folds: Default::default(),
             sidebar_jobs: Vec::new(),

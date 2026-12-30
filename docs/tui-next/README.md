@@ -96,6 +96,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [回答对照](../../tests/communication/)保留九组模型生成的前后样例。[终端回放](tests/replies.py)把存档的短答和实际文件工具放在同一屏，并核对长答复制无损。
 
+[用户命令回放](tests/user_shell.py)在临时目录中运行真实脚本，核对[键鼠操作和输出记录](tests/user_shell/)、执行次数、共享的请求正文、仅本地标记、重试、压缩与恢复。另测中断、项目隔离和粘贴不能触发执行。
+
 [文件引用与图片回放](tests/attachments.py)对照[键盘和鼠标整屏记录](tests/attachments/)，核对项目搜索、行范围、截断、图片字节、队列与实际请求。Ctrl+V 的编辑器测试使用注入的内存图像，避免访问个人剪贴板。
 
 [命令审批回放](tests/command_review.py)对照 [80 × 24 与 120 × 34 整屏记录](tests/command_review/)，用键盘和鼠标分别验证七个操作、权限范围和审计。另查长路径、多行和带引号参数的命令、前后台执行、任务切换和请求失效。
@@ -140,6 +142,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/s
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/composer.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/reading.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/appearance.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/user_shell.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/attachments.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/command_review.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/receipts.py --compare
