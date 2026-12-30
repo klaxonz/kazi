@@ -175,8 +175,20 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/jobs",
-        args: "[id|kill <id>]",
-        help: "inspect or stop background jobs",
+        args: "[id|kill <id>|checks [id]]",
+        help: "inspect jobs or manage checks",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
+        name: "/loop",
+        args: "[interval ci|status <path>] [--count N] [--for duration]",
+        help: "check CI or a status file until completion",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
+        name: "/watch",
+        args: "[log <path>|file <path>|job <id>]",
+        help: "watch log errors, files or jobs locally",
         arg: ArgKind::Flag,
     },
     CmdSpec {
@@ -817,6 +829,8 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/cost"
             | "/find"
             | "/jobs"
+            | "/loop"
+            | "/watch"
             | "/mcp"
     )
 }

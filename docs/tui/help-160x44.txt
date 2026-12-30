@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                                                                       📁 tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                 
-  Commands                                                                                                                                               39/65  
+  Commands                                                                                                                                               39/67  
                                                                                                                                                                 
     /help [command]          F1  show commands and shortcuts                                                                                                    
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                                                
@@ -25,7 +25,9 @@
     /goal [objective|status|pause|resume|add <text>|stop]  work toward verified conditions or inspect the current goal                                          
     /allow [history|add|revoke|clear]  inspect permissions, audit decisions or manage rules                                                                     
     /context                 inspect context usage                                                                                                              
-    /jobs [id|kill <id>]     inspect or stop background jobs                                                                                                    
+    /jobs [id|kill <id>|checks [id]]  inspect jobs or manage checks                                                                                             
+    /loop [interval ci|status <path>] [--count N] [--for duration]  check CI or a status file until completion                                                  
+    /watch [log <path>|file <path>|job <id>]  watch log errors, files or jobs locally                                                                           
     /tools                   list tools and MCP servers                                                                                                         
     /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                                                                                          
     /memory                  inspect and manage personal preferences                                                                                            
@@ -40,5 +42,3 @@
     /review [answer|last|staged|unstaged|worktree|base REF|commit SHA|pr NUMBER]  annotate answers or inspect a Git snapshot                                    
     /diff [n|task [epoch]]   review changes by tool or task                                                                                                     
     /task [id]               review or rerun a finished task                                                                                                    
-    /tasks [filter]          F5  search finished tasks in this session                                                                                          
-    /btw [question]          ask privately alongside this task without using tools                                                                              

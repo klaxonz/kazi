@@ -830,6 +830,7 @@ async fn run_session(
         &mut mcp_changes,
     )
     .await;
+    screen.checks.shutdown().await;
     if let Some(mcp) = mcp {
         mcp.abort();
     }
@@ -994,6 +995,7 @@ async fn tui_inner(
     let mut maintenance = super::maintenance::Maintenance::default();
     let mut refresh_agent = false;
     while !screen.quit {
+        screen.poll_checks();
         screen.shell.poll();
         if screen.review.waiting() {
             let slot = shared_agent.lock().await;
@@ -1046,6 +1048,7 @@ async fn tui_inner(
         }
         if !screen.busy
             && !screen.shell.modal()
+            && screen.checks.panel.is_none()
             && screen.skill.is_none()
             && screen.memory.is_none()
             && !screen.review.open()
@@ -1152,7 +1155,7 @@ async fn tui_inner(
                         if let Err(e)=result { port.feedback(e); }
                     }
                     Control::Reply(text) => {
-                        if screen.skill.is_some() || screen.memory.is_some() || screen.review.open() || screen.shell.modal() || screen.planning.review.is_some() || screen.planning.opening {
+                        if screen.checks.panel.is_some() || screen.skill.is_some() || screen.memory.is_some() || screen.review.open() || screen.shell.modal() || screen.planning.review.is_some() || screen.planning.opening {
                             screen.queue_paused=true;
                             screen.enqueue(text);
                         } else if screen.busy || !screen.queued.is_empty() {
@@ -1162,7 +1165,7 @@ async fn tui_inner(
                         } else { port.feedback("Could not start task. Open the chat for details."); }
                     }
                     Control::Retry => {
-                        if !screen.busy && !screen.shell.modal() && screen.skill.is_none() && screen.memory.is_none() && !screen.review.open() && screen.planning.review.is_none() && screen.doctor.is_none() {
+                        if !screen.busy && !screen.shell.modal() && screen.checks.panel.is_none() && screen.skill.is_none() && screen.memory.is_none() && !screen.review.open() && screen.planning.review.is_none() && screen.doctor.is_none() {
                             let id=screen.transcript.last_task_receipt().map(|t|t.id);
                             if let Some(text)=id.and_then(|id|screen.retry_task(id,false)) {
                                 if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
@@ -1214,7 +1217,7 @@ async fn tui_inner(
                     screen.flash(if maintenance.preparing(){"Preparing summary · Esc cancel"}else{"Idle compaction · Esc cancel"});
                 }
             }
-            _ = jobs_tick.tick(), if !screen.busy && screen.jobs_running > 0 => {}
+            _ = jobs_tick.tick(), if screen.checks.ticking() || (!screen.busy && screen.jobs_running > 0) => {}
             _ = ticker.tick(), if screen.busy || screen.review.waiting() || screen.shell.running() || screen.btw.pending() || screen.feedback.is_some() || screen.draft_pending() || screen.planning.deadline.is_some() => {
                 screen.planning.expire(std::time::Instant::now());
                 screen.feedback.take_if(|(_, until)| *until <= std::time::Instant::now());
@@ -1512,7 +1515,7 @@ async fn tui_inner(
                     if close {screen.memory=None;}
                     return CtEvent::FocusGained;
                 }
-                if screen.skill.is_some() || screen.review.open(){return event}
+                if screen.checks.panel.is_some() || screen.skill.is_some() || screen.review.open(){return event}
                 if !screen.shell.modal() && !screen.attach.open && !screen.exit_pending() && screen.question.is_none() && screen.planning.review.is_none()
                     && matches!(&screen.overlay,None|Some(Overlay::Output(_))) && !screen.has_approval() && !screen.btw.open()
                     && matches!(&event,CtEvent::Key(k) if k.kind==KeyEventKind::Press && k.code==KeyCode::Char('n') && k.modifiers==KeyModifiers::ALT){
@@ -1538,6 +1541,10 @@ async fn tui_inner(
             })) {
                 Some(Err(error)) => return Err(error.into()),
                 None => break,
+                Some(Ok(event)) if screen.checks.panel.is_some()=>{
+                    let slot=shared_agent.try_lock().ok();
+                    screen.check_event(&event,slot.as_deref().and_then(Option::as_ref));
+                }
                 Some(Ok(event)) if screen.skill.is_some()=>{
                     if let Some(task)=screen.handle_skill(&event) {
                         let draft=screen.input.clone();

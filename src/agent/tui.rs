@@ -15,6 +15,7 @@ mod agents;
 mod approval;
 mod attach;
 mod btw;
+mod checks;
 mod clipboard;
 mod commands;
 mod composer;
@@ -34,6 +35,7 @@ mod memory;
 mod mentions;
 mod model_switch;
 mod model_usage;
+mod monitors;
 mod overlay;
 mod plan_review;
 mod planning;
@@ -332,6 +334,7 @@ struct Screen {
     mentions: mentions::Mentions,
     attach: attach::Panel,
     shell: user_shell::Shell,
+    checks: checks::Checks,
     skill: Option<skill::Panel>,
     skill_menu: skill_commands::Menu,
     memory: Option<(memory::Panel, bool)>,
@@ -494,6 +497,7 @@ impl Screen {
             mentions: Default::default(),
             attach: Default::default(),
             shell: Default::default(),
+            checks: Default::default(),
             skill: None,
             skill_menu: Default::default(),
             memory: None,

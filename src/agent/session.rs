@@ -743,6 +743,7 @@ pub(crate) fn delete_exact(name: &str) -> Result<(), SessionError> {
         }
         let _ = std::fs::remove_file(state.join("tasks.json"));
         let _ = std::fs::remove_file(state.join("queue.json"));
+        let _ = std::fs::remove_file(state.join("checks.json"));
         let _ = std::fs::remove_dir(&state);
     }
     Ok(())

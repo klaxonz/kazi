@@ -96,6 +96,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [回答对照](../../tests/communication/)保留九组模型生成的前后样例。[终端回放](tests/replies.py)把存档的短答和实际文件工具放在同一屏，并核对长答复制无损。
 
+[定时检查和事件监听回放](tests/monitors.py)检查[两档终端尺寸](tests/monitors/)、真实进程取消、隔离 GitHub CLI、文件与日志轮转、双会话隔离、退出和历史恢复。测试不访问真实 CI 服务。
+
 [技能调用回放](tests/skills.py)覆盖[两种终端尺寸](tests/skills/)、名称和描述搜索、参数补全、草稿恢复、同名来源、文件变化和只读权限。
 
 [个人偏好回放](tests/memory.py)在两个同名仓库检查[确认与管理页面](tests/memory/)、跨会话有效范围、重复更新、临时例外、过期及删除，并核对实际请求和仓库指令原文。
@@ -148,6 +150,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/s
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/composer.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/reading.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/appearance.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/monitors.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/skills.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/memory.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/reviews.py --compare

@@ -242,7 +242,7 @@ impl Work {
         } else if matches!(self.source, Source::Plan { .. }) {
             "Enter read plan · Ctrl+F find · c copy · ↑↓ move · Esc back"
         } else {
-            "Enter output · Ctrl+F find · c copy · ↑↓ move · Esc back"
+            "Enter output · m checks · Ctrl+F find · c copy · ↑↓ move · Esc back"
         }
     }
 }
@@ -252,6 +252,13 @@ impl Screen {
         let Some(Overlay::Work(panel)) = &mut self.overlay else {
             return;
         };
+        if key.code == KeyCode::Char('m')
+            && key.modifiers.is_empty()
+            && matches!(panel.source, Source::Jobs { .. })
+        {
+            self.show_checks("jobs", "checks");
+            return;
+        }
         let find = key.code == KeyCode::Char('f') && key.modifiers == KeyModifiers::CONTROL;
         match key.code {
             KeyCode::Esc => self.close_overlay(),

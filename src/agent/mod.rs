@@ -19,6 +19,7 @@ pub mod custom;
 pub mod hooks;
 pub mod instructions;
 pub(crate) mod memory;
+pub(crate) mod monitor;
 pub mod session;
 pub mod skills;
 pub mod tui;

@@ -466,7 +466,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/review [scope]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/reading`, `/compact-mode`, `/timestamps`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit|continue|queue|skip|check]`,
 `/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] [pattern]`,
-`/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/skill:<name> [arguments]`, `/instructions`, `/memory`, `/remember <preference>`, `/hooks`,
+`/jobs [id|kill <id>|checks [id]]`, `/loop`, `/watch`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/skill:<name> [arguments]`, `/instructions`, `/memory`, `/remember <preference>`, `/hooks`,
 `/exit`.
 Chat saves after each task. If writing fails, click `Unsaved` or use `/save` to retry. `/export notes.md` saves a readable copy before you leave.
 `/undo [n]` previews files from this session’s latest checkpoints, including previous launches. Use `/undo --all [n]` to explicitly include other sessions. Check the session, paths and differences before pressing `y`. Use `/undo restore` to review and reverse the latest file restore in this chat.
@@ -686,6 +686,47 @@ tail, `job_kill` stops it — including the process tree, so a server spawned th
 slots are occupied. A timed-out process holds its slot until it exits. Cancelling
 a task, switching models or sessions, and exiting stop the session's jobs.
 Headless `kazi run` stops jobs when the run ends.
+
+### Scheduled checks and watches
+
+Use these commands in a TUI session. Review the source, scope, timing and
+limits before pressing `y` to start. `Esc` closes the preview.
+
+```text
+/loop 5m ci --count 24 --for 2h
+/loop 30s status build/status.txt
+/watch log logs/server.log --match ERROR --every 5s
+/watch file config.toml --for 15m
+/watch job 3
+/jobs checks
+```
+
+- `ci` checks the latest GitHub Actions run on the current branch, then
+  follows that run ID to completion. It needs Git, an authenticated GitHub
+  CLI, network access and command permission. A completed run with a
+  conclusion other than success is reported as failed.
+- `status` reads the first word of a project file. `running` stays quiet.
+  `success` or `failed` notifies once and stops.
+- Log watches start at the end of the file. They match new complete lines
+  using a case-insensitive literal (`error` by default), suppress repeated
+  matches and recognize recovery markers such as `recovered`. Matching
+  snippets can appear in local check history. File watches compare contents
+  up to 8 MiB and report changes without including the contents.
+- A job watch follows an existing `/jobs` ID. Stopping the watch leaves
+  the job alone. Use `/jobs kill <id>` to stop the process.
+
+`/loop`, `/watch` and `/jobs checks [id]` open the check list. Use `p` to
+pause, `r` to resume, `c` and `y` to cancel. From the jobs list press `m`.
+The default limits are 3,600 checks and one hour of wall time including
+pauses. Watches default to five seconds between checks. Each interval
+starts after the previous check finishes. Up to eight checks can be active
+in one session. The first limit reached, a permission denial or three
+consecutive failures stops a check.
+
+All matching runs locally without model calls. Notifications stay in the
+owning session. Checks run only while Kazi is open. In saved sessions the
+latest 64 reports are kept in `checks.json` in the session state directory.
+Reopening a session shows past results without starting any workers.
 
 Set `agent.feedback_command` (say `cargo clippy --all-targets -- -D warnings`)
 and kazi runs it after every round that changed files, feeding the output back

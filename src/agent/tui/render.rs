@@ -168,6 +168,10 @@ impl Screen {
             panel.draw(f, f.area(), self.theme);
             return;
         }
+        if let Some(panel) = &self.checks.panel {
+            panel.draw(f, self.theme);
+            return;
+        }
         if let Some(panel) = &self.skill {
             panel.draw(f, self.theme);
             return;

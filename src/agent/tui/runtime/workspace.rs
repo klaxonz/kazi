@@ -172,7 +172,11 @@ fn snapshot(id: u64, screen: &Screen, pinned: bool) -> Row {
         || screen.planning.review.is_some()
     {
         State::Waiting
-    } else if screen.shell.running() || screen.busy || screen.jobs_running > 0 {
+    } else if screen.shell.running()
+        || screen.busy
+        || screen.jobs_running > 0
+        || screen.active_checks() > 0
+    {
         State::Running
     } else if let Some(r) = receipt {
         match r.status {
@@ -238,6 +242,8 @@ fn snapshot(id: u64, screen: &Screen, pinned: bool) -> Row {
         screen.theme.glyph("Thinking…", "Thinking...").into()
     } else if screen.jobs_running > 0 {
         format!("{} background jobs", screen.jobs_running)
+    } else if screen.active_checks() > 0 {
+        format!("{} active checks · /jobs checks", screen.active_checks())
     } else if let Some(TaskStatus::Failed(error)) = receipt.map(|r| &r.status) {
         error.reason.clone()
     } else if state == State::Stopped {

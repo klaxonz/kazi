@@ -1,0 +1,50 @@
+=== 80x24 · dark · Start ===
+  Start loop?                                                        Read only
+  ────────────────────────────────────────────────────────────────────────────
+  Status · status.txt
+  Project  C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+  Session  checks
+  Every    1s
+  Limits   4 checks or 1m
+
+  Read the first word: running, success or failed.
+  Notify once on success or failure, then stop.
+
+  No model calls · one check at a time · first limit wins
+  Retry after 1x, then 2x the interval. Stop after 3 failures in a row.
+  Stops on terminal exit · never restarts automatically
+
+
+
+
+
+
+
+
+
+  y Start                                                           Esc Cancel
+=== 80x24 · dark · Stopped ===
+  Checks                                                               1 total
+   ❯ #1 Stopped  Status · status.txt
+  ────────────────────────────────────────────────────────────────────────────
+  Status · status.txt
+  Latest   Status · success
+  Next     —
+  Count    3 / 4
+  Reason   success
+  Schedule Every 1s · up to 1m
+  Project  C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+  Session  checks
+  Use /loop to create a new check.
+
+  History
+  #3 · Status · success
+  #1 · running
+
+
+
+
+
+
+
+                                                                     Esc Close

@@ -100,6 +100,8 @@ pub(super) fn runs_on_selection(verb: &str) -> bool {
             | "/allow"
             | "/context"
             | "/jobs"
+            | "/loop"
+            | "/watch"
             | "/tools"
             | "/mcp"
             | "/memory"
@@ -469,6 +471,10 @@ pub(super) async fn run_command(
             }
         }
         "agents" => screen.open_agents(),
+        "loop" | "watch" => screen.show_checks(&verb_key, arg),
+        "jobs" if arg.split_whitespace().next() == Some("checks") => {
+            screen.show_checks("jobs", arg)
+        }
         "jobs" => {
             let Some(table) = sess.jobs.clone() else {
                 screen.show_text("background jobs are not available in this session");
@@ -495,8 +501,10 @@ pub(super) async fn run_command(
                 _ => {
                     if let Some(panel) = overlay::Work::jobs(&table) {
                         screen.push_overlay(Overlay::Work(panel));
+                    } else if screen.active_checks() > 0 {
+                        screen.show_checks("jobs", "checks");
                     } else {
-                        screen.flash("No background jobs yet");
+                        screen.flash("No background jobs yet · /jobs checks for check history");
                     }
                 }
             }

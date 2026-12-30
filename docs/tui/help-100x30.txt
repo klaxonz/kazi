@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                           📁 tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                     
-  Commands                                                                                   25/68  
+  Commands                                                                                   25/71  
                                                                                                     
     /help [command]          F1  show commands and shortcuts                                        
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup    
@@ -26,5 +26,5 @@
                                                            inspect the current goal                 
     /allow [history|add|revoke|clear]  inspect permissions, audit decisions or manage rules         
     /context                 inspect context usage                                                  
-    /jobs [id|kill <id>]     inspect or stop background jobs                                        
-    /tools                   list tools and MCP servers                                             
+    /jobs [id|kill <id>|checks [id]]  inspect jobs or manage checks                                 
+    /loop [interval ci|status <path>] [--count N] [--for duration]  check CI or a status file       
