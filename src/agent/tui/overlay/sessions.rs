@@ -6,6 +6,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
+use super::super::keymap::Keymap;
 use super::super::theme::{sanitize_terminal, Theme};
 use super::super::ui;
 use super::{clip, Hit, OutputView, ReaderKind};
@@ -448,7 +449,13 @@ impl Sessions {
         first.join(" · ")
     }
 
-    pub fn shortcut(&self, hit: Hit, position: Position, theme: Theme) -> Option<KeyEvent> {
+    pub(in crate::agent::tui) fn shortcut(
+        &self,
+        hit: Hit,
+        position: Position,
+        theme: Theme,
+        keymap: &Keymap,
+    ) -> Option<KeyEvent> {
         if !hit.footer.contains(position)
             || self
                 .expanded
@@ -457,7 +464,10 @@ impl Sessions {
         {
             return None;
         }
-        let footer = self.footer(hit.footer.width, hit.footer.height > 1);
+        let mut footer = self.footer(hit.footer.width, hit.footer.height > 1);
+        if self.expanded.is_some() {
+            footer = keymap.remap("reader", &footer);
+        }
         ui::shortcut_event(hit.footer, theme, &footer, position)
     }
 
@@ -1058,16 +1068,11 @@ pub(super) fn draw_sessions(
     theme: Theme,
     s: &Sessions,
     keys: bool,
+    keymap: &Keymap,
 ) -> Option<Hit> {
     if let Some(reader) = &s.expanded {
-        let (_, footer) = reader.draw(
-            f,
-            screen,
-            theme,
-            0,
-            if keys { reader.shortcuts() } else { "" },
-            None,
-        );
+        let hints = keymap.remap("reader", reader.shortcuts());
+        let (_, footer) = reader.draw(f, screen, theme, 0, if keys { &hints } else { "" }, None);
         return Some(Hit {
             step: 1,
             area: Rect::default(),
@@ -1114,7 +1119,14 @@ mod tests {
             terminal
                 .draw(|frame| {
                     let area = frame.area();
-                    hit = draw_sessions(frame, area, Theme::default(), &browser, true);
+                    hit = draw_sessions(
+                        frame,
+                        area,
+                        Theme::default(),
+                        &browser,
+                        true,
+                        &Keymap::default(),
+                    );
                 })
                 .unwrap();
             let rows = frame_rows(&terminal);
@@ -1127,7 +1139,12 @@ mod tests {
                 })
                 .unwrap();
             let branch = browser
-                .shortcut(hit.unwrap(), Position::new(col, row), Theme::default())
+                .shortcut(
+                    hit.unwrap(),
+                    Position::new(col, row),
+                    Theme::default(),
+                    &Keymap::default(),
+                )
                 .unwrap();
             assert_eq!(branch, key(KeyCode::F(4)));
             assert!(browser.handle_browser_key(branch));
@@ -1183,7 +1200,14 @@ mod tests {
         let mut tiny = Terminal::new(TestBackend::new(30, 8)).unwrap();
         tiny.draw(|frame| {
             let area = frame.area();
-            draw_sessions(frame, area, Theme::default(), &browser, true);
+            draw_sessions(
+                frame,
+                area,
+                Theme::default(),
+                &browser,
+                true,
+                &Keymap::default(),
+            );
         })
         .unwrap();
         browser.handle_browser_key(key(KeyCode::Enter));
@@ -1473,7 +1497,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(width, 24)).unwrap();
         term.draw(|f| {
             let area = f.area();
-            let _ = draw_sessions(f, area, Theme::default(), s, true);
+            let _ = draw_sessions(f, area, Theme::default(), s, true, &Keymap::default());
         })
         .unwrap();
         frame_rows(&term).join("\n")

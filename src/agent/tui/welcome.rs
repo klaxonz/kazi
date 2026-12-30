@@ -243,7 +243,7 @@ impl Screen {
                 format!("{more}  {}", t.glyphs.open),
                 Style::default().fg(t.faint),
             ),
-            Some(Action::ctrl('r')),
+            Some(self.bound_key("chat.sessions")),
             true,
         );
         if separate_topics {

@@ -147,7 +147,7 @@ class Recovery(unittest.TestCase):
         chat.step(
             "cold start" + ENTER, "cold start", predicate=lambda _: len(self.posts) == 1
         )
-        chat.write(ESC)
+        chat.write(INTERRUPT)
         self.finished(1, "Task cancelled", "/retry")
         chat.write("/retry" + ENTER)
         frame = self.finished(2, "fresh response")
@@ -163,7 +163,7 @@ class Recovery(unittest.TestCase):
         chat.write("prior" + ENTER)
         self.finished(1, "baseline")
         chat.step("new question" + ENTER, "first half")
-        chat.write(ESC)
+        chat.write(INTERRUPT)
         self.finished(2, "Task cancelled", "Partial answer saved")
         chat.close()
         saved = self.messages()
@@ -277,7 +277,7 @@ class Recovery(unittest.TestCase):
         path.write_text("original", encoding="utf8")
         chat.step("change my file" + ENTER, predicate=lambda _: len(self.posts) == 2)
         if cancel:
-            chat.write(ESC)
+            chat.write(INTERRUPT)
         self.finished(
             1, "Task cancelled" if cancel else "HTTP 400", "1 file", "/retry edit"
         )
@@ -443,7 +443,7 @@ class Recovery(unittest.TestCase):
         chat = self.start()
         chat.step("interrupt command" + ENTER, "Run this command?")
         chat.step("y", predicate=lambda _: (chat.project / "pending.txt").exists())
-        chat.write(ESC)
+        chat.write(INTERRUPT)
         self.finished(1, "Task cancelled", "result unknown")
         self.assertEqual(len(self.posts), 1)
         self.assertIn("result unknown", self.messages()[-1]["content"])
@@ -458,7 +458,7 @@ class Recovery(unittest.TestCase):
         chat.step("/queue persist on" + ENTER, "Draft and queue saved")
         chat.step("direct" + ENTER, predicate=lambda _: len(self.posts) == 1)
         chat.step("later" + ENTER, predicate=lambda _: self.queue() == ["later"])
-        chat.write(ESC)
+        chat.write(INTERRUPT)
         self.finished(1, "Task cancelled", "paused")
         self.assertFalse(self.saved("tasks")[0]["audit"]["queued"])
         chat.write("/retry" + ENTER)
@@ -480,7 +480,7 @@ class Recovery(unittest.TestCase):
         self.server.gate.set()
         if interrupted:
             chat.wait("head partial")
-            chat.write(ESC)
+            chat.write(INTERRUPT)
         self.finished(2, "Queue paused", "head")
         self.assertEqual(self.queue(), ["head", "tail"])
         self.assertEqual(self.saved("queue")["items"][0]["last_attempt"], 2)

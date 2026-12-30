@@ -133,6 +133,9 @@ impl Screen {
     pub(super) fn handle_exit_key(&mut self, key: &KeyEvent, cancel: Option<&AtomicBool>) -> bool {
         let ctrl = key.modifiers == KeyModifiers::CONTROL;
         let interrupt = ctrl && key.code == KeyCode::Char('c');
+        if !interrupt && key.kind == KeyEventKind::Press {
+            self.interrupted_at = None;
+        }
         if let Some(prompt) = &self.exit_prompt {
             if key.kind == KeyEventKind::Press {
                 if key.code == KeyCode::Esc {
@@ -155,15 +158,15 @@ impl Screen {
         }
         if interrupt {
             if key.kind == KeyEventKind::Press {
-                if self.busy && !self.cancelling {
-                    runtime::handle_work_area_escape(self, cancel);
-                    self.deny_pending_approvals("task cancelled");
-                    if self.changeset_reply.take().is_some()
-                        && matches!(self.overlay, Some(Overlay::Changeset(_)))
-                    {
-                        self.close_overlay();
-                    }
-                } else {
+                if self.busy {
+                    self.interrupted_at = Some(std::time::Instant::now());
+                    runtime::stop_current_task(self, cancel);
+                } else if !self
+                    .interrupted_at
+                    .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400))
+                {
+                    // The task may have finished between two Ctrl+C events
+                    // from the same key burst. Never reinterpret that as quit.
                     self.request_exit();
                 }
             }
@@ -236,10 +239,14 @@ impl Screen {
             && body.len() == 1
             && (self.input.has_unsent() || !self.queued.is_empty());
         prompt.save.set(can_save);
+        let sessions_hint = format!(
+            "Use {} to return to sessions with unsent work.",
+            self.keymap.label("chat.sessions")
+        );
         let mut hint = if can_save {
             Some("Saving turns on local autosave for this chat.")
         } else if !self.parked.is_empty() {
-            Some("Use Ctrl+R to return to sessions with unsent work.")
+            Some(sessions_hint.as_str())
         } else if !self.state.persist_queue
             && self.state.enabled
             && (!self.queued.is_empty() || self.input.has_unsent())
@@ -396,6 +403,13 @@ mod tests {
         s.handle_exit_key(&repeat, Some(&cancel));
         assert!(!s.quit);
         s.handle_exit_key(&ctrl('c'), Some(&cancel));
+        assert!(!s.quit && !s.exit_pending());
+        s.busy = false;
+        s.cancelling = false;
+        s.handle_exit_key(&ctrl('c'), None);
+        assert!(!s.quit);
+        s.handle_exit_key(&KeyCode::Left.into(), None);
+        s.handle_exit_key(&ctrl('c'), None);
         assert!(s.quit);
     }
 

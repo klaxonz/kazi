@@ -52,6 +52,7 @@ impl ComposerAction {
         Self::Key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
+    #[cfg(test)]
     pub(super) fn ctrl(letter: char) -> Self {
         Self::Key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL))
     }
@@ -151,6 +152,10 @@ impl Draft {
 }
 
 impl Screen {
+    pub(super) fn bound_key(&self, id: &str) -> ComposerAction {
+        ComposerAction::Key(self.keymap.key_for(id).expect("registered chat shortcut"))
+    }
+
     pub(super) fn draft(&self, width: u16, with_status: bool) -> Draft {
         // Reserve a caret cell even at the end of a full-width CJK row.
         let padding = if with_status { 6 } else { 0 };
@@ -364,7 +369,7 @@ impl Screen {
             if home && area.width >= 60 {
                 bar.place(
                     Line::styled("Settings", Style::default().fg(t.dim)),
-                    Some(Action::key(KeyCode::F(2))),
+                    Some(self.bound_key("chat.settings")),
                     true,
                 );
             }
@@ -409,7 +414,7 @@ impl Screen {
                 ui::fit(&title, title_width, t.glyphs.ellipsis),
                 t.body().add_modifier(Modifier::BOLD),
             ),
-            (!page).then(|| Action::ctrl('r')),
+            (!page).then(|| self.bound_key("chat.sessions")),
             false,
         );
         if !location_in_editor {
@@ -803,36 +808,43 @@ impl Screen {
                     } else {
                         String::new()
                     };
-                    let label = if 3 + counts.width() + toggle.len() <= bar.room(false) {
-                        format!("{counts}{toggle}")
-                    } else {
-                        counts.trim().to_owned()
-                    };
-                    bar.shortcut("F7", &label, Action::key(KeyCode::F(7)), false);
+                    let key = self.keymap.label("chat.expand");
+                    let label =
+                        if key.width() + 1 + counts.width() + toggle.len() <= bar.room(false) {
+                            format!("{counts}{toggle}")
+                        } else {
+                            counts.trim().to_owned()
+                        };
+                    bar.shortcut(key, &label, self.bound_key("chat.expand"), false);
                 }
             }
             if let Some(folded) = self.input.folded() {
                 bar.shortcut(
-                    "F8",
+                    self.keymap.label("chat.fold"),
                     if folded { "show paste" } else { "fold paste" },
-                    Action::key(KeyCode::F(8)),
+                    self.bound_key("chat.fold"),
                     false,
                 );
             }
             if self.input.stashed_draft().is_some() {
                 bar.shortcut(
-                    "F9",
+                    self.keymap.label("chat.stash"),
                     if self.input.text.is_empty() {
                         "restore draft"
                     } else {
                         "swap drafts"
                     },
-                    Action::key(KeyCode::F(9)),
+                    self.bound_key("chat.stash"),
                     false,
                 );
             }
             if self.can_queue_first() {
-                bar.shortcut("F10", "queue first", Action::key(KeyCode::F(10)), true);
+                bar.shortcut(
+                    self.keymap.label("chat.prepend"),
+                    "queue first",
+                    self.bound_key("chat.prepend"),
+                    true,
+                );
             }
         }
         if self.reading.get().is_some() {
@@ -979,7 +991,12 @@ impl Screen {
                     bar.shortcut("Tab", "complete", tab, false);
                 } else {
                     bar.place(Line::styled("No matching command", dim), None, false);
-                    bar.shortcut("Ctrl+K", "commands", Action::ctrl('k'), false);
+                    bar.shortcut(
+                        self.keymap.label("chat.palette"),
+                        "commands",
+                        self.bound_key("chat.palette"),
+                        false,
+                    );
                 }
             } else if self.blocked_command().is_some() {
                 bar.place(
@@ -1191,8 +1208,9 @@ impl Screen {
                 };
                 let agents = self.workers.preparing > 0
                     || self.active_tools.values().any(|name| name == "delegate");
-                let label = if agents && label.width() + 5 <= available {
-                    format!("{label} · F4")
+                let shortcut = self.keymap.label("chat.agents");
+                let label = if agents && label.width() + 3 + shortcut.width() <= available {
+                    format!("{label} · {shortcut}")
                 } else {
                     label
                 };

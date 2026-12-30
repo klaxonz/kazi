@@ -609,7 +609,7 @@ class Compaction(unittest.TestCase):
         if cancel or timeout:
             chat.wait("Compacting")
         if cancel:
-            chat.write(ESC)
+            chat.write("\x03")
         chat.wait("alpha", reason, missing=["■"], timeout=6)
         reply.release.set()
         self.assertTrue(reply.done.wait(2))

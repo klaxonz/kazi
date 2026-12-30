@@ -18,12 +18,12 @@
                                                                                                     
      The failure was a stale let n = binding —                                                      
                                                                                                     
-    Command ▏ Name or description                                                        1 of 56    
+    Command ▏ Name or description                                                        1 of 57    
                                                                                                     
-    ❯ /help [command]           show commands and shortcuts                                         
-      /model [name|action]      switch, test or save a model (Ctrl+T)                               
-      /settings                 change settings (F2)                                                
-      /sessions [prefix]        browse saved sessions (Ctrl+R)                                      
+    ❯ /help [command]           F1  show commands and shortcuts                                     
+      /model [name|action]      Ctrl+T  switch, test or save a model                                
+      /settings                 F2  change settings                                                 
+      /sessions [prefix]        Ctrl+R  browse saved sessions                                       
       /context                  inspect context usage                                               
       /compact                  summarize or restore earlier messages                               
                                                                                                     

@@ -198,40 +198,31 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
     }
     let keys = ui.menu_keys;
     match overlay {
-        Overlay::Palette(p) => choices::draw_palette(f, screen, theme, p, keys),
+        Overlay::Palette(p) => choices::draw_palette(f, screen, ui, p, keys),
         Overlay::Picker(p) => choices::draw_picker(f, screen, ui, p),
-        Overlay::Help(h) => help::draw_help(f, screen, theme, h, keys),
+        Overlay::Help(h) => help::draw_help(f, screen, ui, h, keys),
         Overlay::Diff(d) => {
+            let hints = ui.keymap.remap("reader", d.shortcuts());
             let (_, footer) = d.reader.draw(
                 f,
                 screen,
                 theme,
                 0,
-                if keys || d.confirm_undo {
-                    d.shortcuts()
-                } else {
-                    ""
-                },
+                if keys || d.confirm_undo { &hints } else { "" },
                 d.undo_notice.as_deref(),
             );
             Some(Hit::footer(footer))
         }
         Overlay::Output(view) => {
-            let (_, footer) = view.draw(
-                f,
-                screen,
-                theme,
-                0,
-                if keys { view.shortcuts() } else { "" },
-                None,
-            );
+            let hints = ui.keymap.remap("reader", view.shortcuts());
+            let (_, footer) = view.draw(f, screen, theme, 0, if keys { &hints } else { "" }, None);
             Some(Hit::footer(footer))
         }
         Overlay::Edit(panel) => edit::draw(f, screen, ui, panel),
         Overlay::Undo(panel) => undo::draw(f, screen, theme, panel),
         Overlay::Rewind(review) => rewind::draw(f, screen, theme, &review.panel, keys),
         Overlay::Branch(panel) => branch::draw(f, screen, theme, panel, keys),
-        Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s, keys),
+        Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s, keys, &ui.keymap),
         Overlay::Recall(panel) => recall::draw(f, screen, ui, panel),
         Overlay::Queue(panel) => queue::draw(f, screen, ui, panel),
         Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c, keys),
@@ -274,6 +265,46 @@ pub(super) fn clear_block(
 }
 
 pub(super) use super::ui::draw_shortcuts;
+
+/// Attach chat bindings only to built-in commands. Do this on the display
+/// copy, leaving command text, completion indices and project prose intact.
+pub(super) fn command_hints(rows: &mut [(String, String)], screen: &super::Screen) {
+    let map = &screen.keymap;
+    for (usage, help) in rows {
+        let Some(name) = usage.split_whitespace().next() else {
+            continue;
+        };
+        if !crate::agent::console::is_builtin_command(name) {
+            continue;
+        }
+        if screen.busy && matches!(name, "/exit" | "/quit") {
+            *help = "review stopping work before quitting".into();
+            continue;
+        }
+        let Some(key) = map.command(name) else {
+            *help = map.remap("chat", help);
+            continue;
+        };
+        let (body, suffix) = match help.rsplit_once(" (") {
+            Some((body, hint))
+                if hint.starts_with("Ctrl+")
+                    || hint.starts_with("Alt+")
+                    || hint.starts_with('F') =>
+            {
+                (
+                    body,
+                    if hint.contains("temporary") {
+                        " temporary"
+                    } else {
+                        ""
+                    },
+                )
+            }
+            _ => (help.as_str(), ""),
+        };
+        *help = format!("{key}{suffix}  {body}");
+    }
+}
 
 pub(super) fn compact_commands(rows: &mut [(String, String)], width: usize) {
     let cap = width.saturating_sub(43).clamp(12, 26);

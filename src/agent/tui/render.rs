@@ -155,6 +155,9 @@ impl Screen {
 
     pub(super) fn draw(&self, f: &mut Frame) {
         self.draw_workspace(f);
+        if self.contextual_keys {
+            self.context_help(f);
+        }
         self.draw_exit_prompt(f);
     }
 
@@ -937,6 +940,7 @@ impl Screen {
         };
         ui::section(f, ui::inset(menu.query, 1), theme, label, &meta);
         if !file_list {
+            overlay::command_hints(&mut hints, self);
             overlay::compact_commands(&mut hints, width);
         }
         let name_width = overlay::name_column(&hints, width);

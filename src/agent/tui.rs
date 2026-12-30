@@ -24,6 +24,7 @@ mod exit;
 mod failure;
 mod highlight;
 mod input;
+mod keymap;
 mod maintenance;
 mod markdown;
 mod mentions;
@@ -215,6 +216,7 @@ struct Screen {
     last_elapsed: std::cell::Cell<Option<std::time::Duration>>,
     /// Esc was pressed and the task is still winding down.
     cancelling: bool,
+    interrupted_at: Option<std::time::Instant>,
     spinner: std::cell::Cell<usize>,
     busy: bool,
     /// Follow-ups typed while a task runs; started automatically when it ends.
@@ -282,6 +284,8 @@ struct Screen {
     overlay: Option<Overlay>,
     /// F1 exposes the current menu's actions until it is closed or replaced.
     menu_keys: bool,
+    contextual_keys: bool,
+    keymap: keymap::Keymap,
     /// Overlays covered by a picker, diff, or staged review.
     overlay_parents: Vec<Overlay>,
     model_provider: Option<String>,
@@ -399,6 +403,7 @@ impl Screen {
             started: std::cell::Cell::new(None),
             last_elapsed: std::cell::Cell::new(None),
             cancelling: false,
+            interrupted_at: None,
             spinner: std::cell::Cell::new(0),
             busy: false,
             queued: VecDeque::new(),
@@ -440,6 +445,8 @@ impl Screen {
             last_cache_pct: None,
             overlay: None,
             menu_keys: false,
+            contextual_keys: false,
+            keymap: Default::default(),
             overlay_parents: Vec::new(),
             model_provider: None,
             recent_sessions: Default::default(),
@@ -783,6 +790,7 @@ impl Screen {
 
     /// Begin a task: transcript user entry, counters, scroll.
     fn begin_task(&mut self, task: &str) {
+        self.interrupted_at = None;
         self.review_seen = false;
         self.flush_streaming();
         self.transcript.push_user(task);
@@ -1127,7 +1135,7 @@ impl Screen {
         }));
     }
 
-    /// Close the innermost interaction before handling a task interruption.
+    /// Dismiss just the innermost completion or parked input.
     fn dismiss_completion(&mut self) -> bool {
         if self.input.cancel_history() {
             self.cmd_sel.set(0);

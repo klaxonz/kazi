@@ -823,11 +823,13 @@ impl Search {
 pub(super) fn draw_palette(
     f: &mut Frame,
     screen: Rect,
-    theme: Theme,
+    ui: &Screen,
     p: &Palette,
     keys: bool,
 ) -> Option<Hit> {
     let mut rows = p.rows();
+    let theme = ui.theme;
+    super::command_hints(&mut rows, ui);
     super::compact_commands(&mut rows, usize::from(screen.width));
     draw_dock(
         f,

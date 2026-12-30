@@ -1,23 +1,24 @@
    K   fix-flaky-test                                                                                                                    📁 D:/tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                 
-  Commands                                                                                                                                               39/56  
+  Commands                                                                                                                                               39/57  
                                                                                                                                                                 
-    /help [command]          show commands and shortcuts                                                                                                        
+    /help [command]          F1  show commands and shortcuts                                                                                                    
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                                                
     /rewind [n]              go back to an earlier turn                                                                                                         
     /init [force]            write project guidance to KAZI.md                                                                                                  
     /exit                    save and quit (Ctrl+C)                                                                                                             
     /quit                    alias for /exit                                                                                                                    
-    /new [name]              start a new session                                                                                                                
+    /new [name]              Ctrl+N  start a new session                                                                                                        
     /clear                   hide or restore this view without changing the chat                                                                                
     /compact [force|history|restore [number]]  summarize or restore earlier messages                                                                            
-    /resume [prefix]         browse or resume a saved session                                                                                                   
+    /resume [prefix]         Ctrl+R  browse or resume a saved session                                                                                           
     /provider [nick|#]       choose a provider                                                                                                                  
-    /model [name|action]     switch, test or save a model (Ctrl+T)                                                                                              
+    /model [name|action]     Ctrl+T  switch, test or save a model                                                                                               
     /yolo [on|off]           toggle command auto-approval                                                                                                       
-    /permission [plan|read-only|review|edit|yolo]  choose a permission mode (Ctrl+P)                                                                            
-    /agents                  view live sub-agents and retry failures (F4)                                                                                       
+    /permission [plan|read-only|review|edit|yolo]  Ctrl+P  choose a permission mode                                                                             
+    /agents                  F4  view live sub-agents and retry failures                                                                                        
+    /keys [set scope.action key|reset]  show or change shortcuts                                                                                                
     /todos                   inspect the live checklist and progress                                                                                            
     /plan [on|off]           review a proposal or toggle read-only planning                                                                                     
     /allow [history|add|revoke|clear]  inspect permissions, audit decisions or manage rules                                                                     
@@ -31,14 +32,13 @@
     /status                  show session details and usage                                                                                                     
     /usage [models|reset]    compare model performance or reset usage                                                                                           
     /answer                  read the latest answer, Markdown, code and tables                                                                                  
-    /last [n]                open a recent tool result                                                                                                          
+    /last [n]                Ctrl+G  open a recent tool result                                                                                                  
     /diff [n|task [epoch]]   review changes by tool or task                                                                                                     
     /task [id]               review or rerun a finished task                                                                                                    
-    /tasks [filter]          search finished tasks in this session                                                                                              
+    /tasks [filter]          F5  search finished tasks in this session                                                                                          
     /btw [question]          ask privately alongside this task without using tools                                                                              
-    /queue [pause|resume|next|clear|drop <n>|persist on|off]  manage queued messages                                                                            
+    /queue [pause|resume|next|clear|drop <n>|persist on|off]  Alt+Up  manage queued messages                                                                    
     /auth                    check the active API key source                                                                                                    
-    /settings                change settings (F2)                                                                                                               
+    /settings                F2  change settings                                                                                                                
     /theme [name]            preview a colour theme                                                                                                             
-    /dashboard               manage parallel sessions (F11)                                                                                                     
-    /thinking [auto|expanded|hidden]  show public summaries in this session (Alt+S)                                                                             
+    /dashboard               F11  manage parallel sessions                                                                                                      

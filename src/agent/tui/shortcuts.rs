@@ -33,37 +33,31 @@ pub(super) enum Action {
 
 use Action::*;
 
-const CHAT: &[(K, M, Action)] = &[
-    (K::F(1), M::NONE, Help),
-    (K::F(2), M::NONE, Settings),
-    (K::F(3), M::NONE, NextHit),
-    (K::F(3), M::SHIFT, PreviousHit),
-    (K::F(4), M::NONE, Agents),
-    (K::F(5), M::NONE, Tasks),
-    (K::F(6), M::NONE, Recall),
-    (K::F(7), M::NONE, Expand),
-    (K::F(8), M::NONE, Fold),
-    (K::F(9), M::NONE, Stash),
-    (K::F(10), M::NONE, Prepend),
-    (K::F(11), M::NONE, Dashboard),
-    (K::Char('p'), M::CONTROL, Permissions),
-    (K::Char('t'), M::CONTROL, Models),
-    (K::Char('n'), M::CONTROL, NewChat),
-    (K::Char('r'), M::CONTROL, Sessions),
-    (K::Char('f'), M::CONTROL, Search),
-    (K::Char('k'), M::CONTROL, Palette),
-    (K::Char('b'), M::CONTROL, Sidebar),
-    (K::Char('o'), M::CONTROL, Details),
-    (K::Char('s'), M::ALT, Summaries),
-    (K::Char('g'), M::CONTROL, Result),
-    (K::Up, M::ALT, Queue),
+pub(super) const CHAT: &[(&str, &str, Action)] = &[
+    ("chat.help", "F1", Help),
+    ("chat.settings", "F2", Settings),
+    ("chat.next_hit", "F3", NextHit),
+    ("chat.previous_hit", "Shift+F3", PreviousHit),
+    ("chat.agents", "F4", Agents),
+    ("chat.tasks", "F5", Tasks),
+    ("chat.recall", "F6", Recall),
+    ("chat.expand", "F7", Expand),
+    ("chat.fold", "F8", Fold),
+    ("chat.stash", "F9", Stash),
+    ("chat.prepend", "F10", Prepend),
+    ("chat.dashboard", "F11", Dashboard),
+    ("chat.permissions", "Ctrl+P", Permissions),
+    ("chat.models", "Ctrl+T", Models),
+    ("chat.new_chat", "Ctrl+N", NewChat),
+    ("chat.sessions", "Ctrl+R", Sessions),
+    ("chat.search", "Ctrl+F", Search),
+    ("chat.palette", "Ctrl+K", Palette),
+    ("chat.sidebar", "Ctrl+B", Sidebar),
+    ("chat.details", "Ctrl+O", Details),
+    ("chat.summaries", "Alt+S", Summaries),
+    ("chat.result", "Ctrl+G", Result),
+    ("chat.queue", "Alt+Up", Queue),
 ];
-
-pub(super) fn chat(key: KeyEvent) -> Option<Action> {
-    CHAT.iter()
-        .find(|&&(code, mods, _)| (key.code, key.modifiers) == (code, mods))
-        .map(|&(_, _, action)| action)
-}
 
 pub(super) fn backtab(key: KeyEvent) -> bool {
     matches!(
@@ -120,25 +114,23 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         let mut seen = std::collections::HashSet::new();
-        for &(code, mods, action) in CHAT {
-            let label = match (code, mods) {
-                (K::Char(c), M::CONTROL) => format!("Ctrl+{}", c.to_ascii_uppercase()),
-                (K::F(n), M::NONE) => format!("F{n}"),
-                (K::F(n), M::SHIFT) => format!("Shift+F{n}"),
-                (K::Char(c), M::ALT) => format!("Alt+{}", c.to_ascii_uppercase()),
-                (K::Up, M::ALT) => "Alt+Up".into(),
-                _ => panic!("missing shortcut label for {action:?}"),
-            };
+        let map = super::super::keymap::Keymap::default();
+        for &(id, label, action) in CHAT {
+            let event = map.key_for(id).unwrap();
+            let (code, mods) = (event.code, event.modifiers);
             assert!(
                 help.split([' ', '/']).any(|key| key == label),
                 "missing {label} in F1"
             );
             assert!(seen.insert((code, mods)));
-            assert_eq!(chat(KeyEvent::new(code, mods)), Some(action));
-            assert_eq!(chat(KeyEvent::new(code, mods | M::CONTROL | M::ALT)), None);
+            assert_eq!(map.chat(KeyEvent::new(code, mods)), Some(action));
+            assert_eq!(
+                map.chat(KeyEvent::new(code, mods | M::CONTROL | M::ALT)),
+                None
+            );
         }
         for c in ['a', 'e', 'l', 'u', 'w', 'x'] {
-            assert_eq!(chat(KeyEvent::new(K::Char(c), M::CONTROL)), None);
+            assert_eq!(map.chat(KeyEvent::new(K::Char(c), M::CONTROL)), None);
         }
     }
 }

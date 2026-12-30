@@ -245,13 +245,13 @@ pub(super) fn draw(
     let actions = ReceiptPanel::actions(receipt);
     let selected = panel.cursor.min(actions.len() - 1);
     let keys = if screen.menu_keys {
-        panel.shortcuts(screen)?
+        screen.keymap.remap("reader", panel.shortcuts(screen)?)
     } else {
-        ""
+        String::new()
     };
     let (list, footer) = panel
         .reader
-        .draw(f, area, theme, actions.len() as u16, keys, None);
+        .draw(f, area, theme, actions.len() as u16, &keys, None);
     let action_height = list.height;
     let start = (selected + 1).saturating_sub(action_height as usize);
     let muted = Style::default().fg(theme.dim);

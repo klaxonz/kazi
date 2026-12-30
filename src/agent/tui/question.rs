@@ -93,6 +93,20 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn help_keys(&self) -> &'static str {
+        if self.editor.is_some() {
+            if self.step > 0 {
+                "Enter save answer · Tab switch field · Shift+Tab previous question · Ctrl+J new line · Esc cancel question"
+            } else {
+                "Enter save answer · Tab switch field · Ctrl+J new line · Esc cancel question"
+            }
+        } else if self.step == self.questions.len() {
+            "PgUp/PgDn review answers · Left previous question · y submit after reviewing · Esc cancel question"
+        } else {
+            "Up/Down focus · Space choose · 1-9 choose by number · o write another answer · c add conditions · Enter next or review · Left previous question · Esc cancel question"
+        }
+    }
+
     pub(super) fn new(request: Request) -> Self {
         let answers = request
             .questions

@@ -446,7 +446,8 @@ def stop(chat):
     chat.step("/mo", "/model", "■", missing=TUTORIAL)
     chat.step(ESC, "/mo", "■", missing=["/model", "Task cancelled", *TUTORIAL])
     chat.step("\x15", "■", missing=["/mo", *TUTORIAL])
-    chat.step(ESC, "Task cancelled", missing=["■", *TUTORIAL], predicate=empty_editor)
+    chat.step(ESC, "■", "Ctrl+C stop task", missing=["Task cancelled", *TUTORIAL])
+    chat.step("\x03", "Task cancelled", missing=["■", *TUTORIAL], predicate=empty_editor)
     chat.step("cancel-test-click" + ENTER, "■", missing=TUTORIAL)
     draft = "下一步检查日志"
     chat.step(draft, draft, "Queue  ■", missing=TUTORIAL)

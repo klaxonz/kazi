@@ -89,6 +89,7 @@ pub(super) fn runs_on_selection(verb: &str) -> bool {
             | "/model"
             | "/permission"
             | "/agents"
+            | "/keys"
             | "/todos"
             | "/plan"
             | "/allow"
@@ -702,6 +703,7 @@ pub(super) async fn run_command(
             screen.flash("Independent copy saved · original kept");
         }
         "btw" => screen.ask_btw(arg),
+        "keys" => screen.keys_command(arg, sess),
         "dashboard" => screen.workspace.dashboard(),
         "new" if screen.busy => screen.workspace.create(arg),
         "new" => {

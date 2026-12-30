@@ -316,6 +316,14 @@ impl Changeset {
         None
     }
 
+    pub(super) fn help_keys(&self) -> String {
+        let mut hints = self.actions(80);
+        if !self.draft_focus && self.confirm.is_none() && !self.editing() {
+            hints.push_str(" · Up/Down select file · a select all · n exclude all · [/] move by hunk · h toggle hunk · b block writes");
+        }
+        hints
+    }
+
     fn actions(&self, width: u16) -> String {
         if self.draft_focus {
             return "F2 review · Ctrl+C stop task".into();

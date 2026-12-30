@@ -175,16 +175,18 @@ impl Screen {
         let roomy = inner.height >= 20;
         let top = usize::from(roomy);
         f.render_widget(Paragraph::new("Workspace").style(title), row(top));
-        ui::end(f, row(top), "Ctrl+B", Style::default().fg(theme.faint));
+        let shortcut = self.keymap.label("chat.sidebar");
+        let size = shortcut.width() as u16;
+        ui::end(f, row(top), shortcut, Style::default().fg(theme.faint));
         let toggle = row(top);
-        if toggle.width >= 6 && toggle.height > 0 {
+        if toggle.width >= size && toggle.height > 0 {
             hits.add(
                 Rect {
-                    x: toggle.right() - 6,
-                    width: 6,
+                    x: toggle.right() - size,
+                    width: size,
                     ..toggle
                 },
-                Action::ctrl('b'),
+                self.bound_key("chat.sidebar"),
             );
         }
         if roomy {

@@ -1342,8 +1342,8 @@ impl OutputView {
             Kind::Code => "c copy · w unwrap · n numbers · Esc back · Ctrl+F find · F3 next",
             Kind::Table => "c copy table · Left/Right · Esc back · Ctrl+F find · F3 next",
             Kind::Answer if self.toc.is_some() => "Up/Down select · Enter jump · Esc back",
-            Kind::Answer if self.source_mode => "m render · c copy · i contents · b code · t table · Esc back · p paragraph · Ctrl+F find · j/k block",
-            Kind::Answer => "m source · c copy · i contents · b code · t table · Esc back · p paragraph · Ctrl+F find · j/k block · [/] code · {/} heading",
+            Kind::Answer if self.source_mode => "m render · Ctrl+F find · c copy · i contents · b code · t table · Esc back · p paragraph · j/k block",
+            Kind::Answer => "m source · Ctrl+F find · c copy · i contents · b code · t table · Esc back · p paragraph · j/k block · [/] code · {/} heading",
             Kind::Session => "Enter resume · Ctrl+F find · c copy · F3 next · Esc back",
             _ => "c copy · Ctrl+F find · F3 next · PgUp/PgDn · Esc back",
         }

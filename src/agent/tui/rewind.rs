@@ -123,7 +123,10 @@ impl Screen {
         if questions.is_empty() {
             self.push_notice(
                 Level::Info,
-                "No questions in this chat · Ctrl+R open a saved chat",
+                format!(
+                    "No questions in this chat · {} open a saved chat",
+                    self.keymap.label("chat.sessions")
+                ),
             );
             return;
         }
@@ -291,7 +294,10 @@ impl Screen {
                     self.draft_changed();
                 }
             }
-            format!("Rewound chat · {summary} · Ctrl+R open {backup}")
+            format!(
+                "Rewound chat · {summary} · {} open {backup}",
+                self.keymap.label("chat.sessions")
+            )
         } else {
             format!("{summary} · Chat unchanged")
         };

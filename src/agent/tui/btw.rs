@@ -131,11 +131,22 @@ pub(super) enum Action {
 }
 
 impl Btw {
+    pub(super) fn help_keys(&self) -> &'static str {
+        match &self.state {
+            State::Edit(_) => "Enter ask aside · Ctrl+J new line · Esc close",
+            State::Answer(_) => "Alt+C copy answer · Alt+A add to conversation · Alt+PgUp/PgDn scroll · Esc close · Alt+X close",
+            _ => "Esc close · Alt+X close",
+        }
+    }
+
     pub(super) fn bind(&mut self, agent: &Agent) {
         self.provider = Some(Arc::clone(&agent.provider));
         self.budget = agent.max_context_tokens();
     }
 
+    pub(super) fn open(&self) -> bool {
+        !matches!(self.state, State::Closed)
+    }
     pub(super) fn editing(&self) -> bool {
         matches!(self.state, State::Edit(_))
     }

@@ -742,6 +742,7 @@ fn draw_root_line(
     row: &RootLine<'_>,
     focus: usize,
     shortcuts: bool,
+    keymap: &super::keymap::Keymap,
 ) {
     match row {
         RootLine::Spacer => {}
@@ -791,7 +792,14 @@ fn draw_root_line(
                 );
                 if shortcuts {
                     let x = area.width - SHORTCUT_WIDTH - 1;
-                    cell(f, area, x, SHORTCUT_WIDTH, row.shortcut(), hint_style);
+                    cell(
+                        f,
+                        area,
+                        x,
+                        SHORTCUT_WIDTH,
+                        &keymap.remap("chat", row.shortcut()),
+                        hint_style,
+                    );
                 }
             }
             cell(
@@ -965,7 +973,15 @@ pub(super) fn draw(
         hits.clear();
         hits.extend(rows.iter().map(RootLine::owner));
         for (i, row) in rows[range.clone()].iter().enumerate() {
-            draw_root_line(f, single_row(list, i), theme, row, panel.cursor, shortcuts);
+            draw_root_line(
+                f,
+                single_row(list, i),
+                theme,
+                row,
+                panel.cursor,
+                shortcuts,
+                &screen.keymap,
+            );
         }
         range
     };
@@ -1041,13 +1057,13 @@ pub(super) fn draw(
         } else {
             theme.dim
         };
-        for part in wrap_identifier(hint, available, 3) {
+        for part in wrap_identifier(&screen.keymap.remap("chat", hint), available, 3) {
             lines.push(Line::styled(part, Style::default().fg(ink)));
         }
         if screen.menu_keys && layout.split && !row.shortcut().is_empty() {
             lines.push(Line::default());
             lines.push(Line::styled(
-                format!("{}  in chat", row.shortcut()),
+                format!("{}  in chat", screen.keymap.remap("chat", row.shortcut())),
                 Style::default().fg(theme.faint),
             ));
         }
@@ -1541,6 +1557,11 @@ mod tests {
         paint(&mut terminal, &screen, &panel);
         let text = super::super::tests::frame_rows(&terminal).join("\n");
         assert!(text.contains("Ctrl+T") && !text.contains("/provider"));
+        let cfg = toml::from_str("[ui.keys]\n'chat.models'='Alt+T'").unwrap();
+        screen.keymap = super::super::keymap::Keymap::from_config(&cfg);
+        paint(&mut terminal, &screen, &panel);
+        let text = super::super::tests::frame_rows(&terminal).join("\n");
+        assert!(text.contains("Alt+T") && !text.contains("Ctrl+T"));
     }
 
     #[test]

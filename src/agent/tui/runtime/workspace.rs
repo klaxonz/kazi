@@ -95,6 +95,7 @@ impl View {
 }
 
 pub(super) enum Control {
+    Focus,
     Refresh,
     Notice(String),
     Stop,
@@ -393,7 +394,7 @@ impl Desk {
             self.overview = false;
             self.active = id;
             self.dashboard.select(id);
-            self.send(id, Control::Refresh);
+            self.send(id, Control::Focus);
         }
     }
     fn change(&mut self, forward: bool) {

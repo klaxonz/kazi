@@ -1036,7 +1036,7 @@ fn long_question_click_keys_and_search_keep_the_view_on_the_chosen_entry() {
     assert_eq!(copy_payload(&mut s), log);
     s.reader_key(key(K::Esc));
     draw(&s, 80);
-    handle_work_area_escape(&mut s, None);
+    handle_work_area_escape(&mut s);
     assert_eq!(s.focus.get(), Some(2));
     handle_browse(&mut s, &key(K::Enter));
     assert!(draw(&s, 80).contains("36 lines · Expand"));

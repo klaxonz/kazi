@@ -11,7 +11,7 @@ use crate::agent::tui::approval::PendingApproval;
 use crate::agent::tui::composer::ComposerAction;
 use crate::agent::tui::overlay::{self, Help, Overlay, Palette, Picker, Search, Sessions};
 use crate::agent::tui::render::short_model;
-use crate::agent::tui::runtime::{handle_browse, handle_work_area_escape};
+use crate::agent::tui::runtime::{handle_browse, handle_work_area_escape, stop_current_task};
 use crate::agent::tui::theme::{Theme, ThemeName};
 use crate::agent::tui::transcript::{Level, TaskStatus};
 use crate::agent::tui::{next_ask_id, AgentEvent, ApprovalAsk, AskOrigin};
@@ -832,7 +832,10 @@ fn the_waiting_highlight_moves_at_the_reply_origin_without_moving_stop_or_caret(
         assert_eq!(term.backend_mut().get_cursor_position().unwrap(), cursor);
     }
     let flag = std::sync::atomic::AtomicBool::new(false);
-    handle_work_area_escape(&mut s, Some(&flag));
+    handle_work_area_escape(&mut s);
+    handle_work_area_escape(&mut s);
+    assert!(!s.cancelling && !flag.load(std::sync::atomic::Ordering::Relaxed));
+    stop_current_task(&mut s, Some(&flag));
     term.draw(|f| s.draw(f)).unwrap();
     assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
     assert!(frame_rows(&term)[21].contains("Cancelling"));
@@ -918,7 +921,7 @@ fn queue_stays_with_the_prompt_and_stops_with_the_current_turn() {
             .at(Position::new(s.body_area.get().x + 4, dock as u16)),
         Some(ComposerAction::Command("queue"))
     );
-    handle_work_area_escape(&mut s, None);
+    stop_current_task(&mut s, None);
     assert!(s.queue_paused && s.cancelling);
     s.show_task_result(TaskStatus::Cancelled, None);
     s.busy = false;
@@ -999,7 +1002,7 @@ fn replacement_waits_for_confirmed_tool_results_and_never_retries_unknown_writes
 fn messages_submitted_during_shutdown_wait_for_resume() {
     let mut s = test_screen();
     s.busy = true;
-    handle_work_area_escape(&mut s, None);
+    stop_current_task(&mut s, None);
     s.enqueue("More work".into());
     s.busy = false;
     s.cancelling = false;
@@ -2306,7 +2309,7 @@ fn escape_returns_from_receipt_to_draft_without_changing_it() {
     s.show_task_result(TaskStatus::Cancelled, None);
     s.busy = false;
 
-    handle_work_area_escape(&mut s, None);
+    handle_work_area_escape(&mut s);
     handle_browse(&mut s, &key(KeyCode::Enter));
     assert!(matches!(&s.overlay, Some(Overlay::Receipt(panel)) if panel.id == 7));
     s.close_overlay();
@@ -2337,7 +2340,7 @@ fn browse_turn_follows_tools_answers_and_pointer_without_counting_calls() {
     };
     let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
     draw(&mut s, &mut term);
-    handle_work_area_escape(&mut s, None);
+    handle_work_area_escape(&mut s);
     assert!(draw(&mut s, &mut term).contains("Turn 3/3"));
     handle_browse(&mut s, &key('['));
     let text = draw(&mut s, &mut term);
@@ -2490,13 +2493,13 @@ fn new_output_shortcut_is_clickable_without_covering_the_transcript() {
 fn browsing_leaves_the_draft_in_the_composer() {
     let mut s = test_screen();
     s.input.insert_str("unsent draft");
-    handle_work_area_escape(&mut s, None);
+    handle_work_area_escape(&mut s);
     assert!(
         !s.browse.get(),
         "a blank conversation has no history to browse"
     );
     s.transcript.push_assistant("earlier reply");
-    handle_work_area_escape(&mut s, None);
+    handle_work_area_escape(&mut s);
     let mut term = Terminal::new(TestBackend::new(120, 16)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     let rows = frame_rows(&term);
@@ -3144,7 +3147,7 @@ fn two_hundred_turns_stay_scrollable_searchable_and_approvable_at_every_width() 
         screen.busy = true;
         screen.started.set(Some(Instant::now()));
         let flag = std::sync::atomic::AtomicBool::new(false);
-        handle_work_area_escape(&mut screen, Some(&flag));
+        stop_current_task(&mut screen, Some(&flag));
         assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
         term.draw(|f| screen.draw(f)).unwrap();
         assert!(

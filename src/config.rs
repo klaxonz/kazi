@@ -205,6 +205,9 @@ pub struct UiCfg {
     /// Initial summary visibility. Alt+S only changes the running session.
     pub summaries: SummaryDisplay,
     pub busy_enter: BusyEnter,
+    /// User-defined bindings are validated together by the TUI. A bad
+    /// binding must not prevent loading the user's other settings.
+    pub keys: Option<toml::Value>,
     /// Legacy value, read only when tools is omitted.
     pub details: Option<bool>,
     /// Ring the terminal bell when a task finishes (default false).
@@ -221,6 +224,7 @@ struct UiSettings {
     summaries: SummaryDisplay,
     #[serde(default)]
     busy_enter: BusyEnter,
+    keys: Option<toml::Value>,
     details: Option<bool>,
     bell: Option<bool>,
     sidebar: Option<bool>,
@@ -237,6 +241,7 @@ impl From<UiSettings> for UiCfg {
             theme: raw.theme,
             summaries: raw.summaries,
             busy_enter: raw.busy_enter,
+            keys: raw.keys,
             details: raw.details,
             bell: raw.bell,
             sidebar: raw.sidebar,
@@ -484,6 +489,13 @@ pub fn load_profiled(
     {
         if let Some(ui) = base.get_mut("ui").and_then(toml::Value::as_table_mut) {
             ui.remove("tools");
+        }
+    }
+    // Bindings form a single validated set. A profile may reset that set
+    // with an empty [ui.keys] without accidentally inheriting conflicts.
+    if over.get("ui").is_some_and(|ui| ui.get("keys").is_some()) {
+        if let Some(ui) = base.get_mut("ui").and_then(toml::Value::as_table_mut) {
+            ui.remove("keys");
         }
     }
     let merged = merge_toml(base, over);

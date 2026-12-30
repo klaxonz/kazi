@@ -481,7 +481,7 @@ class Steering(unittest.TestCase):
         chat.step(dashboard.NEW, "deepseek-chat", missing=[PENDING, DRAFT, "1 waiting"])
         chat.step("另一会话" + ENTER, "Thinking")
         self.received(late)
-        chat.step(ESC, "Task cancelled", missing=[DRAFT, PENDING])
+        chat.step("\x03", "Task cancelled", missing=[DRAFT, PENDING])
         chat.step(dashboard.PREV, DRAFT, NEXT, PENDING, "1 waiting")
         late.release.set()
         first.release.set()

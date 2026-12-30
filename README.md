@@ -389,11 +389,23 @@ a running task or switches between writing and browsing when idle.
 | Model list | `Enter` selects for this chat. `F6` / `F7` review config changes, `F8` reviews an eligible retry, `F9` sends a test. |
 | Transcript | `PgUp/PgDn` scroll, `Ctrl+Home/End` jump, `Ctrl+O` cycles tool display modes, `Alt+S` cycles summary modes, `Ctrl+B` toggles the sidebar. |
 
-`Ctrl+C` is a global interrupt. It stops a running task, including during
-approval or file review. At idle it requests exit. `Ctrl+D` deletes forward
+`Esc` goes back one level, including from suggestions, readers and side
+answers. Repeated presses in a running chat leave the task running. The
+approval prompt labels its own `Esc` action, which can decline just the
+pending operation. `Ctrl+C` or the stop button stops the active task.
+Repeated interrupts while it is stopping have no further effect. At idle
+`Ctrl+C` requests exit. `Ctrl+D` deletes forward
 in the editor or requests exit on an empty prompt. If unsaved work would
 be lost, `Esc` returns to it. When offered, `Ctrl+S` enables local draft and
 queue saving for this chat and exits.
+
+Use `F1` for shortcuts in the current view and `/keys` to inspect your
+bindings. The shortcuts shown in this guide are the defaults. For example,
+`/keys set chat.sessions Alt+R` changes the session picker. Use
+`/keys set reader.search Alt+F` to change search in a result reader
+independently. A conflict in the same scope blocks saving. If a terminal
+intercepts the combination, use the command menu or the corresponding
+slash command. `/keys reset` restores defaults.
 
 Approval prompts start with no selection. If you are drafting a message or
 another review has already appeared in this task, press `F2` to enter review.
@@ -416,7 +428,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`, `/branch [name]`, `/branch --from`,
 `/dashboard`, `/resume [prefix]`, `/sessions [prefix]`, `/save`, `/saveas <name>`, `/reload`, `/stay`, `/rename [name]`,
 `/provider [nick|#]`, `/model`, `/permission [mode]`, `/yolo`, `/allow`, `/status`,
-`/usage [models|reset]`, `/context`, `/plan`, `/todos`, `/tools`, `/undo [n]`, `/rewind [n]`,
+`/keys`, `/usage [models|reset]`, `/context`, `/plan`, `/todos`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/sidebar`,
@@ -922,7 +934,8 @@ The target determines **how much** it tries to retain.
 - `summary` requests a concise handoff. `structured` also verifies the seven
   required headings. Each configured method gets one attempt with its own
   timeout. A failed, empty, truncated or non-shrinking result leaves the
-  original intact. Esc cancels. A provider context overflow can trigger
+  original intact. Ctrl+C stops active compaction. Esc cancels idle
+  preparation. A provider context overflow can trigger
   one compact-and-retry per task before any output from that request.
   Completed tools are never replayed by that retry. Set `auto_continue = false`
   to pause after a successful preflight compaction and use `/retry continue`

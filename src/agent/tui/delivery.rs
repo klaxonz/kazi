@@ -1,7 +1,7 @@
 //! Route each busy draft to exactly one destination in the owning session.
 //! Only the engine can mark a correction delivered. Missed text is never
 //! silently turned into another model request.
-use super::{runtime::handle_work_area_escape, Screen};
+use super::{runtime::stop_current_task, Screen};
 use crate::{agent::Steering, config::BusyEnter};
 use std::{collections::HashMap, sync::atomic::AtomicBool};
 
@@ -82,12 +82,7 @@ impl Screen {
             }
             Mode::Interrupt if cancel.is_some() && !self.cancelling => {
                 self.delivery.interrupt = Some(text);
-                handle_work_area_escape(self, cancel);
-                self.deny_pending_approvals("stopped before replacement");
-                self.changeset_reply.take();
-                if matches!(self.overlay, Some(super::overlay::Overlay::Changeset(_))) {
-                    self.close_overlay();
-                }
+                stop_current_task(self, cancel);
             }
             _ => self.hold_delivery(text),
         }

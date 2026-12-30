@@ -9,6 +9,7 @@ use ratatui::Frame;
 use super::super::theme::Theme;
 use super::super::ui;
 use super::super::wrap_ranges;
+use super::super::Screen;
 use super::Hit;
 use crate::agent::console;
 
@@ -35,10 +36,7 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
                 "idle without suggestions · next reasoning level",
             ),
             ("Ctrl+T", "idle · select a model for this chat"),
-            (
-                "Esc",
-                "close suggestions or a panel first, then stop work or switch focus",
-            ),
+            ("Esc", "dismiss one layer · keep running tasks active"),
         ],
     ),
     (
@@ -93,7 +91,11 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
                 "manage names, branches, exports and archives",
             ),
             ("/undo restore", "review the most recent file recovery"),
-            ("Ctrl+C", "stop the current task or quit when idle"),
+            ("Ctrl+C", "stop the current task · request exit when idle"),
+            (
+                "/keys",
+                "inspect or rebind shortcuts · /keys reset restores defaults",
+            ),
             ("Ctrl+D", "delete forward or quit on empty input"),
         ],
     ),
@@ -232,10 +234,11 @@ impl Help {
 pub(super) fn draw_help(
     f: &mut Frame,
     screen: Rect,
-    theme: Theme,
+    ui: &Screen,
     help: &Help,
     keys: bool,
 ) -> Option<Hit> {
+    let theme = ui.theme;
     let title = if help.shortcuts {
         "Keyboard shortcuts"
     } else {
@@ -254,7 +257,7 @@ pub(super) fn draw_help(
         },
     );
     let inner = page.list;
-    let mut body = help_lines(theme, help.shortcuts);
+    let mut body = help_for(ui, help.shortcuts);
     if !help.shortcuts {
         body.extend(help.extra.iter().cloned());
     }
@@ -338,7 +341,15 @@ fn wrap_help(rows: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
     out
 }
 
+#[cfg(test)]
 pub fn help_lines(theme: Theme, shortcuts: bool) -> Vec<Line<'static>> {
+    let mut ui = super::super::tests::test_screen();
+    ui.theme = theme;
+    help_for(&ui, shortcuts)
+}
+
+fn help_for(ui: &Screen, shortcuts: bool) -> Vec<Line<'static>> {
+    let theme = ui.theme;
     let row = |key: &str, what: &str, width: usize| {
         Line::from(vec![
             Span::styled(format!("  {key:<width$}  "), theme.key_style()),
@@ -347,18 +358,181 @@ pub fn help_lines(theme: Theme, shortcuts: bool) -> Vec<Line<'static>> {
     };
     if shortcuts {
         let mut lines = Vec::new();
+        let browse = ui.browse.get();
+        let suggestions = !browse && !ui.command_hints().is_empty();
+        let title = if browse {
+            "Reading"
+        } else if suggestions {
+            "Suggestions"
+        } else if ui.busy {
+            "Running"
+        } else {
+            "Compose"
+        };
+        lines.push(Line::styled(format!("  {title}"), theme.key_style()));
+        let mut active: Vec<(&str, &str)> = Vec::new();
+        if ui.busy && !ui.cancelling {
+            active.push(("Ctrl+C", "stop current task"));
+        }
+        if browse {
+            active.extend([
+                ("Enter", "open focused item"),
+                ("j / k", "next / previous item"),
+                ("i", "return to draft"),
+            ]);
+        } else if suggestions {
+            active.extend([
+                ("Tab / Shift+Tab", "next / previous suggestion"),
+                ("Right at end", "insert suggestion"),
+            ]);
+        } else {
+            active.extend([
+                (
+                    "Enter",
+                    if ui.busy {
+                        "send in selected mode"
+                    } else {
+                        "send"
+                    },
+                ),
+                ("Ctrl+J", "new line"),
+            ]);
+        }
+        active.extend([
+            (
+                "Esc",
+                if suggestions {
+                    "dismiss suggestions"
+                } else if browse {
+                    "return to draft"
+                } else {
+                    "dismiss one layer · keep tasks running"
+                },
+            ),
+            ("Ctrl+R", "switch sessions"),
+            ("Ctrl+K", "find commands"),
+            ("Ctrl+F", "find in chat"),
+            ("F2", "settings"),
+            ("/keys", "view or change bindings"),
+        ]);
+        lines.extend(
+            active
+                .iter()
+                .map(|(key, what)| row(&ui.keymap.remap("chat", key), what, 16)),
+        );
+        let muted = ratatui::style::Style::default().fg(theme.dim);
         for (name, keys) in KEY_BINDINGS {
-            if !lines.is_empty() {
-                lines.push(Line::default());
+            lines.push(Line::default());
+            let foreign = *name == "Approval and review" || (*name == "Reading" && !browse);
+            let label = if *name == title {
+                format!("More · {name}")
+            } else {
+                name.to_string()
+            };
+            lines.push(Line::styled(
+                format!("  {label}"),
+                if foreign { muted } else { theme.key_style() },
+            ));
+            for &(key, what) in *keys {
+                let inactive = foreign
+                    || (browse && *name == "Compose")
+                    || (ui.busy && matches!(key, "Ctrl+T" | "Shift+Tab"))
+                    || (key == "Ctrl+G" && ui.transcript.last_tool().is_none())
+                    || (key == "Alt+Up" && ui.queued.is_empty())
+                    || (key == "F8" && ui.input.folded().is_none() && *name == "Session")
+                    || (key == "F10" && !ui.can_queue_first());
+                let key = if matches!(*name, "Compose" | "Session" | "Reading") {
+                    ui.keymap.remap("chat", key)
+                } else {
+                    key.into()
+                };
+                let mut line = row(&key, what, 16);
+                if inactive {
+                    for span in &mut line.spans {
+                        span.style = muted;
+                    }
+                }
+                lines.push(line);
             }
-            lines.push(Line::styled(format!("  {name}"), theme.key_style()));
-            lines.extend(keys.iter().map(|(key, what)| row(key, what, 16)));
+        }
+        lines.push(Line::styled("  Reader shortcuts", muted));
+        for (key, what) in [
+            ("Ctrl+F", "find in the open document"),
+            ("F3 / Shift+F3", "next / previous result"),
+        ] {
+            lines.push(row(&ui.keymap.remap("reader", key), what, 16));
         }
         lines
     } else {
-        console::command_rows("/")
+        let mut commands = console::command_rows("/");
+        super::command_hints(&mut commands, ui);
+        commands
             .iter()
             .map(|(command, what)| row(command, what, 23))
             .collect()
+    }
+}
+
+impl Screen {
+    /// A temporary view over a decision. Keep the underlying panel alive,
+    /// including its editing state, selection and pending reply channel.
+    pub(in crate::agent::tui) fn context_help(&self, f: &mut Frame) {
+        let (name, hints) = if let Some(question) = &self.question {
+            ("Question", question.help_keys().to_owned())
+        } else if let Some(review) = &self.planning.review {
+            (
+                "Plan review",
+                review.help_keys(&self.planning.book).to_owned(),
+            )
+        } else if let Some(approval) = self.front_approval() {
+            let mut hints = if self.approval_draft_focus {
+                "F2 enter review · Esc deny this action".to_owned()
+            } else if approval.reason_mode {
+                "Enter send reason · Esc back to choices".to_owned()
+            } else {
+                let mut hints =
+                    "Up/Down focus a choice · Enter select focused action · Esc deny this action"
+                        .to_owned();
+                for (key, action) in [
+                    ('y', "allow once"),
+                    ('t', "allow for this task"),
+                    ('a', "allow for this session"),
+                    ('n', "deny"),
+                    ('r', "give reason"),
+                    ('v', "request revision"),
+                    ('b', "block writes for this task"),
+                ] {
+                    if self.approval_viewport.get().offers(approval.ask.id, key) {
+                        hints.push_str(&format!(" · {key} {action}"));
+                    }
+                }
+                hints
+            };
+            hints.push_str(" · PgUp/PgDn review details · Ctrl+C stop entire task");
+            ("Approval", hints)
+        } else if let Some(super::Overlay::Changeset(panel)) = &self.overlay {
+            ("Review changes", panel.help_keys())
+        } else {
+            ("BTW", self.btw.help_keys().to_owned())
+        };
+        let t = self.theme;
+        let area = super::centred(f.area(), 68, hints.split(" · ").count() as u16 + 4);
+        super::dim_backdrop(f, f.area(), t);
+        super::clear_block(f, area, t, &format!("{name} shortcuts"), Some("Esc back"));
+        let rows = hints
+            .split(" · ")
+            .map(|hint| {
+                let (key, action) = hint.split_once(' ').unwrap_or((hint, ""));
+                Line::from(vec![
+                    Span::styled(format!("  {key:<12} "), t.key_style()),
+                    Span::styled(action.to_owned(), t.body()),
+                ])
+            })
+            .collect();
+        let inner = ui::band(area, 2, area.height.saturating_sub(3));
+        f.render_widget(
+            Paragraph::new(wrap_help(rows, usize::from(inner.width.saturating_sub(1)))),
+            inner,
+        );
     }
 }

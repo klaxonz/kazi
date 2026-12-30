@@ -11,6 +11,7 @@ pub(crate) enum Choice<'a> {
     Effort(&'a str, &'a str),
     Output(&'a str, u32),
     ToolDisplay(super::ToolDisplay),
+    Keys(&'a std::collections::BTreeMap<String, String>),
     SummaryDisplay(super::SummaryDisplay),
     Compaction(Option<&'a str>, Option<&'a super::compaction::Policy>),
 }
@@ -33,7 +34,7 @@ fn replace(item: &mut Item, mut value: Value) {
     *item = Item::Value(value);
 }
 
-fn set_ui(doc: &mut DocumentMut, key: &str, value: &str) -> io::Result<()> {
+fn ensure_ui(doc: &mut DocumentMut) -> io::Result<()> {
     if doc.get("ui").is_none() {
         doc["ui"] = Item::Table(toml_edit::Table::new());
     } else if !doc["ui"].is_table_like() {
@@ -42,6 +43,11 @@ fn set_ui(doc: &mut DocumentMut, key: &str, value: &str) -> io::Result<()> {
             "Expected a [ui] table",
         ));
     }
+    Ok(())
+}
+
+fn set_ui(doc: &mut DocumentMut, key: &str, value: &str) -> io::Result<()> {
+    ensure_ui(doc)?;
     replace(&mut doc["ui"][key], value.into());
     Ok(())
 }
@@ -55,6 +61,28 @@ pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
     let source = fs::read_to_string(&path)?;
     let mut doc = source.parse::<DocumentMut>().map_err(io::Error::other)?;
     match choice {
+        Choice::Keys(values) => {
+            ensure_ui(&mut doc)?;
+            if !doc["ui"].get("keys").is_some_and(Item::is_table_like) {
+                doc["ui"]["keys"] = if doc["ui"].is_inline_table() {
+                    Item::Value(Value::InlineTable(toml_edit::InlineTable::new()))
+                } else {
+                    Item::Table(toml_edit::Table::new())
+                };
+            }
+            let table = doc["ui"]["keys"].as_table_like_mut().unwrap();
+            let stale: Vec<_> = table
+                .iter()
+                .filter(|(k, _)| !values.contains_key(*k))
+                .map(|(k, _)| k.to_owned())
+                .collect();
+            for key in stale {
+                table.remove(&key);
+            }
+            for (key, value) in values {
+                replace(&mut doc["ui"]["keys"][key.as_str()], value.as_str().into());
+            }
+        }
         Choice::ToolDisplay(mode) => set_ui(&mut doc, "tools", mode.as_str())?,
         Choice::SummaryDisplay(mode) => set_ui(&mut doc, "summaries", mode.as_str())?,
         Choice::Compaction(route, policy) => {

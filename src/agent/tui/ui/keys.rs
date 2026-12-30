@@ -70,6 +70,8 @@ fn decode(key: &str, index: usize) -> Option<KeyEvent> {
         (KeyModifiers::CONTROL, key)
     } else if let Some(key) = key.strip_prefix("Shift+") {
         (KeyModifiers::SHIFT, key)
+    } else if let Some(key) = key.strip_prefix("Alt+") {
+        (KeyModifiers::ALT, key)
     } else {
         (KeyModifiers::NONE, key)
     };

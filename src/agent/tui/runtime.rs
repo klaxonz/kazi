@@ -497,7 +497,7 @@ pub async fn chat_loop_with_config(
                     if name.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.')) {
                         println!("Resume this chat with\n  kazi chat --resume={name}");
                     } else {
-                        println!("Saved {name} · Open with Ctrl+R in kazi chat");
+                        println!("Saved {name} · Open with {} in kazi chat", super::keymap::Keymap::from_config(&sess.cfg).label("chat.sessions"));
                     }
                 },
                 Some(Err(error)) => anyhow::bail!("{}. The latest conversation changes were not saved.",error.trim_end_matches('.')),
@@ -622,6 +622,10 @@ async fn run_session(
         details,
         &cwd,
     );
+    screen.keymap = super::keymap::Keymap::from_config(&sess.cfg);
+    if let Some(warning) = screen.keymap.warning().map(str::to_string) {
+        screen.push_notice(Level::Warn, warning);
+    }
     screen.transcript.set_tool_display(sess.cfg.ui.tools);
     screen.transcript.set_summary_display(sess.cfg.ui.summaries);
     screen.mode = permission.get();
@@ -786,7 +790,7 @@ async fn handle_switch_key(
             screen.queue_paused = true;
             screen.close_all_overlays();
             if ch == 's' && screen.busy {
-                handle_work_area_escape(screen, cancel);
+                stop_current_task(screen, cancel);
             }
             screen.flash("Switch after task · /stay cancels");
             return true;
@@ -973,6 +977,9 @@ async fn tui_inner(
         screen.mentions.refresh(&screen.cwd, &screen.input, bg_tx);
         screen.refresh_recent_sessions(bg_tx);
         screen.btw.poll();
+        if !screen.has_contextual_keys() {
+            screen.contextual_keys = false;
+        }
         if screen.has_approval() {
             let old = screen.front_approval().map(|p| p.ask.id);
             screen.approvals.retain(|p| !p.ask.reply.is_closed());
@@ -998,13 +1005,12 @@ async fn tui_inner(
             Some(control) = port.controls.recv() => {
                 use workspace::Control;
                 match control {
+                    Control::Focus => screen.reload_keymap(sess),
                     Control::Refresh => {}
                     Control::Notice(note) => screen.flash(note),
                     Control::Close => {screen.quit=true;}
                     Control::Stop if screen.busy => {
-                        handle_work_area_escape(screen, current_cancel.as_deref());
-                        screen.deny_pending_approvals("task stopped");
-                        screen.question=None;
+                        stop_current_task(screen, current_cancel.as_deref());
                     }
                     Control::Stop => {}
                     Control::Approve(id,decision) => {
@@ -1367,16 +1373,20 @@ async fn tui_inner(
                 if input && maintenance.interrupt(escape) {
                     screen.flash("Compaction cancelled");
                 }
-                if !screen.exit_pending() && (screen.question.is_some() || screen.planning.review.is_some()) {
+                if screen.context_key(&event) {
+                    CtEvent::FocusGained
+                } else if !screen.exit_pending() && (screen.question.is_some() || screen.planning.review.is_some()) {
                     event
                 } else { screen.command_click(event) }
             })) {
                 Some(Err(error)) => return Err(error.into()),
                 None => break,
                 Some(Ok(event)) if !screen.exit_pending() && (screen.question.is_some() || screen.planning.review.is_some()) => {
-                    if matches!(&event,CtEvent::Key(key) if key.kind==KeyEventKind::Press && key.modifiers==KeyModifiers::CONTROL && key.code==KeyCode::Char('c')) {
-                        screen.request_exit();
-                        continue;
+                    if let CtEvent::Key(key) = &event {
+                        if key.code==KeyCode::Char('c') && key.modifiers==KeyModifiers::CONTROL {
+                            screen.handle_exit_key(key,current_cancel.as_deref());
+                            continue;
+                        }
                     }
                     if let Some(panel)=screen.question.as_mut() {
                         if panel.event(event) {
@@ -1409,7 +1419,7 @@ async fn tui_inner(
                     if screen.handle_exit_key(&key, current_cancel.as_deref()) { continue; }
 
                     if screen.busy && screen.overlay.is_none() && key.kind == KeyEventKind::Press
-                        && matches!(shortcuts::chat(key), Some(Action::NewChat)) {
+                        && matches!(screen.keymap.chat(key), Some(Action::NewChat)) {
                         screen.workspace.create("");
                         continue;
                     }
@@ -1494,7 +1504,12 @@ async fn tui_inner(
                         }
                     }
 
-                    // 2) an open overlay owns the keyboard
+                    // Map reader keys before validating the target key and only
+                    // while the query editor does not own typed characters.
+                    let key=if screen.overlay.as_mut().and_then(Overlay::reader_mut).is_some_and(|reader| !reader.editing()){
+                        let Some(mapped)=screen.keymap.reader(key) else {continue;};
+                        mapped
+                    }else{key};
                     if let Some(panel) = screen.overlay.as_ref() {
                         if !panel.accepts_key(screen.overlay_hit.get(), key, screen.theme) {continue;}
                         if screen.menu_key(key) {continue;}
@@ -1994,7 +2009,7 @@ async fn tui_inner(
                     if key.code == KeyCode::Char('l') && key.modifiers == KeyModifiers::CONTROL {continue;}
                     // The active completion gets first refusal, even during a task.
                     if screen.completion_key(key) { continue; }
-                    if let Some(action) = shortcuts::chat(key) {
+                    if let Some(action) = screen.keymap.chat(key) {
                         if key.kind != KeyEventKind::Press { continue; }
                         match action {
                             Action::Help => screen.push_overlay(screen.help_overlay(true)),
@@ -2060,10 +2075,6 @@ async fn tui_inner(
                             continue;
                         }
                     }
-                    if key.code == KeyCode::Esc && screen.busy {
-                        handle_work_area_escape(screen, current_cancel.as_deref());
-                        continue;
-                    }
                     if screen.browse.get() {
                         handle_browse(screen, &key);
                         continue;
@@ -2085,7 +2096,7 @@ async fn tui_inner(
                         screen.arguments = None;
                     }
                     match key.code {
-                        KeyCode::Esc => handle_work_area_escape(screen, current_cancel.as_deref()),
+                        KeyCode::Esc if key.modifiers.is_empty() => handle_work_area_escape(screen),
                         code if super::input::is_newline(code, key.modifiers) => screen.input.newline(),
                         KeyCode::Enter | KeyCode::Tab if !key.modifiers.is_empty() => {}
                         KeyCode::Enter if screen.input.retry_id.is_some() => {
@@ -2248,7 +2259,7 @@ async fn tui_inner(
                             }
                             if let Some(action) = action {
                                 match action {
-                                    ComposerAction::Stop => handle_work_area_escape(screen, current_cancel.as_deref()),
+                                    ComposerAction::Stop => stop_current_task(screen, current_cancel.as_deref()),
                                     ComposerAction::Example(index) => screen.insert_example(index),
                                     ComposerAction::RecentSession(name) => {
                                         screen.open_sessions(bg_tx, "");
@@ -2482,6 +2493,37 @@ impl Screen {
         self.input.remember(entry);
     }
 
+    fn has_contextual_keys(&self) -> bool {
+        self.question.is_some()
+            || self.planning.review.is_some()
+            || self.has_approval()
+            || matches!(self.overlay, Some(Overlay::Changeset(_)))
+            || (self.overlay.is_none() && self.btw.open())
+    }
+
+    // A full-screen form does not use the usual overlay stack. Treat its
+    // help as a layer of its own so dismissing it cannot submit a choice.
+    fn context_key(&mut self, event: &CtEvent) -> bool {
+        if self.exit_pending() || !self.has_contextual_keys() {
+            return false;
+        }
+        if let CtEvent::Key(key) = event {
+            if key.modifiers.is_empty()
+                && (key.code == KeyCode::F(1) || (self.contextual_keys && key.code == KeyCode::Esc))
+            {
+                if key.kind == KeyEventKind::Press {
+                    self.contextual_keys = !self.contextual_keys;
+                }
+                return true;
+            }
+        }
+        self.contextual_keys
+            && matches!(
+                event,
+                CtEvent::Key(_) | CtEvent::Mouse(_) | CtEvent::Paste(_)
+            )
+    }
+
     pub(super) fn menu_key(&mut self, key: KeyEvent) -> bool {
         if key.code != KeyCode::F(1)
             || !key.modifiers.is_empty()
@@ -2538,19 +2580,24 @@ impl Screen {
                             super::ui::shortcut_event(
                                 hit.footer,
                                 self.theme,
-                                view.shortcuts(),
+                                &self.keymap.remap("reader", view.shortcuts()),
                                 position,
                             )
                         }
                         Some(Overlay::Diff(d)) if !d.reader.editing() => super::ui::shortcut_event(
                             hit.footer,
                             self.theme,
-                            d.shortcuts(),
+                            &self.keymap.remap("reader", d.shortcuts()),
                             position,
                         ),
                         Some(Overlay::Receipt(panel)) if !panel.reader.editing() => {
                             panel.shortcuts(self).and_then(|keys| {
-                                super::ui::shortcut_event(hit.footer, self.theme, keys, position)
+                                super::ui::shortcut_event(
+                                    hit.footer,
+                                    self.theme,
+                                    &self.keymap.remap("reader", keys),
+                                    position,
+                                )
                             })
                         }
                         Some(Overlay::Help(panel)) => panel.shortcut(hit, position, self.theme),
@@ -2570,7 +2617,7 @@ impl Screen {
                         Some(Overlay::Edit(panel)) => panel.shortcut(hit, position, self.theme),
                         Some(Overlay::Branch(panel)) => panel.shortcut(hit, position, self.theme),
                         Some(Overlay::Sessions(browser)) => {
-                            browser.shortcut(hit, position, self.theme)
+                            browser.shortcut(hit, position, self.theme, &self.keymap)
                         }
                         Some(Overlay::Recall(panel)) => panel.shortcut(hit, position, self),
                         Some(Overlay::Queue(panel)) => panel.shortcut(hit, position, self),
@@ -2663,18 +2710,41 @@ async fn typing_burst_preserves_submission_and_stop_boundaries() {
     assert_eq!(events.next().await.unwrap().unwrap(), press(KeyCode::Esc));
 }
 
-pub(super) fn handle_work_area_escape(screen: &mut Screen, cancel: Option<&AtomicBool>) {
-    if screen.busy {
-        if !screen.cancelling {
-            if let Some(compaction) = screen.compaction.as_mut() {
-                compaction.cancel();
-            } else if let Some(flag) = cancel {
-                flag.store(true, Ordering::Relaxed);
-            }
-            screen.pause_queue_after_failure();
-            screen.transcript.finish_summary();
-            screen.cancelling = true;
-        }
+/// The only explicit stop path. An event targeting a finished task cannot
+/// become a browse action or an exit request.
+pub(super) fn stop_current_task(screen: &mut Screen, cancel: Option<&AtomicBool>) {
+    if !screen.busy || screen.cancelling {
+        return;
+    }
+    if let Some(compaction) = screen.compaction.as_mut() {
+        compaction.cancel();
+    } else if let Some(flag) = cancel {
+        flag.store(true, Ordering::Relaxed);
+    }
+    screen.pause_queue_after_failure();
+    screen.transcript.finish_summary();
+    screen.cancelling = true;
+    screen.deny_pending_approvals("task cancelled");
+    screen.question = None;
+    screen.contextual_keys = false;
+    if screen.changeset_reply.take().is_some()
+        && matches!(screen.overlay, Some(Overlay::Changeset(_)))
+    {
+        screen.close_overlay();
+    }
+}
+
+pub(super) fn handle_work_area_escape(screen: &mut Screen) {
+    if screen.btw.open() {
+        screen.btw.close();
+    } else if screen.delivery.choice.take().is_some() {
+        screen.flash("Default send mode restored");
+    } else if screen.busy {
+        screen.flash(if screen.cancelling {
+            "Stopping task"
+        } else {
+            "Still running · Ctrl+C stop task"
+        });
     } else if !screen.transcript.is_empty() {
         screen.browse.set(true);
         let visible = screen.hit_owner.borrow();

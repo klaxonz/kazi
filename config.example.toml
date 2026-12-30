@@ -53,6 +53,10 @@ provider = "deepseek"
 # bell = false                     # ring the terminal when a task finishes
 # sidebar = true                   # opt into the workspace at 116+ columns (Ctrl+B or /sidebar)
 
+# [ui.keys]                       # /keys lists actions and defaults
+# "chat.sessions" = "Alt+R"
+# "reader.search" = "Alt+F"
+
 # [mcp]
 # Local MCP (Model Context Protocol) servers; their tools join the catalog as
 # mcp_<server>_<name>, spawned at agent start via stdio:

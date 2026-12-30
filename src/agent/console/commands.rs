@@ -132,6 +132,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::No,
     },
     CmdSpec {
+        name: "/keys",
+        args: "[set scope.action key|reset]",
+        help: "show or change shortcuts",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
         name: "/todos",
         args: "",
         help: "inspect the live checklist and progress",
@@ -705,6 +711,8 @@ pub fn works_while_busy(verb: &str) -> bool {
     matches!(
         verb,
         "/help"
+            | "/exit"
+            | "/quit"
             | "/settings"
             | "/task"
             | "/tasks"
@@ -720,6 +728,7 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/allow"
             | "/answer"
             | "/agents"
+            | "/keys"
             | "/todos"
             | "/plan"
             | "/status"

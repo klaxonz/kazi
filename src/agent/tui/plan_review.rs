@@ -164,6 +164,18 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn help_keys(&self, book: &Book) -> &'static str {
+        if self.editor.is_some() {
+            "Enter save note · Esc cancel edit"
+        } else if self.confirmation.is_some() {
+            "Enter confirm selected action · Esc back to review"
+        } else if book.editable(self.version) {
+            "Up/Down select step · Shift+arrows extend range · c comment on selection · g global note · r request revision · a review approval · [/] change version · PgUp/PgDn scroll · Esc close"
+        } else {
+            "Up/Down select step · [/] change version · PgUp/PgDn scroll · Esc close"
+        }
+    }
+
     pub(super) fn new(book: &Book) -> Self {
         Self::at(book, book.latest())
     }
