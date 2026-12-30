@@ -26,19 +26,19 @@
                                                                                                                                                                 
      The failure was a stale let n = binding —                                                                                                                  
                                                                                                                                                                 
+                                                                                                                                                                
      ?  Run this command?                                                                task #3                                                                
                                                                                                                                                                 
      $ cargo test --lib                                                                                                                                         
-       cwd: D:/Code/init/kazi                                                                                                                                   
-     ▲ Runs directly. Some changes may be impossible to undo.                                                                                                   
+     cwd: D:/Code/init/kazi                                                                                                                                     
+     Foreground · No purpose provided                                                                                                                           
                                                                                                                                                                 
-       y Allow once                                                                                                                                             
-       n Deny                                                                                                                                                   
-       t Allow this exact command for this task                                                                                                                 
-       r Give a reason                                                                                                                                          
-       a Allow this exact command for this session                                                                                                              
-       v Request revision                                                                                                                                       
-       b Block task writes and commands                                                                                                                         
-                                                                     ↑/↓ select · Enter confirm                                                                 
+     ▲ Direct execution may bypass file review. Undo is limited.                                                                                                
+                                                                                                                                                                
+       y Allow once                  n Deny                        m More                                                                                       
     Esc deny this · task may continue                                    Ctrl+C stop entire task                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
+                                                                                                                                                                
                                                                                                                                                                 

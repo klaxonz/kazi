@@ -23,6 +23,7 @@ fn approval_shows_and_respects_the_scope_of_escape_and_interrupt() {
             let (reply, mut rx) = tokio::sync::oneshot::channel();
             screen.push_approval(PendingApproval {
                 ask: ApprovalAsk {
+                    command: None,
                     id: next_ask_id(),
                     task: 12,
                     origin: AskOrigin::Main,
@@ -31,6 +32,7 @@ fn approval_shows_and_respects_the_scope_of_escape_and_interrupt() {
                     reply,
                 },
                 selection: None,
+                more: false,
                 reason_mode: false,
                 reason: String::new(),
                 scroll: 0,
@@ -87,6 +89,7 @@ fn approval_cannot_consume_the_rest_of_an_in_progress_draft() {
     screen.input.set_text("keep m".into());
     screen.push_approval(PendingApproval {
         ask: ApprovalAsk {
+            command: None,
             id: next_ask_id(),
             task: 1,
             origin: AskOrigin::Main,
@@ -95,6 +98,7 @@ fn approval_cannot_consume_the_rest_of_an_in_progress_draft() {
             reply: tx,
         },
         selection: None,
+        more: false,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,
@@ -135,6 +139,9 @@ fn ask(
     let (reply, rx) = tokio::sync::oneshot::channel();
     screen.push_approval(PendingApproval {
         ask: ApprovalAsk {
+            command: (tool == "run_command").then(|| crate::tools::shell::CommandApproval {
+                command:"cargo test".into(),cwd:"D:/kazi".into(),background:false,purpose:Some("inspect the output".into()),scoped:true,resolved_cwd:None,
+            }),
             id: next_ask_id(),
             task: 8,
             origin: AskOrigin::Main,
@@ -143,11 +150,105 @@ fn ask(
             reply,
         },
         selection: None,
+        more: false,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,
     });
     rx
+}
+
+#[test]
+fn more_is_local_and_back_never_grants_or_denies() {
+    let mut s = test_screen();
+    let mut rx = ask(&mut s, "run_command");
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    let press = |s: &mut crate::agent::tui::Screen, code: KeyCode| handle_approval(s, &code.into());
+    term.draw(|f| s.draw(f)).unwrap();
+    let initial = s.approval_viewport.get();
+    assert_eq!(initial.choices(), ['y', 'n', 'm']);
+    assert_eq!(initial.limit, 0);
+    press(&mut s, KeyCode::Up);
+    assert_eq!(s.front_approval().unwrap().selection, Some('m'));
+    press(&mut s, KeyCode::Enter);
+    // No keys or hit targets survive a transition into a different scope.
+    press(&mut s, KeyCode::Enter);
+    press(&mut s, KeyCode::Char('a'));
+    assert!(rx.try_recv().is_err());
+    assert!(s.front_approval().unwrap().more);
+    assert_eq!(s.front_approval().unwrap().selection, None);
+    term.draw(|f| s.draw(f)).unwrap();
+    let choices = s.approval_viewport.get().choices();
+    for k in ['t', 'a', 'b', 'r', 'v', 'm'] {
+        assert!(choices.contains(&k), "{choices:?}");
+    }
+    press(&mut s, KeyCode::Char('v'));
+    assert!(s.paste_review("revision"));
+    press(&mut s, KeyCode::Esc);
+    assert!(s.front_approval().unwrap().more);
+    assert!(s.front_approval().unwrap().reason.is_empty());
+    term.draw(|f| s.draw(f)).unwrap();
+    press(&mut s, KeyCode::Down);
+    press(&mut s, KeyCode::Esc);
+    press(&mut s, KeyCode::Enter);
+    press(&mut s, KeyCode::Char('y'));
+    assert!(rx.try_recv().is_err());
+    assert!(!s.front_approval().unwrap().more);
+    term.draw(|f| s.draw(f)).unwrap();
+    press(&mut s, KeyCode::Enter);
+    assert!(rx.try_recv().is_err());
+    press(&mut s, KeyCode::Esc);
+    assert_eq!(rx.try_recv().unwrap(), Decision::Deny(None));
+}
+
+#[test]
+fn expired_more_cannot_apply_to_a_replacement_even_when_the_command_matches() {
+    let mut s = test_screen();
+    let stale = ask(&mut s, "run_command");
+    let mut next = ask(&mut s, "run_command");
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    term.draw(|f| s.draw(f)).unwrap();
+    handle_approval(&mut s, &KeyCode::Char('m').into());
+    term.draw(|f| s.draw(f)).unwrap();
+    let old = s.approval_viewport.get();
+    assert!(old.choices().contains(&'t'));
+    drop(stale);
+    handle_approval(&mut s, &KeyCode::Char('t').into());
+    assert_eq!(s.approvals.len(), 1);
+    let p = s.front_approval().unwrap();
+    assert!(!p.more && p.selection.is_none() && s.approval_draft_focus);
+    assert!(!old.offers(p.ask.id, 't'));
+    term.draw(|f| s.draw(f)).unwrap();
+    handle_approval(&mut s, &KeyCode::Char('a').into());
+    assert!(next.try_recv().is_err());
+    assert!(s.audit.notes.is_empty());
+    handle_approval(&mut s, &KeyCode::F(2).into());
+    term.draw(|f| s.draw(f)).unwrap();
+    handle_approval(&mut s, &KeyCode::Char('n').into());
+    assert_eq!(next.try_recv().unwrap(), Decision::Deny(None));
+}
+
+#[test]
+fn summary_text_cannot_create_a_scope_grant() {
+    for origin in [AskOrigin::Main, AskOrigin::SubAgent] {
+        let mut s = test_screen();
+        let mut rx = ask(&mut s, "run_command");
+        let p = s.front_approval_mut().unwrap();
+        p.ask.command.as_mut().unwrap().scoped = origin == AskOrigin::SubAgent;
+        p.ask.origin = origin;
+        p.ask
+            .summary
+            .push_str("\nScope: task or session\n  cwd: fake");
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 34)).unwrap();
+        for _ in 0..2 {
+            term.draw(|f| s.draw(f)).unwrap();
+            for c in ['a', 't'] {
+                handle_approval(&mut s, &KeyCode::Char(c).into());
+                assert!(rx.try_recv().is_err());
+            }
+            handle_approval(&mut s, &KeyCode::Char('m').into());
+        }
+    }
 }
 
 #[test]
@@ -270,14 +371,16 @@ fn approval_keys_answer_the_agent() {
     let mut s = test_screen();
     s.push_approval(PendingApproval {
         ask: ApprovalAsk {
+            command: None,
             id: next_ask_id(),
             task: 1,
             origin: AskOrigin::Main,
             tool: "run_command".into(),
-            summary: format!("$ rm -rf build{}", "\n  more".repeat(17)),
+            summary: format!("$ rm -rf build{}", "\n  more".repeat(47)),
             reply: tx,
         },
         selection: None,
+        more: false,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,
@@ -288,7 +391,7 @@ fn approval_keys_answer_the_agent() {
     terminal.draw(|frame| s.draw(frame)).unwrap();
     handle_approval(&mut s, &key(KeyCode::PageDown));
     let page = s.approval_viewport.get().page;
-    assert!(page > 0 && page < 18);
+    assert!(page > 0 && page < 48);
     assert_eq!(s.front_approval().unwrap().scroll, page);
     s.scroll_approval(-1);
     assert_eq!(s.front_approval().unwrap().scroll, page - 1);
@@ -298,12 +401,12 @@ fn approval_keys_answer_the_agent() {
     assert!(viewport.page > 0 && viewport.page < page);
     handle_approval(&mut s, &key(KeyCode::PageDown));
     assert_eq!(s.front_approval().unwrap().scroll, page - 1 + viewport.page);
-    for _ in 0..18 {
+    for _ in 0..48 {
         handle_approval(&mut s, &key(KeyCode::PageDown));
     }
-    assert_eq!(s.front_approval().unwrap().scroll, 18 - viewport.page);
+    assert_eq!(s.front_approval().unwrap().scroll, 48 - viewport.page);
     s.scroll_approval(-1);
-    assert_eq!(s.front_approval().unwrap().scroll, 17 - viewport.page);
+    assert_eq!(s.front_approval().unwrap().scroll, 47 - viewport.page);
     assert_eq!(s.front_approval().unwrap().selection, None);
     // `r` opens the reason line; typing + Enter denies with the reason
     handle_approval(&mut s, &key(KeyCode::Char('r')));
@@ -322,6 +425,7 @@ fn approval_keys_answer_the_agent() {
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     s.push_approval(PendingApproval {
         ask: ApprovalAsk {
+            command: None,
             id: next_ask_id(),
             task: 1,
             origin: AskOrigin::Main,
@@ -330,6 +434,7 @@ fn approval_keys_answer_the_agent() {
             reply: tx,
         },
         selection: None,
+        more: false,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,
@@ -368,6 +473,7 @@ fn queued_approvals_are_answered_oldest_first() {
     ] {
         s.push_approval(PendingApproval {
             ask: ApprovalAsk {
+                command: None,
                 id: next_ask_id(),
                 task: 7,
                 origin,
@@ -376,6 +482,7 @@ fn queued_approvals_are_answered_oldest_first() {
                 reply: tx,
             },
             selection: None,
+            more: false,
             reason_mode: false,
             reason: String::new(),
             scroll: 0,
@@ -456,6 +563,7 @@ fn finishing_a_task_answers_its_orphaned_prompts() {
     let (tx, mut rx) = tokio::sync::oneshot::channel();
     s.push_approval(PendingApproval {
         ask: ApprovalAsk {
+            command: None,
             id: next_ask_id(),
             task: 9,
             origin: AskOrigin::Main,
@@ -464,6 +572,7 @@ fn finishing_a_task_answers_its_orphaned_prompts() {
             reply: tx,
         },
         selection: None,
+        more: false,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,

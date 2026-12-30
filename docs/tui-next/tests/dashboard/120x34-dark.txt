@@ -111,10 +111,10 @@
   Scope      task #1 · once
   Tool       run_command
   Command    $ call login.cmd
-               cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
-               foreground
-               Purpose (model): unspecified
-               Direct execution can change files outside review. Effects unknown. Undo coverage limited.
+             Foreground
+             Purpose (model): unspecified
+             Direct execution may bypass file review. Undo is limited.
+
 
 
 

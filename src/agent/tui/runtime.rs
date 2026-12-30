@@ -1047,12 +1047,7 @@ async fn tui_inner(
             screen.contextual_keys = false;
         }
         if screen.has_approval() {
-            let old = screen.front_approval().map(|p| p.ask.id);
-            screen.approvals.retain(|p| !p.ask.reply.is_closed());
-            if old != screen.front_approval().map(|p| p.ask.id) {
-                screen.approval_viewport.set(Default::default());
-                screen.approval_draft_focus = screen.has_approval() && screen.needs_review_focus();
-            }
+            screen.prune_approvals();
         }
         if screen
             .changeset_reply
@@ -1294,6 +1289,7 @@ async fn tui_inner(
                 screen.push_approval(PendingApproval {
             selection:None,
                     ask,
+                    more: false,
                     reason_mode: false,
                     reason: String::new(),
                     scroll: 0,

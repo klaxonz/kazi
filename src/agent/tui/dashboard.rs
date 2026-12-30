@@ -754,16 +754,18 @@ impl Dashboard {
                 let mut lines = Vec::new();
                 let width = usize::from(inner.width);
                 let mut add = |label: &str, value: &str, ink: Style| {
-                    lines.extend(super::transcript::wrap_plain(
-                        value,
-                        ink,
-                        width,
-                        vec![Span::styled(
-                            format!("{label:<11}"),
-                            Style::default().fg(t.dim),
-                        )],
-                        vec![Span::raw("           ")],
-                    ));
+                    let mut first = true;
+                    for source in sanitize_terminal(value).split('\n') {
+                        for row in super::split_rows(source, width.saturating_sub(11).max(1), true)
+                        {
+                            let caption = if first { label } else { "" };
+                            first = false;
+                            lines.push(Line::from(vec![
+                                Span::styled(format!("{caption:<11}"), Style::default().fg(t.dim)),
+                                Span::styled(row.to_owned(), ink),
+                            ]));
+                        }
+                    }
                 };
                 add(
                     "Task",

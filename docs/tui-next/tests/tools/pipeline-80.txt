@@ -8,22 +8,22 @@
 
 
      ?  Run this command?                                            task #1
+
      $ call check.cmd
-       cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
-       foreground
-       Purpose (model): Check the build
-       Direct execution can change files outside review. Effects unknown.
-     Undo coverage limited.
-     ▲ Runs directly. Some changes may be impossible to undo.
-       y Allow once
-       n Deny
-       t Allow this exact command for this task
-       r Give a reason
-       a Allow this exact command for this session
-       v Request revision
-       b Block task writes and commands
-                                                 ↑/↓ select · Enter confirm
+     cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+     Foreground · Purpose (model): Check the build
+
+     ▲ Direct execution may bypass file review. Undo is limited.
+
+       y Allow once            n Deny                  m More
     Esc deny this · task may continue                Ctrl+C stop entire task
+
+
+
+
+
+
+
 
 
 

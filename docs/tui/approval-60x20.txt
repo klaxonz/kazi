@@ -7,14 +7,14 @@
          41  +     let n = msgs.len();                      
                                                             
      The failure was a stale let n = binding —              
+                                                            
      ?  Run this command?                        task #3    
      $ cargo test --lib                                     
-       cwd: D:/Code/init/kazi                               
-     Changes may not be reversible.                         
-       y Allow once              n Deny                     
-       t Same cmd/task           r Give a reason            
-       a Same cmd/session        v Request revision         
-       b Block task writes and commands                     
-                             ↑/↓ select · Enter confirm     
+     cwd: D:/Code/init/kazi                                 
+     Foreground · No purpose provided                       
+     ▲ Direct execution may bypass file review. Undo is     
+       limited.                                             
+       y Allow once     n Deny           m More             
     Esc deny this · task may continue                       
     Ctrl+C stop entire task                                 
+                                                            

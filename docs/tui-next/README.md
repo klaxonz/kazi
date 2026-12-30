@@ -96,6 +96,8 @@ Windows 可用[正式程序回放](tests/application.py)检查编译出的 `kazi
 
 [回答对照](../../tests/communication/)保留九组模型生成的前后样例。[终端回放](tests/replies.py)把存档的短答和实际文件工具放在同一屏，并核对长答复制无损。
 
+[命令审批回放](tests/command_review.py)对照 [80 × 24 与 120 × 34 整屏记录](tests/command_review/)，用键盘和鼠标分别验证七个操作、权限范围和审计。另查长路径、多行和带引号参数的命令、前后台执行、任务切换和请求失效。
+
 [任务回执回放](tests/receipts.py)在临时项目改写同步超时、追问并运行验证命令。[整屏记录](tests/receipts/)对照 80 × 24 和 120 × 34 下的进度、完成、收起、详细模式和历史恢复。用 `/last` 核对被收起的每次工具结果。
 
 [阅读设置回放](tests/appearance.py)在 80 × 24 和 120 × 34 比较常规和紧凑布局，分别关闭时间、显示简略时间及显示完整时间。[整屏记录](tests/appearance/)覆盖跨日问答、缺少时间的旧消息、中文段落、代码、表格及工具调用。流式测试还会核对首段到达时间、重开、复制和请求正文。
@@ -136,6 +138,7 @@ uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/s
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/composer.py
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/reading.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/appearance.py --compare
+uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/command_review.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/receipts.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/replies.py --compare
 uv run --python 3.12 --with pywinpty --with pyte python -B docs/tui-next/tests/markdown.py --compare

@@ -244,6 +244,8 @@ fn narrow_approval_keeps_decisions_and_scroll_position_visible() {
                 selection: None,
                 tool: "run_command",
                 summary: &summary,
+                command: None,
+                more: false,
                 origin: "task",
                 task: 42,
                 queue: 1,
@@ -259,9 +261,8 @@ fn narrow_approval_keeps_decisions_and_scroll_position_visible() {
     let rows = super::super::tests::frame_rows(&terminal).join("\n");
     for label in [
         "y Allow once",
-        "a Same command this session",
+        "m More",
         "n Deny",
-        "r Give a reason",
         "PgUp/PgDn scroll 2-",
         "overwrite commits",
     ] {
@@ -551,6 +552,8 @@ fn approval_prompt_renders_keys() {
                 selection: None,
                 tool: "run_command",
                 summary: "$ git push --force\n  cwd: D:/Code/init/kazi",
+                command: None,
+                more: false,
                 origin: "sub-agent",
                 task: 3,
                 queue: 2,
@@ -586,9 +589,9 @@ fn approval_prompt_renders_keys() {
         "A sub-agent cannot extend a task grant. {text}"
     );
     assert!(
-        text.contains("v Request revision") && text.contains("b Block task writes"),
+        text.contains("m More") && !text.contains("v Request revision"),
         "{text}"
     );
     assert!(text.contains("n Deny"), "{text}");
-    assert!(text.contains("r Give a reason"), "{text}");
+    assert!(!text.contains("r Give a reason"), "{text}");
 }

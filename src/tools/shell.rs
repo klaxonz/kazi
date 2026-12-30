@@ -20,6 +20,9 @@ use tokio::process::Command;
 use super::{arg_str, optional_str, Tool, ToolCtx, ToolError, ToolOutcome};
 use crate::llm::CommandRecord;
 
+mod approval;
+pub use approval::{approval_text, command_risks, CommandApproval};
+
 pub struct RunCommand;
 
 /// Only interactive tasks subscribe. The foreground process owns the sender;
@@ -368,11 +371,18 @@ async fn wait_with_tail(
 }
 
 pub(crate) fn build_command(cmd: &str, dir: &std::path::Path) -> Command {
-    let mut c = if cfg!(windows) {
+    #[cfg(windows)]
+    let mut c = {
+        // The approved text is one complete shell program. Windows argv
+        // escaping inserts backslashes before quotes, which cmd.exe would
+        // pass on literally. /S removes exactly our outer quote pair, even
+        // when the command itself starts with a quoted executable path.
         let mut c = Command::new("cmd");
-        c.arg("/C").arg(cmd);
+        c.args(["/S", "/C"]).raw_arg(format!("\"{cmd}\""));
         c
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut c = {
         let mut c = Command::new("sh");
         c.arg("-c").arg(cmd);
         c
@@ -428,6 +438,43 @@ mod tests {
         if cfg!(windows) {
             assert!(!is_auto_approved("cargo test %PWN%", &allow));
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_preserves_argument_quotes_and_quoted_executable_paths() {
+        use crate::tools::jobs::{JobStatus, JobTable};
+        let ctx = super::super::tests::test_ctx();
+        // cmd's own FOR tokenizer reports one row per quoted argument.
+        let script = r#"for %i in ("sync files" "two  spaces") do @echo [%~i]"#;
+        let expected = ["[sync files]", "[two  spaces]"];
+        let result = RunCommand
+            .run_with_attachments(&json!({"command":script}), &ctx)
+            .await
+            .unwrap();
+        let record = result.command_record.unwrap();
+        assert_eq!(record.code, Some(0), "{record:?}");
+        assert_eq!(record.stdout.lines().collect::<Vec<_>>(), expected);
+        assert_eq!(record.command, script);
+
+        let jobs = JobTable::new();
+        let quoted = format!(r#""%ComSpec%" /S /C "{script}""#);
+        let job = jobs.spawn(&quoted, &ctx.cwd, ctx.timeout).unwrap();
+        tokio::time::timeout(ctx.timeout, async {
+            // Process exit and stdout drain run in separate tasks.
+            while job.status().is_running()
+                || (job.status() == JobStatus::Exited(0)
+                    && job.snapshot(20).0.stdout.lines().count() < expected.len())
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(job.status(), JobStatus::Exited(0));
+        let (record, _) = job.snapshot(20);
+        assert_eq!(record.stdout.lines().collect::<Vec<_>>(), expected);
+        assert_eq!(record.command, quoted);
     }
 
     #[tokio::test]

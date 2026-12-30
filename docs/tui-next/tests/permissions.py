@@ -382,7 +382,7 @@ class Permissions(unittest.TestCase):
             "request" + ENTER,
             PROMPT,
             str(self.project),
-            "background",
+            "Background",
             "check file",
             "task #",
         )
@@ -678,8 +678,9 @@ class Permissions(unittest.TestCase):
             PROMPT,
             "write marker",
             command,
-            "foreground",
-            "Effects unknown",
+            "Foreground",
+            "Direct execution",
+            "Undo is limited",
         )
         self.assertFalse(path.exists())
         chat.step("y", "MODEL-DONE")
@@ -694,7 +695,7 @@ class Permissions(unittest.TestCase):
         chat = self.start()
         self.request(cmd(background=True))
         self.reply()
-        chat.step("start job" + ENTER, PROMPT, "background")
+        chat.step("start job" + ENTER, PROMPT, "Background")
         chat.step("y", "MODEL-DONE", predicate=lambda _: self.runs() == ["counted"])
         self.assertIn("Background effects untracked", self.results()[0])
         chat.step("/allow history" + ENTER, "Background effects untracked", "Manual")

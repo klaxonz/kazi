@@ -154,18 +154,17 @@ fn snapshot(id: u64, screen: &Screen, pinned: bool) -> Row {
         .map(|p| Approval {
             id: p.ask.id,
             tool: p.ask.tool.clone(),
-            summary: p.ask.summary.clone(),
+            summary: p
+                .ask
+                .command
+                .as_ref()
+                .map_or_else(|| p.ask.summary.clone(), |cmd| cmd.review_text()),
             origin: format!("{} #{} · once", p.ask.origin.label(), p.ask.task),
-            cwd: if p.ask.tool == "run_command" {
-                p.ask
-                    .summary
-                    .rsplit_once("\n  cwd: ")
-                    .and_then(|(_, tail)| tail.lines().next())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| cwd.clone())
-            } else {
-                cwd.clone()
-            },
+            // The actual target is not a line in the model's command text.
+            cwd: p.ask.command.as_ref().map_or_else(
+                || cwd.clone(),
+                |cmd| PathBuf::from(crate::tools::shell::approval_text(&cmd.cwd, false)),
+            ),
         });
     let state = if approval.is_some()
         || screen.changeset_reply.is_some()

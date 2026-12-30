@@ -255,6 +255,8 @@ impl Screen {
             origin: pending.ask.origin.label(),
             task: pending.ask.task,
             queue: self.approvals.len(),
+            command: pending.ask.command.as_ref(),
+            more: pending.more,
             reason_mode: pending.reason_mode,
             reason: &pending.reason,
             scroll: pending.scroll,
@@ -1128,6 +1130,7 @@ mod tests {
         let (reply, _rx) = tokio::sync::oneshot::channel();
         s.push_approval(PendingApproval {
             ask: ApprovalAsk {
+                command: None,
                 id: next_ask_id(),
                 task: 1,
                 origin: AskOrigin::Main,
@@ -1136,6 +1139,7 @@ mod tests {
                 reply,
             },
             selection: None,
+            more: false,
             reason_mode: false,
             reason: String::new(),
             scroll: 0,

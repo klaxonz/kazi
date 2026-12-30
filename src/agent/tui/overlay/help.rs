@@ -494,13 +494,19 @@ impl Screen {
             } else if approval.reason_mode {
                 "Enter send reason · Esc back to choices".to_owned()
             } else {
-                let mut hints =
-                    "Up/Down focus a choice · Enter select focused action · Esc deny this action"
-                        .to_owned();
+                let mut hints = "Up/Down focus a choice · Enter select focused action".to_owned();
+                if approval.more {
+                    hints.push_str(" · Esc back to choices · m back");
+                } else {
+                    hints.push_str(" · Esc deny this action");
+                    if self.approval_viewport.get().offers(approval.ask.id, 'm') {
+                        hints.push_str(" · m more options");
+                    }
+                }
                 for (key, action) in [
                     ('y', "allow once"),
-                    ('t', "allow for this task"),
-                    ('a', "allow for this session"),
+                    ('t', "allow same command for this task"),
+                    ('a', "allow same command for this session"),
                     ('n', "deny"),
                     ('r', "give reason"),
                     ('v', "request revision"),

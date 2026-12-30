@@ -564,7 +564,20 @@ impl ToolCtx {
             return Ok(permit);
         }
         approval(true);
-        let decision = self.approver.decide(&call.name, &details).await;
+        let decision = if call.name == "run_command" {
+            // Only the exact command key used by this preflight can qualify
+            // for broader scope. No display string ever becomes a grant.
+            let command = super::shell::CommandApproval::new(
+                self,
+                args,
+                intent,
+                permit.command.as_ref().map(|key| key.cwd.as_path()),
+                p.child.is_none(),
+            );
+            self.approver.decide_command(&details, command).await
+        } else {
+            self.approver.decide(&call.name, &details).await
+        };
         approval(false);
         let reason = match decision {
             decision @ (Decision::Allow | Decision::AllowSession | Decision::AllowTask) => {

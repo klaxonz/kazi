@@ -430,18 +430,22 @@ slash command. `/keys reset` restores defaults.
 
 Approval prompts start with no selection. If you are drafting a message or
 another review has already appeared in this task, press `F2` to enter review.
-The draft and cursor stay in place. Use the arrow keys and Enter, click an
-action or press `y` for one use. Main-task commands also offer `t` for this
-task and `a` for this session. These grants cover the same command, arguments,
-working directory and foreground or background choice. They authorize future
-effects even if scripts or files change. Deletion and overwrite prompts are
-single-use. `PgUp` and `PgDn` scroll long commands.
+The draft and cursor stay in place. Review the actual command, directory,
+execution mode and risks. The model's stated purpose is separate. Use `PgUp`
+and `PgDn` to read long commands. Click an action, select with arrows and
+Enter, or use `y` to allow once, `n` to deny or `m` for more choices.
 
-Use `n` or `Esc` to deny this request, `r` to give a constraint, `v` to request
-a revised plan with fresh review, `b` to block commands, writes and writable
-delegation for the rest of this task, or `Ctrl+C` to stop the task. Actions
-already executed may have effects. Read-only work can continue after denial.
-The mouse
+Eligible main-task commands offer `t` for this task and `a` for this session.
+These grants cover the same command, arguments, working directory and
+foreground or background choice. They authorize future effects even if
+scripts or files change. Deletion and overwrite prompts are single-use.
+Use `r` to give a constraint, `v` to request revision with fresh review, or
+`b` to block commands, writes and writable delegation for the rest of this
+task. These shortcuts also work directly from command review.
+
+`Esc` leaves the reason editor or More without deciding. At the first level
+`Esc` denies this request. Read-only work can continue after denial. `Ctrl+C`
+stops the entire task. Actions already executed may have effects. The mouse
 wheel scrolls lists, long approval requests, and the transcript. Clicking a command suggestion has the same effect as pressing `Enter`.
 Hold `Shift` while dragging to select text natively.
 

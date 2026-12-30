@@ -5,7 +5,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use super::input::accepted_char;
 use super::transcript::Level;
 use super::{overlay, Screen};
-use crate::tools::{Approver, Decision};
+use crate::tools::{shell::CommandApproval, Approver, Decision};
 
 /// Approval request travelling from the agent task to the UI loop.
 pub struct ApprovalAsk {
@@ -18,6 +18,7 @@ pub struct ApprovalAsk {
     /// Tool that wants to run (`run_command`, ...).
     pub tool: String,
     pub summary: String,
+    pub command: Option<CommandApproval>,
     pub reply: tokio::sync::oneshot::Sender<Decision>,
 }
 
@@ -30,6 +31,14 @@ pub enum AskOrigin {
     Main,
     /// A nested `delegate` run.
     SubAgent,
+}
+
+impl ApprovalAsk {
+    fn can_scope(&self) -> bool {
+        self.origin == AskOrigin::Main
+            && self.tool == "run_command"
+            && self.command.as_ref().is_some_and(|cmd| cmd.scoped)
+    }
 }
 
 impl AskOrigin {
@@ -205,6 +214,16 @@ impl Approver for TuiApprover {
     }
 
     async fn decide(&self, tool: &str, summary: &str) -> Decision {
+        self.ask(tool, summary, None).await
+    }
+
+    async fn decide_command(&self, summary: &str, command: CommandApproval) -> Decision {
+        self.ask("run_command", summary, Some(command)).await
+    }
+}
+
+impl TuiApprover {
+    async fn ask(&self, tool: &str, summary: &str, command: Option<CommandApproval>) -> Decision {
         let (rtx, rrx) = tokio::sync::oneshot::channel();
         if self
             .tx
@@ -214,6 +233,7 @@ impl Approver for TuiApprover {
                 origin: self.origin.clone(),
                 tool: tool.to_string(),
                 summary: summary.to_string(),
+                command,
                 reply: rtx,
             })
             .is_err()
@@ -228,6 +248,9 @@ pub(super) struct PendingApproval {
     pub(super) ask: ApprovalAsk,
     /// Explicit selection belongs to this prompt, never to the whole queue.
     pub(super) selection: Option<char>,
+    /// Secondary choices belong to exactly one request, including while a
+    /// denial reason is being edited. Never carry this into the next ask.
+    pub(super) more: bool,
     /// The reason editor belongs to this request. A 'v' selection asks for
     /// revision, otherwise the text is a constraint on a denial.
     pub(super) reason_mode: bool,
@@ -274,6 +297,7 @@ impl Screen {
                 pending.reason.push_str(text);
             } else {
                 pending.selection = None;
+                pending.more = false;
                 self.approval_draft_focus = true;
                 self.approval_viewport.set(Default::default());
                 self.input.paste(text);
@@ -310,6 +334,7 @@ impl Screen {
     /// denied without a word.
     pub(super) fn push_approval(&mut self, mut approval: PendingApproval) {
         approval.selection = None;
+        approval.more = false;
         if crate::tools::is_edit_tool(&approval.ask.tool) {
             approval
                 .ask
@@ -328,6 +353,17 @@ impl Screen {
                 Level::Info,
                 format!("Approval queued for {label} #{task} · {queued_behind} ahead"),
             );
+        }
+    }
+
+    pub(super) fn prune_approvals(&mut self) {
+        let old = self.front_approval().map(|p| p.ask.id);
+        self.approvals.retain(|p| !p.ask.reply.is_closed());
+        if old != self.front_approval().map(|p| p.ask.id) {
+            self.approval_viewport.set(Default::default());
+            // A keystroke or mouse press may still be in flight for the old
+            // question. Require a deliberate F2 before the next grant.
+            self.approval_draft_focus = self.has_approval();
         }
     }
 
@@ -360,6 +396,13 @@ impl Screen {
 /// An explicit review key transfers focus but never grants permission.
 pub(super) fn handle_approval(screen: &mut Screen, key: &KeyEvent) {
     if key.kind == KeyEventKind::Release {
+        return;
+    }
+    if screen
+        .front_approval()
+        .is_none_or(|ask| ask.ask.reply.is_closed())
+    {
+        screen.prune_approvals();
         return;
     }
     let viewport = screen.approval_viewport.get();
@@ -466,14 +509,22 @@ pub(super) fn handle_approval(screen: &mut Screen, key: &KeyEvent) {
                 }
                 other => other,
             };
+            let toggle_more =
+                matches!(choice, KeyCode::Char('m' | 'M')) && viewport.offers(p.ask.id, 'm');
+            if toggle_more || (choice == KeyCode::Esc && p.more) {
+                p.more = !p.more;
+                p.selection = None;
+                screen.approval_viewport.set(Default::default());
+                return;
+            }
             decision = match choice {
                 KeyCode::Char('y') | KeyCode::Char('Y') if viewport.offers(p.ask.id, 'y') => {
                     Some(Decision::Allow)
                 }
-                KeyCode::Char('t' | 'T') if viewport.offers(p.ask.id, 't') => {
+                KeyCode::Char('t' | 'T') if p.ask.can_scope() && viewport.offers(p.ask.id, 't') => {
                     Some(Decision::AllowTask)
                 }
-                KeyCode::Char('a' | 'A') if viewport.offers(p.ask.id, 'a') => {
+                KeyCode::Char('a' | 'A') if p.ask.can_scope() && viewport.offers(p.ask.id, 'a') => {
                     Some(Decision::AllowSession)
                 }
                 KeyCode::Char('b' | 'B') if viewport.offers(p.ask.id, 'b') => {
@@ -513,12 +564,6 @@ pub(super) fn resolve(screen: &mut Screen, decision: Decision) {
         Decision::Revise(reason) => format!("revision requested · {reason}"),
         Decision::BlockTask => "blocked commands and writes for this task".to_string(),
     };
-    screen.audit.notes.push(format!(
-        "{} · {} · {verdict} · {}",
-        p.ask.origin.label(),
-        p.ask.tool,
-        p.ask.summary
-    ));
     let feedback = match &decision {
         Decision::BlockTask => Some((
             Level::Warn,
@@ -542,9 +587,18 @@ pub(super) fn resolve(screen: &mut Screen, decision: Decision) {
         }
         _ => None,
     };
-    let _ = p.ask.reply.send(decision);
     screen.approval_viewport.set(Default::default());
     screen.approval_draft_focus = !screen.approvals.is_empty();
+    if p.ask.reply.send(decision).is_err() {
+        screen.flash("Approval expired");
+        return;
+    }
+    screen.audit.notes.push(format!(
+        "{} · {} · {verdict} · {}",
+        p.ask.origin.label(),
+        p.ask.tool,
+        p.ask.summary
+    ));
     if let Some((level, text)) = feedback {
         screen.push_notice(level, text);
     }

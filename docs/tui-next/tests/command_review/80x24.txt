@@ -1,0 +1,50 @@
+=== 80x24 · dark · Review command ===
+   K   reading                                                 📁 kazi  ⑂ main
+
+   › 运行验证。
+
+     ○ Awaiting approval python -u verify.py
+
+
+     ?  Run this command?                                            task #1
+
+     $ python -u verify.py
+     cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+     Foreground · No purpose provided
+
+     ▲ Direct execution may bypass file review. Undo is limited.
+
+       y Allow once            n Deny                  m More
+    Esc deny this · task may continue                Ctrl+C stop entire task
+
+
+
+
+
+
+
+=== 80x24 · dark · More choices ===
+   K   reading                                                 📁 kazi  ⑂ main
+
+   › 运行验证。
+
+     ○ Awaiting approval python -u verify.py
+
+
+     ?  Run this command?                                            task #1
+
+     $ python -u verify.py
+     cwd: C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+     Foreground · No purpose provided
+     ▲ Direct execution may bypass file review. Undo is limited.
+
+       t Allow this exact command for this task        r Give a reason
+       a Allow this exact command for this session     v Request revision
+       b Block task writes and commands                m Back
+    Same directory and execution mode            ↑/↓ select · Enter confirm
+    Esc back to choices                              Ctrl+C stop entire task
+
+
+
+
+

@@ -258,6 +258,13 @@ pub fn approval_key(summary: &str) -> String {
 pub trait Approver: Send + Sync {
     async fn decide(&self, tool: &str, summary: &str) -> Decision;
 
+    /// A structured preview allows interactive clients to separate arbitrary
+    /// command text from trusted scope and directory fields. Legacy approvers
+    /// continue to receive the original summary, unchanged.
+    async fn decide_command(&self, summary: &str, _command: shell::CommandApproval) -> Decision {
+        self.decide("run_command", summary).await
+    }
+
     /// Who is asking. Interactive approvers use this to label a prompt that
     /// came from a nested agent (`delegate` sub-task) instead of the user's
     /// own task, so two prompts are never indistinguishable.

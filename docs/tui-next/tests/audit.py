@@ -299,7 +299,7 @@ class Audit(unittest.TestCase):
         file = self.r.project / "result.txt"
         file.write_text("before")
         self.submit()
-        chat.wait(PROMPT, VERIFY, "Effects unknown")
+        chat.wait(PROMPT, VERIFY, "Direct execution", "Undo is limited")
         self.assertEqual(file.read_text(), "before")
         chat.write("y")
         rows = self.complete()
@@ -333,7 +333,7 @@ class Audit(unittest.TestCase):
     def test_background(self):
         chat = self.prepare(["BUILD-WORKER"], ["CHECK-WARNING"], manual=True, hold=True)
         self.submit(background=True)
-        chat.wait(PROMPT, VERIFY, "background")
+        chat.wait(PROMPT, VERIFY, "Background")
         chat.write("y")
         self.assertTrue(self.server.started[0].wait(12))
         rows = self.complete()

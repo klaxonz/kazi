@@ -13,47 +13,7 @@ use super::super::ui;
 /// (the human is the gate); it just makes the dangerous shapes impossible to
 /// miss when skimming a long command.
 pub fn risk_note(summary: &str) -> Option<&'static str> {
-    let s = summary.to_ascii_lowercase();
-    const DESTRUCTIVE: &[&str] = &[
-        "rm -rf",
-        "rm -fr",
-        "rm -r ",
-        "del /f",
-        "del /s",
-        "rmdir /s",
-        "rd /s",
-        "format ",
-        "mkfs",
-        "dd if=",
-        "git reset --hard",
-        "git clean -f",
-        "shutdown",
-        "taskkill /f",
-        "stop-process",
-        "reg delete",
-        "drop database",
-        "truncate table",
-        "chmod -r 777",
-        "chown -r",
-        "> /dev/sd",
-    ];
-    if s.contains("git push --force") || s.contains("git push -f") {
-        return Some("Force push can overwrite commits.");
-    }
-    if s.contains("| sh")
-        || s.contains("| bash")
-        || s.contains("| iex")
-        || s.contains("| powershell")
-    {
-        return Some("This passes input to a shell for execution.");
-    }
-    if DESTRUCTIVE.iter().any(|p| s.contains(p)) {
-        return Some("This command may be destructive.");
-    }
-    if s.contains("sudo ") || s.contains("runas ") {
-        return Some("This requests elevated privileges.");
-    }
-    None
+    crate::tools::shell::command_risks(summary).first().copied()
 }
 
 /// Everything the approval prompt shows. Grouping it keeps the call site
@@ -63,6 +23,8 @@ pub struct ApprovalView<'a> {
     pub id: u64,
     pub selection: Option<char>,
     pub tool: &'a str,
+    pub command: Option<&'a crate::tools::shell::CommandApproval>,
+    pub more: bool,
     pub summary: &'a str,
     /// `task` or `sub-agent`.
     pub origin: &'a str,
@@ -82,6 +44,7 @@ pub struct ApprovalViewport {
     pub limit: usize,
     pub(in crate::agent::tui) id: u64,
     hits: [Option<(Rect, KeyCode)>; 7],
+    quick: &'static str,
 }
 
 impl ApprovalViewport {
@@ -96,14 +59,16 @@ impl ApprovalViewport {
             .collect()
     }
 
-    /// A grant is valid only for a visible choice on this exact request.
+    /// Mouse and arrow selection only see the displayed layer. Direct keys
+    /// can also reach the second layer when its full scope labels fit.
     pub(in crate::agent::tui) fn offers(&self, id: u64, key: char) -> bool {
         self.id == id
-            && self
-                .hits
-                .iter()
-                .flatten()
-                .any(|(_, code)| *code == KeyCode::Char(key))
+            && (self.quick.contains(key)
+                || self
+                    .hits
+                    .iter()
+                    .flatten()
+                    .any(|(_, code)| *code == KeyCode::Char(key)))
     }
 
     pub(in crate::agent::tui) fn shortcut(&self, id: u64, position: Position) -> Option<KeyCode> {
@@ -141,26 +106,137 @@ fn approval_wraps_the_undo_warning_without_losing_command_bytes() {
     );
 }
 
-fn action_rows(view: &ApprovalView<'_>, available: u16) -> u16 {
+fn scoped_command(view: &ApprovalView<'_>, width: u16, height: u16) -> bool {
+    // The previous all-actions layout needed two labelled columns and four
+    // rows of actions. A smaller panel must not unlock new direct grants.
+    view.tool == "run_command"
+        && view.origin == "task"
+        && view.command.is_some_and(|command| command.scoped)
+        && width >= 32
+        && height >= if width >= 59 { 9 } else { 10 }
+}
+
+fn action_rows(view: &ApprovalView<'_>, available: u16, width: u16, scoped: bool) -> u16 {
     if view.reason_mode || view.draft.is_some() {
         return 1;
     }
-    let count = if scoped_command(view) { 7u16 } else { 5u16 };
-    if available >= count + 2 {
-        count
+    if view.tool == "run_command" {
+        if !view.more {
+            return if width >= 30 { 1 } else { 3 };
+        }
+        return match (scoped, width) {
+            (true, 66..) => 3,
+            (false, 66..) => 2,
+            (true, 30..) => 4,
+            (false, 30..) => 2,
+            (true, _) => 6,
+            (false, _) => 4,
+        };
+    }
+    if available >= 7 {
+        5
     } else {
-        count.div_ceil(2)
+        3
     }
 }
 
-fn scoped_command(view: &ApprovalView<'_>) -> bool {
-    view.tool == "run_command" && view.origin == "task"
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Command,
+    Detail,
+    Risk,
 }
 
-/// Keep the command and decisions together. Consume extra height for long
-/// commands before adding air around the heading, warning and actions.
+struct Content {
+    rows: Vec<(Kind, String)>,
+    risks: Vec<String>,
+}
+
+fn content(view: &ApprovalView<'_>, width: u16, theme: Theme) -> Content {
+    use crate::tools::shell::approval_text;
+    let mut rows = Vec::new();
+    let mut append = |text: &str, kind: Kind| {
+        rows.extend(command_rows(text, width).map(|row| (kind, row.to_owned())));
+    };
+    let mut risks = Vec::new();
+    if let Some(command) = view.command.filter(|_| view.tool == "run_command") {
+        // Never reinterpret lines from a command as a directory, purpose or
+        // warning. Only trusted metadata determines those distinct sections.
+        append(
+            &format!(
+                "$ {}",
+                approval_text(&command.command, true).replace('\n', "\n| ")
+            ),
+            Kind::Command,
+        );
+        append(
+            &format!("cwd: {}", approval_text(&command.cwd, false)),
+            Kind::Detail,
+        );
+        if let Some(resolved) = &command.resolved_cwd {
+            append(
+                &format!("Resolved: {}", approval_text(resolved, false)),
+                Kind::Detail,
+            );
+        }
+        let mode = if command.background {
+            "Background (continues after this turn)"
+        } else {
+            "Foreground"
+        };
+        let purpose = command.purpose.as_deref().filter(|s| !s.is_empty());
+        let purpose = match purpose {
+            Some(text) => format!("Purpose (model): {text}"),
+            None => "No purpose provided".to_owned(),
+        };
+        append(
+            &format!("{mode}{}{purpose}", theme.separator()),
+            Kind::Detail,
+        );
+        for warning in command.risks() {
+            risks.extend(command_rows(warning, width.saturating_sub(1)).map(str::to_owned));
+        }
+    } else {
+        let raw = sanitize_terminal(view.summary);
+        for (i, text) in command_rows(&raw, width).enumerate() {
+            rows.push((
+                if i == 0 { Kind::Command } else { Kind::Detail },
+                text.to_owned(),
+            ));
+        }
+        if let Some(warning) = risk_note(&raw).or_else(|| {
+            (view.tool == "run_command")
+                .then_some("Runs directly. Some changes may be impossible to undo.")
+        }) {
+            risks.extend(command_rows(warning, width.saturating_sub(1)).map(str::to_owned));
+        }
+    }
+    Content { rows, risks }
+}
+
+/// Leave room for the task above the panel. Height and drawing use exactly
+/// the same text width, including continuation lines and resolved paths.
 pub fn approval_height(screen: Rect, view: &ApprovalView<'_>) -> u16 {
     let max = screen.height.saturating_sub(1);
+    if view.tool == "run_command" {
+        let inner = screen
+            .width
+            .saturating_sub(if screen.width >= 28 { 4 } else { 2 });
+        let data = content(view, inner.saturating_sub(2), Theme::default());
+        let limit = if screen.height >= 19 {
+            (screen.height - screen.height / 4).min(24)
+        } else {
+            max.min(13)
+        };
+        let keys = action_rows(view, limit, inner, scoped_command(view, inner, limit));
+        let scope = if inner >= 59 { 1 } else { 2 };
+        let editing = u16::from(view.reason_mode || view.draft.is_some());
+        let body = (data.rows.len() + data.risks.len()).min(usize::from(limit)) as u16;
+        let air = if screen.height >= 19 { 5 } else { 2 };
+        return (1 + body + editing + keys + scope + air)
+            .min(max)
+            .min(limit);
+    }
     let limit = if screen.height >= 24 {
         (screen.height - screen.height / 3).max(17)
     } else if screen.height >= 19 {
@@ -181,9 +257,6 @@ pub fn approval_height(screen: Rect, view: &ApprovalView<'_>) -> u16 {
         .min(max)
 }
 
-/// The shell tool supplies the resolved working directory *in its summary*
-/// (which can differ from the workspace). Preserve every row, including
-/// continuation lines and the background-job notice, for inspection.
 pub fn draw_approval(
     f: &mut Frame,
     rect: Rect,
@@ -193,19 +266,18 @@ pub fn draw_approval(
     if rect.is_empty() {
         return ApprovalViewport::default();
     }
-    let risk = risk_note(view.summary);
-    let note = risk.or_else(|| {
-        (view.tool == "run_command")
-            .then_some("Runs directly. Some changes may be impossible to undo.")
-    });
+    let command = view.tool == "run_command";
     ui::surface(f, rect, theme, ui::Role::Panel);
     let inner = ui::inset(rect, if rect.width >= 28 { 2 } else { 1 });
     let editing = view.reason_mode || view.draft.is_some();
     let reason_rows = u16::from(editing && inner.height >= 4);
-    let risk_rows = u16::from(note.is_some() && inner.height >= 4 + reason_rows);
+    let Content {
+        mut rows,
+        mut risks,
+    } = content(&view, inner.width.saturating_sub(2), theme);
     // Denying this operation and cancelling its parent task have different
     // effects. Keep both visible even when the command needs paging.
-    let escape = if view.reason_mode {
+    let escape = if view.reason_mode || (command && view.more && !editing) {
         "Esc back to choices"
     } else if inner.width >= 33 {
         theme.glyph(
@@ -222,12 +294,31 @@ pub fn draw_approval(
     } else {
         0
     };
-    let guide_rows = u16::from(inner.height >= 6 + reason_rows + scope_rows);
-    let fixed = 1 + reason_rows + risk_rows + guide_rows + scope_rows;
-    let available = inner.height.saturating_sub(fixed);
-    let action_rows = action_rows(&view, available).min(available.saturating_sub(1));
-    let summary = sanitize_terminal(view.summary);
-    let rows: Vec<_> = command_rows(&summary, inner.width.saturating_sub(2)).collect();
+    let base = inner.height.saturating_sub(1 + reason_rows + scope_rows);
+    let scoped = scoped_command(&view, inner.width, inner.height);
+    let actions = action_rows(
+        &view,
+        base.saturating_sub(1 + u16::from(!risks.is_empty())),
+        inner.width,
+        scoped,
+    );
+    let content_height = base.saturating_sub(actions);
+    let needs_scroll = rows.len() + risks.len() > usize::from(content_height);
+    let spare = rows.len() + risks.len() < usize::from(content_height);
+    let guide_rows =
+        u16::from(content_height >= 3 && (needs_scroll || !command || (view.more && spare)));
+    // Keep independent risk warnings fixed whenever possible. If even the
+    // warnings do not fit, keep the command and every warning in one pager.
+    let warning_budget = content_height.saturating_sub(guide_rows + 1);
+    if risks.len() > usize::from(warning_budget) {
+        rows.extend(risks.drain(..).map(|message| (Kind::Risk, message)));
+        if warning_budget > 0 {
+            risks.push("PgDn for all risks".into());
+        }
+    }
+    let risk_rows = risks.len() as u16;
+    let available = base.saturating_sub(risk_rows + guide_rows);
+    let action_rows = actions.min(available.saturating_sub(1));
     let max_body = available.saturating_sub(action_rows);
     let air = max_body.saturating_sub(rows.len().min(u16::MAX as usize) as u16);
     let top = u16::from(air >= 1);
@@ -277,7 +368,7 @@ pub fn draw_approval(
     f.render_widget(title, heading);
     let context = ui::fit(&context, remaining, theme.glyphs.ellipsis);
     ui::end(f, heading, &context, Style::default().fg(theme.dim));
-    if body.is_empty() || action_rows == 0 {
+    if body.is_empty() || action_rows == 0 || (command && action_rows != actions) {
         return ApprovalViewport::default();
     }
     let page = usize::from(body.height);
@@ -285,13 +376,11 @@ pub fn draw_approval(
     let start = view.scroll.min(limit);
     let field = ui::band(body, 0, rows.len().min(page) as u16);
     ui::surface(f, field, theme, ui::Role::Field);
-    for (n, row) in rows[start..].iter().take(page).enumerate() {
-        let style = if start + n == 0 {
-            theme.body().add_modifier(Modifier::BOLD)
-        } else if row.starts_with("  cwd: ") {
-            Style::default().fg(theme.dim)
-        } else {
-            theme.body()
+    for (n, (kind, row)) in rows[start..].iter().take(page).enumerate() {
+        let style = match kind {
+            Kind::Command => theme.body().add_modifier(Modifier::BOLD),
+            Kind::Detail => Style::default().fg(theme.dim),
+            Kind::Risk => Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
         };
         f.render_widget(
             Line::styled(format!(" {row}"), style),
@@ -312,19 +401,13 @@ pub fn draw_approval(
         guide_space = inner.width.saturating_sub(text.width() as u16 + 2);
         f.render_widget(Line::styled(text, theme.key_style()), guide_row);
     }
-    if let Some(note) = note.filter(|_| risk_rows > 0) {
-        let r = ui::row(inner, note_y);
+    for (i, note) in risks.iter().enumerate() {
+        let r = ui::row(inner, note_y + i as u16);
         ui::surface(f, r, theme, ui::Role::WarnBg);
-        let label = if note.width() + 3 <= usize::from(r.width) {
-            format!(" {} {note}", theme.glyphs.warn_tri)
-        } else if risk.is_some() {
-            format!("{} {note}", theme.glyphs.warn_tri)
-        } else {
-            " Changes may not be reversible.".to_string()
-        };
+        let mark = if i == 0 { theme.glyphs.warn_tri } else { " " };
         f.render_widget(
             Line::styled(
-                ui::fit(&label, r.width.into(), theme.glyphs.ellipsis),
+                format!(" {mark} {note}"),
                 Style::default().fg(theme.warn).add_modifier(Modifier::BOLD),
             ),
             r,
@@ -396,24 +479,34 @@ pub fn draw_approval(
             (KeyCode::Enter, "Enter", "Deny with reason"),
             (KeyCode::Esc, "Esc", "Back"),
         ]
-    } else if scoped_command(&view) {
+    } else if command && !view.more {
         &[
             (KeyCode::Char('y'), "y", "Allow once"),
             (KeyCode::Char('n'), "n", "Deny"),
+            (KeyCode::Char('m'), "m", "More"),
+        ]
+    } else if command {
+        let all = &[
             (
                 KeyCode::Char('t'),
                 "t",
                 "Allow this exact command for this task",
             ),
-            (KeyCode::Char('r'), "r", "Give a reason"),
             (
                 KeyCode::Char('a'),
                 "a",
                 "Allow this exact command for this session",
             ),
-            (KeyCode::Char('v'), "v", "Request revision"),
             (KeyCode::Char('b'), "b", "Block task writes and commands"),
-        ]
+            (KeyCode::Char('r'), "r", "Give a reason"),
+            (KeyCode::Char('v'), "v", "Request revision"),
+            (KeyCode::Char('m'), "m", "Back"),
+        ];
+        if scoped {
+            all
+        } else {
+            &all[2..]
+        }
     } else {
         &[
             (KeyCode::Char('y'), "y", "Allow once"),
@@ -429,10 +522,36 @@ pub fn draw_approval(
         ..inner
     };
     let per_line = actions.len().div_ceil(usize::from(action_rows));
-    for (i, &(code, key, label)) in actions.iter().enumerate() {
-        let remaining = actions.len() - i + i % per_line;
-        let column = keys.width / per_line.min(remaining) as u16;
-        let marker = if choosing && column >= 20 { 3 } else { 1 };
+    for i in 0..actions.len() {
+        let mut index = i;
+        let (x, row, column) = if command && choosing && view.more && keys.width >= 66 {
+            // The wider column carries both the object and duration of a grant.
+            let split = keys.width.saturating_sub(22).min(48);
+            let count = actions.len() / 2;
+            index = i / 2 + (i % 2) * count;
+            if i % 2 == 0 {
+                (0, i / 2, split)
+            } else {
+                (split, i / 2, keys.width - split)
+            }
+        } else if command && choosing && view.more && keys.width >= 30 {
+            let singles = actions.len() - 3;
+            if i < singles {
+                (0, i, keys.width)
+            } else {
+                let column = keys.width / 3;
+                ((i - singles) as u16 * column, singles, column)
+            }
+        } else if command && choosing && !view.more && (30..45).contains(&keys.width) {
+            let boundaries = [0, 14, 22, keys.width];
+            (boundaries[i], 0, boundaries[i + 1] - boundaries[i])
+        } else {
+            let remaining = actions.len() - i + i % per_line;
+            let column = keys.width / per_line.min(remaining) as u16;
+            ((i % per_line) as u16 * column, i / per_line, column)
+        };
+        let (code, key, label) = actions[index];
+        let marker = if choosing && column >= 15 { 3 } else { 1 };
         let selected = choosing && view.selection.map(KeyCode::Char) == Some(code);
         let room = usize::from(column).saturating_sub(marker + key.width() + 1);
         let label = if label.width() <= room {
@@ -446,7 +565,9 @@ pub fn draw_approval(
                 KeyCode::Char('a') if room >= 16 => "Same cmd/session",
                 KeyCode::Char('a') => "Same cmd/chat",
                 KeyCode::Char('r') => "Reason",
-                KeyCode::Char('v') => "Revise plan",
+                KeyCode::Char('v') if room >= 11 => "Revise plan",
+                KeyCode::Char('v') => "Revise",
+                KeyCode::Char('b') => "Block writes & commands",
                 KeyCode::Enter if view.selection == Some('v') => "Revise",
                 KeyCode::Enter => "Deny",
                 _ => label,
@@ -476,8 +597,8 @@ pub fn draw_approval(
         if !label.is_empty() {
             line.push_span(format!(" {label}"));
         }
-        let x = keys.x + (i % per_line) as u16 * column;
-        let y = keys.y + (i / per_line) as u16;
+        let x = keys.x + x;
+        let y = keys.y + row as u16;
         let area = Rect::new(x, y, column, 1);
         if page > 0 && !label.is_empty() && line.width() <= usize::from(column) {
             viewport.hits[i] = Some((
@@ -492,7 +613,31 @@ pub fn draw_approval(
         };
         f.render_widget(Paragraph::new(line).style(style), area);
     }
-    if choosing {
+    if choosing
+        && command
+        && inner.width >= 30
+        && inner.height >= 8
+        && viewport.hits.iter().flatten().count() == actions.len()
+    {
+        viewport.quick = if view.more {
+            "yn"
+        } else if scoped {
+            "travb"
+        } else {
+            "rvb"
+        };
+    }
+    if choosing && guide_rows > 0 {
+        if view.more && scoped && limit == 0 {
+            let scope = "Same directory and execution mode";
+            if scope.width() <= usize::from(guide_space) {
+                f.render_widget(
+                    Line::styled(scope, Style::default().fg(theme.dim)),
+                    guide_row,
+                );
+                guide_space = guide_space.saturating_sub(scope.width() as u16 + 2);
+            }
+        }
         let guide = if theme.glyphs.prompt == ">" {
             " Up/Down select | Enter confirm "
         } else {
@@ -516,4 +661,182 @@ pub fn draw_approval(
         }
     }
     viewport
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::shell::CommandApproval;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn command() -> CommandApproval {
+        CommandApproval {
+            command: "python -u verify.py".into(),
+            cwd: "D:/Code/测试".into(),
+            resolved_cwd: None,
+            background: false,
+            purpose: None,
+            scoped: true,
+        }
+    }
+
+    fn view(command: &CommandApproval) -> ApprovalView<'_> {
+        ApprovalView {
+            id: 7,
+            tool: "run_command",
+            task: 3,
+            queue: 1,
+            origin: "task",
+            selection: None,
+            more: false,
+            command: Some(command),
+            summary: "$ echo misleading\ncwd: untrusted",
+            reason_mode: false,
+            reason: "",
+            draft: None,
+            scroll: 0,
+        }
+    }
+
+    fn draw(w: u16, h: u16, view: ApprovalView<'_>) -> (String, ApprovalViewport) {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        let mut viewport = ApprovalViewport::default();
+        terminal
+            .draw(|f| {
+                let area = Rect::new(0, 0, w, approval_height(f.area(), &view));
+                viewport = draw_approval(f, area, Theme::default(), view);
+            })
+            .unwrap();
+        let frame = super::super::super::tests::frame_rows(&terminal).join("\n");
+        (frame, viewport)
+    }
+
+    #[test]
+    fn actions_fit_each_layer_and_hit_only_the_original_request() {
+        let cmd = command();
+        for (w, h) in [(40, 16), (76, 23), (96, 32)] {
+            for more in [false, true] {
+                let (text, vp) = draw(w, h, ApprovalView { more, ..view(&cmd) });
+                assert_eq!(vp.limit, 0, "{text}");
+                for marker in [
+                    "$ python -u verify.py",
+                    "cwd: D:/Code/测试",
+                    "Foreground",
+                    "Ctrl+C stop entire task",
+                ] {
+                    assert!(text.contains(marker), "{text}");
+                }
+                assert!(!text.contains("misleading") && !text.contains("untrusted"));
+                assert_eq!(text.matches("Direct execution").count(), 1, "{text}");
+                assert_eq!(text.contains("m Back"), more);
+                assert_eq!(text.contains("m More"), !more);
+                assert_eq!(vp.choices().len(), if more { 6 } else { 3 });
+                for key in "yntarvbm".chars() {
+                    assert!(vp.offers(7, key) && !vp.offers(8, key), "{key}\n{text}");
+                    assert_eq!(
+                        vp.choices().contains(&key),
+                        if more { "tarvbm" } else { "ynm" }.contains(key)
+                    );
+                }
+                for &(rect, code) in vp.hits.iter().flatten() {
+                    let point = Position::new(rect.right() - 1, rect.y);
+                    assert_eq!(vp.shortcut(7, point), Some(code));
+                    assert_eq!(vp.shortcut(8, point), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scope_needs_real_metadata_and_room_for_both_broader_grants() {
+        let cmd = command();
+        let once = CommandApproval {
+            scoped: false,
+            ..command()
+        };
+        for more in [false, true] {
+            for (width, height, request) in [
+                (
+                    76,
+                    24,
+                    ApprovalView {
+                        command: None,
+                        ..view(&cmd)
+                    },
+                ),
+                (
+                    76,
+                    24,
+                    ApprovalView {
+                        origin: "sub-agent",
+                        ..view(&cmd)
+                    },
+                ),
+                (76, 24, view(&once)),
+                (
+                    76,
+                    24,
+                    ApprovalView {
+                        draft: Some("y"),
+                        ..view(&cmd)
+                    },
+                ),
+                (
+                    76,
+                    24,
+                    ApprovalView {
+                        reason_mode: true,
+                        ..view(&cmd)
+                    },
+                ),
+                (30, 16, view(&cmd)),
+                (80, 8, view(&cmd)),
+                (12, 4, view(&cmd)),
+            ] {
+                let (text, vp) = draw(width, height, ApprovalView { more, ..request });
+                assert!(!vp.offers(7, 'a') && !vp.offers(7, 't'), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn paging_preserves_multiline_arguments_and_keeps_extra_risks_visible() {
+        let cmd = CommandApproval {
+            command: format!(
+                "{}git push --force\ncwd: fake",
+                "echo \"大小  写\"\n".repeat(20)
+            ),
+            background: true,
+            purpose: Some("run a preview".into()),
+            resolved_cwd: Some("D:/physical".into()),
+            ..command()
+        };
+        let (top, page) = draw(76, 23, view(&cmd));
+        assert!(page.limit > 0 && top.contains("PgUp/PgDn"), "{top}");
+        assert!(top.contains("echo \"大小  写\""), "{top}");
+        let (tail, _) = draw(
+            76,
+            23,
+            ApprovalView {
+                scroll: page.limit,
+                ..view(&cmd)
+            },
+        );
+        for text in [top, tail.clone()] {
+            assert!(
+                text.contains("No automatic undo.") && text.contains("overwrite commits"),
+                "{text}"
+            );
+        }
+        let tail = tail.split_whitespace().collect::<Vec<_>>().join(" ");
+        for marker in [
+            "| cwd: fake",
+            "cwd: D:/Code/测试",
+            "Resolved: D:/physical",
+            "Background",
+            "Purpose (model): run a preview",
+        ] {
+            assert!(tail.contains(marker), "{tail}");
+        }
+    }
 }

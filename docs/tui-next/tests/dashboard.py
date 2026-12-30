@@ -507,7 +507,7 @@ class Dashboard(unittest.TestCase):
         self.create(
             B, LOGIN, directory=destination, worktree=worktree, model="local/test-spare"
         )
-        chat.wait("更新完毕。", "1 file", "test-spare", timeout=12)
+        chat.wait("更新完毕。", "sample.txt  +1 -1", "call location.cmd · exit 0", "test-spare", timeout=12)
         self.received(a, b, command, change, done)
         self.assertEqual(a.body["model"], reading.MODELS[0])
         self.assertEqual(b.body["model"], reading.MODELS[1])

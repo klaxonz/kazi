@@ -3052,6 +3052,7 @@ fn draw_never_panics_at_small_or_odd_sizes() {
         s.push_approval(PendingApproval {
             selection: None,
             ask: ApprovalAsk {
+                command: None,
                 id: next_ask_id(),
                 task: 1,
                 origin: AskOrigin::Main,
@@ -3059,6 +3060,7 @@ fn draw_never_panics_at_small_or_odd_sizes() {
                 summary: "$ git push --force\n  cwd: /tmp\nsecond".into(),
                 reply: tx,
             },
+            more: false,
             reason_mode: false,
             reason: String::new(),
             scroll: 0,
@@ -3269,6 +3271,7 @@ fn two_hundred_turns_stay_scrollable_searchable_and_approvable_at_every_width() 
         screen.push_approval(PendingApproval {
             selection: None,
             ask: ApprovalAsk {
+                command: None,
                 id: next_ask_id(),
                 task: 1,
                 origin: AskOrigin::Main,
@@ -3276,6 +3279,7 @@ fn two_hundred_turns_stay_scrollable_searchable_and_approvable_at_every_width() 
                 summary: summary.clone(),
                 reply: tx,
             },
+            more: false,
             reason_mode: false,
             reason: String::new(),
             scroll: 0,
@@ -3921,6 +3925,7 @@ fn approval_is_near_the_command_and_waiting_time_is_not_execution_time() {
     let (tx, _rx) = tokio::sync::oneshot::channel();
     s.push_approval(PendingApproval {
         ask: ApprovalAsk {
+            command: None,
             id: next_ask_id(),
             task: 1,
             origin: AskOrigin::Main,
@@ -3929,6 +3934,7 @@ fn approval_is_near_the_command_and_waiting_time_is_not_execution_time() {
             reply: tx,
         },
         selection: None,
+        more: false,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,

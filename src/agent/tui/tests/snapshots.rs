@@ -934,6 +934,19 @@ fn command_approval(s: &mut Screen, summary: &str) {
     s.push_approval(PendingApproval {
         selection: None,
         ask: ApprovalAsk {
+            command: Some(crate::tools::shell::CommandApproval {
+                command: summary
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .trim_start_matches("$ ")
+                    .into(),
+                cwd: "D:/Code/init/kazi".into(),
+                background: false,
+                purpose: None,
+                scoped: true,
+                resolved_cwd: None,
+            }),
             id: next_ask_id(),
             task: 3,
             origin: AskOrigin::Main,
@@ -941,6 +954,7 @@ fn command_approval(s: &mut Screen, summary: &str) {
             summary: summary.into(),
             reply: tx,
         },
+        more: false,
         reason_mode: false,
         reason: String::new(),
         scroll: 0,
