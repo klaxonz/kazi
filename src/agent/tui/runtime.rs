@@ -77,6 +77,7 @@ async fn workspace_branch(cwd: &str) -> Option<String> {
 /// the UI keeps drawing (spinner + elapsed) instead of freezing on MCP/HTTP
 /// work.
 pub(super) enum BackgroundEvent {
+    AttachmentReady,
     DirectoryRead(u64, Vec<String>),
     SessionsReady(u64, Box<Sessions>),
     RecentReady(u64, Vec<super::welcome::Recent>),
@@ -215,7 +216,25 @@ async fn launch_task(
     retry: Option<usize>,
 ) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
     let goal_launch = std::mem::take(&mut screen.goal_launch);
+    let backup = (screen.attach.outgoing.len() > 0).then(|| {
+        (
+            task.clone(),
+            screen.attach.outgoing.clone(),
+            screen.attach.cursor,
+        )
+    });
     let launched = spawn_task(screen, cfg, slot, tx, task, retry, goal_launch).await;
+    screen.attach.outgoing = Default::default();
+    if launched.is_none() {
+        if let Some((text, review, cursor)) = backup {
+            if screen.input.text.is_empty() || screen.input.text == text {
+                screen.input.set_text(text);
+                screen.input.attachments = review;
+                screen.input.set_cursor(cursor);
+                screen.draft_changed();
+            }
+        }
+    }
     if goal_launch && launched.is_none() {
         if let Some(shared) = &screen.goal {
             shared
@@ -271,6 +290,35 @@ async fn spawn_task(
     let Some(mut owned) = slot.lock().await.take() else {
         screen.push_notice(Level::Warn, BUSY_TEXT);
         return None;
+    };
+    // Generated content must never be interpreted as permission to read a file.
+    screen.attach.direct_images = screen.attach.outgoing.shots.len();
+    let (expanded, images) = if (goal_launch
+        && task.starts_with("Continue this goal from the recorded progress."))
+        || screen.planning.generated
+        || task.starts_with("BTW question:\n")
+    {
+        (task.clone(), Vec::new())
+    } else {
+        match screen.package_draft(&task, owned.vision).await {
+            Ok(request) => request,
+            Err(e) => {
+                slot.lock().await.replace(owned);
+                if screen.state.inflight.is_none() && screen.input.text.is_empty() {
+                    screen.input.set_text(task);
+                    screen.draft_changed();
+                } else if let Some(mut item) = screen.state.inflight.take() {
+                    // No request started. Do not associate a previous receipt with this draft.
+                    item.progress = super::state::Progress::Pending;
+                    screen.queued.push_front(item);
+                    screen.queue_paused = true;
+                    screen.state.step = false;
+                    screen.queue_changed();
+                }
+                screen.push_notice(Level::Warn, format!("Not sent · {e}"));
+                return None;
+            }
+        }
     };
     owned.archive_id = screen.state.enabled.then(|| screen.session_name.clone());
     owned.capability_updates = screen.capability_updates.as_ref().map(|tx| tx.subscribe());
@@ -353,23 +401,6 @@ async fn spawn_task(
     screen.delivery.handle = Some(steering);
     owned.clear_cancel();
     let cancel = owned.cancel_token();
-    // An explicitly added side answer is quoted provider output. Its @paths
-    // must not be interpreted as user-authorized file attachments on replay.
-    let (expanded, (images, image_notes)) = if (goal_launch
-        && task.starts_with("Continue this goal from the recorded progress."))
-        || screen.planning.generated
-        || task.starts_with("BTW question:\n")
-    {
-        (task.clone(), (Vec::new(), Vec::new()))
-    } else {
-        (
-            crate::agent::expand_file_refs(&task, &owned.ctx.cwd),
-            crate::agent::expand_image_refs(&task, &owned.ctx.cwd),
-        )
-    };
-    for note in &image_notes {
-        screen.push_notice(Level::Warn, note.clone());
-    }
     if !images.is_empty() {
         screen.flash(format!("{} image attachment(s)", images.len()));
     }
@@ -889,6 +920,7 @@ impl Screen {
 
     pub(super) fn sync_context(&mut self, agent: &Agent) {
         self.btw.bind(agent);
+        self.attach.vision = agent.vision;
         self.max_context = agent.max_context_tokens();
         self.est_tokens = agent.calibrated_est_tokens();
         self.compactions = agent.context_stats().compactions;
@@ -1040,7 +1072,8 @@ async fn tui_inner(
             panel.refresh_agents(&screen.workers, screen.busy);
             panel.refresh(&screen.todos, sess.jobs.as_deref());
         }
-        screen.mentions.refresh(&screen.cwd, &screen.input, bg_tx);
+        screen.refresh_mentions(bg_tx);
+        screen.refresh_attachments(bg_tx);
         screen.refresh_recent_sessions(bg_tx);
         screen.btw.poll();
         if !screen.has_contextual_keys() {
@@ -1166,7 +1199,8 @@ async fn tui_inner(
 
             Some(done) = background.recv() => {
                 match done {
-                    BackgroundEvent::DirectoryRead(id, entries) => screen.mentions.finish(id, entries),
+                    BackgroundEvent::AttachmentReady=>{},
+                    BackgroundEvent::DirectoryRead(id, entries) => screen.finish_mentions(id, entries),
                     BackgroundEvent::BranchReady(branch) => {
                         screen.git_branch = branch;
                         next_branch_check = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(10));
@@ -1439,6 +1473,7 @@ async fn tui_inner(
                     if panel.event(event,&screen.keymap,screen.theme) { screen.doctor=None; }
                     return CtEvent::FocusGained;
                 }
+                if screen.attachment_event(&event,bg_tx){return CtEvent::FocusGained;}
                 let escape=matches!(&event,CtEvent::Key(k) if k.code==KeyCode::Esc && k.kind==KeyEventKind::Press);
                 let input = matches!(&event, CtEvent::Key(k) if k.kind != KeyEventKind::Release)
                     || matches!(event, CtEvent::Paste(_) | CtEvent::Mouse(_));
@@ -1515,7 +1550,7 @@ async fn tui_inner(
                     }
                     if screen.has_approval() && screen.approval_draft_focus && screen.delivery.choice.is_some()
                         && key.code==KeyCode::Enter && key.modifiers.is_empty() && key.kind==KeyEventKind::Press {
-                        if let Some(text)=screen.input.submit() {screen.route_draft(text,current_cancel.as_deref());}
+                        if let Some(text)=screen.submit_draft() {screen.route_draft(text,current_cancel.as_deref());}
                         continue;
                     }
 
@@ -1639,6 +1674,11 @@ async fn tui_inner(
                                         if panel.editor.is_some() && key.code == KeyCode::Esc {
                                             // Surface the explicit resume/review action after cancelling.
                                             screen.menu_keys = true;
+                                        }
+                                        if key.code==KeyCode::Enter && key.modifiers.is_empty() && !panel.choosing_file(){
+                                            if let Some(input)=panel.editor.as_ref(){
+                                                if let Err(error)=input.attachments.check(screen.attach.vision){screen.flash(error);continue}
+                                            }
                                         }
                                         close = panel.key(key, &mut screen.queued, &mut screen.queue_paused);
                                         if panel.editor.is_none() && (matches!(key.code, KeyCode::Char('p') | KeyCode::Delete | KeyCode::Enter)
@@ -2187,7 +2227,7 @@ async fn tui_inner(
                         KeyCode::Down if key.modifiers == KeyModifiers::ALT && screen.queue_paused
                             && !screen.queued.is_empty() && !screen.input.is_command() => {
                             if key.kind == KeyEventKind::Press {
-                                if let Some(text) = screen.input.submit() { screen.enqueue(text); }
+                                if let Some(text) = screen.submit_draft() { screen.enqueue(text); }
                             }
                         }
                         KeyCode::Enter => {
@@ -2202,7 +2242,7 @@ async fn tui_inner(
                                 });
                                 continue;
                             }
-                            let Some(text) = screen.input.submit() else {continue;};
+                            let Some(text) = screen.submit_draft() else {continue;};
                             let task = if command {
                                 if !text.split_whitespace().next().is_some_and(|v|v.eq_ignore_ascii_case("/btw")) {
                                     screen.record_input(&text, true);
@@ -2247,7 +2287,7 @@ async fn tui_inner(
                                     sess.model.as_deref(),
                                 );
                             } else {
-                                screen.input.complete_path();
+                                screen.reopen_mentions();
                             }
                         }
                         KeyCode::Home if key.modifiers == KeyModifiers::CONTROL => {

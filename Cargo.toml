@@ -36,6 +36,10 @@ name = "kazi"
 path = "src/main.rs"
 
 [dependencies]
+ignore = "0.4"
+image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+base64 = "0.22"
+arboard = "3.6"
 tokio = { version = "1", features = ["full"] }
 # rustls-tls: pure-Rust TLS stack so the same build works on windows-gnu/msvc and linux
 reqwest = { version = "0.12", default-features = false, features = [

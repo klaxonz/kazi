@@ -169,6 +169,7 @@ impl Screen {
             return;
         }
         self.draw_workspace(f);
+        self.draw_attachments(f);
         if self.contextual_keys {
             self.context_help(f);
         }
@@ -922,7 +923,8 @@ impl Screen {
         }));
         menu.paint(f, theme);
         let width = usize::from(list_area.width);
-        let file_list = self.mentions.choices(&self.input).is_some();
+        let files = self.mentions.choices(&self.input);
+        let file_list = files.is_some();
         let label = if file_list {
             "Files"
         } else if self.argument_menu().is_some() {
@@ -968,8 +970,11 @@ impl Screen {
             .skip(first)
             .take(shown)
             .map(|(index, (cmd, help))| {
-                let label = if file_list {
-                    cmd.strip_prefix('@').unwrap_or(cmd)
+                let file_label;
+                let label = if let Some(files) = files {
+                    file_label =
+                        super::mentions::label(cmd, files, name_width, theme.glyphs.ellipsis);
+                    &file_label
                 } else {
                     cmd
                 };

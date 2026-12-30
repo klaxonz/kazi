@@ -103,7 +103,7 @@ enum View {
     Edit {
         id: u64,
         rename: bool,
-        input: Input,
+        input: Box<Input>,
     },
     Review {
         id: u64,
@@ -333,7 +333,7 @@ impl Dashboard {
                 let Some(i) = form.field() else { return };
                 (&mut form.fields[i], i == PROMPT)
             }
-            View::Edit { input, rename, .. } => (input, !*rename),
+            View::Edit { input, rename, .. } => (input.as_mut(), !*rename),
             _ => return,
         };
         let clean = sanitize_terminal(&value);
@@ -556,7 +556,7 @@ impl Dashboard {
                         self.view = View::Edit {
                             id,
                             rename,
-                            input: input(if rename { &row.title } else { "" }),
+                            input: Box::new(input(if rename { &row.title } else { "" })),
                         };
                     }
                     Char('a') => {

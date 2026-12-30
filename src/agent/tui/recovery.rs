@@ -501,7 +501,7 @@ impl Screen {
             if self.input.retry_id != Some(id) {
                 return None;
             }
-            let text = self.input.submit()?;
+            let text = self.submit_draft()?;
             self.state.retry_parent = Some(id);
             return Some(text);
         }

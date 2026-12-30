@@ -107,7 +107,9 @@ def long_draft(chat, posts):
     assert prompts(posts) == before
     chat.step(F9, "12 lines")
     chat.step(ENTER, "12 lines", "Expand", missing=["■", "F8 show paste", "item-12"])
-    chat.click("Expand", "item-06", "Latest")
+    chat.click("Expand", "item-05", "Latest")
+    # The stashed draft hint occupies a row. Read into the expanded turn.
+    chat.step("\x1b[<65;18;24M", "item-06", "Latest")
     chat.click("Latest", "item-12", "Collapse")
     state(chat, "", [])
     assert prompts(posts) == [*before, "a" + block + "b"]

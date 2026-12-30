@@ -13,6 +13,7 @@
 
 mod agents;
 mod approval;
+mod attach;
 mod btw;
 mod clipboard;
 mod commands;
@@ -323,6 +324,7 @@ struct Screen {
     cmd_sel: std::cell::Cell<usize>,
     hints_hidden: bool,
     mentions: mentions::Mentions,
+    attach: attach::Panel,
     /// Whether the adaptive right-hand workspace sidebar is enabled on wide screens.
     sidebar: bool,
     sidebar_folds: render::SidebarFolds,
@@ -473,6 +475,7 @@ impl Screen {
             cmd_sel: std::cell::Cell::new(0),
             hints_hidden: false,
             mentions: Default::default(),
+            attach: Default::default(),
             sidebar: false,
             sidebar_folds: Default::default(),
             sidebar_jobs: Vec::new(),

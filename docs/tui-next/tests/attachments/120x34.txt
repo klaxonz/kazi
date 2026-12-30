@@ -1,0 +1,105 @@
+=== 120x34 · dark · Nested filename ===
+   K   reading                                                                                                      F1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    Files                                                                                           Tab fill · 1 / 1
+
+    ❯ src/settings.rs
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.8% ━────────────────┃──── 60k ─╮
+  ╰─ 检查 @settings                                                                                                 ─╯
+=== 120x34 · dark · Source ===
+  Attachments   1 / 1   ↑ ↓ select
+  > 1  @src/settings.rs  Ready
+
+       1  MARK_ONE
+       2  MARK_TWO
+       3  MARK_THREE
+       4  MARK_FOUR
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  s Lines   r Reload   d Remove   Enter Done
+=== 120x34 · dark · Selected lines ===
+  Attachments   1 / 1   ↑ ↓ select
+  > 1  @src/settings.rs:2-3  Ready
+
+       2  MARK_TWO
+       3  MARK_THREE
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  s Lines   r Reload   d Remove   Enter Done

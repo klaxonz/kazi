@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::VecDeque;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -9,6 +10,7 @@ use ratatui::Frame;
 use unicode_width::UnicodeWidthStr;
 
 use super::super::input::Input;
+use super::super::mentions::{self, Mentions};
 use super::super::state::FollowUp;
 use super::super::state::Progress;
 use super::super::theme::sanitize_terminal;
@@ -20,7 +22,11 @@ use super::{draw_shortcuts, Hit};
 pub struct Queue {
     pub cursor: usize,
     pub editor: Option<Input>,
-    pub budget: std::cell::Cell<usize>,
+    pub budget: Cell<usize>,
+    pub(in crate::agent::tui) files: Mentions,
+    pub(in crate::agent::tui) file_index: Cell<usize>,
+    pub(in crate::agent::tui) files_hidden: bool,
+    pub(in crate::agent::tui) file_hit: Cell<Option<(Rect, usize)>>,
     pub removed: Vec<(usize, FollowUp)>,
 }
 
@@ -28,6 +34,7 @@ impl Queue {
     pub(in crate::agent::tui) fn editing_item(index: usize, item: &FollowUp) -> Self {
         let mut editor = Input::default();
         editor.text.clone_from(&item.text);
+        editor.attachments = item.attachments.clone();
         editor.cursor = editor.chars_len();
         Self {
             cursor: index,
@@ -36,11 +43,69 @@ impl Queue {
         }
     }
 
+    fn choices(&self) -> Option<&[String]> {
+        if self.files_hidden {
+            return None;
+        }
+        self.files.choices(self.editor.as_ref()?)
+    }
+
+    pub(in crate::agent::tui) fn choosing_file(&self) -> bool {
+        self.choices().is_some()
+    }
+
+    fn choose_file(&mut self, key: KeyEvent) -> bool {
+        let Some(rows) = self.choices() else {
+            return false;
+        };
+        let count = rows.len();
+        let current = self.file_index.get().min(count - 1);
+        let plain = key.modifiers.is_empty();
+        match key.code {
+            KeyCode::Esc if plain => {
+                self.files_hidden = true;
+                self.file_hit.set(None);
+                return true;
+            }
+            KeyCode::Enter if plain => {}
+            KeyCode::Right
+                if plain
+                    && self
+                        .editor
+                        .as_ref()
+                        .is_some_and(|e| e.cursor == e.chars_len()) => {}
+            KeyCode::Tab if plain && count == 1 => {}
+            KeyCode::Tab | KeyCode::Down if plain => {
+                self.file_index.set((current + 1) % count);
+                return true;
+            }
+            _ if (plain && key.code == KeyCode::Up) || super::super::shortcuts::backtab(key) => {
+                self.file_index.set((current + count - 1) % count);
+                return true;
+            }
+            _ => return false,
+        }
+        if key.kind == KeyEventKind::Press {
+            let row = rows[current].clone();
+            if let Some(editor) = &mut self.editor {
+                editor.insert_mention(&row);
+            }
+        }
+        self.file_index.set(0);
+        self.file_hit.set(None);
+        true
+    }
+
     // Drawing and mouse hit testing must use the same actions, including
     // boundaries where only one direction of movement is possible.
     fn actions(&self, screen: &Screen) -> Vec<&'static str> {
         if let Some(input) = &self.editor {
-            let mut actions = vec![if input.text.trim().is_empty() {
+            if self.choosing_file() {
+                return vec!["Enter insert · Tab next · Esc hide"];
+            }
+            let mut actions = vec![if input.text.trim().is_empty()
+                && input.attachments.shots.is_empty()
+            {
                 "Ctrl+J new line · Esc cancel"
             } else {
                 "Enter save · Ctrl+J new line · Esc cancel"
@@ -101,6 +166,16 @@ impl Queue {
     }
 
     pub fn shortcut(&self, hit: Hit, position: Position, screen: &Screen) -> Option<KeyEvent> {
+        if let Some((area, start)) = self
+            .file_hit
+            .get()
+            .filter(|(area, _)| area.contains(position))
+        {
+            let index = start + usize::from(position.y - area.y);
+            self.choices()?.get(index)?;
+            self.file_index.set(index);
+            return Some(KeyCode::Enter.into());
+        }
         ui::shortcut_event(
             hit.footer,
             screen.theme,
@@ -132,6 +207,9 @@ impl Queue {
         if key.kind == KeyEventKind::Release {
             return false;
         }
+        if self.choose_file(key) {
+            return false;
+        }
         if let Some(input) = self.editor.as_mut() {
             match key.code {
                 KeyCode::Esc => {
@@ -144,12 +222,26 @@ impl Queue {
                 KeyCode::Enter
                     if key.kind == KeyEventKind::Press
                         && key.modifiers.is_empty()
-                        && !input.text.trim().is_empty() =>
+                        && (!input.text.trim().is_empty()
+                            || !input.attachments.shots.is_empty()) =>
                 {
                     let Some(item) = tasks.get_mut(self.cursor) else {
                         return false;
                     };
-                    if item.text != input.text {
+                    if input.text.trim().is_empty() {
+                        input.text = "See attached images.".into();
+                    }
+                    let shots = &input.attachments.shots;
+                    let changed = item.screenshots != shots.len()
+                        || item
+                            .attachments
+                            .shots
+                            .iter()
+                            .zip(shots)
+                            .any(|(a, b)| !std::sync::Arc::ptr_eq(a, b));
+                    item.attachments = input.attachments.clone();
+                    item.screenshots = item.attachments.shots.len();
+                    if changed || item.text != input.text {
                         item.text = std::mem::take(&mut input.text);
                         item.progress = Progress::Pending;
                         item.edited_from = item.last_attempt.take().or(item.edited_from);
@@ -160,8 +252,14 @@ impl Queue {
                 KeyCode::F(8) if key.kind == KeyEventKind::Press => {
                     input.toggle_fold();
                 }
-                KeyCode::Tab if key.modifiers.is_empty() => input.complete_path(),
+                KeyCode::Tab if key.modifiers.is_empty() => self.files_hidden = false,
                 _ => input.edit_key(key, self.budget.get().max(1), false),
+            }
+            if self.editor.is_none() {
+                self.files = Mentions::default();
+                self.files_hidden = false;
+                self.file_index.set(0);
+                self.file_hit.set(None);
             }
             return false;
         }
@@ -269,6 +367,7 @@ fn edit_cancel_reorder_pause_resume_and_remove() {
 }
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue) -> Option<Hit> {
+    panel.file_hit.set(None);
     let theme = screen.theme;
     let count = screen.queued.len();
     if area.width < 12 || area.height < 4 {
@@ -327,7 +426,31 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, screen: &Screen, panel: &Queue
             footer: actions.len() as u16,
         },
     );
-    let list = page.list;
+    let mut list = page.list;
+    if let Some(files) = panel.choices().filter(|_| list.height >= 3) {
+        let height = (files.len() as u16).min(6).min(list.height - 2);
+        let area = ui::bottom(list, height + 1);
+        list.height -= area.height;
+        let index = panel.file_index.get().min(files.len() - 1);
+        let (first, shown) = ui::window(index, files.len(), height as usize);
+        let count = format!("{} / {}", index + 1, files.len());
+        ui::section(
+            frame,
+            ui::inset(ui::row(area, 0), 1),
+            theme,
+            "Files",
+            &count,
+        );
+        let choices = ui::band(area, 1, shown as u16);
+        let width = usize::from(choices.width);
+        let room = width.saturating_sub(4);
+        for (offset, file) in files.iter().skip(first).take(shown).enumerate() {
+            let label = mentions::label(file, files, room, theme.glyphs.ellipsis);
+            let line = ui::list_row(&label, "", room, first + offset == index, width, theme);
+            frame.render_widget(line, ui::row(choices, offset as u16));
+        }
+        panel.file_hit.set(Some((choices, first)));
+    }
     let width = page.detail.width.max(6);
     let editor = panel.editor.as_ref().map(|input| {
         let budget = usize::from(list.width.saturating_sub(5)).max(1);
@@ -527,6 +650,80 @@ fn editing_a_failed_item_only_resets_the_attempt_after_a_real_change() {
     assert_eq!(screen.queued[1].progress, Progress::Pending);
     assert_eq!(screen.queued[1].last_attempt, None);
     assert!(paused);
+}
+
+#[test]
+fn queue_file_chooser_uses_the_clicked_path_and_does_not_save_on_selection() {
+    use crate::agent::tui::tests::{frame_rows, test_screen};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    for (width, height) in [(40, 16), (80, 24), (120, 34)] {
+        let mut screen = test_screen();
+        screen.enqueue("检查 @settings".into());
+        let mut panel = Queue::editing_item(0, &screen.queued[0]);
+        panel.files.sample(
+            panel.editor.as_ref().unwrap(),
+            &["a/settings.rs", "测试 文件/settings.rs"],
+        );
+        let press = |panel: &mut Queue, screen: &mut Screen, code| {
+            panel.key(
+                KeyEvent::new(code, KeyModifiers::NONE),
+                &mut screen.queued,
+                &mut screen.queue_paused,
+            );
+        };
+        press(&mut panel, &mut screen, KeyCode::Down);
+        assert_eq!(panel.file_index.get(), 1);
+        press(&mut panel, &mut screen, KeyCode::Esc);
+        assert!(!panel.choosing_file() && panel.editor.is_some());
+        press(&mut panel, &mut screen, KeyCode::Tab);
+        assert!(panel.choosing_file());
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut hit = None;
+        terminal
+            .draw(|frame| {
+                hit = draw(frame, frame.area(), &screen, &panel);
+            })
+            .unwrap();
+        let rows = frame_rows(&terminal);
+        let y = rows
+            .iter()
+            .position(|r| r.contains("测试 文件/settings.rs"))
+            .unwrap();
+        let x = rows[y][..rows[y].find("测试").unwrap()].width();
+        let click = panel
+            .shortcut(hit.unwrap(), Position::new(x as u16, y as u16), &screen)
+            .unwrap();
+        assert_eq!(click.code, KeyCode::Enter);
+        panel.key(click, &mut screen.queued, &mut screen.queue_paused);
+        let expected = "检查 @\"测试 文件/settings.rs\" ";
+        assert_eq!(panel.editor.as_ref().unwrap().text, expected);
+        assert_eq!(screen.queued[0].text, "检查 @settings");
+        press(&mut panel, &mut screen, KeyCode::Enter);
+        assert!(panel.editor.is_none());
+        assert_eq!(screen.queued[0].text, expected);
+    }
+}
+
+#[test]
+fn queue_saves_attachment_changes_independently_of_text() {
+    let mut queue = VecDeque::from([FollowUp::from("Review")]);
+    queue[0].attachments.restore(2);
+    queue[0].screenshots = 2;
+    let key = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let mut paused = true;
+    let mut panel = Queue::editing_item(0, &queue[0]);
+    let input = panel.editor.as_mut().unwrap();
+    input.attachments.shots.remove(0);
+    assert_eq!(queue[0].attachments.shots.len(), 2);
+    panel.key(key, &mut queue, &mut paused);
+    assert_eq!(queue[0].screenshots, 1);
+    assert_eq!(queue[0].attachments.shots.len(), 1);
+    panel.key(key, &mut queue, &mut paused);
+    panel.editor.as_mut().unwrap().set_text(String::new());
+    panel.key(key, &mut queue, &mut paused);
+    assert_eq!(queue[0].text, "See attached images.");
+    assert_eq!(queue[0].screenshots, 1);
 }
 
 #[test]

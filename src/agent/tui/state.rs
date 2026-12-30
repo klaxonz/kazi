@@ -92,6 +92,10 @@ impl Progress {
 
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub(super) struct FollowUp {
+    #[serde(skip)]
+    pub attachments: super::attach::Review,
+    #[serde(default)]
+    pub screenshots: usize,
     pub text: String,
     pub target: Option<Target>,
     pub progress: Progress,
@@ -115,6 +119,8 @@ impl From<&str> for FollowUp {
 struct SavedQueue<T, S, R> {
     items: T,
     draft: S,
+    #[serde(default)]
+    screenshots: (usize, usize),
     #[serde(skip_serializing_if = "Option::is_none")]
     stashed: Option<(S, usize)>,
     cursor: usize,
@@ -362,6 +368,13 @@ impl Screen {
                 self.input.text = saved.draft;
                 self.input.set_cursor(saved.cursor);
                 self.input.load_stash(saved.stashed);
+                self.input.attachments.restore(saved.screenshots.0);
+                if let Some(stash) = &mut self.input.stash {
+                    stash.attachments.restore(saved.screenshots.1);
+                }
+                for item in &mut self.queued {
+                    item.attachments.restore(item.screenshots)
+                }
                 // The in-memory interrupted form differs from an on-disk
                 // running record. Navigation alone must never publish it.
                 self.state.queue_baseline =
@@ -461,6 +474,14 @@ impl Screen {
         document(SavedQueue {
             items: &self.queued,
             draft,
+            screenshots: (
+                self.input.original_draft().attachments.shots.len(),
+                self.input
+                    .original_draft()
+                    .stash
+                    .as_deref()
+                    .map_or(0, |s| s.attachments.shots.len()),
+            ),
             stashed: self.input.stashed_draft(),
             cursor,
             running: self.state.inflight.as_ref().or(self.state.direct.as_ref()),
@@ -707,7 +728,7 @@ impl Screen {
             && !self.input.is_command()
             && !self.input.previewing()
             && !self.input.has_parked_draft()
-            && !self.input.text.trim().is_empty()
+            && (!self.input.text.trim().is_empty() || !self.input.attachments.shots.is_empty())
             && self.queued.front().is_some_and(|item| {
                 item.progress == Progress::Pending
                     && item
@@ -722,7 +743,7 @@ impl Screen {
             self.flash("Check the draft and waiting messages in /queue first");
             return;
         }
-        if let Some(text) = self.input.submit() {
+        if let Some(text) = self.submit_draft() {
             self.enqueue(text);
             self.queued.rotate_right(1);
         }
@@ -732,7 +753,10 @@ impl Screen {
         if self.cancelling {
             self.queue_paused = true;
         }
+        let attachments = std::mem::take(&mut self.attach.outgoing);
         self.queued.push_back(FollowUp {
+            screenshots: attachments.shots.len(),
+            attachments,
             text,
             target: Some(self.target()),
             ..Default::default()
@@ -850,6 +874,7 @@ impl Screen {
     pub(super) fn record_direct_task(&mut self, text: &str) {
         if self.state.enabled && self.state.inflight.is_none() {
             self.state.direct = Some(FollowUp {
+                screenshots: self.attach.direct_images,
                 text: text.into(),
                 progress: Progress::Running,
                 target: Some(self.target()),

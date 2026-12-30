@@ -32,6 +32,7 @@ enum EditKind {
 /// (Ctrl+←/→), and an undo stack (Ctrl+Z / Ctrl+Y).
 #[derive(Debug, Clone, Default)]
 pub(super) struct Input {
+    pub(super) attachments: super::attach::Review,
     pub(super) text: String,
     /// caret position in CHARS (not bytes); always <= char count
     pub(super) cursor: usize,
@@ -42,7 +43,7 @@ pub(super) struct Input {
     /// `Some(i)` while browsing history; the live draft is stashed meanwhile.
     hist_pos: Option<usize>,
     original: Option<Box<Self>>,
-    stash: Option<Box<Self>>,
+    pub(super) stash: Option<Box<Self>>,
     block: Option<Block>,
     pub(super) expanded: bool,
     // Display width and desired column for consecutive vertical movements.
@@ -248,9 +249,10 @@ impl Input {
     /// caret next to the inserted file, even in a multi-line draft.
     pub(super) fn insert_mention(&mut self, path: &str) {
         let end = self.byte_of(self.cursor);
-        let start = self.text[..end]
-            .trim_end_matches(|c: char| !c.is_whitespace())
-            .len();
+        let Some(raw) = super::mentions::token(self) else {
+            return;
+        };
+        let start = end - raw.len();
         let tail = &self.text[end..];
         let skip = tail.chars().next().is_some_and(char::is_whitespace);
         let space = !path.ends_with(['/', '\\']) && tail.is_empty();
@@ -285,7 +287,7 @@ impl Input {
         self.parked.is_some()
     }
 
-    fn original_draft(&self) -> &Self {
+    pub(super) fn original_draft(&self) -> &Self {
         self.parked
             .as_deref()
             .or(self.original.as_deref())
@@ -305,7 +307,9 @@ impl Input {
     }
 
     pub(super) fn has_unsent(&self) -> bool {
-        !self.saved_draft().0.is_empty() || self.stashed_draft().is_some()
+        !self.original_draft().attachments.shots.is_empty()
+            || !self.saved_draft().0.is_empty()
+            || self.stashed_draft().is_some()
     }
 
     pub(super) fn load_stash(&mut self, saved: Option<(String, usize)>) {
@@ -323,13 +327,13 @@ impl Input {
         if self.has_parked_draft() || self.previewing() {
             return Err("Press Esc to restore the draft first");
         }
-        if self.text.is_empty() && self.stash.is_none() {
+        if self.text.is_empty() && self.attachments.shots.is_empty() && self.stash.is_none() {
             return Err("No draft to stash");
         }
         let mut other = self.stash.take().unwrap_or_default();
         std::mem::swap(&mut self.history, &mut other.history);
         std::mem::swap(self, &mut other);
-        if !other.text.is_empty() {
+        if !other.text.is_empty() || !other.attachments.shots.is_empty() {
             self.stash = Some(other);
         }
         self.break_group();
@@ -346,6 +350,7 @@ impl Input {
     }
 
     pub(super) fn clear(&mut self) {
+        self.attachments = Default::default();
         self.parked = None;
         self.retry_id = None;
         self.text.clear();
@@ -706,6 +711,9 @@ impl Input {
     }
 
     pub(super) fn submit(&mut self) -> Option<String> {
+        if self.text.trim().is_empty() && !self.attachments.shots.is_empty() {
+            self.text = "See attached images.".into();
+        }
         if self.text.trim().is_empty() {
             return None;
         }
@@ -767,15 +775,6 @@ impl Input {
             self.hist_pos = Some(p + 1);
             self.text.clone_from(&self.history[p + 1].text);
             self.end();
-        }
-    }
-
-    pub(super) fn complete_path(&mut self) {
-        let pos = self.byte_of(self.cursor);
-        if let Some(done) = crate::agent::console::complete_at_path(&self.text, pos) {
-            let tail = self.chars_len() - self.cursor;
-            self.set_text(done);
-            self.set_cursor(self.chars_len().saturating_sub(tail));
         }
     }
 

@@ -3,7 +3,9 @@ use std::io::Write;
 use super::Screen;
 
 mod diagnostics;
+mod images;
 pub(super) use diagnostics::diagnose;
+pub(super) use images::{paste_image, preview_image, ImagePreview};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Diagnosis {

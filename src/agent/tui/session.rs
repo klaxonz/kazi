@@ -53,6 +53,7 @@ impl Screen {
         self.git_branch = None;
         self.customs = crate::agent::custom::discover(&a.ctx.cwd);
         self.mentions = Default::default();
+        self.attach = Default::default();
         self.recent_sessions = Default::default();
         self.hidden_chat = false;
         self.pending_switch = None;

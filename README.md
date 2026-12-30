@@ -252,7 +252,9 @@ Chat and `run` share the same engine and sessions.
   wrapping. `/diff [n]` opens a patch. In a patch, `[` and `]` move between
   files and `{` and `}` move between hunks. Press `n` to toggle line numbers
   in code and patches.
-- **Reference a file.** Type `@` and a local path prefix. Choose with `↑/↓` or `Tab`/`Shift+Tab`, then press `Enter` to insert it. Select a directory to continue inside it. `Esc` hides the list and keeps the draft. References are separated by whitespace.
+- **Reference a file.** Type `@settings` to search project files by name, relative path and recent use. Use `↑/↓`, `Enter` or click a match. `Esc` hides the list. Type `@src/main.rs:30-80` for inclusive lines or `@"文 档/settings.rs":2-3` for a name with spaces. The picker and loader honor ignore rules and refuse links and paths outside the project. Each excerpt is capped at 64 KiB **after** selecting lines.
+- **Review attachments.** Press `Alt+I` or click the attachment summary. Choose an item with `↑/↓`. For text use `s` and enter a range, or click the first and last line. An empty range restores the whole-file preview. `PgUp/PgDn` scroll, `d` removes, `r` reloads and `Esc` returns. If a file changed after review, reload it and check again. Fix or remove failed attachments before sending.
+- **Paste screenshots.** Use `Ctrl+V` in the message or queue editor if your terminal delivers that key. Path references like `@shot.png` also work. Review the dimensions and thumbnail of each image. Clipboard screenshots follow file references in paste order. Reloading a screenshot reads the current clipboard. Draft and queue recovery remember the image count only. Paste again or remove expired images after restarting. Sent images become part of the conversation. The limit is 5 MiB per image, 16 screenshots and 32 distinct file selections per message.
 - **Look up a command while writing.** Press `Ctrl+K`, type to filter, then press
   `Tab` to put the command in the editor. Add arguments before running it.
   An unfinished message returns with its caret when you run the command or
