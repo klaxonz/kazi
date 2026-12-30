@@ -116,14 +116,24 @@ impl Screen {
         let turn = format!("Turn {number}");
         let key = if self.browse.get() { "p" } else { "Alt+P" };
         let mut action = format!("{key} Back to question");
-        if action.width() + turn.width() + 2 > bar.room(true) {
+        let goal_room = if self.goal.is_some() { 16 } else { 0 };
+        if action.width() + turn.width() + 2 + goal_room > bar.room(true) {
             action = format!("{key} Back");
+        }
+        if goal_room > 0 && action.width() + turn.width() + goal_room > bar.room(true) {
+            action = key.to_owned();
         }
         bar.place(
             Line::styled(action, theme.key_style().add_modifier(Modifier::BOLD)),
             Some(Action::OriginalQuestion(index)),
             true,
         );
+        // A long result replaces the usual session header. Keep the goal
+        // accessible without losing this turn's back target or shortcut.
+        let available = bar.room(true).saturating_sub(turn.width() + 2);
+        if let Some(progress) = self.goal_heading(available.min(30)) {
+            bar.place(progress, Some(Action::Command("goal")), true);
+        }
         if area.width >= 40 && bar.room(false) >= turn.width() + 10 {
             bar.place(Line::from(ui::tag(theme, "K", theme.accent)), None, false);
         }

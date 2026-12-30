@@ -223,6 +223,9 @@ impl Screen {
             !self.state.persist_queue && (!self.queued.is_empty() || self.input.has_unsent());
         self.cwd = agent.ctx.cwd.display().to_string();
         self.current_task = 0;
+        self.goal = None;
+        self.goal_active = false;
+        self.goal_launch = false;
         self.state = State {
             enabled: true,
             ..State::default()
@@ -234,6 +237,12 @@ impl Screen {
                     .and_then(|bytes| session::decode(bytes).ok())
                 {
                     self.state.title = file.meta.title;
+                    if let Some(mut goal) = file.meta.goal {
+                        if goal.state == crate::agent::goal::State::Running {
+                            goal.pause("Interrupted · inspect the workspace and previous effects before resuming");
+                        }
+                        self.goal = Some(std::sync::Arc::new(std::sync::Mutex::new(goal)));
+                    }
                     if agent.history.msgs != file.messages
                         || file
                             .meta
@@ -484,11 +493,13 @@ impl Screen {
             .as_deref()
             .map(session::decode)
             .transpose()?;
+        let goal = self.goal.as_ref().map(|g| g.lock().unwrap().clone());
         let chat = agent.is_some_and(|a| match &previous {
             Some(f) => {
                 f.messages != a.history.msgs
                     || f.meta.title != self.state.title
                     || f.meta.context != a.context_state()
+                    || f.meta.goal != goal
             }
             None => force || !a.history.msgs.is_empty() || self.state.persist_queue || tasks,
         });
@@ -541,6 +552,7 @@ impl Screen {
             }
             meta.title = self.state.title.clone();
             meta.context = a.context_state();
+            meta.goal = goal;
             meta.project = Some(a.ctx.cwd.display().to_string());
             let bytes = session::encode(&session::SessionFile {
                 version: session::SESSION_VERSION,
@@ -730,6 +742,10 @@ impl Screen {
 
     pub(super) fn retry_task(&mut self, id: u64, switch_model: bool) -> Option<String> {
         let receipt = self.transcript.task_receipt(id)?;
+        if receipt.audit.goal_mode {
+            self.flash("Review /goal · use /goal resume for paused work");
+            return None;
+        }
         if receipt.audit.rewound {
             self.flash("This task was rewound. Enter a new prompt.");
             return None;

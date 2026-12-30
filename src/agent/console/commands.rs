@@ -150,6 +150,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Toggle,
     },
     CmdSpec {
+        name: "/goal",
+        args: "[objective|status|pause|resume|add <text>|stop]",
+        help: "work toward verified conditions or inspect the current goal",
+        arg: ArgKind::Topic,
+    },
+    CmdSpec {
         name: "/allow",
         args: "[history|add|revoke|clear]",
         help: "inspect permissions, audit decisions or manage rules",
@@ -544,6 +550,19 @@ pub fn help_for_with(arg: &str, customs: &[custom::CustomCommand]) -> Option<Str
     } else {
         format!("/{}", arg.trim())
     };
+    if verb == "/goal" {
+        return Some(
+            [
+                "/goal <objective> · include acceptance checks and constraints",
+                "/goal · inspect progress, evidence and next steps",
+                "/goal pause · interrupt work and keep progress",
+                "/goal add <text> · add requirements and pause for review",
+                "/goal resume · continue with the remaining budget",
+                "/goal stop · end this goal without undoing prior changes",
+            ]
+            .join("\n"),
+        );
+    }
     if verb == "/model" {
         return Some(
             [
@@ -645,6 +664,9 @@ pub fn arg_completions(
             current_model.unwrap_or_default()
         )),
         "/output" => vec!["default".into()],
+        "/goal" => ["status", "pause", "resume", "add", "stop"]
+            .map(str::to_string)
+            .into(),
         "/thinking" => ["auto", "expanded", "hidden"].map(str::to_string).into(),
         "/details" => ["smart", "detailed", "compact", "hidden"]
             .map(str::to_string)
@@ -731,6 +753,7 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/keys"
             | "/todos"
             | "/plan"
+            | "/goal"
             | "/status"
             | "/usage"
             | "/context"

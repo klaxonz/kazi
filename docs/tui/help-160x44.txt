@@ -1,14 +1,14 @@
    K   fix-flaky-test                                                                                                                    📁 D:/tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                 
-  Commands                                                                                                                                               39/57  
+  Commands                                                                                                                                               39/58  
                                                                                                                                                                 
     /help [command]          F1  show commands and shortcuts                                                                                                    
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                                                
     /rewind [n]              go back to an earlier turn                                                                                                         
     /init [force]            write project guidance to KAZI.md                                                                                                  
-    /exit                    save and quit (Ctrl+C)                                                                                                             
-    /quit                    alias for /exit                                                                                                                    
+    /exit                    review stopping work before quitting                                                                                               
+    /quit                    review stopping work before quitting                                                                                               
     /new [name]              Ctrl+N  start a new session                                                                                                        
     /clear                   hide or restore this view without changing the chat                                                                                
     /compact [force|history|restore [number]]  summarize or restore earlier messages                                                                            
@@ -21,6 +21,7 @@
     /keys [set scope.action key|reset]  show or change shortcuts                                                                                                
     /todos                   inspect the live checklist and progress                                                                                            
     /plan [on|off]           review a proposal or toggle read-only planning                                                                                     
+    /goal [objective|status|pause|resume|add <text>|stop]  work toward verified conditions or inspect the current goal                                          
     /allow [history|add|revoke|clear]  inspect permissions, audit decisions or manage rules                                                                     
     /context                 inspect context usage                                                                                                              
     /jobs [id|kill <id>]     inspect or stop background jobs                                                                                                    
@@ -41,4 +42,3 @@
     /auth                    check the active API key source                                                                                                    
     /settings                F2  change settings                                                                                                                
     /theme [name]            preview a colour theme                                                                                                             
-    /dashboard               F11  manage parallel sessions                                                                                                      

@@ -74,6 +74,8 @@ impl ToolEffect {
                 | "use_skill"
                 | "mcp_resources"
                 | "mcp_prompts"
+                | "goal_check"
+                | "ask_user"
         )
     }
 
@@ -408,6 +410,10 @@ impl Screen {
             return self.next_queued_task();
         }
         let task = self.transcript.task_receipt(id)?;
+        if task.audit.goal_mode {
+            self.flash("Goal attempt · review /goal or use /goal resume");
+            return None;
+        }
         if task.audit.rewound || task.audit.superseded {
             self.flash(if task.audit.rewound {
                 "This task was rewound · view only"

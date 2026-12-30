@@ -1,14 +1,14 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
-  Commands                                                               20/70  
+  Commands                                                               20/75  
                                                                                 
     /help [command]          F1  show commands and shortcuts                    
     /undo [n|--all [n]|restore]  preview and restore files from this chat,      
                                  all chats or a backup                          
     /rewind [n]              go back to an earlier turn                         
     /init [force]            write project guidance to KAZI.md                  
-    /exit                    save and quit (Ctrl+C)                             
-    /quit                    alias for /exit                                    
+    /exit                    review stopping work before quitting               
+    /quit                    review stopping work before quitting               
     /new [name]              Ctrl+N  start a new session                        
     /clear                   hide or restore this view without changing the     
                              chat                                               

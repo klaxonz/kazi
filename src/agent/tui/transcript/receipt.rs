@@ -137,6 +137,8 @@ pub(in crate::agent::tui) struct TaskAudit {
     /// Kept for inspection after /rewind, never an implicit retry target.
     #[serde(default)]
     pub rewound: bool,
+    #[serde(default)]
+    pub goal_mode: bool,
     pub notes: Vec<String>,
     #[serde(default)]
     pub check_configured: bool,
@@ -491,7 +493,11 @@ impl TaskReceipt {
                 ));
             }
         }
-        if latest && self.status == TaskStatus::Cancelled && !self.audit.queued {
+        if latest
+            && self.status == TaskStatus::Cancelled
+            && !self.audit.queued
+            && !self.audit.goal_mode
+        {
             let label = "/retry edit";
             let start = super::text::spans_width(&spans) + separator.width();
             if start + label.len() <= width {
@@ -768,29 +774,38 @@ impl TaskReceipt {
     ) {
         let mut items = Vec::new();
         let failure = self.status.failure();
-        if self.check_failed() {
-            items.push(("Continue fix", ComposerAction::Command("retry continue")));
-            items.push(("Check output", ComposerAction::Command("retry check")));
-        } else if self.audit.has_text || !self.audit.tools.is_empty() {
-            items.push(("/retry continue", ComposerAction::Command("retry continue")));
-        }
-        if let Some((key, label)) = failure.and_then(Failure::recovery_command) {
-            if key != "retry edit" {
-                items.push((label, ComposerAction::Command(key)));
-            }
-            if key == "compact" {
-                items.push(("New chat", ComposerAction::Command("new")));
-            }
-        }
-        if self.pending_followup() {
-            items.push(("/retry only", ComposerAction::Command("retry")));
-            items.push(("/retry queue", ComposerAction::Command("retry queue")));
-            items.push(("/retry skip", ComposerAction::Command("retry skip")));
+        let retry = if self.audit.goal_mode {
+            ("/goal", ComposerAction::Command("goal"))
         } else {
-            items.push(("/retry", ComposerAction::Command("retry")));
-        }
-        if self.audit.queued || self.status != TaskStatus::Cancelled || width < 54 {
-            items.push(("/retry edit", ComposerAction::Command("retry edit")));
+            ("/retry", ComposerAction::Command("retry"))
+        };
+        if self.audit.goal_mode {
+            items.push(retry.clone());
+        } else {
+            if self.check_failed() {
+                items.push(("Continue fix", ComposerAction::Command("retry continue")));
+                items.push(("Check output", ComposerAction::Command("retry check")));
+            } else if self.audit.has_text || !self.audit.tools.is_empty() {
+                items.push(("/retry continue", ComposerAction::Command("retry continue")));
+            }
+            if let Some((key, label)) = failure.and_then(Failure::recovery_command) {
+                if key != "retry edit" {
+                    items.push((label, ComposerAction::Command(key)));
+                }
+                if key == "compact" {
+                    items.push(("New chat", ComposerAction::Command("new")));
+                }
+            }
+            if self.pending_followup() {
+                items.push(("/retry only", ComposerAction::Command("retry")));
+                items.push(("/retry queue", ComposerAction::Command("retry queue")));
+                items.push(("/retry skip", ComposerAction::Command("retry skip")));
+            } else {
+                items.push(("/retry", ComposerAction::Command("retry")));
+            }
+            if self.audit.queued || self.status != TaskStatus::Cancelled || width < 54 {
+                items.push(("/retry edit", ComposerAction::Command("retry edit")));
+            }
         }
         if self.audit.waiting > 0 {
             items.push(("/queue", ComposerAction::Command("queue")));
@@ -798,7 +813,7 @@ impl TaskReceipt {
         // At minimum widths keep short hit targets, even when no labels fit.
         if width < pad.len() + 16 {
             for (label, action) in [
-                ("/retry", ComposerAction::Command("retry")),
+                retry,
                 (
                     "Details",
                     failure.map_or(ComposerAction::TaskDetails(self.id), |_| {

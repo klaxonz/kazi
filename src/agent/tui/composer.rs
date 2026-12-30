@@ -404,6 +404,11 @@ impl Screen {
                 false,
             );
         }
+        if !page && !self.has_approval() {
+            if let Some(progress) = self.goal_heading(bar.room(true)) {
+                bar.place(progress, Some(Action::Command("goal")), true);
+            }
+        }
         let title_width = if location_in_editor || self.cwd.is_empty() {
             bar.room(false)
         } else {

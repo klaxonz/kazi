@@ -611,6 +611,43 @@ fn review_conflicts_stop_the_whole_selection_and_preserve_external_files() {
 }
 
 #[test]
+fn goals_are_local_to_one_chat_and_never_restart_on_open() {
+    use crate::agent::goal::{Goal, State};
+    let agent = stub_agent();
+    let mut s = named("goal-roundtrip");
+    s.restore_state(&agent);
+    let mut g = Goal::new("fix sync");
+    g.amend("keep public API");
+    g.rounds = 2;
+    g.spent = 0.4;
+    s.goal = Some(Arc::new(std::sync::Mutex::new(g)));
+    s.save_now(&agent).unwrap();
+    let mut other = named("goal-roundtrip");
+    other.restore_state(&agent);
+    assert!(!other.goal_launch && !other.busy && other.queued.is_empty());
+    let shared = other.goal.clone().unwrap();
+    {
+        let mut g = shared.lock().unwrap();
+        assert_eq!(g.state, State::Paused);
+        assert_eq!((g.rounds, g.spent), (2, 0.4));
+        assert!(g.report().contains("keep public API"));
+        g.stop();
+    }
+    other.save_now(&agent).unwrap();
+    s.restore_state(&agent);
+    assert_eq!(
+        s.goal.as_ref().unwrap().lock().unwrap().state,
+        State::Stopped
+    );
+    assert!(!s.goal_launch && s.next_queued_task().is_none());
+    let original = s.session_name.clone();
+    s.change_session(format!("{original}-empty"));
+    s.restore_state(&agent);
+    assert!(s.goal.is_none());
+    session::delete_exact(&original).unwrap();
+}
+
+#[test]
 fn interrupted_direct_task_recovers_only_with_persistence_and_never_runs_on_its_own() {
     let agent = stub_agent();
     let mut live = named("interrupted-direct");

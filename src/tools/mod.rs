@@ -766,6 +766,23 @@ pub fn call_summary(call: &ToolCall) -> String {
         "job_kill" => format!("#{}", a.get("id").and_then(Value::as_u64).unwrap_or(0)),
         "fetch_url" => clip_line(text("url"), 100),
         "use_skill" => clip_line(text("name"), 80),
+        "goal_check" => {
+            if let Some(reason) = a["blocked"].as_str() {
+                clip_line(&one_line(reason), 90)
+            } else {
+                let checks = a["checks"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                match checks {
+                    [check] => clip_line(
+                        &one_line(check["condition"].as_str().unwrap_or("Verification")),
+                        90,
+                    ),
+                    _ => format!("{} acceptance checks", checks.len()),
+                }
+            }
+        }
         "ask_user" => a["questions"][0]["question"]
             .as_str()
             .map(|question| clip_line(&one_line(question), 100))

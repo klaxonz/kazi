@@ -11,6 +11,8 @@ pub struct Metadata {
     pub active: u64,
     pub archived: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) goal: Option<crate::agent::goal::Goal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) context: Option<crate::agent::archive::ContextState>,
 }
 

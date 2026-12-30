@@ -214,8 +214,40 @@ async fn launch_task(
     task: String,
     retry: Option<usize>,
 ) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
+    let goal_launch = std::mem::take(&mut screen.goal_launch);
+    let launched = spawn_task(screen, cfg, slot, tx, task, retry, goal_launch).await;
+    if goal_launch && launched.is_none() {
+        if let Some(shared) = &screen.goal {
+            shared
+                .lock()
+                .unwrap()
+                .pause("Could not start · review the session and resume manually");
+        }
+    }
+    launched
+}
+
+async fn spawn_task(
+    screen: &mut Screen,
+    cfg: &crate::config::Config,
+    slot: &Arc<tokio::sync::Mutex<Option<Agent>>>,
+    tx: &tokio::sync::mpsc::UnboundedSender<Pump>,
+    task: String,
+    retry: Option<usize>,
+    goal_launch: bool,
+) -> Option<(tokio::task::JoinHandle<()>, Arc<AtomicBool>)> {
     let parent = screen.state.retry_parent.take();
     let continuing = std::mem::take(&mut screen.state.continuing);
+    if parent
+        .and_then(|id| screen.transcript.task_receipt(id))
+        .is_some_and(|r| r.audit.goal_mode)
+    {
+        screen.push_notice(
+            Level::Warn,
+            "Review /goal · use /goal resume for paused work",
+        );
+        return None;
+    }
     if screen.rewind_conflict {
         if screen.state.inflight.is_none() && screen.input.text.is_empty() {
             screen.input.set_text(task);
@@ -244,7 +276,7 @@ async fn launch_task(
     owned.capability_updates = screen.capability_updates.as_ref().map(|tx| tx.subscribe());
     // Reserve the ID before the first task, including when persistence is
     // enabled from the queue while the task owns the agent.
-    if screen.state.enabled && screen.state.snapshot.is_none() {
+    if screen.state.enabled && (screen.state.snapshot.is_none() || goal_launch) {
         if let Err(e) = screen.save_now(&owned) {
             slot.lock().await.replace(owned);
             if screen.state.inflight.is_none() {
@@ -274,6 +306,11 @@ async fn launch_task(
             return None;
         }
     }
+    screen.goal_active = goal_launch;
+    screen.goal_interrupt = false;
+    if goal_launch {
+        owned.goal = screen.goal.clone();
+    }
     owned.fallback_cfg = cfg.agent.auto_fallback.then(|| Arc::new(cfg.clone()));
     screen.current_task = id;
     let previous = parent
@@ -286,13 +323,14 @@ async fn launch_task(
     let previous_changes = previous
         .filter(|r| r.changes.is_some() && !r.undone)
         .map(|r| format!("Retained from #{} · {}", r.id, r.changes_label()));
-    if retry.is_none() {
+    if retry.is_none() && !goal_launch {
         if !continuing {
             screen.record_input(&task, false);
         }
         screen.record_direct_task(&goal);
     }
     screen.begin_task(if continuing { "Continue" } else { &task });
+    screen.audit.goal_mode = goal_launch;
     screen.audit.check_configured = cfg.agent.feedback_command.is_some();
     screen.last_task = Some(goal);
     screen.audit.retry_of = parent;
@@ -316,15 +354,18 @@ async fn launch_task(
     let cancel = owned.cancel_token();
     // An explicitly added side answer is quoted provider output. Its @paths
     // must not be interpreted as user-authorized file attachments on replay.
-    let (expanded, (images, image_notes)) =
-        if screen.planning.generated || task.starts_with("BTW question:\n") {
-            (task.clone(), (Vec::new(), Vec::new()))
-        } else {
-            (
-                crate::agent::expand_file_refs(&task, &owned.ctx.cwd),
-                crate::agent::expand_image_refs(&task, &owned.ctx.cwd),
-            )
-        };
+    let (expanded, (images, image_notes)) = if (goal_launch
+        && task.starts_with("Continue this goal from the recorded progress."))
+        || screen.planning.generated
+        || task.starts_with("BTW question:\n")
+    {
+        (task.clone(), (Vec::new(), Vec::new()))
+    } else {
+        (
+            crate::agent::expand_file_refs(&task, &owned.ctx.cwd),
+            crate::agent::expand_image_refs(&task, &owned.ctx.cwd),
+        )
+    };
     for note in &image_notes {
         screen.push_notice(Level::Warn, note.clone());
     }
@@ -350,6 +391,26 @@ async fn launch_task(
             task,
         );
         let out = crate::llm::retry::RETRY_STATUS.scope(retry_tx, task).await;
+        // Release the goal before returning this agent to ordinary chat.
+        if let Some(shared) = owned.goal.take() {
+            let mut goal = shared.lock().unwrap();
+            if goal.state == crate::agent::goal::State::Running {
+                let reason = match &out {
+                    Err(crate::agent::AgentError::Cancelled) => {
+                        "Interrupted · verify any unfinished effects before resuming".into()
+                    }
+                    Err(crate::agent::AgentError::RoundsExceeded(n)) => {
+                        format!("Round budget exhausted · {n} rounds")
+                    }
+                    Err(crate::agent::AgentError::BudgetExceeded { spent, budget }) => {
+                        format!("Cost budget exhausted · ${spent:.4} of ${budget:.4}")
+                    }
+                    Err(e) => crate::tools::clip_line(&e.to_string(), 240),
+                    Ok(_) => "Review pending checks".into(),
+                };
+                goal.pause(&reason);
+            }
+        }
         let epoch = checkpoint
             .and_then(|cp| cp.current_epoch())
             .filter(|epoch| Some(*epoch) != before);
@@ -916,6 +977,9 @@ async fn tui_inner(
                 let _ = tx.send(BackgroundEvent::BranchReady(workspace_branch(&cwd).await));
             });
         }
+        if std::mem::take(&mut screen.goal_interrupt) && screen.goal_active {
+            stop_current_task(screen, current_cancel.as_deref());
+        }
         screen.flush_pending();
         screen.question.take_if(|p| p.closed());
         if screen.planning.opening
@@ -1329,7 +1393,9 @@ async fn tui_inner(
                     screen.auto_compacting=false;
                     screen.plan_result(matches!(status,TaskStatus::Completed),permission);
                     let replacement = screen.finish_delivery();
+                    let progress=screen.finish_goal();
                     screen.show_task_result(status, changes);
+                    if let Some((level,note))=progress {screen.push_notice(level,note);}
                     screen.retry_wait = None;
                     screen.finish_task_usage();
                     screen.busy = false;
@@ -2421,6 +2487,7 @@ async fn tui_inner(
                         Err(crate::agent::AgentError::Cancelled) => TaskStatus::Cancelled,
                         Err(error) => TaskStatus::Failed(Box::new(Failure::describe(&error))),
                     };
+                    screen.finish_goal();
                     screen.show_task_result(status, changes.unwrap_or_default());
                 }
             }
@@ -2438,6 +2505,30 @@ async fn tui_inner(
 }
 
 impl Screen {
+    fn finish_goal(&mut self) -> Option<(Level, String)> {
+        use crate::agent::goal::State;
+        if !std::mem::take(&mut self.goal_active) {
+            return None;
+        }
+        let goal = self.goal.as_ref()?.lock().unwrap();
+        let evidence = goal.evidence();
+        let level = if goal.state == State::Complete {
+            Level::Info
+        } else {
+            Level::Warn
+        };
+        let mut lines = vec![goal.summary()];
+        if !goal.reason.is_empty() {
+            lines.push(goal.reason.clone());
+        }
+        if !evidence.is_empty() {
+            lines.push(evidence);
+        }
+        let summary = lines.join("\n");
+        self.audit.notes.push(summary.clone());
+        Some((level, summary))
+    }
+
     pub(super) fn open_sessions(
         &mut self,
         tx: &tokio::sync::mpsc::UnboundedSender<BackgroundEvent>,

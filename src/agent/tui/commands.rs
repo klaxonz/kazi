@@ -92,6 +92,7 @@ pub(super) fn runs_on_selection(verb: &str) -> bool {
             | "/keys"
             | "/todos"
             | "/plan"
+            | "/goal"
             | "/allow"
             | "/context"
             | "/jobs"
@@ -703,6 +704,25 @@ pub(super) async fn run_command(
             screen.flash("Independent copy saved · original kept");
         }
         "btw" => screen.ask_btw(arg),
+        "goal" => {
+            use super::goal::GoalCommand;
+            match screen.goal_command(arg) {
+                GoalCommand::Launch(prompt) => return Some(prompt),
+                GoalCommand::Changed if !screen.busy && screen.state.enabled => {
+                    // Running tasks own their agent and save at the cancellation boundary.
+                    let guard = slot.lock().await;
+                    let result = guard
+                        .as_ref()
+                        .ok_or_else(|| BUSY_TEXT.to_string())
+                        .and_then(|agent| screen.save_now(agent));
+                    if let Err(error) = result {
+                        screen.push_notice(Level::Error, format!("Goal not saved · {error}"));
+                    }
+                }
+                _ => {}
+            }
+            return None;
+        }
         "keys" => screen.keys_command(arg, sess),
         "dashboard" => screen.workspace.dashboard(),
         "new" if screen.busy => screen.workspace.create(arg),
@@ -1110,6 +1130,10 @@ pub(super) async fn run_command(
         "plan" | "todos" => {
             if verb_key == "plan" && !arg.is_empty() {
                 match arg {
+                    "on" if screen.goal_running() => {
+                        screen.flash("Pause the current goal first · /goal pause");
+                        return None;
+                    }
                     "on" => permission.set(PermissionMode::Plan),
                     "off" => {
                         permission.end_plan();

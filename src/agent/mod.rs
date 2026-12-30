@@ -28,6 +28,7 @@ mod budget;
 mod compaction;
 pub use budget::ContextBudget;
 pub use compaction::compact_threshold;
+pub(crate) mod goal;
 pub(crate) mod model_cache;
 mod output;
 mod setup;
@@ -75,7 +76,9 @@ pub enum AgentError {
     IncompleteOutput(&'static str),
     #[error("delegate retry failed: {0}")]
     DelegateFailed(String),
-    /// Stopped on request (Esc in the TUI / cancel token). History is kept.
+    #[error("Goal paused · {0}")]
+    GoalPaused(String),
+    /// Stopped on request (Ctrl+C in the TUI / cancel token). History is kept.
     #[error("task cancelled")]
     Cancelled,
     /// Images were attached but the provider is marked `vision = false`.
@@ -327,6 +330,7 @@ pub struct Agent {
     /// agent and its history survive).
     cancel: Arc<AtomicBool>,
     steering: Steering,
+    goal: Option<goal::Shared>,
     /// Optional post-edit check (`agent.feedback_command`): run after a round
     /// that changed files, its output is fed back to the model.
     feedback: Option<String>,
@@ -418,6 +422,7 @@ impl Agent {
             measured_prompt: None,
             cancel: Arc::new(AtomicBool::new(false)),
             steering: Steering::default(),
+            goal: None,
             feedback: None,
             nick: String::new(),
             auth_hint: None,

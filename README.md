@@ -428,7 +428,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`, `/branch [name]`, `/branch --from`,
 `/dashboard`, `/resume [prefix]`, `/sessions [prefix]`, `/save`, `/saveas <name>`, `/reload`, `/stay`, `/rename [name]`,
 `/provider [nick|#]`, `/model`, `/permission [mode]`, `/yolo`, `/allow`, `/status`,
-`/keys`, `/usage [models|reset]`, `/context`, `/plan`, `/todos`, `/tools`, `/undo [n]`, `/rewind [n]`,
+`/keys`, `/goal`, `/usage [models|reset]`, `/context`, `/plan`, `/todos`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/sidebar`,
@@ -503,6 +503,35 @@ where the token budget goes. `@screenshot.png` (png / jpg / webp / gif, up to
 5 MiB) is sent as an **image** rather than inlined as text, on both wires; a
 provider marked `vision = false` refuses it locally with an actionable message
 instead of spending a round on a certain rejection.
+
+**Work toward a verified goal.** Start with an observable result, for example
+
+```text
+/goal Fix sync retries. Run `cargo test --workspace` and keep the public API and test assertions unchanged.
+```
+
+Open `/goal` or click the goal in the header for the original requirements,
+constraints, check results, remaining work and budget used.
+
+The model can ask for missing decisions using `ask_user`. It declares the
+conditions and exact verification commands with `goal_check`. Registration
+does not run or approve commands. Each check needs a recorded foreground
+execution in the project root and a successful exit. Name required commands
+in backticks. A failed check stays open. Repeated failures, missing evidence,
+unavailable checks, permission problems or exhausted budgets pause the goal.
+
+- `/goal pause` interrupts the active attempt. `/goal add <requirement>`
+  keeps existing conditions, invalidates earlier results and pauses for review.
+- `/goal resume` continues with recorded actions and the remaining round and
+  cost allowances. Inspect interrupted commands for partial effects first.
+- `/goal stop` ends the goal. Opening a saved session never restarts it.
+  The local session file retains the goal and evidence across compaction.
+  Normal chat uses its usual completion rules.
+
+Review the registered checks and any command approval. A zero exit code
+does not prove that a test suite covers every requirement. Kazi restricts
+direct edits to test files and verification scripts in goal mode. Project
+scripts and build plugins can have side effects.
 
 **Clarify and review.** The interactive agent can call `ask_user` when
 a decision would change its approach. Choose one or more options, enter a

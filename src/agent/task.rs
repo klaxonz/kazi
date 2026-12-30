@@ -1,3 +1,5 @@
+mod goals;
+
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -214,7 +216,11 @@ impl Agent {
         if backup.auth_hint.is_some() || (has_images && backup.vision == Some(false)) {
             return None;
         }
+        if self.goal.is_some() && self.max_usd_per_task.is_some() && backup.price.is_none() {
+            return None;
+        }
         backup.cancel = self.cancel.clone();
+        backup.goal = self.goal.clone();
         backup.archive_id = self.archive_id.clone();
         backup.capability_updates = self.capability_updates.take();
         // The running task's accounting survives the rebuild: usage, cost,
@@ -311,6 +317,7 @@ impl Agent {
         // Never let a late correction escape this launch, including when
         // the provider is replaced by an automatic fallback.
         let steering = std::mem::take(&mut self.steering);
+        let (remaining, prior_cost) = self.goal_allowance()?;
         self.ctx.permission.begin();
         let retrying = retry.is_some();
         if let Some(call) = &retry {
@@ -365,7 +372,8 @@ impl Agent {
         let mut output = super::output::Output::default();
         let mut overflow_retried = false;
         let mut pending_plan = None;
-        for round in 0..self.max_rounds {
+        for round in 0..remaining {
+            self.check_goal()?;
             if self.cancelled() {
                 // a cancelled task leaves no background job behind
                 self.stop_jobs();
@@ -381,6 +389,9 @@ impl Agent {
                 // breaks. Tool arguments are private to the provider until a
                 // complete response has passed whole-batch validation below.
                 let mut visible = RoundOutput::default();
+                if let Some(goal) = &self.goal {
+                    goal.lock().unwrap().rounds += 1;
+                }
                 let mut result = self
                     .stream_round(
                         &mut req,
@@ -489,7 +500,9 @@ impl Agent {
                 });
                 // agent.max_usd_per_task: stop between rounds, keeping the history
                 // (the work so far is still usable) instead of blowing a budget.
-                if let (Some(budget), Some(spent)) = (self.max_usd_per_task, self.cost_usd()) {
+                if let (Some(budget), Some(spent)) =
+                    (self.max_usd_per_task, self.update_goal_cost(prior_cost))
+                {
                     if spent >= budget {
                         output.retain_partial(&mut self.history, visible.text);
                         return Err(AgentError::BudgetExceeded { spent, budget });
@@ -501,8 +514,7 @@ impl Agent {
                     self.stop_jobs();
                     return Err(AgentError::Cancelled);
                 }
-                let recovery =
-                    output.recover(&resp, &mut self.history, self.max_rounds - round - 1);
+                let recovery = output.recover(&resp, &mut self.history, remaining - round - 1);
                 // Text continuations already commit their prefix in recover().
                 // A rejected batch or provider stop can carry visible prose too.
                 if !matches!(recovery, Ok(None))
@@ -517,6 +529,13 @@ impl Agent {
                 if !resp.has_tool_calls() {
                     output.append(&mut self.history, &resp)?;
                     let text = self.history.msgs.last().unwrap().text().to_owned();
+                    if !self.accept_answer()? {
+                        // A declaration is never evidence. Keep the same
+                        // task, permission scope, cost and tool budget.
+                        self.history.push(Message::user("Verification still pending. Review the recorded checks, verify unmet conditions or report the blocker with goal_check. Never repeat a completed side effect."));
+                        output = Default::default();
+                        continue;
+                    }
                     // post_task hooks are advisory: they run, get reported, and
                     // never change the answer that already exists
                     if !self.hooks.is_empty() {
@@ -587,6 +606,7 @@ impl Agent {
             }
             let mut ledger = RoundLedger::new(&calls);
 
+            let blocked = self.guard_batch(&calls);
             let mut permits = Vec::with_capacity(calls.len());
             let mut pending = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
             let clarifying = calls.iter().any(|call| call.name == "ask_user");
@@ -597,6 +617,16 @@ impl Agent {
                     break;
                 }
                 permits.push(None);
+                if let Some(why) = &blocked {
+                    ledger.finish(
+                        i,
+                        ToolOutcome::err(format!("not started: {why}")),
+                        0,
+                        &self.ctx.cwd,
+                        &mut on_event,
+                    );
+                    continue;
+                }
                 // All calls in this batch were generated before the user
                 // could answer. Don't even request a permit for a stale plan.
                 if clarifying && call.name != "ask_user" && may_write(call) {
@@ -628,6 +658,11 @@ impl Agent {
                         ledger.finish(i, denied, 0, &self.ctx.cwd, &mut on_event);
                         continue;
                     }
+                }
+                if let Some(goal) = self.goal.as_ref().filter(|_| call.name == "goal_check") {
+                    let outcome = goal.lock().unwrap().register(&call.arguments);
+                    ledger.finish(i, outcome, 0, &self.ctx.cwd, &mut on_event);
+                    continue;
                 }
                 let authorization = tokio::select! {
                     biased;
@@ -860,11 +895,25 @@ impl Agent {
                 let (outcome, _) = ledger.verdicts[i]
                     .take()
                     .expect("every call gets an outcome");
+                if let Some(shared) = self
+                    .goal
+                    .as_ref()
+                    .filter(|_| call.name != "goal_check" && blocked.is_none())
+                {
+                    let mut g = shared.lock().unwrap();
+                    g.observe(call, &outcome);
+                }
                 plan_changed |= call.name == "todo_write" && !outcome.is_error;
                 let mut message = Message::tool_result(&call.id, outcome.text, outcome.is_error);
                 message.images = outcome.attachments;
                 message.command_record = outcome.command_record;
                 self.history.push(message);
+            }
+            if let Some(shared) = &self.goal {
+                self.update_goal_cost(prior_cost);
+                self.check_goal()?;
+                shared.lock().unwrap().end_round();
+                self.check_goal()?;
             }
             if retrying {
                 let result = self.history.msgs.last().expect("single retry result");
@@ -920,7 +969,9 @@ impl Agent {
                     }
                 }
             }
-            if let (Some(budget), Some(spent)) = (self.max_usd_per_task, self.cost_usd()) {
+            if let (Some(budget), Some(spent)) =
+                (self.max_usd_per_task, self.update_goal_cost(prior_cost))
+            {
                 if spent >= budget {
                     return Err(AgentError::BudgetExceeded { spent, budget });
                 }
@@ -932,6 +983,9 @@ impl Agent {
     /// Estimate the same schema we actually send, including delegate routes.
     pub(super) fn request_tools(&self) -> Vec<crate::llm::ToolSpec> {
         let mut tools = self.registry.specs();
+        if self.goal.is_some() {
+            tools.push(super::goal::spec());
+        }
         if let Some(runner) = &self.ctx.subagent {
             let options = runner.models();
             if !options.is_empty() {
@@ -974,7 +1028,7 @@ impl Agent {
     }
 
     fn plan_overhead(&self) -> u64 {
-        let text = self.plan_directive();
+        let text = self.goal_instruction();
         if text.is_empty() {
             0
         } else {
@@ -984,13 +1038,13 @@ impl Agent {
 
     fn request_history(&self) -> Vec<Message> {
         let mut messages = self.history.messages();
-        let text = self.plan_directive();
+        let text = self.goal_instruction();
         if !text.is_empty() {
             if let Some(first) = messages
                 .first_mut()
                 .filter(|m| m.role == crate::llm::Role::System)
             {
-                first.content.get_or_insert_default().push_str(text);
+                first.content.get_or_insert_default().push_str(&text);
             } else {
                 messages.insert(0, Message::system(text));
             }
@@ -1089,6 +1143,9 @@ impl Agent {
         if !batch.is_empty() {
             *output = Default::default();
             for (_, text) in &batch {
+                if let Some(goal) = &self.goal {
+                    goal.lock().unwrap().amend(text);
+                }
                 let mut message = Message::user(text);
                 message.steering = true;
                 self.history.push(message);
@@ -1623,6 +1680,9 @@ impl Agent {
             let (outcome, _) = ledger.verdicts[i]
                 .take()
                 .expect("every call has a terminal result");
+            if let Some(goal) = &self.goal {
+                goal.lock().unwrap().observe(&ledger.calls[i], &outcome);
+            }
             let mut message =
                 Message::tool_result(&ledger.calls[i].id, outcome.text, outcome.is_error);
             message.images = outcome.attachments;

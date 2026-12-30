@@ -79,6 +79,12 @@ impl Failure {
                 "Review /context or retry /compact force.",
                 Some(Remedy::Compact),
             ),
+            AgentError::GoalPaused(reason) => Self::new(
+                "Goal paused",
+                reason.clone(),
+                "Review /goal before using /goal resume.",
+                None,
+            ),
             AgentError::CompactionPaused => Self::new(
                 "Compaction paused",
                 "The updated context is ready.",

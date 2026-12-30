@@ -22,6 +22,7 @@ mod delivery;
 mod discovery;
 mod exit;
 mod failure;
+mod goal;
 mod highlight;
 mod input;
 mod keymap;
@@ -169,6 +170,10 @@ struct Screen {
     /// The model's plan checklist: (content, status) pairs.
     todos: Vec<(String, String)>,
     planning: planning::Planning,
+    goal: Option<crate::agent::goal::Shared>,
+    goal_launch: bool,
+    goal_active: bool,
+    goal_interrupt: bool,
     question: Option<question::Panel>,
     rounds: u32,
     tokens_in: u64,
@@ -370,6 +375,10 @@ impl Screen {
             bell: false,
             todos: Vec::new(),
             planning: Default::default(),
+            goal: None,
+            goal_launch: false,
+            goal_active: false,
+            goal_interrupt: false,
             question: None,
             rounds: 0,
             tokens_in: 0,
