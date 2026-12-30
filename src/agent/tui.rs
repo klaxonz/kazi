@@ -30,6 +30,7 @@ mod input;
 mod keymap;
 mod maintenance;
 mod markdown;
+mod memory;
 mod mentions;
 mod model_switch;
 mod model_usage;
@@ -247,6 +248,7 @@ struct Screen {
     compaction: Option<runtime::Compaction>,
     mcp_status: BTreeMap<String, runtime::McpStatus>,
     /// The last submitted task (`/retry`).
+    preference_turn: String,
     last_task: Option<String>,
     task_check: Option<(String, bool)>,
     /// Approval prompts waiting for a keystroke, oldest first. A single slot
@@ -328,6 +330,7 @@ struct Screen {
     mentions: mentions::Mentions,
     attach: attach::Panel,
     shell: user_shell::Shell,
+    memory: Option<(memory::Panel, bool)>,
     review: review::State,
     /// Whether the adaptive right-hand workspace sidebar is enabled on wide screens.
     sidebar: bool,
@@ -341,6 +344,11 @@ struct Screen {
 }
 
 impl Screen {
+    fn open_memory(&mut self, draft: Option<super::memory::Entry>, from_editor: bool) {
+        let turn = &self.preference_turn;
+        self.memory = Some((memory::Panel::open(&self.cwd, turn, draft), from_editor));
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         provider_desc: &str,
@@ -429,6 +437,7 @@ impl Screen {
             rewind_conflict: false,
             compaction: None,
             mcp_status: BTreeMap::new(),
+            preference_turn: String::new(),
             last_task: None,
             task_check: None,
             approvals: VecDeque::new(),
@@ -481,6 +490,7 @@ impl Screen {
             mentions: Default::default(),
             attach: Default::default(),
             shell: Default::default(),
+            memory: None,
             review: Default::default(),
             sidebar: false,
             sidebar_folds: Default::default(),
@@ -545,6 +555,8 @@ impl Screen {
             }
             AgentEvent::SteeringDelivered { text, .. } => {
                 self.flush_streaming();
+                self.preference_turn.push('\n');
+                self.preference_turn.push_str(&text);
                 self.transcript.push_steering(&text);
             }
             AgentEvent::SummaryStart => {
@@ -813,6 +825,7 @@ impl Screen {
         self.review_seen = false;
         self.flush_streaming();
         self.transcript.push_user(task);
+        self.preference_turn = task.to_owned();
         self.last_task = Some(task.to_string());
         self.audit = transcript::TaskAudit {
             queued: self.state.inflight.is_some(),

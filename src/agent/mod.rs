@@ -18,6 +18,7 @@ pub mod context;
 pub mod custom;
 pub mod hooks;
 pub mod instructions;
+pub(crate) mod memory;
 pub mod session;
 pub mod skills;
 pub mod tui;
@@ -356,6 +357,8 @@ pub struct Agent {
     /// `[providers.<nick>] vision`: `Some(false)` refuses images before the
     /// request; `None` lets the provider decide.
     vision: Option<bool>,
+    // Only configured agents opt into the personal store. Never serialize this into history.
+    preferences: Option<memory::Turn>,
     /// Project instruction files loaded for this session (`/instructions`).
     instructions: instructions::Instructions,
     /// Skills found on disk (`/skills`, and the `use_skill` tool behind them).
@@ -436,6 +439,7 @@ impl Agent {
             cost_usd: 0.0,
             priced: false,
             vision: None,
+            preferences: None,
             instructions: instructions::Instructions::default(),
             skills: Arc::new(Vec::new()),
             hooks: hooks::Hooks::default(),

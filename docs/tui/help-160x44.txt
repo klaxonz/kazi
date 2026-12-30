@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                                                                       📁 tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                 
-  Commands                                                                                                                                               39/63  
+  Commands                                                                                                                                               39/65  
                                                                                                                                                                 
     /help [command]          F1  show commands and shortcuts                                                                                                    
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                                                
@@ -28,6 +28,8 @@
     /jobs [id|kill <id>]     inspect or stop background jobs                                                                                                    
     /tools                   list tools and MCP servers                                                                                                         
     /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                                                                                          
+    /memory                  inspect and manage personal preferences                                                                                            
+    /remember <preference>   preview a personal preference before saving                                                                                        
     /instructions            list loaded project instructions                                                                                                   
     /skills [name]           list skills or read a skill                                                                                                        
     /hooks                   inspect project hooks and policies                                                                                                 
@@ -40,5 +42,3 @@
     /task [id]               review or rerun a finished task                                                                                                    
     /tasks [filter]          F5  search finished tasks in this session                                                                                          
     /btw [question]          ask privately alongside this task without using tools                                                                              
-    /queue [pause|resume|next|clear|drop <n>|persist on|off]  Alt+Up  manage queued messages                                                                    
-    /auth                    check the active API key source                                                                                                    

@@ -394,6 +394,7 @@ impl Agent {
         agent.max_usd_per_task = cfg.agent.max_usd_per_task;
         agent.price = cfg.price_for(&agent.provider_model()).cloned();
         agent.instructions = instructions;
+        agent.preferences = Some(Default::default());
         agent.skills = skills;
         agent.hooks = hooks::Hooks::from_cfg(cfg);
         agent.nick = nick;

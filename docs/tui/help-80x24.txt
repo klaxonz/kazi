@@ -1,6 +1,6 @@
    K   fix-flaky-test                                       📁 tmp  ⑂ main  F1  
                                                                                 
-  Commands                                                               20/84  
+  Commands                                                               20/86  
                                                                                 
     /help [command]          F1  show commands and shortcuts                    
     /undo [n|--all [n]|restore]  preview and restore files from this chat,      

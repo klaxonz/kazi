@@ -192,6 +192,18 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Flag,
     },
     CmdSpec {
+        name: "/memory",
+        args: "",
+        help: "inspect and manage personal preferences",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
+        name: "/remember",
+        args: "<preference>",
+        help: "preview a personal preference before saving",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
         name: "/instructions",
         args: "",
         help: "list loaded project instructions",
@@ -773,6 +785,8 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/tasks"
             | "/theme"
             | "/details"
+            | "/memory"
+            | "/remember"
             | "/btw"
             | "/dashboard"
             | "/new"

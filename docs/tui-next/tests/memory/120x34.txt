@@ -1,0 +1,140 @@
+=== 120x34 · dark · Project preview ===
+  Save memory?                                                                                                 Project
+  Project · C:\Users\tester\AppData\Local\Temp\reading-snapshot\A\kazi
+  Personal settings only · repository files stay unchanged
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Project · Enabled · Active
+  这个项目的 UI 修改要沿用现有主题配色
+  Topic  ui.palette · Expires  Never
+  Source  Natural request
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  y Save   e Edit   g Global   Esc Cancel
+=== 120x34 · dark · Saved from chat ===
+  Personal memory                                                                                 1 project · 0 global
+  Project · C:\Users\tester\AppData\Local\Temp\reading-snapshot\A\kazi
+  Personal settings · /instructions shows repository rules
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Saved
+  ❯ Project  这个项目的 UI 修改要沿用现有主题配色    Active   Project · Enabled · Active
+                                                              这个项目的 UI 修改要沿用现有主题配色
+                                                              Topic  ui.palette · Expires  Never
+                                                              Source  Natural request
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  n New   e Edit   Space Disable   d Delete   r Reload   Esc Close
+=== 120x34 · dark · Global scope ===
+  Personal memory                                                                                 1 project · 1 global
+  Project · C:\Users\tester\AppData\Local\Temp\reading-snapshot\A\kazi
+  Personal settings · /instructions shows repository rules
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Saved
+    Project  这个项目的 UI 修改要沿用现有主题配色    Active   Global · Enabled · Active
+  ❯ Global   format = concise                        Active   format = concise
+                                                              Topic  format · Expires  Never
+                                                              Source  /remember
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  n New   e Edit   Space Disable   d Delete   r Reload   Esc Close
+=== 120x34 · dark · Other project ===
+  Personal memory                                                                                 0 project · 1 global
+  Project · C:\Users\tester\AppData\Local\Temp\reading-snapshot\B\kazi
+  Personal settings · /instructions shows repository rules
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ❯ Global   format = concise                        Active   Global · Enabled · Active
+                                                              format = concise
+                                                              Topic  format · Expires  Never
+                                                              Source  /remember
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  n New   e Edit   Space Disable   d Delete   r Reload   Esc Close

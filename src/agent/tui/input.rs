@@ -32,6 +32,7 @@ enum EditKind {
 /// (Ctrl+←/→), and an undo stack (Ctrl+Z / Ctrl+Y).
 #[derive(Debug, Clone, Default)]
 pub(super) struct Input {
+    imported: bool,
     pub(super) attachments: super::attach::Review,
     pub(super) text: String,
     /// caret position in CHARS (not bytes); always <= char count
@@ -154,6 +155,7 @@ impl Input {
             return;
         }
         self.checkpoint(EditKind::Other);
+        self.imported = true;
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         let at = self.byte_of(self.cursor);
         self.text.insert_str(at, &normalized);
@@ -239,6 +241,7 @@ impl Input {
     pub(super) fn set_text(&mut self, text: String) {
         self.checkpoint(EditKind::Other);
         self.block = None;
+        self.imported = !text.is_empty();
         self.text = text;
         self.cursor = self.chars_len();
         self.hist_pos = None;
@@ -350,6 +353,7 @@ impl Input {
     }
 
     pub(super) fn clear(&mut self) {
+        self.imported = false;
         self.attachments = Default::default();
         self.parked = None;
         self.retry_id = None;
@@ -702,6 +706,38 @@ impl Input {
     pub(super) fn end_line(&mut self) {
         let (_, end) = self.caret_line();
         self.set_cursor(end);
+    }
+
+    /// Only direct, single-line requests can offer a preview. External data
+    /// and recalled drafts always take the ordinary message path.
+    pub(super) fn remember_request(&self) -> Option<&str> {
+        let text = self.text.trim();
+        if self.imported
+            || self.hist_pos.is_some()
+            || self.retry_id.is_some()
+            || self.has_parked_draft()
+            || self.attachments.len() > 0
+            || self.attachments.literal
+            || text.contains(['\n', '@'])
+            || text.ends_with(['?', '？'])
+        {
+            return None;
+        }
+        let body = text
+            .strip_prefix("请记住")
+            .or_else(|| text.strip_prefix("记住"))
+            .or_else(|| {
+                text.get(..9)
+                    .filter(|p| p.eq_ignore_ascii_case("remember "))
+                    .map(|_| &text[9..])
+            })
+            .or_else(|| {
+                text.get(..16)
+                    .filter(|p| p.eq_ignore_ascii_case("please remember "))
+                    .map(|_| &text[16..])
+            })?;
+        let body = body.trim_start_matches([' ', '：', ':', '，', ',']);
+        (!body.is_empty()).then_some(body)
     }
 
     pub(super) fn is_command(&self) -> bool {

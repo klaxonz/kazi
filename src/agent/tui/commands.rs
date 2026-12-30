@@ -102,6 +102,7 @@ pub(super) fn runs_on_selection(verb: &str) -> bool {
             | "/jobs"
             | "/tools"
             | "/mcp"
+            | "/memory"
             | "/instructions"
             | "/skills"
             | "/hooks"
@@ -1346,6 +1347,11 @@ pub(super) async fn run_command(
             }
             screen.flash("No project command named /review")
         }
+        "memory" => screen.open_memory(None, false),
+        "remember" if arg.is_empty() => screen.flash("Usage: /remember <preference>"),
+        "remember" => {
+            screen.open_memory(Some(crate::agent::memory::draft(arg, "/remember")), false)
+        }
         "review" => screen.begin_review(arg),
         "diff" => {
             let mut words = arg.split_whitespace();
@@ -1547,7 +1553,7 @@ pub(super) async fn run_command(
             screen.show_text(text);
         }
         "instructions" => {
-            let text = match slot.lock().await.as_ref() {
+            let mut text = match slot.lock().await.as_ref() {
                 Some(a) => {
                     let ins = a.instructions();
                     if ins.is_empty() {
@@ -1573,6 +1579,21 @@ pub(super) async fn run_command(
                 }
                 None => BUSY_TEXT.to_string(),
             };
+            let detail = match crate::agent::memory::load(std::path::Path::new(&screen.cwd)) {
+                Ok(entries) => {
+                    let turn = &screen.preference_turn;
+                    let active = entries
+                        .iter()
+                        .filter(|e| crate::agent::memory::status(&entries, e, turn) == "Active")
+                        .count();
+                    format!(
+                        "{active}/{} active · current request > project preference > global",
+                        entries.len()
+                    )
+                }
+                Err(e) => format!("not loaded · {e}"),
+            };
+            text.push_str(&format!("\n\nPersonal preferences · /memory\n  {detail}"));
             screen.show_text(text);
         }
         "mcp" => {

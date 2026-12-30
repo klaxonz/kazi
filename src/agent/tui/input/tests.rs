@@ -4,6 +4,28 @@ use unicode_width::UnicodeWidthStr;
 use super::{accepted_char, Input};
 
 #[test]
+fn only_direct_requests_offer_to_remember() {
+    for (text, expected) in [
+        ("请记住：使用配色", Some("使用配色")),
+        ("Please remember concise answers", Some("concise answers")),
+        ("记住了吗？", None),
+        ("记住 @notes.md", None),
+        ("如何记住这个规则", None),
+        ("Remember ", None),
+        ("remember abc\nnext", None),
+    ] {
+        let mut input = Input::default();
+        text.chars().for_each(|c| input.insert(c));
+        assert_eq!(input.remember_request(), expected);
+        input.clear();
+        input.paste(text);
+        assert_eq!(input.remember_request(), None);
+        input.set_text(text.to_string());
+        assert_eq!(input.remember_request(), None);
+    }
+}
+
+#[test]
 fn draft_wraps_only_when_it_exceeds_available_columns() {
     let mut input = Input::default();
     input.insert_str("检查 the tests");

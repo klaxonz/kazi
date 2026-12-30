@@ -466,7 +466,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/review [scope]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/reading`, `/compact-mode`, `/timestamps`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit|continue|queue|skip|check]`,
 `/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] [pattern]`,
-`/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
+`/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/memory`, `/remember <preference>`, `/hooks`,
 `/exit`.
 Chat saves after each task. If writing fails, click `Unsaved` or use `/save` to retry. `/export notes.md` saves a readable copy before you leave.
 `/undo [n]` previews files from this session’s latest checkpoints, including previous launches. Use `/undo --all [n]` to explicitly include other sessions. Check the session, paths and differences before pressing `y`. Use `/undo restore` to review and reverse the latest file restore in this chat.
@@ -776,6 +776,28 @@ kazi reads the repository's own guidance before it starts:
 - they land in the system prompt with their paths, which means sub-agents get
   them too. `/instructions` shows what was loaded, and
   `[agent] instructions = false` turns the whole thing off.
+
+In the TUI, type `记住这个项目的 UI 修改要沿用现有主题配色`, `remember …` or
+`/remember <preference>` to preview a personal preference. Press `y` to confirm
+or `Esc` to cancel. The default scope is the nearest Git root (otherwise the
+current directory). Press `g` before confirming to make it global. Pasted
+prose, files, tool output and ordinary questions never save a preference.
+
+Use `/memory` to inspect the source and effective scope. Select a row and use
+`e` to edit its text, topic or optional UTC expiry date, `Space` to toggle it or
+`d` to delete it. Changes require confirmation. Use `topic = value` to group
+related preferences explicitly. A repeated topic in one scope offers an update.
+A project entry takes precedence over the same global topic. Explicit requests
+for the current turn take priority. For example, `这次忽略所有偏好` skips them
+once. Topic matching for natural language covers common cases such as UI
+colors, response language and length. Use explicit topics for custom rules.
+
+Personal preferences are stored in `personal/memory.json` under the local
+state directory. Keep secrets out of them. Each new task includes applicable
+preferences in its model requests. Changes take effect on the next task,
+including in resumed sessions. `/instructions` reports their status separately
+from repository instructions. Disabling repository instructions leaves
+personal preferences enabled.
 
 Kazi can run project prompts. Save the following as `.kazi/commands/inspect.md`
 or use `<config>/kazi/commands/inspect.md` for all projects.

@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                                                   📁 tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                             
-  Commands                                                                                                                           35/63  
+  Commands                                                                                                                           35/65  
                                                                                                                                             
     /help [command]          F1  show commands and shortcuts                                                                                
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                            
@@ -28,6 +28,8 @@
     /jobs [id|kill <id>]     inspect or stop background jobs                                                                                
     /tools                   list tools and MCP servers                                                                                     
     /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                                                                      
+    /memory                  inspect and manage personal preferences                                                                        
+    /remember <preference>   preview a personal preference before saving                                                                    
     /instructions            list loaded project instructions                                                                               
     /skills [name]           list skills or read a skill                                                                                    
     /hooks                   inspect project hooks and policies                                                                             
@@ -36,5 +38,3 @@
     /answer                  read the latest answer, Markdown, code and tables                                                              
     /last [n]                Ctrl+G  open a recent tool result                                                                              
     /review [answer|last|staged|unstaged|worktree|base REF|commit SHA|pr NUMBER]  annotate answers or inspect a Git snapshot                
-    /diff [n|task [epoch]]   review changes by tool or task                                                                                 
-    /task [id]               review or rerun a finished task                                                                                

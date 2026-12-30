@@ -349,6 +349,9 @@ impl Agent {
                 count: attachment_count,
             });
         }
+        if let Some(preferences) = self.preferences.as_mut() {
+            *preferences = super::memory::Turn::start(&self.ctx.cwd, task);
+        }
         // capture where the conversation stands BEFORE the task's own user
         // message lands: `/rewind` cuts the history back to this boundary
         let boundary = self.history.msgs_len();
@@ -1040,8 +1043,22 @@ impl Agent {
         }
     }
 
-    fn plan_overhead(&self) -> u64 {
-        let text = self.goal_instruction();
+    fn turn_directives(&self) -> String {
+        let mut text = self.goal_instruction();
+        if let Some(prefs) = self
+            .preferences
+            .as_ref()
+            .map(|p| &p.prompt)
+            .filter(|s| !s.is_empty())
+        {
+            text.push_str("\n\n");
+            text.push_str(prefs);
+        }
+        text
+    }
+
+    fn directive_overhead(&self) -> u64 {
+        let text = self.turn_directives();
         if text.is_empty() {
             0
         } else {
@@ -1051,7 +1068,7 @@ impl Agent {
 
     fn request_history(&self) -> Vec<Message> {
         let mut messages = self.history.messages();
-        let text = self.goal_instruction();
+        let text = self.turn_directives();
         if !text.is_empty() {
             if let Some(first) = messages
                 .first_mut()
@@ -1081,7 +1098,7 @@ impl Agent {
         };
         output.prepare(&mut req);
         let overhead = Self::tool_weight(&req.tools)
-            + self.plan_overhead()
+            + self.directive_overhead()
             + req
                 .messages
                 .iter()
@@ -1145,7 +1162,7 @@ impl Agent {
             req.tools = self.request_tools();
             self.check_input_limit(
                 Self::tool_weight(&req.tools)
-                    .saturating_add(self.plan_overhead())
+                    .saturating_add(self.directive_overhead())
                     .saturating_add(steering_tokens(pending)),
             )?;
             if self.cancelled() {
@@ -1156,6 +1173,9 @@ impl Agent {
         if !batch.is_empty() {
             *output = Default::default();
             for (_, text) in &batch {
+                if let Some(prefs) = self.preferences.as_mut() {
+                    prefs.amend(text);
+                }
                 if let Some(goal) = &self.goal {
                     goal.lock().unwrap().amend(text);
                 }

@@ -63,6 +63,7 @@ impl Screen {
         self.goal = None;
         self.goal_launch = false;
         self.goal_active = false;
+        self.preference_turn.clear();
         self.last_task = None;
         if let Some(cp) = &a.ctx.checkpointing {
             cp.identify(&self.session_name);

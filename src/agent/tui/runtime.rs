@@ -1033,6 +1033,7 @@ async fn tui_inner(
         }
         if !screen.busy
             && !screen.shell.modal()
+            && screen.memory.is_none()
             && !screen.review.open()
             && screen.planning.review.is_none()
             && screen.doctor.is_none()
@@ -1136,7 +1137,7 @@ async fn tui_inner(
                         if let Err(e)=result { port.feedback(e); }
                     }
                     Control::Reply(text) => {
-                        if screen.review.open() || screen.shell.modal() || screen.planning.review.is_some() || screen.planning.opening {
+                        if screen.memory.is_some() || screen.review.open() || screen.shell.modal() || screen.planning.review.is_some() || screen.planning.opening {
                             screen.queue_paused=true;
                             screen.enqueue(text);
                         } else if screen.busy || !screen.queued.is_empty() {
@@ -1146,7 +1147,7 @@ async fn tui_inner(
                         } else { port.feedback("Could not start task. Open the chat for details."); }
                     }
                     Control::Retry => {
-                        if !screen.busy && !screen.shell.modal() && !screen.review.open() && screen.planning.review.is_none() && screen.doctor.is_none() {
+                        if !screen.busy && !screen.shell.modal() && screen.memory.is_none() && !screen.review.open() && screen.planning.review.is_none() && screen.doctor.is_none() {
                             let id=screen.transcript.last_task_receipt().map(|t|t.id);
                             if let Some(text)=id.and_then(|id|screen.retry_task(id,false)) {
                                 if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
@@ -1484,6 +1485,16 @@ async fn tui_inner(
                 // events to the editor, command dispatch or key tracing.
                 if let Some(panel)=screen.doctor.as_mut() {
                     if panel.event(event,&screen.keymap,screen.theme) { screen.doctor=None; }
+                    return CtEvent::FocusGained;
+                }
+                if let Some((panel,from_editor))=screen.memory.as_mut() {
+                    let close=panel.event(&event);
+                    if *from_editor && panel.saved() {
+                        *from_editor=false;
+                        screen.input.clear();
+                        screen.draft_changed();
+                    }
+                    if close {screen.memory=None;}
                     return CtEvent::FocusGained;
                 }
                 if screen.review.open(){return event}
@@ -2280,9 +2291,15 @@ async fn tui_inner(
                                 });
                                 continue;
                             }
+                            if !screen.busy && screen.delivery.choice.is_none() {
+                                if let Some(content) = screen.input.remember_request() {
+                                    screen.open_memory(Some(crate::agent::memory::draft(content,"Natural request")),true);
+                                    continue;
+                                }
+                            }
                             let Some(text) = screen.submit_draft() else {continue;};
                             let task = if command {
-                                if !text.split_whitespace().next().is_some_and(|v|v.eq_ignore_ascii_case("/btw")) {
+                                if !text.split_whitespace().next().is_some_and(|v|v.eq_ignore_ascii_case("/btw") || v.eq_ignore_ascii_case("/remember")) {
                                     screen.record_input(&text, true);
                                 }
                                 run_command(text[1..].trim(), screen, &shared_agent, sess,
