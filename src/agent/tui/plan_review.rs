@@ -23,6 +23,9 @@ type Selection = (usize, usize);
 #[serde(default)]
 pub(super) struct Book {
     versions: Vec<Version>,
+    /// Plain task checklists are independent of reviewable proposal versions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<super::planning::Progress>,
     pub active: bool,
     pub approved: Option<u64>,
     pub revising: bool,

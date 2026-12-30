@@ -1133,6 +1133,121 @@ fn owner_map_points_rows_at_entries() {
 }
 
 #[test]
+fn restored_receipts_keep_commands_in_their_own_turns() {
+    use crate::agent::tui::recovery::Turn;
+    use crate::llm::{CommandRecord, Message};
+    let mut t = Transcript::new();
+    let mut history = vec![];
+    let mut receipts = std::collections::VecDeque::new();
+    for id in 1..=3 {
+        let question = format!("question {id}");
+        let command = format!("verify-{id}");
+        t.push_user(&question);
+        let start = history.len();
+        history.push(Message::user(question.clone()));
+        let mut audit = super::TaskAudit::default();
+        if id < 3 {
+            let record = CommandRecord {
+                command: command.clone(),
+                code: Some(0),
+                stdout: format!("raw{id}"),
+                ..Default::default()
+            };
+            t.start_tool("same", "run_command", command.clone());
+            audit.tool_started(id, "same", "run_command", &command);
+            audit.tool_ended("same", "ok", false);
+            audit.record_command("same", &record);
+            t.finish_tool_with_preview(
+                "same",
+                "run_command",
+                super::ToolReport {
+                    is_error: false,
+                    preview: String::new(),
+                    output: record.stdout.clone(),
+                    diff: None,
+                    elapsed_ms: 2,
+                    command_record: Some(Box::new(record)),
+                },
+            );
+        }
+        t.push_assistant("answer");
+        history.push(Message::assistant("answer"));
+        audit.turn = Turn::capture(&history, start);
+        receipts.push_back(TaskReceipt {
+            audit,
+            id,
+            goal: question,
+            elapsed: Duration::from_secs(1),
+            status: TaskStatus::Completed,
+            check: None,
+            changes: None,
+            undone: false,
+        });
+    }
+    t.restore_tasks(receipts);
+    t.restore_turn_receipts(&history, std::path::Path::new("."));
+    let text = text_of(&t.rendered(Theme::default(), 80).lines);
+    assert_eq!(text.matches("exit 0").count(), 2, "{text}");
+    assert!(text.find("verify-1").unwrap() < text.find("question 2").unwrap());
+    assert!(text.find("verify-2").unwrap() < text.find("question 3").unwrap());
+    assert_eq!(
+        t.task_receipts().map(|r| r.id).collect::<Vec<_>>(),
+        [3, 2, 1]
+    );
+    for id in 1..=2 {
+        let i = t.command_log(id, 1).unwrap();
+        assert_eq!(
+            t.tool_at(i)
+                .unwrap()
+                .command_record
+                .as_ref()
+                .unwrap()
+                .stdout,
+            format!("raw{id}")
+        );
+        assert!(!t.entry_visible(i));
+        assert_eq!(t.task_receipt_at(t.visible_owner(i)).unwrap().id, id);
+        t.reveal_operation(i);
+        assert!(t.entry_visible(i));
+    }
+}
+
+#[test]
+fn checklist_updates_stay_available_without_repeating_successes() {
+    use crate::config::ToolDisplay;
+    let mut t = Transcript::new();
+    t.push_user("check");
+    for (id, failed) in [("first", false), ("second", false), ("third", true)] {
+        t.start_tool(id, "todo_write", "2 item(s)");
+        t.finish_tool(
+            id,
+            "todo_write",
+            failed,
+            if failed {
+                "not permitted"
+            } else {
+                "steps saved"
+            },
+            None,
+            1,
+        );
+    }
+    for display in [
+        ToolDisplay::Smart,
+        ToolDisplay::Compact,
+        ToolDisplay::Hidden,
+    ] {
+        t.set_tool_display(display);
+        assert!(!t.entry_visible(1) && !t.entry_visible(2));
+        assert!(t.entry_visible(3));
+        assert_eq!(t.search("steps saved").len(), 2);
+        assert_eq!(t.tool_output(2).as_deref(), Some("steps saved"));
+    }
+    t.set_tool_display(ToolDisplay::Detailed);
+    assert!((1..=3).all(|i| t.entry_visible(i)));
+}
+
+#[test]
 fn command_receipts_keep_exact_retry_evidence_and_the_original_log_target() {
     use super::super::composer::ComposerAction;
     let mut receipt = TaskReceipt {
@@ -1415,26 +1530,21 @@ fn latest_changes_have_a_frozen_preview_and_undo_only_while_live() {
         },
     );
     let text = text_of(&lines);
-    assert!(
-        text.contains("Task #1 completed · 1 file changed · 1.0s"),
-        "{text}"
-    );
+    assert!(text.contains("1.0s") && !text.contains("Task #"), "{text}");
     assert!(text.contains("edited.txt") && text.contains("+1"), "{text}");
     assert!(!text.contains("No check configured"), "{text}");
-    assert_eq!(lines.len(), 3, "{text}");
-    assert_eq!(actions.len(), 1);
-    assert_eq!(actions[0].row, lines.len() - 1);
-    assert_eq!(
-        actions[0]
-            .hits
-            .iter()
-            .map(|hit| hit.2.clone())
-            .collect::<Vec<_>>(),
-        [
+    let targets: Vec<_> = actions
+        .iter()
+        .flat_map(|row| &row.hits)
+        .map(|hit| hit.2.clone())
+        .collect();
+    assert!(
+        targets.starts_with(&[
             ComposerAction::TaskPatch { id: 1, undo: false },
             ComposerAction::TaskDetails(1),
             ComposerAction::TaskPatch { id: 1, undo: true },
-        ]
+        ]),
+        "{targets:?}"
     );
     let json = serde_json::to_string(receipt).unwrap();
     assert!(!json.contains("\"counts\""));
@@ -1456,22 +1566,29 @@ fn latest_changes_have_a_frozen_preview_and_undo_only_while_live() {
         "{text}"
     );
     let mut lines = Vec::new();
-    assert!(receipt
-        .render(
-            Theme::default(),
-            40,
-            1,
-            &mut lines,
-            false,
-            Default::default()
-        )
-        .is_empty());
-    assert_eq!(text_of(&lines).trim(), "› 1 file changed");
+    let actions = receipt.render(
+        Theme::default(),
+        80,
+        1,
+        &mut lines,
+        false,
+        Default::default(),
+    );
+    let text = text_of(&lines);
+    assert!(
+        text.contains("edited.txt") && text.contains("View diff"),
+        "{text}"
+    );
+    assert!(actions
+        .iter()
+        .flat_map(|row| &row.hits)
+        .any(|hit| hit.2 == ComposerAction::TaskDetails(1)));
     assert_eq!(t.last_interactable(), Some(0));
     t.mark_task_undone(epoch);
-    assert_eq!(
-        text_of(&t.rendered(Theme::default(), 40).lines).trim(),
-        "› 1 file reverted"
+    let reverted = text_of(&t.rendered(Theme::default(), 40).lines);
+    assert!(
+        reverted.contains("1 file reverted") && !reverted.contains("Undo"),
+        "{reverted}"
     );
 }
 
@@ -2671,7 +2788,7 @@ fn a_new_model_round_separates_reads_even_without_assistant_prose() {
 }
 
 #[test]
-fn a_completed_edit_keeps_counts_on_card_and_receipt_and_the_original_patch_is_reachable() {
+fn a_completed_edit_has_one_net_count_and_the_original_patch_is_reachable() {
     let root = std::env::temp_dir().join(format!(
         "kazi-summary-{}-{}",
         std::process::id(),
@@ -2709,11 +2826,12 @@ fn a_completed_edit_keeps_counts_on_card_and_receipt_and_the_original_patch_is_r
         undone: false,
     });
     let lines = text_of(&t.rendered(Theme::default(), 80).lines);
-    assert_eq!(lines.matches("+1").count(), 2, "{lines}");
+    assert_eq!(lines.matches("+1").count(), 1, "{lines}");
+    assert!(!lines.contains("Create "));
     assert!(
-        lines.lines().any(|line| line.contains("Create ")
-            && line.contains("edit-14.txt")
-            && line.contains("+1")),
+        lines
+            .lines()
+            .any(|line| line.contains("edit-14.txt") && line.contains("+1")),
         "{lines}"
     );
     assert!(!lines.contains("hello"));

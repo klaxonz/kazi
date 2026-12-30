@@ -43,14 +43,14 @@
        ▸ config.py:2  timeout = 15
        7 more matches  Full output  Left/Right file
 
-     ✓ Write src/config.py (42B)  +1  -1
-
      Saved changes.
 
+     › src/config.py  +1 -1   View diff   Details   Undo
 
-       ✓ Task #1 completed · 1 file changed
-         src/config.py                                                +1 -1
-         › View diff   › Details   › Undo
+
+
+
+
 
 
 
@@ -79,14 +79,14 @@
        ▸ config.py:2  timeout = 15
        7 more matches  Full output  Left/Right file
 
-     ✓ Write src/config.py (42B)  +1  -1
-
      Saved changes.
 
+     › src/config.py  +1 -1   View diff   Details   Undo
 
-       ✓ Task #1 completed · 1 file changed
-         src/config.py                                                +1 -1
-         › View diff   › Details   › Undo
+
+
+
+
 
 
   ╭─ ◎ deepseek-chat  Edit                         ~6.1% ━─────────┃─── 60k ─╮
@@ -106,14 +106,14 @@
        ▸ config.py:2  timeout = 15
        6 more matches  Full output  Left/Right file
 
-     ✓ Write src/config.py (42B)  +1  -1
-
      Saved changes.
 
+     › src/config.py  +1 -1   View diff   Details   Undo
 
-       ✓ Task #1 completed · 1 file changed
-         src/config.py                                                +1 -1
-         › View diff   › Details   › Undo
+
+
+
+
 
 
 

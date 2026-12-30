@@ -141,7 +141,8 @@ class Files(unittest.TestCase):
         self.assertRegex(text, r"Read 5 files.*1 failed.*6 total")
         self.assertRegex(text, r"Read src/missing\.py.*failed.*file not found")
         self.assertIn(SCOPE, text)
-        self.assertRegex(text, r"Write src/config\.py.*\+1\s+-1")
+        self.assertRegex(text, r"src/config\.py.*\+1\s+-1")
+        self.assertEqual(text.count("+1 -1"), 1)
         self.assertIn("View diff", text)
         self.assertEqual(self.config.read_text(), updated)
         # Check the three hits inside the search card, outside the read/write rows.
@@ -193,7 +194,7 @@ class Files(unittest.TestCase):
         self.assertEqual(self.r.copy(), raw[-2])
         chat.step(ESC, "value = timeout", missing=["Copied"])
         chat.click(names[0], MORE, missing=["value = timeout"])
-        chat.click("Write src/config.py", "-timeout = 15", "+timeout = 30")
+        chat.click("View diff", "-timeout = 15", "+timeout = 30")
         chat.step(ESC, DONE, "View diff")
         self.fixture.snapshot(
             f"workflow-{size[0]}", folder=Path(__file__).with_suffix("")
@@ -337,7 +338,15 @@ class Files(unittest.TestCase):
         chat.step("y", "y confirm", "-timeout = 30", "+timeout = 15")
         self.assertEqual(self.config.read_text(), body("config.py", 30))
         chat.step("y", "Task #1 changes", missing=["y confirm", "y restore"])
-        chat.step(ESC, "Write src/config.py", "undone", "1 file reverted")
+        chat.step(
+            ESC, "1 file reverted", "View diff", missing=["Undo", "Write src/config.py"]
+        )
+        chat.step(
+            "/details detailed" + ENTER,
+            "Write src/config.py",
+            "undone",
+            "1 file reverted",
+        )
         self.assertEqual(self.config.read_text(), body("config.py"))
         self.verify_calls([[action]])
 
@@ -354,6 +363,14 @@ class Files(unittest.TestCase):
         self.assertTrue((self.src / "cache.py").exists())
         chat.step(
             "y",
+            "Done.",
+            "4 files changed",
+            "View diff",
+            "Undo",
+            missing=["■", "Move src/zeta.py"],
+        )
+        chat.step(
+            "/details detailed" + ENTER,
             "Done.",
             "Create src/fresh.py",
             "Move src/zeta.py",

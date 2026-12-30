@@ -1158,7 +1158,8 @@ async fn tui_inner(
                 }
             }
             _ = jobs_tick.tick(), if !screen.busy && screen.jobs_running > 0 => {}
-            _ = ticker.tick(), if screen.busy || screen.btw.pending() || screen.feedback.is_some() || screen.draft_pending() => {
+            _ = ticker.tick(), if screen.busy || screen.btw.pending() || screen.feedback.is_some() || screen.draft_pending() || screen.planning.deadline.is_some() => {
+                screen.planning.expire(std::time::Instant::now());
                 screen.feedback.take_if(|(_, until)| *until <= std::time::Instant::now());
                 screen.spinner.set(screen.spinner.get().wrapping_add(1));
                 if let Some((id, tail, started)) = &live_command {

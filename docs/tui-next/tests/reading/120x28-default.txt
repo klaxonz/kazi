@@ -233,6 +233,12 @@ Code · rust · 1/1 · c copy · w unwrap
 === 120x28 · default · Changed file ===
    K   reading                                                                                                      F1
 
+     • 再确认 测试结果
+
+   › 显示代码
+
+     ╭─ rust  4 lines                                                                                    Open  Copy
+     │ 1  fn report() {
      │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
      │   ↪    source stays intact", visible_actions);
      │ 3      println!("{}", summary);
@@ -247,15 +253,9 @@ Code · rust · 1/1 · c copy · w unwrap
 
    › 更新数组
 
-     ✓ Write list.rs (149B)  +1  -1
-
      数组已更新。
 
-
-       ✓ Task #7 completed · 1 file changed
-         list.rs                                                                                              +1 -1
-         › View diff   › Details   › Undo
-
+     › list.rs  +1 -1   View diff   Details   Undo
 
   ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~7% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
@@ -292,6 +292,8 @@ Code · rust · 1/1 · c copy · w unwrap
    K   reading                                                                                                      F1
 
 
+   › 检查文件
+
      ▸ Read 7 files  1 failed  8 total
        ✗ Read note8.txt  failed  file not found
 
@@ -299,11 +301,9 @@ Code · rust · 1/1 · c copy · w unwrap
 
    › 更新数组
 
-     ✓ Write list.rs (149B)  +1  -1
-
      数组已更新。
 
-     › 1 file changed
+     › list.rs  +1 -1   View diff   Details   Undo
 
    › 继续
 

@@ -92,6 +92,9 @@ pub struct ToolCard {
     pub id: String,
     pub name: String,
     change: tool::edit::Change,
+    /// Distance to the net result. Relative indices survive prefix eviction.
+    receipt_offset: Option<usize>,
+    revealed: bool,
     pub summary: String,
     pub intent: Option<String>,
     pub arguments: serde_json::Value,
@@ -139,6 +142,15 @@ impl ToolCard {
             _ => &self.preview,
         };
         (!tail.is_empty()).then_some(tail)
+    }
+
+    fn covered_by_receipt(&self, command: Option<&str>) -> bool {
+        self.state == ToolState::Ok
+            && !self.in_review()
+            && (self.change.recorded()
+                || self.command_record.as_ref().is_some_and(|r| {
+                    !r.background && r.code == Some(0) && Some(r.command.as_str()) == command
+                }))
     }
 
     fn queued_command(&self) -> bool {
@@ -804,9 +816,32 @@ impl Transcript {
         self.push_project_receipt(receipt, &std::env::current_dir().unwrap_or_default());
     }
 
-    pub(super) fn push_project_receipt(&mut self, receipt: TaskReceipt, cwd: &std::path::Path) {
+    pub(super) fn push_project_receipt(&mut self, mut receipt: TaskReceipt, cwd: &std::path::Path) {
         if let Some(changes) = &receipt.changes {
-            self.record_changes(changes, receipt.undone, cwd);
+            let project = receipt.audit.project.get_or_insert_with(|| cwd.to_owned());
+            self.record_changes(changes, receipt.undone, project);
+        }
+        // Match actual recorded outcomes, never a name, partial preview or
+        // reused call ID. A failed or pending card must stay independently visible.
+        let command = receipt.single_success_command();
+        if receipt.condensed() && (receipt.changes.is_some() || command.is_some()) {
+            let stamp = self.alloc_stamp();
+            for (offset, (entry, revision)) in self
+                .entries
+                .iter_mut()
+                .zip(&mut self.stamps)
+                .rev()
+                .enumerate()
+            {
+                match entry {
+                    Entry::User { .. } | Entry::TaskReceipt(_) => break,
+                    Entry::Tool(card) if card.covered_by_receipt(command) => {
+                        card.receipt_offset = Some(offset + 1);
+                        *revision = stamp;
+                    }
+                    _ => {}
+                }
+            }
         }
         self.push_entry(Entry::TaskReceipt(receipt));
     }
@@ -890,22 +925,64 @@ impl Transcript {
         }
     }
 
-    pub(super) fn restore_latest_receipt(
+    pub(super) fn restore_turn_receipts(
         &mut self,
         messages: &[crate::llm::Message],
         cwd: &std::path::Path,
     ) {
-        if self.archived.back().is_some_and(|r| {
-            (r.interrupted()
-                || r.check.is_some()
-                || r.audit.check_configured
-                || r.command_log_target().is_some())
-                && !r.audit.rewound
-                && !r.audit.superseded
-                && r.audit.turn.as_ref().is_some_and(|t| t.matches(messages))
-        }) {
-            let task = self.archived.pop_back().expect("checked last task");
-            self.push_project_receipt(task, cwd);
+        // Replay the verified suffix in chronological order. Each receipt
+        // has a fingerprint of its own turn. Stop at a gap (rewind, retry,
+        // compaction or an externally modified session) rather than binding
+        // an old diff or command to an unrelated question.
+        let mut end = messages.len();
+        let mut position = self.entries.len();
+        let mut positions = Vec::new();
+        let mut users = self
+            .entries
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(i, e)| matches!(e, Entry::User { .. }).then_some(i));
+        for receipt in self.archived.iter().rev() {
+            let Some(turn) = &receipt.audit.turn else {
+                break;
+            };
+            if receipt.audit.rewound || receipt.audit.superseded || !turn.matches(&messages[..end])
+            {
+                break;
+            }
+            let turns = messages[turn.start..end]
+                .iter()
+                .filter(|m| m.starts_turn())
+                .count();
+            let Some(start) = users.nth(turns.saturating_sub(1)) else {
+                break;
+            };
+            positions.push(position);
+            position = start;
+            end = turn.start;
+        }
+        let Some(&first) = positions.last() else {
+            return;
+        };
+        let receipts = self
+            .archived
+            .split_off(self.archived.len() - positions.len());
+        // Preserve round boundaries when reattaching the already rendered
+        // history. No extra tool invocation or provider message is created.
+        let tail = self.entries.split_off(first);
+        let runs = self.run_starts.split_off(first);
+        self.stamps.truncate(first);
+        self.appended -= tail.len();
+        self.invalidate_layout();
+        let mut rest = tail.into_iter().zip(runs).enumerate().peekable();
+        for (position, receipt) in positions.into_iter().rev().zip(receipts) {
+            while rest.peek().is_some_and(|(i, _)| first + i < position) {
+                let (i, (entry, start)) = rest.next().expect("peeked entry");
+                self.round_boundary = first + i == start;
+                self.push_entry(entry);
+            }
+            self.push_project_receipt(receipt, cwd);
         }
     }
 
@@ -1146,6 +1223,8 @@ impl Transcript {
                 card.live_tail = None;
                 card.diff = None;
                 card.change = Default::default();
+                card.receipt_offset = None;
+                card.revealed = false;
                 card.elapsed_ms = 0;
                 self.touch_tool_run(idx);
                 self.bump();
@@ -1154,6 +1233,8 @@ impl Transcript {
         }
         self.push_entry(Entry::Tool(ToolCard {
             change: Default::default(),
+            receipt_offset: None,
+            revealed: false,
             intent: None,
             arguments: serde_json::Value::Null,
             awaiting_approval: false,
@@ -1309,6 +1390,8 @@ impl Transcript {
                 card.live_tail = None;
                 card.diff = diff;
                 card.change = Default::default();
+                card.receipt_offset = None;
+                card.revealed = false;
                 card.elapsed_ms = elapsed_ms;
                 self.touch_tool_run(idx);
                 self.bump();
@@ -1318,6 +1401,8 @@ impl Transcript {
         // no start observed (e.g. replayed events): append a finished card
         self.push_entry(Entry::Tool(ToolCard {
             change: Default::default(),
+            receipt_offset: None,
+            revealed: false,
             intent: None,
             arguments: serde_json::Value::Null,
             awaiting_approval: false,
@@ -1474,6 +1559,16 @@ impl Transcript {
     /// How one entry is currently drawn. Kept on `Transcript` because the
     /// answer depends on the neighbouring cards, not only on the entry.
     pub(super) fn tool_view(&self, index: usize) -> ToolView {
+        if let Some(Entry::Tool(card)) = self.entries.get(index) {
+            if !self.details()
+                && !card.expanded
+                && !card.revealed
+                && (card.receipt_offset.is_some()
+                    || (card.name == "todo_write" && card.state == ToolState::Ok))
+            {
+                return ToolView::Hidden;
+            }
+        }
         if self.tool_display() == crate::config::ToolDisplay::Hidden {
             return match self.entries.get(index) {
                 Some(Entry::Tool(c))
@@ -1524,6 +1619,21 @@ impl Transcript {
         }
     }
 
+    /// An explicit search can reveal the original operation without
+    /// changing the display mode for other turns.
+    pub(super) fn reveal_operation(&mut self, index: usize) {
+        if self.tool_display() == crate::config::ToolDisplay::Hidden {
+            return;
+        }
+        if let Some(Entry::Tool(card)) = self.entries.get_mut(index) {
+            if card.receipt_offset.is_some() || card.name == "todo_write" {
+                card.revealed = true;
+                self.stamps[index] = self.alloc_stamp();
+                self.bump();
+            }
+        }
+    }
+
     /// Fold or unfold the group `index` belongs to. `false` means this is not
     /// one of at least two consecutive tool rows, so there is nothing to fold.
     pub fn toggle_group(&mut self, index: usize) -> bool {
@@ -1556,6 +1666,17 @@ impl Transcript {
         }
         if index >= self.entries.len() || self.entry_visible(index) {
             return index;
+        }
+        if let Some(Entry::Tool(card)) = self.entries.get(index) {
+            if let Some(offset) = card.receipt_offset {
+                return index + offset;
+            }
+            if card.name == "todo_write" {
+                return (0..index)
+                    .rfind(|&i| self.entry_visible(i))
+                    .or_else(|| (index + 1..self.entries.len()).find(|&i| self.entry_visible(i)))
+                    .unwrap_or(self.entries.len());
+            }
         }
         if self.summary_at(index).is_some() {
             let (start, end) = self.turn_bounds(index).unwrap();
@@ -1665,6 +1786,8 @@ impl Transcript {
                     card.state = ToolState::Error;
                     card.output = reason.to_string();
                     card.change = Default::default();
+                    card.receipt_offset = None;
+                    card.revealed = false;
                     card.expanded = false;
                     card.live_tail = None;
                     card.elapsed_ms = 0;

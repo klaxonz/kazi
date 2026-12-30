@@ -17,8 +17,8 @@
      ▲ Auto ×10 · Limited undo · /task 1
      All checks finished.
 
-     › Task #1 completed
-       10 commands · exit 0   View output   Details
+     › 10 commands   View output   Details
+
 
 
 

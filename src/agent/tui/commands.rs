@@ -1174,6 +1174,10 @@ pub(super) async fn run_command(
         "plan" | "todos" => {
             if verb_key == "plan" && !arg.is_empty() {
                 match arg {
+                    "pin" | "unpin" => {
+                        screen.pin_plan(arg == "pin");
+                        return None;
+                    }
                     "on" if screen.goal_running() => {
                         screen.flash("Pause the current goal first · /goal pause");
                         return None;

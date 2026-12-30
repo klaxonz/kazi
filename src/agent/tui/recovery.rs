@@ -235,6 +235,24 @@ impl TaskReceipt {
         Some((failed, exit))
     }
 
+    /// Only an unambiguous foreground success may replace its original
+    /// tool row. A continuation can inherit commands from another task.
+    pub(super) fn single_success_command(&self) -> Option<&str> {
+        let mut calls = self
+            .audit
+            .tools
+            .iter()
+            .filter(|effect| effect.command.is_some());
+        let effect = calls.next()?;
+        let fact = effect.command.as_ref()?;
+        (calls.next().is_none()
+            && effect.task == self.id
+            && !fact.background
+            && !fact.failed
+            && fact.code == Some(0))
+        .then_some(fact.command.as_str())
+    }
+
     pub(super) fn command_warning(&self) -> bool {
         self.audit
             .tools
@@ -288,7 +306,11 @@ impl TaskReceipt {
             summary.push(format!("{} recovered", count(recovered)));
         }
         if success > 0 && summary.is_empty() {
-            summary.push(format!("{} · exit 0", count(success)));
+            summary.push(if success == 1 {
+                format!("{} · exit 0", count(success))
+            } else {
+                count(success)
+            });
         }
         if background > 0 {
             summary.push(format!("{} started in background", count(background)));

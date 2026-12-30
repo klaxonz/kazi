@@ -267,11 +267,12 @@ impl Screen {
                 .overlay
                 .as_ref()
                 .is_some_and(overlay::Overlay::is_docked);
+        let plan_visible = self.plan_visible();
         let home = !self.input.expanded
             && self.transcript.is_empty()
             && !self.busy
             && !self.has_approval()
-            && self.todos.is_empty()
+            && !plan_visible
             && self.queued.is_empty()
             && self.jobs_running == 0
             && self.overlay.is_none()
@@ -291,7 +292,7 @@ impl Screen {
             Vec::new()
         };
         let show_sidebar = sidebar_room
-            && (!self.todos.is_empty()
+            && (plan_visible
                 || !files.is_empty()
                 || self.jobs_running > 0
                 || !self.workers.rows.is_empty()
@@ -325,7 +326,7 @@ impl Screen {
             ui::layout::footer_rows(area)
         };
         let with_status = footer_rows > 0;
-        let plan_rows = u16::from(!show_sidebar && !self.todos.is_empty() && workspace.height >= 7);
+        let plan_rows = u16::from(!show_sidebar && plan_visible && workspace.height >= 7);
         let draft = approval
             .is_none()
             .then(|| self.draft(page.width, with_status));
@@ -468,7 +469,7 @@ impl Screen {
 
     /// Keep the current step and the completed count on one line.
     fn draw_plan(&self, f: &mut Frame, area: Rect) {
-        if area.is_empty() || self.todos.is_empty() {
+        if area.is_empty() || !self.plan_visible() {
             return;
         }
         self.composer_hits

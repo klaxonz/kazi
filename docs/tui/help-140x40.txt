@@ -21,7 +21,7 @@
     /doctor                  test terminal keys, paste, clipboard and display                                                               
     /keys [set scope.action key|reset]  show or change shortcuts                                                                            
     /todos                   inspect the live checklist and progress                                                                        
-    /plan [on|off]           review a proposal or toggle read-only planning                                                                 
+    /plan [on|off|pin|unpin]  review or pin a plan, toggle read-only planning                                                               
     /goal [objective|status|pause|resume|add <text>|stop]  work toward verified conditions or inspect the current goal                      
     /allow [history|add|revoke|clear]  inspect permissions, audit decisions or manage rules                                                 
     /context                 inspect context usage                                                                                          

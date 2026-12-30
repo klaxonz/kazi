@@ -374,18 +374,40 @@ mod tests {
             t.set_tool_display(mode);
             for width in [80, 120] {
                 let lines = rows(&t, width);
-                let [w, c, m, d, ..] = lines.as_slice() else {
-                    panic!("{lines:?}")
-                };
-                assert!(w.contains("Write ") && w.contains("config.py +1 -1"), "{w}");
-                assert!(c.contains("Create ") && c.contains("fresh.py +1"), "{c}");
+                let visible = lines.join("\n");
                 assert!(
-                    m.contains("Move ") && m.contains("old.py -> ") && m.contains("moved.py +1 -1"),
-                    "{m}"
+                    visible.contains("View diff") && visible.contains("Undo"),
+                    "{visible}"
                 );
-                assert!(d.contains("Delete ") && d.contains("gone.py -1"), "{d}");
-                assert!(!lines.join("\n").contains("timeout = 15"));
+                assert!(
+                    !visible.contains("Write ") && !visible.contains("timeout = 15"),
+                    "{visible}"
+                );
+                assert!((0..4).all(|i| !t.entry_visible(i) && t.visible_owner(i) == 4));
             }
+        }
+        t.set_tool_display(ToolDisplay::Detailed);
+        for width in [80, 120] {
+            let lines = rows(&t, width);
+            let find = |verb: &str| {
+                lines
+                    .iter()
+                    .find(|row| row.contains(verb))
+                    .unwrap_or_else(|| panic!("{lines:?}"))
+            };
+            let (w, c, m, d) = (
+                find("Write "),
+                find("Create "),
+                find("Move "),
+                find("Delete "),
+            );
+            assert!(w.contains("Write ") && w.contains("config.py +1 -1"), "{w}");
+            assert!(c.contains("Create ") && c.contains("fresh.py +1"), "{c}");
+            assert!(
+                m.contains("Move ") && m.contains("old.py -> ") && m.contains("moved.py +1 -1"),
+                "{m}"
+            );
+            assert!(d.contains("Delete ") && d.contains("gone.py -1"), "{d}");
         }
         assert!(t.diff_card(1).unwrap().2.contains("-obsolete"));
         let movement = t.diff_card(2).unwrap().2;
@@ -415,8 +437,10 @@ mod tests {
         replay.push_user("edits");
         replay.start_tool("c", "write_file", "fresh.py (8B)");
         replay.finish_tool("c", "write_file", false, "wrote", None, 1);
+        receipt.audit.project = Some(root.clone());
+        replay.set_tool_display(ToolDisplay::Detailed);
         replay.restore_tasks([receipt].into());
-        replay.restore_latest_receipt(&messages, &root);
+        replay.restore_turn_receipts(&messages, &root);
         let lines = rows(&replay, 80);
         assert!(
             lines

@@ -52,6 +52,12 @@
    K   reading                                              kazi  git main  F1
 
 
+      名称 | 状态   | 耗时
+     ======+========+======
+      核心 | 已通过 | x.xs
+     ------+--------+------
+      界面 | 失败   | x.xs
+
    > 检查文件
 
      > Read 7 files  1 failed  8 total
@@ -61,15 +67,9 @@
 
    > 更新数组
 
-     + Write list.rs (149B)  +1  -1
-
      数组已更新。
 
-
-       + Task #3 completed | 1 file changed
-         list.rs                                                      +1 -1
-         > View diff   > Details   > Undo
-
+     > list.rs  +1 -1   View diff   Details   Undo
 
   +- default deepseek-chat  Edit                   ~6.3% #---------|--- 60k -+
   +-                                                                        -+
@@ -101,15 +101,15 @@
 === 80x24 · ascii · Request failure ===
    K   reading                                              kazi  git main  F1
 
+       x Read note8.txt  failed  file not found
+
      读完七份文件。最后一份不存在。
 
    > 更新数组
 
-     + Write list.rs (149B)  +1  -1
-
      数组已更新。
 
-     > 1 file changed
+     > list.rs  +1 -1   View diff   Details   Undo
 
    > 继续
 

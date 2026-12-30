@@ -364,6 +364,7 @@ impl Screen {
         // Commit navigation only on Enter/F3. Merely previewing a match
         // leaves the user's folds and viewport intact.
         self.transcript.reveal_turn(index);
+        self.transcript.reveal_operation(index);
         if self.transcript.tool_display() != crate::config::ToolDisplay::Hidden
             && matches!(
                 self.transcript.tool_view(index),

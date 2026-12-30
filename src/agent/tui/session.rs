@@ -190,6 +190,7 @@ impl Screen {
                 self.input = super::Input::with_history(crate::agent::console::load_entries());
             }
             self.todos.clear();
+            self.planning = Default::default();
             self.state.reset_for_switch();
             self.current_task = 0;
         }

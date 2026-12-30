@@ -1,5 +1,5 @@
 use std::fmt::Write as _;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use ratatui::style::{Modifier, Style};
@@ -146,6 +146,9 @@ impl TurnUsage {
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::agent::tui) struct TaskAudit {
+    /// A workspace can contain several different working directories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Box<super::super::plan_review::Book>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,6 +252,11 @@ impl TaskReceipt {
         }
     }
 
+    /// Only a successful result can take the place of individual tool rows.
+    pub(in crate::agent::tui) fn condensed(&self) -> bool {
+        !self.interrupted() && !self.command_warning() && self.restricted() == 0
+    }
+
     /// Keep ordinary usage with the current answer. Older counters stay in
     /// /tasks. Changes, failed checks and interrupted work remain actionable.
     pub(super) fn show_inline(&self, latest: bool, stats: crate::config::Stats) -> bool {
@@ -257,7 +265,10 @@ impl TaskReceipt {
             || self.restricted() > 0
             || self.check_failed()
             || self.command_warning()
-            || (latest && (self.audit.check_configured || self.command_log_target().is_some()))
+            || self
+                .command_log_target()
+                .is_some_and(|(task, _, _)| task == self.id)
+            || (self.audit.check_configured && (latest || self.check.is_none()))
             || (latest
                 && ((stats.elapsed && !self.elapsed.is_zero())
                     || self.audit.usage.as_ref().is_some_and(|u| u.selected(stats))))
@@ -364,6 +375,9 @@ impl TaskReceipt {
         latest: bool,
         stats: crate::config::Stats,
     ) -> Vec<RowActions> {
+        if self.condensed() {
+            return self.render_result(theme, width, indent, out, stats);
+        }
         let mut actions = Vec::new();
         let dim = Style::default().fg(theme.dim);
         let separator = if theme.glyphs.prompt == ">" {
@@ -382,57 +396,6 @@ impl TaskReceipt {
                 || warning
                 || self.check_failed());
         let top = out.len();
-        let simple = self.status == TaskStatus::Completed
-            && self.changes.is_none()
-            && commands.is_empty()
-            && !self.audit.check_configured
-            && !self.check_failed()
-            && self.restricted() == 0;
-        if simple {
-            let mut label = if stats.elapsed && !self.elapsed.is_zero() {
-                self.elapsed_label()
-            } else {
-                String::new()
-            };
-            if let Some(usage) = &self.audit.usage {
-                let metrics = usage.label(
-                    theme.ascii(),
-                    width.saturating_sub(
-                        indent
-                            + label.len()
-                            + if label.is_empty() {
-                                0
-                            } else {
-                                separator.width()
-                            },
-                    ),
-                    stats,
-                );
-                if !metrics.is_empty() {
-                    if !label.is_empty() {
-                        label.push_str(separator);
-                    }
-                    label.push_str(&metrics);
-                }
-            }
-            if label.is_empty() {
-                return actions;
-            }
-            let text = theme.clip(&label, width.saturating_sub(indent));
-            actions.push(RowActions {
-                row: top,
-                hits: vec![(
-                    indent as u16,
-                    text.width() as u16,
-                    ComposerAction::TaskDetails(self.id),
-                )],
-            });
-            out.push(Line::styled(
-                format!("{}{text}", " ".repeat(indent)),
-                Style::default().fg(theme.faint),
-            ));
-            return actions;
-        }
         let cap = width >= 72 && panel;
         if cap {
             out.push(Line::default());
@@ -449,13 +412,8 @@ impl TaskReceipt {
                     || !commands.is_empty()
                     || (latest && self.audit.check_configured) =>
             {
-                let label = if self.check_failed() || warning {
-                    format!("Task #{}", self.id)
-                } else {
-                    format!("Task #{} completed", self.id)
-                };
                 Some(Span::styled(
-                    label,
+                    format!("Task #{}", self.id),
                     theme.body().add_modifier(Modifier::BOLD),
                 ))
             }
@@ -486,9 +444,6 @@ impl TaskReceipt {
             (theme.glyphs.err, theme.err)
         } else if warning || self.restricted() > 0 {
             ("!", theme.warn)
-        } else if changed.is_some() && self.status == TaskStatus::Completed && !self.check_failed()
-        {
-            (theme.glyphs.ok, theme.ok)
         } else {
             (theme.glyphs.open, theme.accent)
         };
@@ -619,7 +574,7 @@ impl TaskReceipt {
         if let Some(changes) = changed {
             self.render_files(changes, theme, width, indent, out);
         }
-        if latest
+        if (latest || (self.audit.check_configured && self.check.is_none()))
             && (changed.is_some() || !self.check_failed())
             && (self.check.is_some() || self.audit.check_configured)
         {
@@ -680,6 +635,182 @@ impl TaskReceipt {
         actions
     }
 
+    /// A successful turn ends with the facts the user can act on. The
+    /// checkpoint contains the net delta, even after several edits per file.
+    fn render_result(
+        &self,
+        theme: Theme,
+        width: usize,
+        indent: usize,
+        out: &mut Vec<Line<'static>>,
+        stats: crate::config::Stats,
+    ) -> Vec<RowActions> {
+        use ComposerAction as Action;
+        let mut actions = Vec::new();
+        let top = out.len();
+        let id = self.id;
+        let dim = Style::default().fg(theme.dim);
+        let mark = theme.glyphs.open;
+        let left = (indent + mark.width() + 1).min(width);
+        let room = width - left;
+        let label_room = |links: &[(&str, Action)], fixed: usize| {
+            let budget = room.saturating_sub(fixed);
+            let controls = links.iter().map(|(key, _)| key.width() + 3).sum::<usize>();
+            // Preserve a legible name before moving links to a second line.
+            if budget >= controls + 16 {
+                budget - controls
+            } else {
+                budget
+            }
+        };
+        let mut result = |facts: Vec<Span<'static>>, links: Vec<(&str, Action)>| {
+            let mut line = Line::from(vec![
+                Span::raw(" ".repeat(indent)),
+                Span::styled(format!("{mark} "), Style::default().fg(theme.accent)),
+            ]);
+            line.spans.extend(facts);
+            let mut hits = Vec::new();
+            for (label, action) in links.into_iter().filter(|(key, _)| key.width() <= width) {
+                if line.width() + 3 + label.width() > width {
+                    if !hits.is_empty() {
+                        actions.push(RowActions {
+                            row: out.len(),
+                            hits: std::mem::take(&mut hits),
+                        });
+                    }
+                    out.push(Line::from(clip_spans(line.spans, width)));
+                    line = Line::raw(" ".repeat(left.min(width.saturating_sub(label.width()))));
+                } else {
+                    line.push_span("   ");
+                }
+                hits.push((line.width() as u16, label.width() as u16, action));
+                line.push_span(Span::styled(label.to_owned(), theme.key_style()));
+            }
+            if !hits.is_empty() {
+                actions.push(RowActions {
+                    row: out.len(),
+                    hits,
+                });
+            }
+            out.push(Line::from(clip_spans(line.spans, width)));
+        };
+
+        if let Some(changes) = &self.changes {
+            let mut facts = Vec::new();
+            let mut links = vec![
+                ("View diff", Action::TaskPatch { id, undo: false }),
+                ("Details", Action::TaskDetails(id)),
+            ];
+            if !self.undone && !changes.historical() && !self.audit.rewound {
+                links.push(("Undo", Action::TaskPatch { id, undo: true }));
+            }
+            let counts = (!self.undone).then(|| self.line_counts()).flatten();
+            if let Some((added, removed)) = counts {
+                for (n, sign, ink) in [(added, "+", theme.add), (removed, "-", theme.del)] {
+                    if n > 0 {
+                        facts.push(Span::styled(
+                            format!(" {sign}{n}"),
+                            Style::default().fg(ink),
+                        ));
+                    }
+                }
+            }
+            let note = if self.undone {
+                ""
+            } else if self.audit.rewound || changes.historical() {
+                "  View only"
+            } else if counts.is_none() {
+                "  Partial diff"
+            } else {
+                ""
+            };
+            let path_room = label_room(&links, super::text::spans_width(&facts) + 1 + note.width());
+            let name = match changes.files.as_slice() {
+                [file] if !self.undone => {
+                    let path = preview_path(&file.path, self.audit.project.as_deref());
+                    let path = sanitize_terminal(&path.to_string_lossy()).replace('\n', " ");
+                    directory_label(&path, path_room, theme.ascii())
+                }
+                _ => self.changes_label(),
+            };
+            if !facts.is_empty() {
+                facts.insert(0, Span::raw(" "));
+            }
+            facts.insert(0, Span::styled(name, theme.body()));
+            if !note.is_empty() {
+                facts.push(Span::styled(note, dim));
+            }
+            result(facts, links);
+        }
+        if let Some((task, back, _)) = self.command_log_target() {
+            let mut links = vec![("View output", Action::CommandLog(task, back))];
+            if self.changes.is_none() {
+                links.push(("Details", Action::TaskDetails(id)));
+            }
+            if let Some(command) = self.single_success_command() {
+                let command = sanitize_terminal(command).replace('\n', " ");
+                let exit = format!("{}exit 0", theme.separator());
+                let available = label_room(&links, exit.width());
+                let name = super::super::ui::clip_middle(
+                    &command,
+                    available.min(52),
+                    theme.glyphs.ellipsis,
+                );
+                result(
+                    vec![Span::styled(name, theme.body()), Span::styled(exit, dim)],
+                    links,
+                );
+            } else {
+                let summary = self.command_summary();
+                // The previous task already has its own completed command.
+                if task == id || !summary.ends_with(" · exit 0") {
+                    result(vec![Span::styled(summary, dim)], links);
+                }
+            }
+        }
+        if self.audit.check_configured || (self.changes.is_some() && self.check.is_some()) {
+            self.render_check(theme, width, indent, out);
+        }
+        let mut label = if stats.elapsed && !self.elapsed.is_zero() {
+            self.elapsed_label()
+        } else {
+            String::new()
+        };
+        if let Some(usage) = &self.audit.usage {
+            let separator = if label.is_empty() {
+                ""
+            } else {
+                theme.separator()
+            };
+            let metrics = usage.label(
+                theme.ascii(),
+                width.saturating_sub(indent + label.width() + separator.width()),
+                stats,
+            );
+            if !metrics.is_empty() {
+                label.push_str(separator);
+                label.push_str(&metrics);
+            }
+        }
+        if !label.is_empty() {
+            let text = theme.clip(&label, width.saturating_sub(indent));
+            let ink = Style::default().fg(theme.faint);
+            if let Some(row) = out[top..]
+                .last_mut()
+                .filter(|l| l.width() + 3 + text.width() <= width)
+            {
+                row.push_span(Span::styled(format!("   {text}"), ink));
+            } else {
+                actions.push(RowActions {
+                    row: out.len(),
+                    hits: vec![(indent as u16, text.width() as u16, Action::TaskDetails(id))],
+                });
+                out.push(Line::styled(format!("{}{text}", " ".repeat(indent)), ink));
+            }
+        }
+        actions
+    }
+
     fn render_files(
         &self,
         changes: &TaskChanges,
@@ -695,7 +826,7 @@ impl TaskReceipt {
         let rail = Span::raw(format!("{pad}  "));
         // Limit the distance between a short filename and its counts on wide screens.
         let budget = width.saturating_sub(rail.width() + 2);
-        let cwd = std::env::current_dir().ok();
+        let cwd = self.audit.project.as_deref();
         for file in changes.files.iter().take(PREVIEW) {
             let mut stats = Vec::new();
             if let Some((added, removed)) = file.line_counts() {
@@ -713,7 +844,7 @@ impl TaskReceipt {
                 }
             }
             let room = budget.saturating_sub(super::text::spans_width(&stats));
-            let path = preview_path(&file.path, cwd.as_deref());
+            let path = preview_path(&file.path, cwd);
             let path = sanitize_terminal(&path.to_string_lossy()).replace('\n', " ");
             let path = directory_label(&path, room, ascii);
             let gap = room.saturating_sub(path.width());
@@ -756,7 +887,10 @@ impl TaskReceipt {
             let command = sanitize_terminal(&check.command).replace('\n', " ");
             row.push(Span::styled(format!("  {command}"), dim));
         } else {
-            row.push(Span::styled(self.unrun_check(), dim));
+            row.push(Span::styled(
+                self.unrun_check(),
+                Style::default().fg(theme.warn),
+            ));
         }
         out.push(Line::from(clip_spans(row, width)));
     }
@@ -778,7 +912,11 @@ impl TaskReceipt {
             ("Undo", ComposerAction::TaskPatch { id, undo: true }),
         ] {
             match action {
-                ComposerAction::TaskPatch { undo: true, .. } if changes.historical() => continue,
+                ComposerAction::TaskPatch { undo: true, .. }
+                    if changes.historical() || self.audit.rewound =>
+                {
+                    continue
+                }
                 // The recovery row already links to the task and its error details.
                 ComposerAction::TaskDetails(_) if self.status.failure().is_some() => continue,
                 _ => {}
@@ -931,6 +1069,214 @@ fn receipt_preview_only_shortens_files_inside_the_working_directory() {
         cwd.join("../greeting.py"),
     ] {
         assert_eq!(preview_path(&outside, Some(&cwd)), outside);
+    }
+}
+
+#[cfg(test)]
+mod results {
+    use super::*;
+    use crate::config::Stats;
+
+    fn completed() -> TaskReceipt {
+        TaskReceipt {
+            audit: TaskAudit::default(),
+            id: 7,
+            goal: "Check".into(),
+            elapsed: Duration::from_secs(2),
+            status: TaskStatus::Completed,
+            check: None,
+            changes: None,
+            undone: false,
+        }
+    }
+
+    fn draw(
+        receipt: &TaskReceipt,
+        latest: bool,
+        width: usize,
+        stats: Stats,
+    ) -> (String, Vec<ComposerAction>) {
+        let mut lines = Vec::new();
+        let rows = receipt.render(Theme::default(), width, 2, &mut lines, latest, stats);
+        let mut links = Vec::new();
+        for row in rows {
+            for (x, n, action) in row.hits {
+                assert!(n > 0 && usize::from(x + n) <= lines[row.row].width());
+                links.push(action);
+            }
+        }
+        assert!(lines.iter().all(|line| line.width() <= width));
+        let text = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        (text, links)
+    }
+
+    #[test]
+    fn net_file_counts_and_actions_survive_reflow_and_history() {
+        let root = std::env::temp_dir().join(format!("kazi-net-result-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let cp = crate::tools::checkpoint::Checkpointing::new(root.join("store"));
+        let epoch = cp.open_task_epoch("edit", 0, 0);
+        let path = root.join("同步.txt");
+        std::fs::write(&path, "15\n").unwrap();
+        for value in ["20\nunused\n", "30\n"] {
+            cp.snapshot(&path);
+            std::fs::write(&path, value).unwrap();
+        }
+        let mut receipt = completed();
+        receipt.audit.project = Some(root.clone());
+        receipt.changes = cp.task_changes(epoch).unwrap();
+        let other = root.join("extra.txt");
+        cp.snapshot(&other);
+        std::fs::write(&other, "added\n").unwrap();
+        let multi = cp.task_changes(epoch).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        for width in [26, 40, 80, 120] {
+            for latest in [true, false] {
+                assert!(receipt.show_inline(latest, Stats::default()));
+                let (text, links) = draw(&receipt, latest, width, Stats::default());
+                assert!(
+                    text.contains("同步.txt  +1 -1") && !text.contains("Task #"),
+                    "{text}"
+                );
+                assert_eq!(
+                    links,
+                    [
+                        ComposerAction::TaskPatch { id: 7, undo: false },
+                        ComposerAction::TaskDetails(7),
+                        ComposerAction::TaskPatch { id: 7, undo: true },
+                    ]
+                );
+                if width >= 80 {
+                    assert_eq!(text.lines().count(), 1);
+                }
+            }
+        }
+        receipt.changes = multi;
+        let (text, _) = draw(&receipt, true, 80, Stats::default());
+        assert!(text.contains("2 files changed  +2 -1"), "{text}");
+        assert!(!text.contains("同步.txt") && !text.contains("extra.txt"));
+        let replay: TaskReceipt =
+            serde_json::from_slice(&serde_json::to_vec(&receipt).unwrap()).unwrap();
+        let (text, links) = draw(&replay, false, 80, Stats::default());
+        assert!(
+            text.contains("View only") && !text.contains("Undo"),
+            "{text}"
+        );
+        assert_eq!(links.len(), 2);
+        receipt.undone = true;
+        let (text, links) = draw(&receipt, false, 80, Stats::default());
+        assert!(
+            text.contains("2 files reverted") && !text.contains("+2"),
+            "{text}"
+        );
+        assert_eq!(links.len(), 2);
+    }
+
+    #[test]
+    fn command_result_keeps_the_log_and_does_not_claim_verification() {
+        let mut receipt = completed();
+        let command = "python -u verify.py";
+        receipt.audit.tool_started(7, "run", "run_command", command);
+        receipt.audit.tool_ended("run", "done", false);
+        receipt.audit.record_command(
+            "run",
+            &crate::llm::CommandRecord {
+                command: command.into(),
+                code: Some(0),
+                ..Default::default()
+            },
+        );
+        receipt.audit.usage = Some(TurnUsage {
+            usd: Some(0.02),
+            ..Default::default()
+        });
+        assert!(receipt.condensed());
+        assert_eq!(receipt.single_success_command(), Some(command));
+        for latest in [true, false] {
+            assert!(receipt.show_inline(latest, Stats::default()));
+            let (text, links) = draw(&receipt, latest, 80, Stats::default());
+            assert_eq!(text.lines().count(), 1);
+            assert!(text.contains("python -u verify.py · exit 0"), "{text}");
+            assert!(
+                !text.contains("Check passed")
+                    && !text.contains("Task #")
+                    && !text.contains("$0.02")
+            );
+            assert_eq!(
+                links,
+                [
+                    ComposerAction::CommandLog(7, 1),
+                    ComposerAction::TaskDetails(7)
+                ]
+            );
+        }
+        receipt.id = 8;
+        assert_eq!(receipt.single_success_command(), None);
+        assert!(!receipt.show_inline(false, Stats::default()));
+        assert!(draw(&receipt, true, 80, Stats::default()).0.is_empty());
+        receipt.id = 7;
+        receipt.audit.check_configured = true;
+        let (text, _) = draw(
+            &receipt,
+            false,
+            80,
+            Stats {
+                cost: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            text.contains("Check configured but not run") && text.contains("$0.02"),
+            "{text}"
+        );
+        receipt
+            .audit
+            .notes
+            .push("Permission · Blocked · write".into());
+        assert!(!receipt.condensed());
+        let (text, _) = draw(&receipt, true, 80, Stats::default());
+        assert!(
+            text.contains("denied/blocked") && text.contains("Check configured but not run"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn multiple_commands_and_background_work_keep_individual_rows() {
+        for (code, background, condensed) in [
+            (Some(0), false, true),
+            (None, true, true),
+            (Some(2), false, false),
+        ] {
+            let mut receipt = completed();
+            for command in ["first", "second"] {
+                receipt
+                    .audit
+                    .tool_started(7, command, "run_command", command);
+                receipt.audit.tool_ended(command, "", false);
+                receipt.audit.record_command(
+                    command,
+                    &crate::llm::CommandRecord {
+                        command: command.into(),
+                        code,
+                        background,
+                        ..Default::default()
+                    },
+                );
+                if command == "second" || code != Some(0) {
+                    assert!(receipt.single_success_command().is_none());
+                }
+                assert_eq!(receipt.condensed(), condensed);
+            }
+            let (text, links) = draw(&receipt, true, 80, Stats::default());
+            assert!(!text.contains("exit 0"), "{text}");
+            assert!(text.contains("2 commands"), "{text}");
+            assert!(links.contains(&ComposerAction::TaskDetails(7)));
+        }
     }
 }
 

@@ -223,6 +223,11 @@ impl Screen {
             !self.state.persist_queue && (!self.queued.is_empty() || self.input.has_unsent());
         self.cwd = agent.ctx.cwd.display().to_string();
         self.current_task = 0;
+        self.todos.clear();
+        self.planning = Default::default();
+        if let Some(todos) = &agent.ctx.todos {
+            todos.replace(Vec::new());
+        }
         self.goal = None;
         self.goal_active = false;
         self.goal_launch = false;
@@ -298,7 +303,7 @@ impl Screen {
                 }
                 self.transcript.restore_tasks(receipts);
                 self.transcript
-                    .restore_latest_receipt(&agent.history.msgs, &agent.ctx.cwd);
+                    .restore_turn_receipts(&agent.history.msgs, &agent.ctx.cwd);
             }
             Ok(None) => (),
             other => {
@@ -514,7 +519,10 @@ impl Screen {
         let mut queue_revision = None;
         let mut snapshot = None;
         if tasks {
-            if self.planning.book.latest() != 0 || !self.planning.book.requirements.is_empty() {
+            if self.planning.book.progress.is_some()
+                || self.planning.book.latest() != 0
+                || !self.planning.book.requirements.is_empty()
+            {
                 self.transcript.store_plan(Some(&self.planning.book));
             }
             let mut receipts: Vec<_> = self.transcript.task_receipts().take(MAX_ENTRIES).collect();

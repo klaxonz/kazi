@@ -151,9 +151,9 @@ const COMMANDS: &[CmdSpec] = &[
     },
     CmdSpec {
         name: "/plan",
-        args: "[on|off]",
-        help: "review a proposal or toggle read-only planning",
-        arg: ArgKind::Toggle,
+        args: "[on|off|pin|unpin]",
+        help: "review or pin a plan, toggle read-only planning",
+        arg: ArgKind::Flag,
     },
     CmdSpec {
         name: "/goal",
@@ -697,6 +697,7 @@ pub fn arg_completions(
         "/details" => ["smart", "detailed", "compact", "hidden"]
             .map(str::to_string)
             .into(),
+        "/plan" => ["on", "off", "pin", "unpin"].map(str::to_string).into(),
         "/yolo" => ["on", "off"].map(str::to_string).into(),
         "/sidebar" => ["on", "off", "show", "hide"].map(str::to_string).into(),
         "/branch" => vec!["--from".into()],
@@ -1007,6 +1008,8 @@ mod tests {
         let (_, rows) = arg_completions(&cfg, "/provider ", None, None).expect("nicks");
         assert!(rows.contains(&"deepseek".to_string()) && rows.contains(&"ollama".to_string()));
 
+        let (_, rows) = arg_completions(&cfg, "/plan ", None, None).expect("plan options");
+        assert_eq!(rows, ["off", "on", "pin", "unpin"]);
         let (_, rows) = arg_completions(&cfg, "/yolo ", None, None).expect("toggle");
         assert_eq!(rows, vec!["off", "on"]);
 

@@ -639,6 +639,8 @@ impl Screen {
                 elapsed_ms,
             } => {
                 self.planning.updated |= name == "todo_write" && !is_error;
+                self.planning.tool_failed |=
+                    is_error && (name != "run_command" || command_record.is_none());
                 self.audit.tool_ended(&id, &output, is_error);
                 if let Some(record) = command_record.as_deref().filter(|r| !r.source.is_empty()) {
                     self.audit.record_command(&id, record);
@@ -683,7 +685,7 @@ impl Screen {
                     },
                 );
             }
-            AgentEvent::TodosUpdated { items } => self.todos = items,
+            AgentEvent::TodosUpdated { items } => self.update_progress(items),
             AgentEvent::Feedback {
                 command,
                 ok,
@@ -797,6 +799,7 @@ impl Screen {
 
     /// Begin a task: transcript user entry, counters, scroll.
     fn begin_task(&mut self, task: &str) {
+        self.begin_plan_turn();
         self.interrupted_at = None;
         self.review_seen = false;
         self.flush_streaming();
@@ -894,6 +897,7 @@ impl Screen {
             },
             std::path::Path::new(&self.cwd),
         );
+        self.finish_progress();
         for overlay in self.overlay.iter_mut().chain(&mut self.overlay_parents) {
             if let Overlay::Tasks(tasks) = overlay {
                 tasks.refresh(&self.transcript);

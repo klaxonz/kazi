@@ -151,6 +151,10 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
                 "/plan on|off",
                 "pause execution or restore previous permissions",
             ),
+            (
+                "/plan pin|unpin",
+                "keep the current progress visible or release it",
+            ),
         ],
     ),
     (

@@ -277,8 +277,17 @@ Chat and `run` share the same engine and sessions.
   Failed reads keep a reason even when folded. Search previews show hits
   from different files first. Click a file or use `←` / `→` on a focused
   search in browse mode to inspect its matches. Press `e` for the full result.
-  Change cards retain their line counts after the answer. Click a patch or
-  press `Enter` to inspect it. Review and undo status stay with the change.
+  After a successful edit, one row shows the net change. Open `View diff`
+  for the file list and patches. `Undo` is available for live checkpoints.
+  A successful foreground command shows its exit status with `View output`.
+  Use `Details` for the task audit, `Ctrl+O` for individual operations and
+  `/last [n]` for the original output. Command exits and required checks
+  are tracked separately.
+- **Follow a checklist.** Updates share one progress row. A completed
+  checklist folds after two seconds or when you ask another question.
+  Use `/plan pin` to keep it visible and `/plan unpin` to release it.
+  `/todos` shows the latest steps. Pending reviews and unresolved work
+  remain visible.
 - **Follow a public summary.** If the model provides one, the latest lines
   replace the waiting animation. Starting a tool folds that segment. When
   the answer starts, click `Thinking summary` or press `Enter` on it in

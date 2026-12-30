@@ -157,7 +157,7 @@ impl ReceiptPanel {
             let _ = write!(text, "\n{}", tool.label());
         }
         for note in &receipt.audit.notes {
-            if note.starts_with("Command ") {
+            if note.starts_with("Command ") || note.starts_with("Checklist\n") {
                 let _ = write!(text, "\n\n{}", super::theme::sanitize_terminal(note));
             }
         }

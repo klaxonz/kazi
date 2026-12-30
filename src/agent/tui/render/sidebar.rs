@@ -95,7 +95,11 @@ impl Screen {
         status(
             self.theme,
             "Plan",
-            format!("{done}/{} done", self.todos.len()),
+            format!(
+                "{done}/{} done{}",
+                self.todos.len(),
+                if self.plan_pinned() { " (pinned)" } else { "" }
+            ),
             false,
             width,
         )
@@ -131,7 +135,14 @@ impl Screen {
     fn sidebar_sections(&self, files: usize, height: usize) -> (Vec<Section>, usize) {
         use SidebarSection::*;
         let mut sections: Vec<_> = [
-            (Plan, self.todos.len().min(6)),
+            (
+                Plan,
+                if self.plan_visible() {
+                    self.todos.len().min(6)
+                } else {
+                    0
+                },
+            ),
             (Changes, files),
             (Jobs, self.jobs_running.min(self.sidebar_jobs.len().min(3))),
             (Queue, self.queued.len().min(1)),
@@ -213,7 +224,7 @@ impl Screen {
         }
 
         let mut offset = if roomy { 4 } else { 1 };
-        let meter = !self.todos.is_empty() && !self.sidebar_folds.folded(Plan);
+        let meter = self.plan_visible() && !self.sidebar_folds.folded(Plan);
         let available = usize::from(inner.height).saturating_sub(offset - 1 + usize::from(meter));
         let (sections, gap) = self.sidebar_sections(files.len(), available);
         let used: usize = sections.iter().map(|s| 1 + s.rows + gap).sum();
@@ -230,7 +241,11 @@ impl Screen {
             let (label, value, command) = match section.kind {
                 Plan => (
                     "Plan",
-                    format!("{done} / {}", self.todos.len()),
+                    format!(
+                        "{}{done} / {}",
+                        if self.plan_pinned() { "pinned " } else { "" },
+                        self.todos.len()
+                    ),
                     Some("plan"),
                 ),
                 Changes => (

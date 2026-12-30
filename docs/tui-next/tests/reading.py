@@ -683,7 +683,8 @@ class Reading(unittest.TestCase):
             chat.step(ESC, "Workspace", missing=["Answer"])
         capture("Grouped tools", self.reads())
         rows = self.submit_edit()
-        self.assertEqual("\n".join(rows).count("1 file changed"), 1)
+        self.assertEqual("\n".join(rows).count("list.rs"), 1)
+        self.assertEqual("\n".join(rows).count("+1 -1"), 1)
         capture("Changed file", rows)
         if width == 160:
             capture(
