@@ -1,4 +1,4 @@
-   K   Session                  📁 ~/Code/kazi  ⑂ main  F1  
+   K   Session                         📁 kazi  ⑂ main  F1  
                                                             
                                                             
                                                             
@@ -9,12 +9,12 @@
                                                             
                                                             
                                                             
-    Command            Enter run · Tab/Shift+Tab · 3 / 5    
-      /clear    hide or restore this view without chang…    
-      /compact  summarize or restore earlier messages       
-    ❯ /context  inspect context usage                       
-      /copy     copy an answer, output, code or diff        
-      /cost     show token usage and configured costs       
+    Command            Enter run · Tab/Shift+Tab · 3 / 6    
+      /clear         hide or restore this view without …    
+      /compact       summarize or restore earlier messa…    
+    ❯ /context       inspect context usage                  
+      /compact-mode  toggle conversation density for th…    
+      /copy          copy an answer, output, code or di…    
                                                             
   ╭─ ◕ deepseek-v4.1-flash  Edit    ~6.4% ━──────┃── 1M ─╮  
   ╰─ /c                                                 ─╯  

@@ -33,7 +33,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.8% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.8% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x36 · default · Finished ===
    K   reading                                                                                                      F1
@@ -54,7 +54,7 @@
      Saved changes.
 
 
-       ✓ Task #1 completed · 1 file changed · x.xs
+       ✓ Task #1 completed · 1 file changed
          src/config.py                                                                                        +1 -1
          › View diff   › Details   › Undo
 
@@ -70,7 +70,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~6.1% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.1% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Read group ===
    K   reading                                                                                                      F1
@@ -96,7 +96,7 @@
      Saved changes.
 
 
-       ✓ Task #1 completed · 1 file changed · x.xs
+       ✓ Task #1 completed · 1 file changed
          src/config.py                                                                                        +1 -1
          › View diff   › Details   › Undo
 
@@ -107,7 +107,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~6.1% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.1% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · One search file ===
    K   reading                                                                                                      F1
@@ -129,7 +129,7 @@
      Saved changes.
 
 
-       ✓ Task #1 completed · 1 file changed · x.xs
+       ✓ Task #1 completed · 1 file changed
          src/config.py                                                                                        +1 -1
          › View diff   › Details   › Undo
 
@@ -144,5 +144,5 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~6.1% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.1% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯

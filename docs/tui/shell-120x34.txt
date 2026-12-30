@@ -30,5 +30,5 @@
                                                                                                                         
                                                                                                                         
                                                                                                                         
-  ╭─ ◎ deepseek-v4.1-flash   📁 D:/tmp  ⑂ main   Auto-approve                     ~20.6% ━━━━─────────────┃──── 60k ─╮  
+  ╭─ ◎ deepseek-v4.1-flash   📁 tmp  ⑂ main   Auto-approve                        ~20.6% ━━━━─────────────┃──── 60k ─╮  
   ╰─                                                                                                              ■ ─╯  

@@ -42,7 +42,6 @@
                                                                                                                                                                                                                   
      $ cargo test --lib -- context::pinned context::compact                                                                                                                                                       
                                                                                                                                                                                                                   
-     7.5s · ↑6.2k  ↓500  $0.0004                                                                                                                                                                                  
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
@@ -53,5 +52,6 @@
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
                                                                                                                                                                                                                   
-  ╭─ ◎ deepseek-chat   📁 ~/Code/kazi  ⑂ main   Review                                                                                                                     ~24% ━━━━━━────────────┃───── 128k ─╮  
+                                                                                                                                                                                                                  
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Review                                                                                                                            ~24% ━━━━━━────────────┃───── 128k ─╮  
   ╰─                                                                                                                                                                                                          ─╯  

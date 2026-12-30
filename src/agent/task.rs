@@ -300,9 +300,16 @@ impl Agent {
         &mut self,
         task: &str,
         images: Vec<crate::llm::ImagePart>,
-        on_event: impl FnMut(AgentEvent),
+        mut on_event: impl FnMut(AgentEvent),
     ) -> Result<String, AgentError> {
-        self.run_prepared(task, images, None, on_event).await
+        // The terminal uses run_prepared directly. Keep display metadata
+        // out of the public event stream and the CLI's JSON output.
+        self.run_prepared(task, images, None, |event| {
+            if !matches!(event, AgentEvent::MessageStarted { .. }) {
+                on_event(event);
+            }
+        })
+        .await
     }
 
     /// A user-selected read-only retry enters the normal approval, hook,
@@ -347,8 +354,9 @@ impl Agent {
         let boundary = self.history.msgs_len();
         let head_dropped = self.history.head_dropped;
         let has_images = attachment_count > 0;
-        self.history
-            .push(Message::user_with_images(task.to_string(), images));
+        let mut prompt = Message::user_with_images(task.to_string(), images);
+        prompt.timestamp = message_started(false, &mut on_event);
+        self.history.push(prompt);
         self.usage = Usage::default();
         self.delegated_usage = Usage::default();
         self.delegated_cost = None;
@@ -379,8 +387,8 @@ impl Agent {
                 self.stop_jobs();
                 return Err(AgentError::Cancelled);
             }
-            let (content, mut calls, summaries) = if let Some(call) = retry.take() {
-                (None, vec![call], Vec::new())
+            let (content, mut calls, summaries, timestamp) = if let Some(call) = retry.take() {
+                (None, vec![call], Vec::new(), None)
             } else {
                 let mut req = self
                     .prepare_request(&output, &steering, &mut on_event, true)
@@ -470,6 +478,7 @@ impl Agent {
                         ));
                     }
                 }
+                output.timestamp = output.timestamp.or(visible.timestamp);
                 let (resp, timing) = match result {
                     Ok(round) => round,
                     Err(error) => {
@@ -584,11 +593,13 @@ impl Agent {
                 // 4) History is appended in CALL order — ids must not shuffle.
                 // 5) Every call ends with exactly one ToolEnd and one tool result,
                 //    even when the task is cancelled mid-round.
+                let timestamp = output.timestamp;
                 output = super::output::Output::default();
-                (resp.content, resp.tool_calls, resp.summaries)
+                (resp.content, resp.tool_calls, resp.summaries, timestamp)
             };
             let mut assistant = Message::assistant_with_calls(content, calls.clone());
             assistant.summaries = summaries;
+            assistant.timestamp = timestamp;
             self.history.push(assistant);
 
             // History keeps the model's original wire input for replay. Only
@@ -925,7 +936,9 @@ impl Agent {
                 }
                 let text = result.text().to_owned();
                 let note = "Agent retry completed. The report is in the tool result.";
-                self.history.push(Message::assistant(note));
+                let mut message = Message::assistant(note);
+                message.timestamp = message_started(true, &mut on_event);
+                self.history.push(message);
                 on_event(AgentEvent::TextDelta { text: text.clone() });
                 self.finish_context(&mut on_event).await;
                 return Ok(text);
@@ -1214,6 +1227,9 @@ impl Agent {
                 visible.forward(StreamEvent::SummaryDelta(summary.clone()), on_event);
                 visible.finish_summary(on_event);
             }
+        }
+        if visible.timestamp.is_none() && !resp.text_or_empty().trim().is_empty() {
+            visible.timestamp = message_started(true, on_event);
         }
         // Store exactly what the view received, even for a stream-only adapter.
         resp.summaries = std::mem::take(&mut visible.summaries);
@@ -1693,10 +1709,23 @@ impl Agent {
     }
 }
 
+fn message_started(assistant: bool, emit: &mut impl FnMut(AgentEvent)) -> Option<u64> {
+    let timestamp = super::session::now_secs();
+    if timestamp == 0 {
+        return None;
+    }
+    emit(AgentEvent::MessageStarted {
+        assistant,
+        timestamp,
+    });
+    Some(timestamp)
+}
+
 /// Keep display-only progress separate from recoverable assistant text.
 #[derive(Default)]
 struct RoundOutput {
     text: String,
+    timestamp: Option<u64>,
     summarizing: bool,
     summaries: Vec<String>,
 }
@@ -1730,6 +1759,9 @@ impl RoundOutput {
             StreamEvent::TextDelta(text) if text.is_empty() => {}
             StreamEvent::TextDelta(text) => {
                 self.finish_summary(emit);
+                if self.timestamp.is_none() && !text.trim().is_empty() {
+                    self.timestamp = message_started(true, emit);
+                }
                 self.text.push_str(&text);
                 emit(AgentEvent::TextDelta { text });
             }
@@ -1753,6 +1785,31 @@ struct RoundTiming {
 mod backpressure_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn answer_time_is_sampled_once_at_the_first_visible_token() {
+        let mut output = RoundOutput::default();
+        let mut events = Vec::new();
+        let mut emit = |event| events.push(event);
+        output.forward(StreamEvent::SummaryDelta("Overview".into()), &mut emit);
+        output.forward(StreamEvent::TextDelta("  ".into()), &mut emit);
+        assert_eq!(output.timestamp, None);
+        output.forward(StreamEvent::TextDelta("正文".into()), &mut emit);
+        let at = output.timestamp.unwrap();
+        output.forward(StreamEvent::TextDelta("继续".into()), &mut emit);
+        assert_eq!(output.timestamp, Some(at));
+        let stamps: Vec<_> = events
+            .into_iter()
+            .filter_map(|e| match e {
+                AgentEvent::MessageStarted {
+                    assistant,
+                    timestamp,
+                } => Some((assistant, timestamp)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stamps, [(true, at)]);
+    }
 
     fn call(name: &str, args: serde_json::Value) -> ToolCall {
         ToolCall {

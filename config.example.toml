@@ -53,6 +53,21 @@ provider = "deepseek"
 # bell = false                     # ring the terminal when a task finishes
 # sidebar = true                   # opt into the workspace at 116+ columns (Ctrl+B or /sidebar)
 
+# [ui.reading]                     # F2 then r, or /reading
+# density = "normal"               # normal | compact
+# timestamps = "off"               # off | brief | full (UTC)
+# [ui.reading.stats]               # show selected measurements under replies
+# elapsed = false
+# input = false
+# output = false
+# cache = false
+# cost = false
+# [ui.reading.fields]
+# project = true
+# branch = true
+# model = true
+# usage = true
+
 # [ui.keys]                       # /keys lists actions and defaults
 # "chat.sessions" = "Alt+R"
 # "reader.search" = "Alt+F"

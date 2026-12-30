@@ -16,6 +16,18 @@ mod steering;
 mod summaries;
 mod summary_lifecycle;
 
+/// Compare the full local record including display metadata, except for the
+/// exact wall-clock second of each visible message.
+fn assert_timed_messages(actual: &[crate::llm::Message], expected: &[crate::llm::Message]) {
+    assert_eq!(actual.len(), expected.len());
+    for (message, template) in actual.iter().zip(expected) {
+        let mut expected = template.clone();
+        assert!(message.timestamp.is_some_and(|t| t > 0));
+        expected.timestamp = message.timestamp;
+        assert_eq!(message, &expected);
+    }
+}
+
 impl Agent {
     fn history_msgs_len(&self) -> usize {
         self.history.msgs_len()
@@ -128,12 +140,12 @@ async fn partial_stream_is_delivered_even_when_the_request_fails_immediately() {
         Err(AgentError::Provider(LlmError::Stream(_)))
     ));
     assert_eq!(response, "partial response");
-    assert_eq!(
-        agent.history.msgs,
-        [
+    assert_timed_messages(
+        &agent.history.msgs,
+        &[
             crate::llm::Message::user("hello"),
             crate::llm::Message::assistant(response),
-        ]
+        ],
     );
 }
 
@@ -173,12 +185,12 @@ async fn cancelling_after_a_delta_stops_the_stream_even_when_the_sender_closes()
         .await
         .unwrap();
     assert!(matches!(result, Err(AgentError::Cancelled)));
-    assert_eq!(
-        agent.history.msgs,
-        [
+    assert_timed_messages(
+        &agent.history.msgs,
+        &[
             crate::llm::Message::user("stop"),
             crate::llm::Message::assistant("partial"),
-        ]
+        ],
     );
 }
 
@@ -913,7 +925,7 @@ async fn stop_before_first_poll_keeps_the_question_without_fabricating_an_answer
     a.cancel_token().store(true, Ordering::Relaxed);
     let out = a.run_prepared_task("cancel this", Vec::new(), |_| {}).await;
     assert!(matches!(out, Err(AgentError::Cancelled)));
-    assert_eq!(a.history.msgs, [crate::llm::Message::user("cancel this")]);
+    assert_timed_messages(&a.history.msgs, &[crate::llm::Message::user("cancel this")]);
     assert_eq!(a.run_task("continue", |_| {}).await.unwrap(), "ready");
     assert_eq!(a.history.msgs_len(), 3);
     assert_eq!(a.history.msgs[1].text(), "continue");

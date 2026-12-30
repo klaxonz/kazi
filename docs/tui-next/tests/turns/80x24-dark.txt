@@ -1,5 +1,5 @@
 === 80x24 · dark · Four turns ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
 
    › 备份完成了吗？
 
@@ -17,7 +17,7 @@
 
      没有，连接超时。
 
-     x.xs
+
 
 
 
@@ -29,7 +29,9 @@ Panel row 7  columns 4-77
 Panel row 11  columns 4-77
 Panel row 15  columns 4-77
 === 80x24 · dark · Headings and pasted log ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
+
+   › 如何恢复？
 
      3. 检查备份
      验证完整性。
@@ -49,14 +51,13 @@ Panel row 15  columns 4-77
 
      同步失败，已重试三次。
 
-     x.xs
-
   ╭─ ◎ deepseek-chat  Edit                         ~5.3% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
-Cells (1-based column,row)  marker(4,13) c3cace/181b1e  user(6,13) eff2f1/181b1e  answer(6,19) eff2f1/101214  h3(6,6) c0f876/101214 bold
-Panel row 9  columns 4-77
-Panel row 13  columns 4-77
-Panel row 14  columns 4-77
+Cells (1-based column,row)  marker(4,15) c3cace/181b1e  user(6,15) eff2f1/181b1e  answer(6,21) eff2f1/101214  h3(6,8) c0f876/101214 bold
+Panel row 3  columns 4-77
+Panel row 11  columns 4-77
 Panel row 15  columns 4-77
 Panel row 16  columns 4-77
 Panel row 17  columns 4-77
+Panel row 18  columns 4-77
+Panel row 19  columns 4-77

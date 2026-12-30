@@ -26,5 +26,5 @@
                                                                                                     
      The failure was a stale let n = binding —                                                      
      1 job                                                                                          
-  ╭─ ◕ deepseek-chat  📁 D:/tmp  ⑂ main  Edit                     ~73.3% ━━━━━━━━━━━━──┃─── 60k ─╮  
+  ╭─ ◕ deepseek-chat  📁 tmp  ⑂ main  Edit                        ~73.3% ━━━━━━━━━━━━──┃─── 60k ─╮  
   ╰─                                                                                          ■ ─╯  

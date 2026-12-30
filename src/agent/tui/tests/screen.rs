@@ -269,8 +269,8 @@ fn home_and_chat_open_on_the_same_empty_writing_line() {
         }
         term.draw(|f| s.draw(f)).unwrap();
         let rows = frame_rows(&term);
-        assert!(!rows[0].contains("D:/tmp"));
-        assert!(rows[18].contains("◎ stub-provider") && rows[18].contains("📁 D:/tmp"));
+        assert!(!rows[0].contains("tmp"));
+        assert!(rows[18].contains("◎ stub-provider") && rows[18].contains("📁 tmp"));
         assert!(s.input.text.is_empty() && rows[17].trim().is_empty());
         assert_eq!(
             rows[19].split_whitespace().collect::<Vec<_>>(),
@@ -314,7 +314,7 @@ fn composer_status_prioritizes_directory_permission_and_usage() {
             .find(|r| r.contains("Read-only"))
             .expect("permission mode");
         assert!(
-            (header.contains("/kazi") ^ info.contains("/kazi")) && info.contains("6.4%"),
+            (header.contains("kazi") ^ info.contains("kazi")) && info.contains("6.4%"),
             "{width}: {header} / {info}"
         );
         assert!(
@@ -322,7 +322,10 @@ fn composer_status_prioritizes_directory_permission_and_usage() {
             "{width}: {info}"
         );
         if width == 140 {
-            assert!(info.contains(&s.cwd), "{info}");
+            assert!(
+                info.contains("📁 kazi") && !info.contains("/workspaces"),
+                "{info}"
+            );
             assert!(
                 info.contains("deepseek-v4.1-flash")
                     && info.contains('◕')
@@ -371,7 +374,7 @@ fn composer_uses_the_active_palette_without_masking_warnings() {
                 assert!(info.contains("default deepseek-v4.1-flash") && info.contains("git main"));
                 assert!(info.is_ascii());
             } else {
-                assert!(info.contains("📁 ~/Code/kazi  ⑂ main"), "{info}");
+                assert!(info.contains("📁 kazi  ⑂ main"), "{info}");
                 for label in ["╭─", "◎", "deepseek-v4.1-flash", "⑂", "60k", "─╯"] {
                     assert_eq!(color(label), t.accent, "{name:?} {label}");
                 }
@@ -412,6 +415,74 @@ fn effort_is_a_stable_and_reversible_control() {
 }
 
 #[test]
+fn status_fields_are_independent_and_only_render_once() {
+    let mut s = test_screen();
+    s.cwd = "/home/dev/work/project".into();
+    s.workspace.project = "work/project".into();
+    s.git_branch = Some("stable".into());
+    s.mode = PermissionMode::Yolo;
+    s.est_tokens = 6_000;
+    s.transcript.push_user("keep the draft");
+    s.input.insert_str("继续");
+    for (width, height) in [(80, 24), (120, 34)] {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+        for mask in 0..16 {
+            let fields = &mut s.reading_prefs.fields;
+            fields.project = mask & 1 != 0;
+            fields.branch = mask & 2 != 0;
+            fields.model = mask & 4 != 0;
+            fields.usage = mask & 8 != 0;
+            term.draw(|f| s.draw(f)).unwrap();
+            let rows = frame_rows(&term);
+            let text = format!("{}\n{}", rows[0], rows[height as usize - 2]);
+            for (bit, marker) in [
+                (1, "work/project"),
+                (2, "⑂ stable"),
+                (4, "stub-provider"),
+                (4, "◎"),
+                (8, "~10%"),
+                (8, "60k"),
+            ] {
+                assert_eq!(
+                    text.matches(marker).count(),
+                    usize::from(mask & bit != 0),
+                    "{width} mask={mask} marker={marker}\n{text}"
+                );
+            }
+            assert!(text.contains("Auto-approve"), "{text}");
+            assert_eq!(s.cwd, "/home/dev/work/project");
+            assert!(rows[height as usize - 1].contains("继续"));
+        }
+    }
+}
+
+#[test]
+fn hidden_usage_still_surfaces_context_warnings() {
+    let mut s = test_screen();
+    s.reading_prefs.fields.usage = false;
+    s.mode = PermissionMode::Yolo;
+    for width in [30, 80, 120] {
+        let mut term = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        for (used, warning) in [(48_000, false), (6_000, true)] {
+            s.est_tokens = used;
+            s.budget_warning = warning;
+            term.draw(|f| s.draw(f)).unwrap();
+            let info = &frame_rows(&term)[18];
+            assert!(info.contains("!~") && !info.contains("60k"), "{info}");
+            assert!(
+                info.contains(if width == 30 { "YOLO" } else { "Auto-approve" }),
+                "{info}"
+            );
+            let pos = position_of(&term, "!~");
+            assert_eq!(
+                s.composer_hits.borrow().at(pos),
+                Some(ComposerAction::Command("context"))
+            );
+        }
+    }
+}
+
+#[test]
 fn resizing_moves_the_project_and_its_click_target_together() {
     let mut s = test_screen();
     s.provider_model = "auto/deepseek-v4.1-flash".into();
@@ -428,15 +499,12 @@ fn resizing_moves_the_project_and_its_click_target_together() {
         let rows = frame_rows(&term);
         assert_eq!(rows.join("\n").matches("⑂ main").count(), 1);
         let y = if width >= 100 { 18 } else { 0 };
-        assert!(
-            rows[y].contains("📁 D:/Code/mine/kazi  ⑂ main"),
-            "{}",
-            rows[y]
-        );
+        assert!(rows[y].contains("📁 kazi  ⑂ main"), "{}", rows[y]);
+        assert!(!rows[y].contains("D:/Code"));
         assert!(rows[18].contains("◎ deepseek-v4.1-flash") && rows[18].contains("Auto-approve"));
         assert!(rows[18].contains("77.1%") && rows[18].contains("60k"));
         assert!(rows[19].contains("继续"));
-        for label in ["📁", "D:/Code", "kazi"] {
+        for label in ["📁", "kazi"] {
             assert_eq!(
                 s.composer_hits.borrow().at(position_of(&term, label)),
                 Some(ComposerAction::Directory)
@@ -656,6 +724,23 @@ fn chat_keeps_its_reading_axis_and_only_prompts_for_relevant_actions() {
 }
 
 #[test]
+fn hidden_answer_stats_do_not_silence_task_budget_warnings() {
+    for (cost, warn) in [(0.79, false), (0.80, true), (1.01, true)] {
+        let mut s = test_screen();
+        s.begin_task("question");
+        s.cost_limit = Some(1.);
+        s.task_cost = Some(cost);
+        s.transcript.push_assistant("answer");
+        s.show_task_result(TaskStatus::Completed, None);
+        s.busy = false;
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| s.draw(f)).unwrap();
+        let text = frame_rows(&term).join("\n");
+        assert_eq!(text.contains("task budget"), warn, "{text}");
+    }
+}
+
+#[test]
 fn a_receipt_retains_its_own_exact_usage_after_the_counters_reset() {
     use crate::agent::tui::transcript::{TaskAudit, TaskReceipt};
     let mut s = test_screen();
@@ -677,13 +762,27 @@ fn a_receipt_retains_its_own_exact_usage_after_the_counters_reset() {
         usage.details(),
         "2534 in · 123 out · 841 cached · $0.000400"
     );
+    let all = crate::config::Stats {
+        elapsed: true,
+        input: true,
+        output: true,
+        cache: true,
+        cost: true,
+    };
     for ascii in [true, false] {
         for width in 0..80 {
-            assert!(usage.label(ascii, width).width() <= width);
+            assert!(usage.label(ascii, width, all).width() <= width);
         }
     }
     let old: TaskAudit = serde_json::from_str(r#"{"notes":[],"queued":false}"#).unwrap();
     assert!(old.usage.is_none());
+    let mut hidden = Terminal::new(TestBackend::new(120, 34)).unwrap();
+    hidden.draw(|f| s.draw(f)).unwrap();
+    assert!(!frame_rows(&hidden).join("\n").contains("↑2.5k"));
+    s.set_reading(crate::config::Reading {
+        stats: all,
+        ..Default::default()
+    });
     let mut term = Terminal::new(TestBackend::new(120, 34)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     assert_eq!(
@@ -735,7 +834,7 @@ fn composer_status_links_match_their_drawn_fields() {
         let position = position_of(&term, label);
         screen.composer_hits.borrow().at(position)
     };
-    assert_eq!(action_at(&s, "D:/tmp"), Some(ComposerAction::Directory));
+    assert_eq!(action_at(&s, "tmp"), Some(ComposerAction::Directory));
     assert_eq!(action_at(&s, "Edit"), Some(ComposerAction::Permissions));
     assert_eq!(action_at(&s, "◎"), Some(ComposerAction::Effort));
     assert_eq!(
@@ -1049,8 +1148,14 @@ fn welcome_offers_examples_and_no_command_catalog() {
     let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
     term.draw(|f| s.draw(f)).unwrap();
     let text = frame_rows(&term).join("\n");
-    assert!(text.contains("kazi"), "{text}");
-    assert!(text.contains("D:/Code/init/kazi"), "{text}");
+    assert!(
+        text.contains("📁 kazi") && !text.contains("D:/Code/init"),
+        "{text}"
+    );
+    assert_eq!(
+        s.composer_hits.borrow().at(position_of(&term, "kazi")),
+        Some(ComposerAction::Directory)
+    );
     assert!(text.contains("Explain how this project works"), "{text}");
     // a welcome is not a command catalog, and not a numbered menu
     for noise in ["/model", "/sessions", "/permission", "1  explain"] {
@@ -1968,7 +2073,7 @@ fn double_width_project_cells_keep_the_canvas_in_both_positions() {
             s.theme = Theme::for_name(name);
             let frame = term.draw(|f| s.draw(f)).unwrap();
             let y = if width == 80 { 0 } else { 22 };
-            let label = "📁 ~/开发/项目  ⑂ 修复";
+            let label = "📁 项目  ⑂ 修复";
             let start = (0..width)
                 .find(|&x| frame.buffer[(x, y)].symbol() == "📁")
                 .unwrap();
@@ -3662,7 +3767,7 @@ fn welcome_centres_the_project_and_keeps_the_editor_at_the_conversation_baseline
         let margin = 2;
         assert_eq!(idle, Position::new(margin + 3, h - 1), "{w}x{h}");
         assert_eq!(
-            position_of(&term, "~/demo").y,
+            position_of(&term, "demo").y,
             if w >= 100 { h - 2 } else { 0 }
         );
         let rows = frame_rows(&term);

@@ -279,7 +279,7 @@
     Enter Confirm   Esc Cancel
 
 === 120x34 · dark · Progress ===
-   K   reading                                               📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                                                                     📁 kazi  ⑂ main  F1
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   Plan                                                                                                 1 of 3 complete

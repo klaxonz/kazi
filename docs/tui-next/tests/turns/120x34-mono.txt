@@ -17,7 +17,6 @@
 
      没有，连接超时。
 
-     x.xs
 
 
 
@@ -31,11 +30,14 @@
 
 
 
-  +- default deepseek-chat   ~\AppData\Local\Temp\reading-snapshot\kazi  git main   Edit      ~5% #---------|-- 60k -+
+
+  +- default deepseek-chat   kazi  git main   Edit                                   ~5% #----------------|---- 60k -+
   +-                                                                                                                -+
 Cells (1-based column,row)  marker(4,15) default/default  user(6,15) default/default  answer(6,17) default/default
 === 120x34 · mono · Headings and pasted log ===
    K   reading                                                                                                      F1
+
+     新增两条记录。
 
    > 还需要同步吗？
 
@@ -65,8 +67,6 @@ Cells (1-based column,row)  marker(4,15) default/default  user(6,15) default/def
 
      同步失败，已重试三次。
 
-     x.xs
-
-  +- default deepseek-chat   ~\AppData\Local\Temp\reading-snapshot\kazi  git main   Edit      ~5.3% #-------|-- 60k -+
+  +- default deepseek-chat   kazi  git main   Edit                                 ~5.3% #----------------|---- 60k -+
   +-                                                                                                                -+
-Cells (1-based column,row)  marker(4,23) default/default  user(6,23) default/default  answer(6,29) default/default  h3(6,16) default/default bold
+Cells (1-based column,row)  marker(4,25) default/default  user(6,25) default/default  answer(6,31) default/default  h3(6,18) default/default bold

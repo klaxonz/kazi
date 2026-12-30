@@ -31,7 +31,7 @@
      阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免
      标点停在新行的开头。
      ⠋ Running (xs)                                                               login · Waiting · F11    ↓ Latest
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.8% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.8% ━────────────────┃──── 60k ─╮
   ╰─ 保留草稿                                                                                       Alt+M  Queue  ■ ─╯
 === 120x34 · dark · Three tasks ===
   Dashboard  1 Waiting  2 Running                                                                           n New task

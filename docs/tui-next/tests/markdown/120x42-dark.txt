@@ -26,7 +26,6 @@
      ╭─ rust                                                                                             Open  Copy
      ╰ let timeout = 30;
 
-     x.xs
 
 
 
@@ -39,10 +38,11 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.8% ━───────────┃─── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.8% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x42 · dark · Reader ===
-   K   reading                                               📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                                                                     📁 kazi  ⑂ main  F1
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   Answer

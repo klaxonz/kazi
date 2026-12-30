@@ -249,13 +249,14 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
             crate::llm::Role::User if m.steering => screen.transcript.push_steering(m.text()),
             crate::llm::Role::User => {
                 screen.transcript.merge_summaries();
-                screen
-                    .transcript
-                    .push_user(if m.text() == super::recovery::CONTINUE_PROMPT {
+                screen.transcript.push_user_at(
+                    if m.text() == super::recovery::CONTINUE_PROMPT {
                         "Continue"
                     } else {
                         m.text()
-                    })
+                    },
+                    m.timestamp,
+                )
             }
             crate::llm::Role::Assistant => {
                 screen.transcript.start_round();
@@ -264,7 +265,7 @@ pub(super) fn replay_history(screen: &mut Screen, agent: &Agent) {
                     screen.transcript.finish_summary();
                 }
                 if !m.text().trim().is_empty() {
-                    screen.transcript.push_assistant(m.text());
+                    screen.transcript.push_assistant_at(m.text(), m.timestamp);
                 }
                 for call in &m.tool_calls {
                     screen.transcript.start_tool(

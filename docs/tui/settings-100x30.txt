@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                                        📁 D:/tmp  ⑂ main  F1  
+   K   fix-flaky-test                                                           📁 tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                     
   Settings                                                                            Session only  
@@ -14,9 +14,9 @@
      Theme          Dark                                                                            
      Tool previews  Smart                                                                           
      Summaries      Auto                                                                            
+     Reading        Normal                                                                          
      Sidebar        Off                                                                             
      Task bell      Off                                                                             
-                                                                                                    
                                                                                                     
                                                                                                     
                                                                                                     

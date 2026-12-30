@@ -204,6 +204,7 @@ impl Transcript {
             } else {
                 answer_lines(&self.streaming, theme, width as usize, entry)
             };
+            self.decorate_time(self.entries.len(), &mut rows, theme, usize::from(width));
             if gap && !rows.is_empty() {
                 rows.insert(0, Line::default());
                 for action in &mut actions {
@@ -234,9 +235,13 @@ impl Transcript {
     ) -> Option<usize> {
         let matches = |line: &Line<'_>| query.matches(&line.to_string());
         if entry == self.entries.len() {
-            return self.live_rows(theme, width).rows.iter().position(matches);
+            let (rows, _) = answer_lines(&self.streaming, theme, usize::from(width), self.appended);
+            return rows
+                .iter()
+                .position(matches)
+                .map(|row| row + usize::from(self.reply_gap(entry)));
         }
-        let (lines, _, _) = self.entry_lines(
+        let (lines, _, _) = self.entry_body(
             entry,
             theme,
             usize::from(width),
@@ -366,7 +371,7 @@ impl Transcript {
                             {
                                 3
                             }
-                            Entry::User { text, .. } | Entry::Assistant { text } => {
+                            Entry::User { text, .. } | Entry::Assistant { text, .. } => {
                                 estimated_plain_rows(text, columns.saturating_sub(2).max(1))
                             }
                             Entry::Summary(s) if s.expanded => {
@@ -705,6 +710,11 @@ impl Transcript {
 
     pub(in crate::agent::tui) fn reply_gap(&self, index: usize) -> bool {
         self.previous_visible(index).is_some_and(|previous| {
+            if self.reading_prefs.density == crate::config::Density::Compact {
+                // Unlike questions and cards, adjacent answers have no
+                // leading marker or distinct surface to separate them.
+                return matches!(self.entries[previous], Entry::Assistant { .. });
+            }
             matches!(
                 self.entries[previous],
                 Entry::Tool(_) | Entry::Summary(_) | Entry::User { .. } | Entry::Assistant { .. }
@@ -738,6 +748,9 @@ impl Transcript {
         }
         if matches!(self.entries[index], Entry::Assistant { .. }) {
             return usize::from(self.reply_gap(index));
+        }
+        if self.reading_prefs.density == crate::config::Density::Compact {
+            return 0;
         }
         let Some(previous) = self.previous_visible(index) else {
             return 0;
@@ -864,7 +877,7 @@ fn turn_summary(text: &str, entries: &[Entry], theme: Theme, width: usize) -> Li
     let mut warning = false;
     for entry in entries {
         match entry {
-            Entry::Assistant { text } => answered |= !text.trim().is_empty(),
+            Entry::Assistant { text, .. } => answered |= !text.trim().is_empty(),
             Entry::Tool(card) => {
                 answered = false;
                 match (ToolOutcome::of(card), card.command_record.as_deref()) {
@@ -1018,6 +1031,19 @@ impl Transcript {
         details: bool,
         latest: bool,
     ) -> (Vec<Line<'static>>, Vec<RowActions>, usize) {
+        let (mut rows, actions, groups) = self.entry_body(index, theme, width, details, latest);
+        self.decorate_time(index, &mut rows, theme, width);
+        (rows, actions, groups)
+    }
+
+    fn entry_body(
+        &self,
+        index: usize,
+        theme: Theme,
+        width: usize,
+        details: bool,
+        latest: bool,
+    ) -> (Vec<Line<'static>>, Vec<RowActions>, usize) {
         let mut group_rows = 0;
         let mut lines = Vec::new();
         let out = &mut lines;
@@ -1038,7 +1064,7 @@ impl Transcript {
                     out.extend(question(text, theme, width, self.question_fold(index)));
                 }
             }
-            Entry::Assistant { text } => {
+            Entry::Assistant { text, .. } => {
                 let id = self.appended - self.entries.len() + index;
                 let (lines, actions) = answer_lines(text, theme, width, id);
                 return (lines, actions, 0);
@@ -1116,7 +1142,14 @@ impl Transcript {
                 }
             }
             Entry::TaskReceipt(receipt) => {
-                actions.extend(receipt.render(theme, width, indent, out, latest));
+                actions.extend(receipt.render(
+                    theme,
+                    width,
+                    indent,
+                    out,
+                    latest,
+                    self.reading_prefs.stats,
+                ));
             }
             Entry::Steering { text } => {
                 let padding = vec![Span::raw(" ".repeat(indent + 2))];

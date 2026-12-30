@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                                        📁 D:/tmp  ⑂ main  F1  
+   K   fix-flaky-test                                                           📁 tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                     
   Background jobs                                                    1 live of 8 allowed · 2 total  

@@ -40,5 +40,5 @@
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-  ╭─ ◎ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                            ~0% ──────────────────┃───── 60k ─╮  
+  ╭─ ◎ deepseek-chat   📁 tmp  ⑂ main   Edit                                                                               ~0% ──────────────────┃───── 60k ─╮  
   ╰─                                                                                                                                                      ■ ─╯  

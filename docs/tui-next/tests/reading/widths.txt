@@ -1,5 +1,5 @@
 === 80x38 · default · Question and prose ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
 
    › 我们准备把阅读器移植到不同尺寸的终端。请检查长段落、引用和多级列表的换行
      方式，特别留意拉宽窗口时能否利用新增空间。如果阅读过程中打开侧栏，已有段
@@ -30,7 +30,7 @@
 
      检查完毕。
 
-     x.xs
+
 
 
 
@@ -61,7 +61,6 @@
 
      检查完毕。
 
-     x.xs
 
 
 
@@ -74,7 +73,8 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5% ━─────────────┃─── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 160x38 · default · Question and prose ===
    K   reading                                                                                                                                              F1
@@ -98,7 +98,6 @@
 
      检查完毕。
 
-     x.xs
 
 
 
@@ -113,7 +112,8 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                        ~5% ━─────────────────┃───── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                              ~5% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 200x38 · default · Question and prose ===
    K   reading                                                                                                                                                                                      F1
@@ -137,7 +137,6 @@
 
      检查完毕。
 
-     x.xs
 
 
 
@@ -152,5 +151,6 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                                                                ~5% ━─────────────────┃───── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                                                                      ~5% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                                                                ─╯

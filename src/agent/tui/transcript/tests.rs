@@ -1181,7 +1181,14 @@ fn command_receipts_keep_exact_retry_evidence_and_the_original_log_target() {
     assert_eq!(receipt.status, TaskStatus::Completed);
     for width in [80, 120] {
         let mut lines = Vec::new();
-        let actions = receipt.render(Theme::default(), width, 2, &mut lines, true);
+        let actions = receipt.render(
+            Theme::default(),
+            width,
+            2,
+            &mut lines,
+            true,
+            Default::default(),
+        );
         let text = text_of(&lines);
         assert!(
             text.contains("1 command failed")
@@ -1251,7 +1258,14 @@ fn probe_exit_status_is_independent_of_check_configuration() {
             passed,
         });
         let mut lines = Vec::new();
-        receipt.render(Theme::default(), 80, 2, &mut lines, true);
+        receipt.render(
+            Theme::default(),
+            80,
+            2,
+            &mut lines,
+            true,
+            Default::default(),
+        );
         let text = text_of(&lines);
         assert!(
             text.contains("1 command · exit 1") && text.contains(expected),
@@ -1389,7 +1403,17 @@ fn latest_changes_have_a_frozen_preview_and_undo_only_while_live() {
     let receipt = t.last_task_receipt().unwrap();
     assert_eq!(receipt.line_counts(), Some((1, 0)));
     let mut lines = Vec::new();
-    let actions = receipt.render(Theme::default(), 60, 1, &mut lines, true);
+    let actions = receipt.render(
+        Theme::default(),
+        60,
+        1,
+        &mut lines,
+        true,
+        crate::config::Stats {
+            elapsed: true,
+            ..Default::default()
+        },
+    );
     let text = text_of(&lines);
     assert!(
         text.contains("Task #1 completed · 1 file changed · 1.0s"),
@@ -1417,7 +1441,14 @@ fn latest_changes_have_a_frozen_preview_and_undo_only_while_live() {
     let archived: TaskReceipt = serde_json::from_str(&json).unwrap();
     assert_eq!(archived.line_counts(), Some((1, 0)));
     let mut lines = Vec::new();
-    let actions = archived.render(Theme::default(), 80, 1, &mut lines, true);
+    let actions = archived.render(
+        Theme::default(),
+        80,
+        1,
+        &mut lines,
+        true,
+        Default::default(),
+    );
     assert_eq!(actions[0].hits.len(), 2);
     let text = text_of(&lines);
     assert!(
@@ -1426,7 +1457,14 @@ fn latest_changes_have_a_frozen_preview_and_undo_only_while_live() {
     );
     let mut lines = Vec::new();
     assert!(receipt
-        .render(Theme::default(), 40, 1, &mut lines, false)
+        .render(
+            Theme::default(),
+            40,
+            1,
+            &mut lines,
+            false,
+            Default::default()
+        )
         .is_empty());
     assert_eq!(text_of(&lines).trim(), "› 1 file changed");
     assert_eq!(t.last_interactable(), Some(0));

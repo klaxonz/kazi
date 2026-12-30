@@ -11,6 +11,7 @@ pub(crate) enum Choice<'a> {
     Effort(&'a str, &'a str),
     Output(&'a str, u32),
     ToolDisplay(super::ToolDisplay),
+    Reading(super::Reading),
     Keys(&'a std::collections::BTreeMap<String, String>),
     SummaryDisplay(super::SummaryDisplay),
     Compaction(Option<&'a str>, Option<&'a super::compaction::Policy>),
@@ -52,6 +53,32 @@ fn set_ui(doc: &mut DocumentMut, key: &str, value: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Patch only known preference leaves. Preserve unknown keys, inline
+/// tables, comments and layout, just as for a single display setting.
+fn update_reading(parent: &mut Item, key: &str, settings: &toml_edit::Table) -> io::Result<()> {
+    if parent.get(key).is_none() {
+        parent[key] = if parent.is_inline_table() {
+            Item::Value(Value::InlineTable(toml_edit::InlineTable::new()))
+        } else {
+            Item::Table(toml_edit::Table::new())
+        };
+    } else if !parent[key].is_table_like() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected a reading settings table",
+        ));
+    }
+    let dst = &mut parent[key];
+    for (name, item) in settings {
+        if let Some(table) = item.as_table() {
+            update_reading(dst, name, table)?;
+        } else if let Some(value) = item.as_value() {
+            replace(&mut dst[name], value.clone());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
     let path = path.canonicalize()?;
     let permissions = fs::metadata(&path)?.permissions();
@@ -82,6 +109,12 @@ pub(crate) fn save(path: &Path, choice: Choice<'_>) -> io::Result<()> {
             for (key, value) in values {
                 replace(&mut doc["ui"]["keys"][key.as_str()], value.as_str().into());
             }
+        }
+        Choice::Reading(reading) => {
+            ensure_ui(&mut doc)?;
+            let s = toml::to_string(&reading).map_err(io::Error::other)?;
+            let patch = s.parse::<DocumentMut>().map_err(io::Error::other)?;
+            update_reading(&mut doc["ui"], "reading", patch.as_table())?;
         }
         Choice::ToolDisplay(mode) => set_ui(&mut doc, "tools", mode.as_str())?,
         Choice::SummaryDisplay(mode) => set_ui(&mut doc, "summaries", mode.as_str())?,
@@ -190,6 +223,76 @@ mod tests {
         let text = fs::read_to_string(&profile).unwrap();
         assert!(text.contains("tools = \"compact\" # keep\r\n"), "{text}");
         assert_eq!(fs::read_to_string(&base).unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reading_save_round_trips_partial_profile_and_preserves_other_ui_keys() {
+        use crate::config::{
+            load_profiled, Density, Fields, Reading, Stats, SummaryDisplay, Timestamps, ToolDisplay,
+        };
+        let dir = std::env::temp_dir().join(format!("kazi-reading-profile-{}", std::process::id()));
+        let base = dir.join("config.toml");
+        let profile = profile_path(&base, "work");
+        fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        let original =
+            "[ui]\nsummaries='hidden'\ntools='compact'\n[ui.reading.fields]\nusage=false\n";
+        fs::write(&base, original).unwrap();
+        fs::write(
+            &profile,
+            "[ui.reading.stats]\r\nelapsed = false # leave comment\r\nextra=1\r\n",
+        )
+        .unwrap();
+        let read = || load_profiled(Some(&base), Some("work")).unwrap().0.ui;
+        assert_eq!(
+            read().reading,
+            Reading {
+                fields: Fields {
+                    usage: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        );
+        let prefs = Reading {
+            density: Density::Compact,
+            timestamps: Timestamps::Full,
+            stats: Stats {
+                elapsed: true,
+                input: true,
+                cache: true,
+                ..Default::default()
+            },
+            fields: Fields {
+                project: false,
+                model: false,
+                ..Default::default()
+            },
+        };
+        save(&profile, Choice::Reading(prefs)).unwrap();
+        assert_eq!(read().reading, prefs);
+        assert_eq!(read().summaries, SummaryDisplay::Hidden);
+        assert_eq!(read().tools, ToolDisplay::Compact);
+        let text = fs::read_to_string(&profile).unwrap();
+        assert!(
+            text.contains("true # leave comment\r\n") && text.contains("extra=1"),
+            "{text}"
+        );
+        save(&profile, Choice::Reading(Reading::default())).unwrap();
+        assert_eq!(read().reading, Reading::default());
+        assert_eq!(fs::read_to_string(&base).unwrap(), original);
+        fs::write(
+            &profile,
+            "ui={reading={fields={project=true}}, theme='mono'}\n",
+        )
+        .unwrap();
+        save(&profile, Choice::Reading(prefs)).unwrap();
+        assert_eq!(read().reading, prefs);
+        assert_eq!(read().theme.as_deref(), Some("mono"));
+        let invalid = "[ui]\nreading=false\n";
+        fs::write(&profile, invalid).unwrap();
+        assert!(save(&profile, Choice::Reading(prefs)).is_err());
+        assert_eq!(fs::read_to_string(&profile).unwrap(), invalid);
         fs::remove_dir_all(dir).unwrap();
     }
 

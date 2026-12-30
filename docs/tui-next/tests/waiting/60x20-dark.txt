@@ -1,9 +1,9 @@
 === 60x20 · dark · Waiting ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
    › 帮我检查一下这个项目
 
-     ✳ Thinking…  2s
+     ✶ Thinking…  2s
 
 
 
@@ -20,7 +20,7 @@
   ╭─ ◎ deepseek-chat  Edit         ~4.5% ━──────┃── 60k ─╮
   ╰─                                                  ■ ─╯
 === 60x20 · dark · First text ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
    › 帮我检查一下这个项目
 
@@ -41,7 +41,7 @@
   ╭─ ◎ deepseek-chat  Edit         ~4.5% ━──────┃── 60k ─╮
   ╰─                                                  ■ ─╯
 === 60x20 · dark · Streaming ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
    › 帮我检查一下这个项目
 
@@ -62,7 +62,7 @@
   ╭─ ◎ deepseek-chat  Edit         ~4.5% ━──────┃── 60k ─╮
   ╰─                                                  ■ ─╯
 === 60x20 · dark · Completed ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
    › 帮我检查一下这个项目
 
@@ -72,7 +72,7 @@
 
      全部测试通过。
 
-     x.xs
+
 
 
 

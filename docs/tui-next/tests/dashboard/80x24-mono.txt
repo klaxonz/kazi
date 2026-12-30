@@ -1,5 +1,5 @@
 === 80x24 · mono · Background approval ===
-   K   3 chats · 1 waiting · 2 running  reading         ...\kazi  git main  F1
+   K   3 chats · 1 waiting · 2 running  reading             kazi  git main  F1
 
      阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器
      应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。

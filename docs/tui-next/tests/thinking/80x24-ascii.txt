@@ -1,5 +1,5 @@
 === 80x24 · ascii · Waiting ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 查一下 sync.txt，同步超时是多少？
 
@@ -24,7 +24,7 @@
   +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · ascii · Summary before read ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 查一下 sync.txt，同步超时是多少？
 
@@ -49,7 +49,7 @@
   +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · ascii · Summary after read ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 查一下 sync.txt，同步超时是多少？
 
@@ -74,7 +74,7 @@
   +- default deepseek-chat  Edit                   ~4.6% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · ascii · Answer starts ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 查一下 sync.txt，同步超时是多少？
 
@@ -99,7 +99,7 @@
   +- default deepseek-chat  Edit                   ~4.6% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · ascii · Completed ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 查一下 sync.txt，同步超时是多少？
 
@@ -108,7 +108,7 @@
 
      同步超时为 15 秒，配置在 sync.txt 中。
 
-     x.xs
+
 
 
 
@@ -124,7 +124,7 @@
   +- default deepseek-chat  Edit                   ~4.8% #---------|--- 60k -+
   +-                                                                        -+
 === 80x24 · ascii · Follow-up without summary ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 查一下 sync.txt，同步超时是多少？
 
@@ -137,7 +137,7 @@
 
      文件中未说明是否需要重启。
 
-     x.xs
+
 
 
 

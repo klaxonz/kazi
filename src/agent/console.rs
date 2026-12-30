@@ -201,7 +201,7 @@ pub fn render_event(ev: &AgentEvent) {
             let (sym, col) = if *ok { ("ok", GREEN) } else { ("x", YELLOW) };
             println!("\n{col}~ {event} {sym}{RESET} {DIM}{command} {preview}{RESET}");
         }
-        AgentEvent::RoundDone { .. } => {} // run stays quiet on round progress
+        AgentEvent::MessageStarted { .. } | AgentEvent::RoundDone { .. } => {} // run stays quiet on round progress
     }
 }
 

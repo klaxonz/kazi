@@ -1,5 +1,7 @@
    K   fix-flaky-test                                                                                                                                       F1  
                                                                                                                                                                 
+     编译已经结束，失败的是 context::pinned。它在读取测试数据时找不到文件。                                                                                     
+                                                                                                                                                                
    › 只跑这条测试试试。                                                                                                                                         
                                                                                                                                                                 
      单独跑了 20 次，都通过了。失败只出现在整组并行运行时。                                                                                                     
@@ -38,7 +40,5 @@
                                                                                                                                                                 
      $ cargo test --lib -- context::pinned context::compact                                                                                                     
                                                                                                                                                                 
-     7.5s · ↑6.2k  ↓500  $0.0004                                                                                                                                
-                                                                                                                                                                
-  ╭─ ◎ deepseek-chat   📁 ~/Code/kazi  ⑂ main   Review                                                                   ~24% ━━━━━━────────────┃───── 128k ─╮  
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Review                                                                          ~24% ━━━━━━────────────┃───── 128k ─╮  
   ╰─                                                                                                                                                        ─╯  

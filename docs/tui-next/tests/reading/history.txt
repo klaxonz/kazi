@@ -1,5 +1,5 @@
 === 80x24 · default · Turn 23 of 40 ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
 
      阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器
      应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
@@ -50,10 +50,10 @@
      Anchor025 complete
 
                                                                                                            ↓ Latest
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~10.7% ━━─────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                     ~10.7% ━━───────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 60x20 · default · Turn 23 of 40 ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
      阅读器应当根据窗口宽度排列中文和 English，避免标点停
      在新行的开头。阅读器应当根据窗口宽度排列中文和
@@ -101,5 +101,5 @@
      Answer 026
 
                                                                                                                                                    ↓ Latest
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                     ~10.7% ━━────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                           ~10.7% ━━────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯

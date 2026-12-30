@@ -43,6 +43,7 @@ enum Request {
 
 #[derive(Default)]
 pub(in crate::agent::tui) struct View {
+    pub(in crate::agent::tui) project: String,
     pub(in crate::agent::tui) names: Vec<String>,
     request: Option<Request>,
     pub(super) search: Option<(usize, String)>,
@@ -116,6 +117,7 @@ struct Client {
     diagnosing: bool,
 }
 struct Desk {
+    projects: crate::agent::tui::project_label::Projects,
     terminal: Physical,
     pane: background::PaneBackground<Stdout>,
     clients: Vec<Client>,
@@ -288,6 +290,7 @@ impl Port {
         let prior = tab.row.as_ref();
         let row = snapshot(self.id, screen, prior.is_some_and(|r| r.pinned));
         let changed = prior.is_none_or(|r| r.state != row.state);
+        let moved = prior.is_none_or(|r| r.cwd != row.cwd);
         let notify = !active
             && prior.is_some()
             && changed
@@ -298,11 +301,14 @@ impl Port {
         let note = notify.then(|| format!("{} · {:?} · F11", row.title, row.state));
         tab.name.clone_from(&screen.session_name);
         tab.row = Some(row);
+        if moved {
+            d.projects.remember(&screen.cwd);
+        }
         if active {
             d.theme = screen.theme;
             d.cfg.ui = sess.cfg.ui.clone();
         }
-        if changed && !active {
+        if (changed || moved) && !active {
             d.send(d.active, note.map_or(Control::Refresh, Control::Notice));
         }
         if let Some(request) = screen.workspace.request.take() {
@@ -312,6 +318,7 @@ impl Port {
         }
         if active {
             let view = &mut screen.workspace;
+            view.project = d.projects.label(&screen.cwd).to_owned();
             view.names = d
                 .clients
                 .iter()
@@ -623,6 +630,7 @@ pub(super) async fn run(
     #[cfg(not(windows))]
     let mut events = crossterm::event::EventStream::new();
     let desk = Rc::new(RefCell::new(Desk {
+        projects: Default::default(),
         terminal,
         pane: background::PaneBackground::detect(),
         clients: Vec::new(),
@@ -638,6 +646,24 @@ pub(super) async fn run(
     let (send, mut requests) = unbounded_channel();
     let sessions = FuturesUnordered::new();
     let port = Desk::attach(&desk, &first, send.clone());
+    // Include saved sessions once, off the rendering path. New workspace
+    // directories are added as their corresponding clients first paint.
+    let local = first.local_storage;
+    let saved_projects = async move {
+        if !local {
+            return None;
+        }
+        tokio::task::spawn_blocking(|| {
+            store::list_summaries()
+                .into_iter()
+                .filter_map(|s| s.cwd)
+                .collect::<Vec<_>>()
+        })
+        .await
+        .ok()
+    }
+    .fuse();
+    futures::pin_mut!(saved_projects);
     sessions.push(run_session(first, port, save).boxed_local());
     let mut sessions = sessions;
     let mut final_state = None;
@@ -648,6 +674,14 @@ pub(super) async fn run(
         let mut search = None;
         let new = tokio::select! {
             biased;
+            Some(paths) = &mut saved_projects => {
+                let mut d = desk.borrow_mut();
+                for path in paths {
+                    d.projects.remember(&path);
+                }
+                d.send(d.active, Control::Refresh);
+                continue;
+            }
             Some(result)=sessions.next()=>{
                 let done=result?;
                 let mut d=desk.borrow_mut();

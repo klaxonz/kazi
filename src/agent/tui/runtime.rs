@@ -313,6 +313,7 @@ async fn spawn_task(
     }
     owned.fallback_cfg = cfg.agent.auto_fallback.then(|| Arc::new(cfg.clone()));
     screen.current_task = id;
+    screen.cost_limit = cfg.agent.max_usd_per_task;
     let previous = parent
         .filter(|_| continuing)
         .and_then(|id| screen.transcript.task_receipt(id));
@@ -689,6 +690,7 @@ async fn run_session(
     }
     screen.transcript.set_tool_display(sess.cfg.ui.tools);
     screen.transcript.set_summary_display(sess.cfg.ui.summaries);
+    screen.set_reading(sess.cfg.ui.reading);
     screen.mode = permission.get();
     screen.load_recent(&sess);
     screen.max_output_tokens = sess
@@ -1894,6 +1896,7 @@ async fn tui_inner(
                         if let Some((title, output)) = companion {screen.open_tool_output(title, output);}
                         match setting {
                             SettingsAction::None => {}
+                            SettingsAction::Reading(prefs)=>screen.save_reading(sess,prefs),
                             SettingsAction::SetSummaryDisplay(mode) => screen.save_summary_display(sess,mode),
                             SettingsAction::SetToolDisplay(mode) => screen.save_tool_display(sess,mode),
                             SettingsAction::EditContext => screen.edit_context(sess),

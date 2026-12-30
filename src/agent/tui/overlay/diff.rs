@@ -432,6 +432,7 @@ fn draw_confirmation(
     theme: Theme,
     cs: &Changeset,
     page: &Confirmation,
+    cwd: &str,
 ) -> Option<Hit> {
     page.ready.set(false);
     let (apply, discard) = cs.tally();
@@ -461,6 +462,10 @@ fn draw_confirmation(
     let body = ui::band(screen, top, screen.height - top - 1);
     let foot = ui::bottom(screen, 1);
     let mut lines = Vec::new();
+    for row in super::super::source_rows(&format!("Project · {}", plain(cwd)), body.width as usize)
+    {
+        lines.push(Line::styled(row.to_owned(), theme.heading_style()));
+    }
     for file in &cs.files {
         let status = if file.seen.get() { "read" } else { "unread" };
         let feedback = file
@@ -516,11 +521,12 @@ pub(super) fn draw_changeset(
     theme: Theme,
     cs: &Changeset,
     keys: bool,
+    cwd: &str,
 ) -> Option<Hit> {
     let wide = f.area().width >= ui::layout::REVIEW && screen.width >= 94;
     let (selected, _) = cs.tally();
     if let Some(page) = &cs.confirm {
-        return draw_confirmation(f, screen, theme, cs, page);
+        return draw_confirmation(f, screen, theme, cs, page, cwd);
     }
     let title = if cs.conflict {
         format!("Conflict{}files changed on disk", theme.separator())

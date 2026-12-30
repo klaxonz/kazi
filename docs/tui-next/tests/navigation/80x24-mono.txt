@@ -1,6 +1,8 @@
 === 80x24 · mono · Mixed turns ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
+     - 步骤6-7：保留本地副本，记录冲突原因。
+     - 步骤6-8：保留本地副本，记录冲突原因。
      - 步骤6-9：保留本地副本，记录冲突原因。
 
      处理方案完毕。
@@ -18,8 +20,6 @@
      last_error=timeout
 
      同步失败，已重试三次。
-
-     x.xs
 
   +- default deepseek-chat  Edit                   ~6.1% #---------|--- 60k -+
   +-                                                                        -+
@@ -39,17 +39,17 @@
      - 步骤4-9：保留本地副本，记录冲突原因。                                  |
                                                                               |
      5. 验证恢复后的内容                                                      |
-     - 步骤5-1：保留本地副本，记录冲突原因。
+     - 步骤5-1：保留本地副本，记录冲突原因。                                  |
      - 步骤5-2：保留本地副本，记录冲突原因。
      - 步骤5-3：保留本地副本，记录冲突原因。
      - 步骤5-4：保留本地副本，记录冲突原因。
      - 步骤5-5：保留本地副本，记录冲突原因。
      - 步骤5-6：保留本地副本，记录冲突原因。
                                                                    v Latest
-  +- default deepseek-chat  Edit                   ~6.1% #---------|--- 60k -+
+  +- default deepseek-chat  kazi  git main  Edit      ~6.1% #-------|-- 60k -+
   +-                                                                        -+
 === 80x24 · mono · Back to question ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 整理一下同步异常的处理方案。请分别说明断网、重复请求和数据冲突该怎么处
      理，尤其要说明哪些操作会修改用户已经保存的本地内容。
@@ -57,7 +57,7 @@
      + Create plan.txt (7B)  +1                                               |
                                                                               |
      1. 断网时保存                                                            |
-     - 步骤1-1：保留本地副本，记录冲突原因。
+     - 步骤1-1：保留本地副本，记录冲突原因。                                  |
      - 步骤1-2：保留本地副本，记录冲突原因。
      - 步骤1-3：保留本地副本，记录冲突原因。
      - 步骤1-4：保留本地副本，记录冲突原因。
@@ -89,17 +89,19 @@
      - 步骤4-9：保留本地副本，记录冲突原因。                                  |
                                                                               |
      5. 验证恢复后的内容                                                      |
-     - 步骤5-1：保留本地副本，记录冲突原因。
+     - 步骤5-1：保留本地副本，记录冲突原因。                                  |
      - 步骤5-2：保留本地副本，记录冲突原因。
      - 步骤5-3：保留本地副本，记录冲突原因。
      - 步骤5-4：保留本地副本，记录冲突原因。
      - 步骤5-5：保留本地副本，记录冲突原因。
      - 步骤5-6：保留本地副本，记录冲突原因。
      Turn 5/7  i edit  z fold turn  Enter open  y copy  a answer   v Latest
-  +- default deepseek-chat  Edit                   ~6.1% #---------|--- 60k -+
+  +- default deepseek-chat  kazi  git main  Edit      ~6.1% #-------|-- 60k -+
   +-                                                                        -+
 === 80x24 · mono · Folded ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
+
+     需要。
 
    > 同步成功了吗？
 
@@ -118,8 +120,6 @@
      last_error=timeout
 
      同步失败，已重试三次。
-
-     x.xs
      Turn 5/7  i edit  z expand turn  Enter expand  y copy  a answer
   +- default deepseek-chat  Edit                   ~6.1% #---------|--- 60k -+
   +-                                                                        -+

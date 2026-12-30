@@ -1,5 +1,5 @@
 === 80x24 · ascii · Summary ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 测试概览
 
@@ -13,7 +13,7 @@
      ------+--------+------
       界面 | 失败   | x.xs
 
-     x.xs
+
 
 
 
@@ -24,8 +24,9 @@
   +- default deepseek-chat  Edit                   ~4.7% #---------|--- 60k -+
   +-                                                                        -+
 === 80x24 · ascii · Grouped tools ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
+   > 测试概览
 
      通过：18 项
      失败：2 项
@@ -44,12 +45,11 @@
 
      读完七份文件。最后一份不存在。
 
-     x.xs
 
   +- default deepseek-chat  Edit                   ~5.9% #---------|--- 60k -+
   +-                                                                        -+
 === 80x24 · ascii · Changed file ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
 
    > 检查文件
@@ -66,7 +66,7 @@
      数组已更新。
 
 
-       + Task #3 completed | 1 file changed | x.xs
+       + Task #3 completed | 1 file changed
          list.rs                                                      +1 -1
          > View diff   > Details   > Undo
 
@@ -74,7 +74,7 @@
   +- default deepseek-chat  Edit                   ~6.3% #---------|--- 60k -+
   +-                                                                        -+
 === 80x24 · ascii · Patch ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
   diff | write_file list.rs (149B)                                         7/7
 
@@ -99,7 +99,7 @@
 
 
 === 80x24 · ascii · Request failure ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
      读完七份文件。最后一份不存在。
 

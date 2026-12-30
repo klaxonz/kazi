@@ -36,6 +36,7 @@ mod overlay;
 mod plan_review;
 mod planning;
 mod preferences;
+mod project_label;
 mod question;
 mod reader;
 mod receipt;
@@ -157,7 +158,6 @@ struct Screen {
     provider_endpoint: Option<String>,
     session_name: String,
     cwd: String,
-    display_cwd: Option<String>,
     git_branch: Option<String>,
     max_rounds: u32,
     max_context: u64,
@@ -189,6 +189,8 @@ struct Screen {
     est_tokens: u64,
     compactions: u32,
     budget_warning: bool,
+    reading_prefs: crate::config::Reading,
+    cost_limit: Option<f64>,
     compaction_policy: crate::config::compaction::Resolved,
     capability_updates: Option<tokio::sync::watch::Sender<std::sync::Arc<crate::config::Config>>>,
     /// Apply input against the actual layout of the next frame, once.
@@ -347,25 +349,12 @@ impl Screen {
         let transcript = Transcript::new();
         transcript.set_details(details);
         let (provider_model, provider_endpoint) = split_provider_desc(provider_desc);
-        let display_cwd = dirs::home_dir().and_then(|home| {
-            let relative = std::path::Path::new(cwd).strip_prefix(home).ok()?;
-            if relative.as_os_str().is_empty() {
-                return Some("~".into());
-            }
-            Some(
-                std::path::Path::new("~")
-                    .join(relative)
-                    .display()
-                    .to_string(),
-            )
-        });
         Self {
             provider_desc: provider_desc.to_string(),
             provider_model,
             provider_endpoint,
             session_name: session_name.to_string(),
             cwd: cwd.to_string(),
-            display_cwd,
             git_branch: None,
             max_rounds,
             max_context,
@@ -393,6 +382,8 @@ impl Screen {
             est_tokens: 0,
             compactions: 0,
             budget_warning: false,
+            reading_prefs: Default::default(),
+            cost_limit: None,
             compaction_policy: crate::config::compaction::Policy::default().resolve(max_context),
             capability_updates: None,
             pending_scroll: Default::default(),
@@ -583,6 +574,10 @@ impl Screen {
                     *self.sub_cost.get_or_insert(0.0) += cost;
                 }
             }
+            AgentEvent::MessageStarted {
+                assistant,
+                timestamp,
+            } => self.transcript.message_started(assistant, timestamp),
             AgentEvent::TextDelta { text } => {
                 if self.transcript.streaming().is_empty() && !text.is_empty() {
                     self.transcript.merge_summaries();
@@ -872,6 +867,14 @@ impl Screen {
                 .saturating_add(self.sub_usage.cache_read_tokens.unwrap_or_default()),
             usd: self.cost_context().task_usd,
         };
+        if let (Some(limit), Some(spent)) = (self.cost_limit, usage.usd) {
+            if spent > 0. && spent >= limit * 0.8 {
+                self.push_notice(
+                    Level::Warn,
+                    format!("Cost · ${spent:.4} of ${limit:.4} task budget · /cost"),
+                );
+            }
+        }
         if usage.input > 0 || usage.output > 0 || usage.usd.is_some() || elapsed.as_millis() > 0 {
             self.audit.usage = Some(usage);
         }
@@ -908,6 +911,14 @@ impl Screen {
         }
     }
 
+    fn set_reading(&mut self, prefs: crate::config::Reading) {
+        self.reading_prefs = prefs;
+        self.transcript.set_reading_prefs(prefs);
+        if let Some(index) = self.focus.get() {
+            self.focus.set(Some(self.transcript.visible_owner(index)));
+        }
+    }
+
     fn set_summary_display(&mut self, mode: crate::config::SummaryDisplay) {
         self.transcript.set_summary_display(mode);
         // The viewport uses stable entry IDs. Leave its anchor intact and
@@ -926,7 +937,8 @@ impl Screen {
         self.overlay = Some(Overlay::Settings(
             settings::SettingsPanel::new(sess.config_file.is_some(), self.effort_levels(&sess.cfg))
                 .with_tool_display(sess.cfg.ui.tools)
-                .with_summary_display(sess.cfg.ui.summaries),
+                .with_summary_display(sess.cfg.ui.summaries)
+                .with_reading(self.reading_prefs),
         ));
     }
 

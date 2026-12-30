@@ -153,6 +153,13 @@ impl Screen {
         self.position_entry(index, row.min(height.saturating_sub(rows)));
     }
 
+    pub(super) fn timed_title(&self, title: &str, index: usize) -> String {
+        if let Some(time) = self.transcript.full_timestamp(index) {
+            return format!("{title}{}{}", self.theme.separator(), time);
+        }
+        title.into()
+    }
+
     pub(super) fn open_transcript_entry(&mut self, index: usize) {
         if let Some(receipt) = self.transcript.task_receipt_at(index) {
             let id = receipt.id;
@@ -192,12 +199,12 @@ impl Screen {
             self.report("Thinking summary", summary.text.clone());
         } else if let Some(text) = self.transcript.assistant_at(index) {
             self.open_reader(Overlay::Output(OutputView::document(
-                "Answer".into(),
+                self.timed_title("Answer", index),
                 text.to_owned(),
                 ReaderKind::Answer,
             )));
         } else if let Some(text) = self.transcript.prompt_at(index) {
-            self.report("Question", text.to_owned());
+            self.report(&self.timed_title("Question", index), text.to_owned());
         } else if let Some(text) = self.transcript.entry_text(index) {
             self.report("Message", text);
         }

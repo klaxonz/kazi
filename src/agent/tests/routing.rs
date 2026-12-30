@@ -240,7 +240,7 @@ async fn no_fallback_or_replay_after_an_earlier_round_produced_a_tool_call() {
     assert_eq!(switches, 1);
     let requests = server.await.unwrap();
     assert_eq!(requests[1]["model"], "auto/backup");
-    assert_eq!(agent.history.msgs, [crate::llm::Message::user("try")]);
+    super::assert_timed_messages(&agent.history.msgs, &[crate::llm::Message::user("try")]);
 
     // (b) round 0 commits a tool call and its result; round 1 then fails
     //     before producing anything. The task already has output, so the

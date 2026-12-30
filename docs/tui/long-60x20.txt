@@ -1,5 +1,7 @@
-   K   fix-flaky-test           📁 ~/Code/kazi  ⑂ main  F1  
+   K   fix-flaky-test                  📁 kazi  ⑂ main  F1  
                                                             
+                                                            
+     改好了。fixtures.rs 分配独立目录，tests.rs 在用例结    
      束时清理它。                                           
                                                             
    › 保持并行，先把这两个用例连续跑 20 轮，再跑一遍完整的   
@@ -13,8 +15,6 @@
                                                             
      $ cargo test --lib -- context::pinned                  
      context::compact                                       
-                                                            
-     7.5s · ↑6.2k  ↓500  $0.0004                            
                                                             
   ╭─ ◎ deepseek-chat  Review       ~24% ━━─────┃── 128k ─╮  
   ╰─                                                    ─╯  

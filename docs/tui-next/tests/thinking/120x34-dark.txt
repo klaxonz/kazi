@@ -31,7 +31,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.5% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x34 · dark · Summary before read ===
    K   reading                                                                                                      F1
@@ -66,7 +66,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.5% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x34 · dark · Summary after read ===
    K   reading                                                                                                      F1
@@ -101,7 +101,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.6% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.6% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x34 · dark · Answer starts ===
    K   reading                                                                                                      F1
@@ -136,7 +136,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.6% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.6% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x34 · dark · Completed ===
    K   reading                                                                                                      F1
@@ -148,7 +148,6 @@
 
      同步超时为 15 秒，配置在 sync.txt 中。
 
-     x.xs
 
 
 
@@ -171,7 +170,8 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.8% ━───────────┃─── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.8% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x34 · dark · Follow-up without summary ===
    K   reading                                                                                                      F1
@@ -187,7 +187,6 @@
 
      文件中未说明是否需要重启。
 
-     x.xs
 
 
 
@@ -206,5 +205,6 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5% ━─────────────┃─── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯

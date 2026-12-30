@@ -241,7 +241,7 @@ async fn cancellation_closes_the_segment_and_discards_late_events_before_the_nex
         .unwrap();
     assert!(matches!(result, Err(AgentError::Cancelled)));
     assert_eq!(trace, ["start", "summary:已开始", "end"]);
-    assert_eq!(agent.history.msgs, [Message::user("停止")]);
+    super::assert_timed_messages(&agent.history.msgs, &[Message::user("停止")]);
     let sender = late.await.unwrap();
     trace.clear();
     agent
@@ -277,7 +277,7 @@ async fn disconnect_drains_and_closes_an_unfinished_segment_exactly_once() {
         Err(AgentError::Provider(LlmError::Stream(_)))
     ));
     assert_eq!(trace, ["start", "summary:已有", "summary:内容", "end"]);
-    assert_eq!(agent.history.msgs, [Message::user("断线")]);
+    super::assert_timed_messages(&agent.history.msgs, &[Message::user("断线")]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -312,5 +312,5 @@ async fn retry_is_allowed_before_but_never_after_a_visible_summary() {
     let requests = script.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0], requests[1]);
-    assert_eq!(agent.history.msgs, [Message::user("重试")]);
+    super::assert_timed_messages(&agent.history.msgs, &[Message::user("重试")]);
 }

@@ -1,9 +1,9 @@
 === 80x24 · mono · Waiting ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 帮我检查一下这个项目
 
-     / Thinking...  2s
+     | Thinking...  2s
 
 
 
@@ -24,7 +24,7 @@
   +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · mono · First text ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 帮我检查一下这个项目
 
@@ -49,7 +49,7 @@
   +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · mono · Streaming ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 帮我检查一下这个项目
 
@@ -74,7 +74,7 @@
   +- default deepseek-chat  Edit                   ~4.5% #---------|--- 60k -+
   +-                                                                    [x] -+
 === 80x24 · mono · Completed ===
-   K   reading        ~\AppData\Local\Temp\reading-snapshot\kazi  git main  F1
+   K   reading                                              kazi  git main  F1
 
    > 帮我检查一下这个项目
 
@@ -84,7 +84,7 @@
 
      全部测试通过。
 
-     x.xs
+
 
 
 

@@ -1,5 +1,5 @@
 === 120x36 · default · Approval and queue ===
-   K   reading                                                   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main
+   K   reading                                                                                         📁 kazi  ⑂ main
 
    › Check this project
 
@@ -70,7 +70,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.6% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.6% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x36 · default · Next response ===
    K   reading                                                                                                      F1
@@ -107,7 +107,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.6% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.6% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x36 · default · Completed ===
    K   reading                                                                                                      F1
@@ -120,7 +120,7 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     › Task #1 completed · x.xs
+     › Task #1 completed
        2 commands · exit 0   View output   Details
 
 
@@ -144,7 +144,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.2% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Detailed ===
    K   reading                                                                                                      F1
@@ -164,7 +164,7 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     › Task #1 completed · x.xs
+     › Task #1 completed
        2 commands · exit 0   View output   Details
 
 
@@ -181,7 +181,7 @@
 
 
                                                                                                    Tools · Detailed
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.2% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Compact ===
    K   reading                                                                                                      F1
@@ -194,7 +194,7 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     › Task #1 completed · x.xs
+     › Task #1 completed
        2 commands · exit 0   View output   Details
 
 
@@ -218,7 +218,7 @@
 
 
                                                                                                     Tools · Compact
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.2% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Hidden ===
    K   reading                                                                                                      F1
@@ -228,7 +228,7 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     › Task #1 completed · x.xs
+     › Task #1 completed
        2 commands · exit 0   View output   Details
 
 
@@ -255,7 +255,7 @@
 
 
                                                                                                      Tools · Hidden
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.2% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Smart ===
    K   reading                                                                                                      F1
@@ -268,7 +268,7 @@
      ▲ Auto · Manual · Limited undo · /task 1
      All checks finished.
 
-     › Task #1 completed · x.xs
+     › Task #1 completed
        2 commands · exit 0   View output   Details
 
 
@@ -292,5 +292,5 @@
 
 
                                                                                                       Tools · Smart
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.2% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯

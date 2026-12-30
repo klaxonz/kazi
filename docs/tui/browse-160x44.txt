@@ -40,5 +40,5 @@
                                                                                                                                                                 
    › question 8: why does the test fail?                                                                                                                        
      Turn 8/10    i edit    z fold turn    Enter preview    y copy    a answer    [ prev    ] next                                                 ↓ 42 new     
-  ╭─ ◎ deepseek-chat   📁 D:/tmp  ⑂ main   Edit                                                                         ~96.6% ━━━━━━━━━━━━━━━━━━┃━━━━─ 60k ─╮  
+  ╭─ ◎ deepseek-chat   📁 tmp  ⑂ main   Edit                                                                            ~96.6% ━━━━━━━━━━━━━━━━━━┃━━━━─ 60k ─╮  
   ╰─                                                                                                                                                        ─╯  

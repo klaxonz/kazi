@@ -288,6 +288,24 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::No,
     },
     CmdSpec {
+        name: "/reading",
+        args: "",
+        help: "preview and save layout, time, statistics and status fields",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
+        name: "/compact-mode",
+        args: "[normal|compact]",
+        help: "toggle conversation density for this session",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
+        name: "/timestamps",
+        args: "[off|brief|full]",
+        help: "change message time labels for this session",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
         name: "/thinking",
         args: "[auto|expanded|hidden]",
         help: "show public summaries in this session (Alt+S)",
@@ -673,6 +691,8 @@ pub fn arg_completions(
         "/goal" => ["status", "pause", "resume", "add", "stop"]
             .map(str::to_string)
             .into(),
+        "/compact-mode" => ["normal", "compact"].map(str::to_string).into(),
+        "/timestamps" => ["off", "brief", "full"].map(str::to_string).into(),
         "/thinking" => ["auto", "expanded", "hidden"].map(str::to_string).into(),
         "/details" => ["smart", "detailed", "compact", "hidden"]
             .map(str::to_string)
@@ -749,6 +769,9 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/btw"
             | "/dashboard"
             | "/new"
+            | "/compact-mode"
+            | "/timestamps"
+            | "/reading"
             | "/thinking"
             | "/sidebar"
             | "/permission"

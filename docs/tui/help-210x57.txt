@@ -1,7 +1,7 @@
-   K   fix-flaky-test                                                                                                                                                                      📁 D:/tmp  ⑂ main  F1  
+   K   fix-flaky-test                                                                                                                                                                         📁 tmp  ⑂ main  F1  
   ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                                                                                                                   
-  Commands                                                                                                                                                                                                 52/59  
+  Commands                                                                                                                                                                                                 52/62  
                                                                                                                                                                                                                   
     /help [command]          F1  show commands and shortcuts                                                                                                                                                      
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                                                                                                                  
@@ -44,6 +44,9 @@
     /settings                F2  change settings                                                                                                                                                                  
     /theme [name]            preview a colour theme                                                                                                                                                               
     /dashboard               F11  manage parallel sessions                                                                                                                                                        
+    /reading                 preview and save layout, time, statistics and status fields                                                                                                                          
+    /compact-mode [normal|compact]  toggle conversation density for this session                                                                                                                                  
+    /timestamps [off|brief|full]  change message time labels for this session                                                                                                                                     
     /thinking [auto|expanded|hidden]  Alt+S  show public summaries in this session                                                                                                                                
     /details [smart|detailed|compact|hidden]  Ctrl+O temporary  save tool display mode                                                                                                                            
     /sidebar [show|hide|on|off]  Ctrl+B  show or hide the sidebar                                                                                                                                                 
@@ -52,6 +55,3 @@
     /reload                  review reloading the saved session                                                                                                                                                   
     /stay                    cancel a pending session switch                                                                                                                                                      
     /save                    retry saving this session                                                                                                                                                            
-    /export [path|task [id] [path]]  export this chat or a patch to Markdown                                                                                                                                      
-    /copy [all|tool [n]|diff [n]|code [n]]  copy an answer, output, code or diff                                                                                                                                  
-    /rename [name]           change the title and keep the same ID, tasks and queue                                                                                                                               

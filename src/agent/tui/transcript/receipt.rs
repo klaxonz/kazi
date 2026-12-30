@@ -73,8 +73,11 @@ pub(in crate::agent::tui) struct TurnUsage {
 impl TurnUsage {
     pub(in crate::agent::tui) fn details(&self) -> String {
         let mut fields = Vec::new();
-        if self.input > 0 || self.output > 0 {
-            fields.push(format!("{} in · {} out", self.input, self.output));
+        if self.input > 0 {
+            fields.push(format!("{} in", self.input));
+        }
+        if self.output > 0 {
+            fields.push(format!("{} out", self.output));
         }
         if self.cached > 0 {
             fields.push(format!("{} cached", self.cached));
@@ -89,9 +92,21 @@ impl TurnUsage {
         fields.join(" · ")
     }
 
-    pub(in crate::agent::tui) fn label(&self, ascii: bool, width: usize) -> String {
+    fn selected(&self, stats: crate::config::Stats) -> bool {
+        (stats.input && self.input > 0)
+            || (stats.output && self.output > 0)
+            || (stats.cache && self.cached > 0)
+            || (stats.cost && self.usd.is_some())
+    }
+
+    pub(in crate::agent::tui) fn label(
+        &self,
+        ascii: bool,
+        width: usize,
+        stats: crate::config::Stats,
+    ) -> String {
         let mut parts = Vec::new();
-        let cost = self.usd.map(|n| {
+        let cost = self.usd.filter(|_| stats.cost).map(|n| {
             if n > 0. && n < 0.0001 {
                 "<$0.0001".into()
             } else if n < 0.01 {
@@ -101,24 +116,25 @@ impl TurnUsage {
             }
         });
         let budget = width.saturating_sub(cost.as_ref().map_or(0, |s| s.len() + 2));
-        if self.input > 0 || self.output > 0 {
-            let (up, down) = if ascii {
-                ("in ", "out ")
-            } else {
-                ("↑", "↓")
-            };
-            let tokens = format!(
-                "{up}{}  {down}{}",
-                compact_count(self.input),
-                compact_count(self.output)
-            );
-            if tokens.width() <= budget {
-                let cache = format!("cache {}", compact_count(self.cached));
-                let fits = tokens.width() + cache.width() + 2 <= budget;
-                parts.push(tokens);
-                if self.cached > 0 && fits {
-                    parts.push(cache);
-                }
+        let (up, down) = if ascii {
+            ("in ", "out ")
+        } else {
+            ("↑", "↓")
+        };
+        let mut used = 0;
+        for (enabled, value, prefix) in [
+            (stats.input, self.input, up),
+            (stats.output, self.output, down),
+            (stats.cache, self.cached, "cache "),
+        ] {
+            if !enabled || value == 0 {
+                continue;
+            }
+            let part = format!("{prefix}{}", compact_count(value));
+            let end = used + if parts.is_empty() { 0 } else { 2 } + part.width();
+            if end <= budget {
+                used = end;
+                parts.push(part);
             }
         }
         if let Some(cost) = cost.filter(|s| s.len() <= width) {
@@ -235,14 +251,16 @@ impl TaskReceipt {
 
     /// Keep ordinary usage with the current answer. Older counters stay in
     /// /tasks. Changes, failed checks and interrupted work remain actionable.
-    pub(super) fn show_inline(&self, latest: bool) -> bool {
+    pub(super) fn show_inline(&self, latest: bool, stats: crate::config::Stats) -> bool {
         self.status != TaskStatus::Completed
             || self.changes.is_some()
             || self.restricted() > 0
             || self.check_failed()
             || self.command_warning()
             || (latest && (self.audit.check_configured || self.command_log_target().is_some()))
-            || (latest && self.audit.usage.is_some())
+            || (latest
+                && ((stats.elapsed && !self.elapsed.is_zero())
+                    || self.audit.usage.as_ref().is_some_and(|u| u.selected(stats))))
     }
 
     pub(in crate::agent::tui) fn unrun_check(&self) -> &'static str {
@@ -284,7 +302,7 @@ impl TaskReceipt {
     }
 
     pub(super) fn plain(&self) -> String {
-        if !self.show_inline(false) {
+        if !self.show_inline(false, Default::default()) {
             let mut line = self.elapsed_label();
             if let Some(usage) = self
                 .audit
@@ -344,6 +362,7 @@ impl TaskReceipt {
         indent: usize,
         out: &mut Vec<Line<'static>>,
         latest: bool,
+        stats: crate::config::Stats,
     ) -> Vec<RowActions> {
         let mut actions = Vec::new();
         let dim = Style::default().fg(theme.dim);
@@ -370,16 +389,34 @@ impl TaskReceipt {
             && !self.check_failed()
             && self.restricted() == 0;
         if simple {
-            let mut label = self.elapsed_label();
+            let mut label = if stats.elapsed && !self.elapsed.is_zero() {
+                self.elapsed_label()
+            } else {
+                String::new()
+            };
             if let Some(usage) = &self.audit.usage {
                 let metrics = usage.label(
                     theme.ascii(),
-                    width.saturating_sub(indent + label.len() + separator.width()),
+                    width.saturating_sub(
+                        indent
+                            + label.len()
+                            + if label.is_empty() {
+                                0
+                            } else {
+                                separator.width()
+                            },
+                    ),
+                    stats,
                 );
                 if !metrics.is_empty() {
-                    label.push_str(separator);
+                    if !label.is_empty() {
+                        label.push_str(separator);
+                    }
                     label.push_str(&metrics);
                 }
+            }
+            if label.is_empty() {
+                return actions;
             }
             let text = theme.clip(&label, width.saturating_sub(indent));
             actions.push(RowActions {
@@ -459,7 +496,9 @@ impl TaskReceipt {
             Span::raw(" ".repeat(indent)),
             Span::styled(format!("{mark} "), Style::default().fg(color)),
         ];
-        let elapsed = (changed.is_some() || !commands.is_empty() || self.audit.check_configured)
+        let elapsed = (stats.elapsed
+            && !self.elapsed.is_zero()
+            && (changed.is_some() || !commands.is_empty() || self.audit.check_configured))
             .then(|| Span::styled(self.elapsed_label(), dim));
         for (index, fact) in [status, http, check, changes, elapsed]
             .into_iter()
@@ -475,7 +514,7 @@ impl TaskReceipt {
             if let Some(usage) = &self.audit.usage {
                 let remaining =
                     width.saturating_sub(super::text::spans_width(&spans) + separator.width());
-                let label = usage.label(theme.ascii(), remaining);
+                let label = usage.label(theme.ascii(), remaining, stats);
                 if !label.is_empty() {
                     spans.push(Span::styled(separator, dim));
                     spans.push(Span::styled(label, dim));
@@ -893,4 +932,42 @@ fn receipt_preview_only_shortens_files_inside_the_working_directory() {
     ] {
         assert_eq!(preview_path(&outside, Some(&cwd)), outside);
     }
+}
+
+#[test]
+fn optional_receipt_fields_are_independent_and_missing_counts_are_not_zeroes() {
+    use crate::config::Stats;
+    let usage = TurnUsage {
+        input: 3100,
+        output: 36,
+        cached: 2300,
+        usd: Some(0.032),
+    };
+    for bits in 0..16 {
+        let prefs = Stats {
+            input: bits & 1 != 0,
+            output: bits & 2 != 0,
+            cache: bits & 4 != 0,
+            cost: bits & 8 != 0,
+            ..Default::default()
+        };
+        let line = usage.label(false, 80, prefs);
+        assert_eq!(line.contains("↑3.1k"), prefs.input);
+        assert_eq!(line.contains("↓36"), prefs.output);
+        assert_eq!(line.contains("cache 2.3k"), prefs.cache);
+        assert_eq!(line.contains("$0.03"), prefs.cost);
+        assert_eq!(!line.is_empty(), usage.selected(prefs));
+    }
+    let sparse = TurnUsage {
+        input: 42,
+        ..Default::default()
+    };
+    assert_eq!(sparse.details(), "42 in");
+    let both = Stats {
+        input: true,
+        output: true,
+        ..Default::default()
+    };
+    assert_eq!(sparse.label(false, 80, both), "↑42");
+    assert!(TurnUsage::default().label(false, 80, both).is_empty());
 }

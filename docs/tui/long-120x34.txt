@@ -1,5 +1,7 @@
    K   fix-flaky-test                                                                                               F1  
                                                                                                                         
+   › 检查一下哪些测试共用了目录。                                                                                       
+                                                                                                                        
      context::pinned 和 context::compact 都从 fixtures.rs 取路径，拿到的是同一个目录。                                  
                                                                                                                         
      我把清理操作和读取操作的时间记到了同一份日志里。                                                                   
@@ -28,7 +30,5 @@
                                                                                                                         
      $ cargo test --lib -- context::pinned context::compact                                                             
                                                                                                                         
-     7.5s · ↑6.2k  ↓500  $0.0004                                                                                        
-                                                                                                                        
-  ╭─ ◎ deepseek-chat   📁 ~/Code/kazi  ⑂ main   Review                             ~24% ━━━━━────────────┃──── 128k ─╮  
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Review                                    ~24% ━━━━━────────────┃──── 128k ─╮  
   ╰─                                                                                                                ─╯  

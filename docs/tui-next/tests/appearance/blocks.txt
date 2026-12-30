@@ -1,0 +1,361 @@
+=== 120x34 · normal · off ===
+   K   reading                                                                                                      F1
+
+     ───────────────────────────────────────────── reading · 4 messages ─────────────────────────────────────────────
+
+   › 检查文档
+
+     ✓ Read note.txt
+
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打开侧栏时，正文应该在左侧剩余区域内重新排
+     版，收起侧栏以后又恢复原来的宽度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新行开头。
+
+     ╭─ rust  4 lines                                                                                    Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
+     │   ↪    source stays intact", visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 80x24 · normal · off ===
+   K   Turn 1  检查文档                             Alt+P Back to question  F1
+
+     开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽
+     度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新
+     行开头。
+
+     ╭─ rust  4 lines                                            Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location,
+     │   ↪    Workspace::new("stage"), "the original source stays intact",
+     │   ↪    visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit          ~5% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+=== 120x34 · normal · brief ===
+   K   reading                                                                                                      F1
+
+     ───────────────────────────────────────────── reading · 4 messages ─────────────────────────────────────────────
+
+   › 检查文档                                                                                               00:00 UTC
+
+     ✓ Read note.txt
+
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打开侧栏时，正文应该在左侧剩余区域内重新排
+     版，收起侧栏以后又恢复原来的宽度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新行开头。
+
+     ╭─ rust  4 lines                                                                                    Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
+     │   ↪    source stays intact", visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 80x24 · normal · brief ===
+   K   Turn 1  检查文档                             Alt+P Back to question  F1
+
+     开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽
+     度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新
+     行开头。
+
+     ╭─ rust  4 lines                                            Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location,
+     │   ↪    Workspace::new("stage"), "the original source stays intact",
+     │   ↪    visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit          ~5% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+=== 120x34 · normal · full ===
+   K   reading                                                                                                      F1
+
+     ───────────────────────────────────────────── reading · 4 messages ─────────────────────────────────────────────
+
+   › 检查文档                                                                                 2025-01-01 00:00:00 UTC
+
+     ✓ Read note.txt
+
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打开侧栏时，正文应该在左侧剩余区域内重新排
+     版，收起侧栏以后又恢复原来的宽度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新行开头。
+
+     ╭─ rust  4 lines                                                                                    Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
+     │   ↪    source stays intact", visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 80x24 · normal · full ===
+   K   Turn 1  检查文档                             Alt+P Back to question  F1
+
+     开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽
+     度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新
+     行开头。                                         2025-01-01 00:00:03 UTC
+
+     ╭─ rust  4 lines                                            Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location,
+     │   ↪    Workspace::new("stage"), "the original source stays intact",
+     │   ↪    visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit          ~5% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+=== 120x34 · compact · off ===
+   K   reading                                                                                                      F1
+
+     ───────────────────────────────────────────── reading · 4 messages ─────────────────────────────────────────────
+   › 检查文档
+     ✓ Read note.txt
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打开侧栏时，正文应该在左侧剩余区域内重新排
+     版，收起侧栏以后又恢复原来的宽度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新行开头。
+
+     ╭─ rust  4 lines                                                                                    Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
+     │   ↪    source stays intact", visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 80x24 · compact · off ===
+   K   Turn 1  检查文档                             Alt+P Back to question  F1
+
+     开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽
+     度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新
+     行开头。
+
+     ╭─ rust  4 lines                                            Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location,
+     │   ↪    Workspace::new("stage"), "the original source stays intact",
+     │   ↪    visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit          ~5% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+=== 120x34 · compact · brief ===
+   K   reading                                                                                                      F1
+
+     ───────────────────────────────────────────── reading · 4 messages ─────────────────────────────────────────────
+   › 检查文档                                                                                               00:00 UTC
+     ✓ Read note.txt
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打开侧栏时，正文应该在左侧剩余区域内重新排
+     版，收起侧栏以后又恢复原来的宽度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新行开头。
+
+     ╭─ rust  4 lines                                                                                    Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
+     │   ↪    source stays intact", visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 80x24 · compact · brief ===
+   K   Turn 1  检查文档                             Alt+P Back to question  F1
+
+     开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽
+     度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新
+     行开头。
+
+     ╭─ rust  4 lines                                            Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location,
+     │   ↪    Workspace::new("stage"), "the original source stays intact",
+     │   ↪    visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit          ~5% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+=== 120x34 · compact · full ===
+   K   reading                                                                                                      F1
+
+     ───────────────────────────────────────────── reading · 4 messages ─────────────────────────────────────────────
+   › 检查文档                                                                                 2025-01-01 00:00:00 UTC
+     ✓ Read note.txt
+     窗口扩大以后，同一行能显示更多文字，读者无需频繁滚动就能看完一段说明。打开侧栏时，正文应该在左侧剩余区域内重新排
+     版，收起侧栏以后又恢复原来的宽度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新行开头。
+
+     ╭─ rust  4 lines                                                                                    Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location, Workspace::new("stage"), "the original
+     │   ↪    source stays intact", visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+
+
+
+
+
+
+
+
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
+  ╰─                                                                                                                ─╯
+=== 80x24 · compact · full ===
+   K   Turn 1  检查文档                             Alt+P Back to question  F1
+
+     开侧栏时，正文应该在左侧剩余区域内重新排版，收起侧栏以后又恢复原来的宽
+     度。调整窗口大小只改变文字的位置，不应漏掉汉字，也不应让逗号或句号落在新
+     行开头。                                         2025-01-01 00:00:03 UTC
+
+     ╭─ rust  4 lines                                            Open  Copy
+     │ 1  fn report() {
+     │ 2      let summary = render_report(session, commands, location,
+     │   ↪    Workspace::new("stage"), "the original source stays intact",
+     │   ↪    visible_actions);
+     │ 3      println!("{}", summary);
+     ╰ 4  }
+
+      名称 │ 状态   │ 耗时
+     ══════╪════════╪══════
+      核心 │ 已通过 │ 0.2s
+     ──────┼────────┼──────
+      界面 │ 失败   │ 1.8s
+
+     复核完毕
+
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Edit          ~5% ━─────────┃─── 60k ─╮
+  ╰─                                                                        ─╯
+=== End ===

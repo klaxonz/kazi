@@ -310,6 +310,12 @@ impl Screen {
     /// denied without a word.
     pub(super) fn push_approval(&mut self, mut approval: PendingApproval) {
         approval.selection = None;
+        if crate::tools::is_edit_tool(&approval.ask.tool) {
+            approval
+                .ask
+                .summary
+                .push_str(&format!("\n  cwd: {}", self.cwd));
+        }
         let queued_behind = self.approvals.len();
         if queued_behind == 0 {
             self.approval_draft_focus = self.needs_review_focus();

@@ -98,6 +98,11 @@ pub enum AgentError {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentEvent {
+    /// Wall time for local presentation. Not sent to the model.
+    MessageStarted {
+        assistant: bool,
+        timestamp: u64,
+    },
     /// The next provider request has accepted this instruction.
     SteeringDelivered {
         id: u64,

@@ -16,10 +16,11 @@ use super::overlay::{wrap_identifier, Hit};
 use super::theme::{Theme, ThemeName};
 use super::ui;
 use super::{Overlay, Screen, SessionState};
-use crate::config::{model_settings, SummaryDisplay, ToolDisplay};
+use crate::config::{model_settings, Reading, SummaryDisplay, ToolDisplay};
 use crate::tools::PermissionMode;
 
 mod context;
+mod reading;
 
 impl Screen {
     fn save_display(
@@ -105,6 +106,7 @@ pub(super) enum Setting {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SettingsAction {
+    Reading(Reading),
     EditContext,
     SaveContext,
     ApplyEffort(String),
@@ -120,6 +122,7 @@ pub(super) enum SettingsAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
+    Reading,
     Context,
     ToolOutput,
     Summaries,
@@ -129,7 +132,7 @@ enum Row {
     Edit(Setting),
 }
 
-const ROWS: [Row; 10] = [
+const ROWS: [Row; 11] = [
     Row::Provider,
     Row::Model,
     Row::Effort,
@@ -138,6 +141,7 @@ const ROWS: [Row; 10] = [
     Row::Edit(Setting::Theme),
     Row::ToolOutput,
     Row::Summaries,
+    Row::Reading,
     Row::Edit(Setting::Sidebar),
     Row::Edit(Setting::Bell),
 ];
@@ -153,6 +157,7 @@ impl Row {
             Self::Edit(Setting::Theme) => "Theme",
             Self::ToolOutput => "Tool previews",
             Self::Summaries => "Summaries",
+            Self::Reading => "Reading",
             Self::Edit(Setting::Sidebar) => "Sidebar",
             Self::Edit(Setting::Bell) => "Task bell",
         }
@@ -168,6 +173,7 @@ impl Row {
             Self::Edit(Setting::Theme) => "/theme",
             Self::ToolOutput => "Ctrl+O",
             Self::Summaries => "Alt+S",
+            Self::Reading => "/reading",
             Self::Edit(Setting::Sidebar) => "Ctrl+B",
             Self::Edit(Setting::Bell) => "",
         }
@@ -190,6 +196,7 @@ impl Row {
             Self::Edit(Setting::Theme) => screen.theme.name.as_str(),
             Self::ToolOutput => screen.transcript.tool_display().label(),
             Self::Summaries => screen.transcript.summary_display().label(),
+            Self::Reading => screen.reading_prefs.density.label(),
             Self::Edit(Setting::Sidebar) => toggle(screen.sidebar),
             Self::Edit(Setting::Bell) => toggle(screen.bell),
         }
@@ -244,6 +251,7 @@ impl Row {
                 Some("Hidden") => "Keep approvals, risks and failures. Hide routine calls.",
                 _ => "Enter or t to choose. Ctrl+O in chat is temporary.",
             },
+            Self::Reading => "Enter or r to preview layout, time, stats and status fields",
             Self::Summaries => match choice {
                 Some("Auto") => "Preview summaries, then fold them when the answer starts.",
                 Some("Expanded") => "Keep summaries open in order with tool calls.",
@@ -270,7 +278,7 @@ impl Row {
 
     fn choices(self, levels: &[String]) -> impl Iterator<Item = &str> {
         (0..).map_while(move |i| match self {
-            Self::Provider | Self::Model | Self::Context => None,
+            Self::Provider | Self::Model | Self::Context | Self::Reading => None,
             Self::Effort => levels.get(i).map(String::as_str),
             Self::ToolOutput => ToolDisplay::ALL.get(i).map(|mode| mode.label()),
             Self::Summaries => SummaryDisplay::ALL.get(i).map(|mode| mode.label()),
@@ -299,6 +307,8 @@ pub(super) struct SettingsPanel {
     cursor: usize,
     menu: Option<ChoiceMenu>,
     context: Option<Box<context::Editor>>,
+    reading: Option<Box<reading::Editor>>,
+    reading_base: Reading,
     feedback: Option<String>,
     current: Cell<[Option<usize>; ROWS.len()]>,
     // Root rows can span multiple screen lines, and headings are not clickable.
@@ -313,6 +323,22 @@ impl Default for SettingsPanel {
 }
 
 impl SettingsPanel {
+    pub(super) fn with_reading(mut self, prefs: Reading) -> Self {
+        self.reading_base = prefs;
+        self
+    }
+
+    pub(super) fn reading(prefs: Reading, config_backed: bool) -> Self {
+        let mut panel = Self::new(config_backed, Vec::new()).with_reading(prefs);
+        panel.direct = true;
+        panel.cursor = ROWS
+            .iter()
+            .position(|r| *r == Row::Reading)
+            .expect("reading row");
+        panel.activate();
+        panel
+    }
+
     pub(super) fn with_summary_display(mut self, mode: SummaryDisplay) -> Self {
         self.saved_summaries = mode;
         self
@@ -364,6 +390,8 @@ impl SettingsPanel {
             cursor: 0,
             menu: None,
             context: None,
+            reading: None,
+            reading_base: Reading::default(),
             feedback: None,
             current: Cell::new([None; ROWS.len()]),
             root_hits: RefCell::new(Vec::new()),
@@ -425,6 +453,10 @@ impl SettingsPanel {
     }
 
     pub(super) fn set_feedback(&mut self, feedback: String) {
+        if let Some(editor) = &mut self.reading {
+            editor.error = Some(feedback);
+            return;
+        }
         if let Some(editor) = &mut self.context {
             editor.error = Some(feedback);
             return;
@@ -459,7 +491,9 @@ impl SettingsPanel {
 
     pub(super) fn shortcut(&self, hit: Hit, position: Position, theme: Theme) -> Option<KeyEvent> {
         let width = hit.footer.width;
-        let keys = if let Some(editor) = &self.context {
+        let keys = if self.reading.is_some() {
+            reading::shortcuts(width)
+        } else if let Some(editor) = &self.context {
             let expanded =
                 usize::from(hit.footer.height) > editor.shortcuts(width, false).lines().count();
             editor.shortcuts(width, expanded)
@@ -470,7 +504,9 @@ impl SettingsPanel {
     }
 
     pub(super) fn move_cursor(&mut self, delta: isize) {
-        if let Some(editor) = &mut self.context {
+        if let Some(editor) = &mut self.reading {
+            editor.move_cursor(delta);
+        } else if let Some(editor) = &mut self.context {
             editor.move_cursor(delta);
         } else if let Some(menu) = &mut self.menu {
             menu.cursor = menu.cursor.saturating_add_signed(delta).min(menu.len - 1);
@@ -480,7 +516,9 @@ impl SettingsPanel {
     }
 
     pub(super) fn select(&mut self, line: usize) {
-        if let Some(editor) = &mut self.context {
+        if let Some(editor) = &mut self.reading {
+            editor.select(line);
+        } else if let Some(editor) = &mut self.context {
             editor.select(line);
         } else if let Some(menu) = &mut self.menu {
             if line < menu.len {
@@ -505,6 +543,14 @@ impl SettingsPanel {
         if !key.modifiers.is_empty() {
             return SettingsAction::None;
         }
+        if let Some(editor) = &mut self.reading {
+            let action = editor.key(key);
+            if !self.direct && action == SettingsAction::Close {
+                self.reading = None;
+                return SettingsAction::None;
+            }
+            return action;
+        }
         if let Some(editor) = &mut self.context {
             let action = editor.key(key);
             if action == SettingsAction::Close {
@@ -514,13 +560,13 @@ impl SettingsPanel {
             return action;
         }
         match key.code {
-            KeyCode::Char(shortcut @ ('t' | 's'))
+            KeyCode::Char(shortcut @ ('t' | 's' | 'r'))
                 if !self.direct && self.menu.is_none() && key.kind == KeyEventKind::Press =>
             {
-                let row = if shortcut == 's' {
-                    Row::Summaries
-                } else {
-                    Row::ToolOutput
+                let row = match shortcut {
+                    'r' => Row::Reading,
+                    's' => Row::Summaries,
+                    _ => Row::ToolOutput,
                 };
                 self.focus(ROWS.iter().position(|r| *r == row).unwrap());
                 return self.activate();
@@ -587,7 +633,12 @@ impl SettingsPanel {
                     SettingsAction::ApplyTheme(ThemeName::ALL[menu.cursor])
                 }
                 Row::Edit(setting) => SettingsAction::Set(setting, value.to_string()),
-                Row::Provider | Row::Model | Row::Context | Row::ToolOutput | Row::Summaries => {
+                Row::Provider
+                | Row::Model
+                | Row::Context
+                | Row::ToolOutput
+                | Row::Summaries
+                | Row::Reading => {
                     unreachable!("no string-valued menu for this row")
                 }
             };
@@ -596,6 +647,11 @@ impl SettingsPanel {
             Row::Provider => SettingsAction::Command("/provider".into()),
             Row::Model => SettingsAction::Command("/model".into()),
             Row::Context => SettingsAction::EditContext,
+            Row::Reading => {
+                self.feedback = None;
+                self.reading = Some(Box::new(reading::Editor::new(self.reading_base)));
+                SettingsAction::None
+            }
             Row::Edit(setting) if row.is_toggle() => {
                 self.feedback = None;
                 let value = match current.and_then(|i| row.choices(&self.levels).nth(i)) {
@@ -835,6 +891,9 @@ pub(super) fn draw(
     if area.width < 3 || area.height < 3 {
         return None;
     }
+    if let Some(editor) = &panel.reading {
+        return editor.draw(f, area, screen, panel.config_backed);
+    }
     if let Some(editor) = &panel.context {
         return editor.draw(f, area, screen);
     }
@@ -873,7 +932,7 @@ pub(super) fn draw(
             title: &title,
             meta,
             filter: false,
-            preview: if area.height < 20 && panel.menu.is_none() {
+            preview: if area.height <= 20 && panel.menu.is_none() {
                 2
             } else {
                 4
@@ -1120,6 +1179,148 @@ mod tests {
 
     fn key(panel: &mut SettingsPanel, code: KeyCode) -> SettingsAction {
         panel.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn reading_editor_previews_all_options_without_changing_current_view() {
+        use crate::config::{Density, Fields, Reading, Stats, Timestamps};
+        let screen = screen();
+        let changed = Reading {
+            density: Density::Compact,
+            timestamps: Timestamps::Brief,
+            stats: Stats {
+                elapsed: true,
+                input: true,
+                output: true,
+                cache: true,
+                cost: true,
+            },
+            fields: Fields {
+                project: false,
+                branch: false,
+                model: false,
+                usage: false,
+            },
+        };
+        for (w, h) in [(80, 24), (120, 34)] {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut panel = SettingsPanel::new(true, vec![]);
+            let frame =
+                |term: &Terminal<TestBackend>| super::super::tests::frame_rows(term).join("\n");
+            key(&mut panel, KeyCode::Char('r'));
+            let initial = paint(&mut terminal, &screen, &panel);
+            let text = frame(&terminal);
+            for label in [
+                "Reading",
+                "Normal",
+                "Timestamps",
+                "Usage",
+                "Preview",
+                "demo",
+                "main",
+                "42%",
+                "Enter Save",
+                "Esc Cancel",
+            ] {
+                assert!(text.contains(label), "{label} missing in {text}");
+            }
+            assert_eq!(initial.shown, 11);
+            let change = (initial.footer.x..initial.footer.right())
+                .find_map(|x| {
+                    panel
+                        .shortcut(initial, Position::new(x, initial.footer.y), screen.theme)
+                        .filter(|k| k.code == KeyCode::Char(' '))
+                })
+                .expect("visible Space changes the focused setting");
+            for field in 0..initial.shown {
+                panel.select(field);
+                assert_eq!(panel.key(change), SettingsAction::None);
+            }
+            paint(&mut terminal, &screen, &panel);
+            let text = frame(&terminal);
+            for label in [
+                "Compact",
+                "Brief",
+                "14:32",
+                "0.4s",
+                "3.1k",
+                "cache 2.3k",
+                "$0.01",
+            ] {
+                assert!(text.contains(label), "{label} missing in {text}");
+            }
+            assert!(!text.contains("42%") && !text.contains("demo"), "{text}");
+            assert_eq!(
+                key(&mut panel, KeyCode::Enter),
+                SettingsAction::Reading(changed)
+            );
+            assert_eq!(screen.reading_prefs, Reading::default());
+            assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::None);
+            assert!(panel.reading.is_none());
+            key(&mut panel, KeyCode::Enter);
+            assert_eq!(
+                key(&mut panel, KeyCode::Enter),
+                SettingsAction::Reading(Reading::default())
+            );
+            let mut panel = SettingsPanel::reading(changed, true);
+            panel.select(1);
+            key(&mut panel, KeyCode::Char(' '));
+            paint(&mut terminal, &screen, &panel);
+            assert!(frame(&terminal).contains("2026-01-02 14:33"));
+            key(&mut panel, KeyCode::Char('x'));
+            assert_eq!(
+                key(&mut panel, KeyCode::Enter),
+                SettingsAction::Reading(Reading {
+                    timestamps: Timestamps::Off,
+                    ..changed
+                })
+            );
+            key(&mut panel, KeyCode::Char('d'));
+            assert_eq!(
+                key(&mut panel, KeyCode::Enter),
+                SettingsAction::Reading(Reading::default())
+            );
+            assert_eq!(key(&mut panel, KeyCode::Esc), SettingsAction::Close);
+        }
+    }
+
+    #[test]
+    fn reading_save_failure_keeps_the_draft_and_applies_nothing() {
+        let mut screen = screen();
+        let mut sess = SessionState {
+            cfg: Default::default(),
+            provider: None,
+            model: None,
+            session_name: "session".into(),
+            config_file: Some(std::env::temp_dir()),
+            jobs: None,
+        };
+        let mut panel = SettingsPanel::reading(screen.reading_prefs, true);
+        key(&mut panel, KeyCode::Char(' '));
+        let SettingsAction::Reading(changed) = key(&mut panel, KeyCode::Enter) else {
+            panic!()
+        };
+        screen.overlay = Some(Overlay::Settings(panel));
+        screen.save_reading(&mut sess, changed);
+        assert_eq!(screen.reading_prefs, Reading::default());
+        assert_eq!(sess.cfg.ui.reading, Reading::default());
+        let Some(Overlay::Settings(panel)) = &mut screen.overlay else {
+            panic!()
+        };
+        assert!(panel
+            .reading
+            .as_ref()
+            .unwrap()
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("Not saved"));
+        assert_eq!(key(panel, KeyCode::Enter), SettingsAction::Reading(changed));
+        sess.config_file = None;
+        screen.save_reading(&mut sess, changed);
+        assert_eq!(screen.reading_prefs, changed);
+        assert_eq!(sess.cfg.ui.reading, changed);
+        assert!(screen.overlay.is_none());
     }
 
     #[test]

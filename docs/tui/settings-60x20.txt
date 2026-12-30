@@ -1,4 +1,4 @@
-   K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
+   K   fix-flaky-test                   📁 tmp  ⑂ main  F1  
                                                             
   Settings                                    Session only  
                                                             
@@ -8,11 +8,11 @@
      Reasoning      Provider default                        
      Permissions    Edit                                    
      Context        Auto-compact                            
-                                                            
    Interface                                                
      Theme          Dark                                    
      Tool previews  Smart                                   
      Summaries      Auto                                    
+     Reading        Normal                                  
      Sidebar        Off                                     
      Task bell      Off                                     
                                                             

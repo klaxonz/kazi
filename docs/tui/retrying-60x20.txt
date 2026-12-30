@@ -1,4 +1,4 @@
-   K   Session                  📁 ~/Code/kazi  ⑂ main  F1  
+   K   Session                         📁 kazi  ⑂ main  F1  
                                                             
    › Explain the failing test                               
                                                             

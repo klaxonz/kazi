@@ -13,7 +13,6 @@
      ──────┼────────┼──────
       界面 │ 失败   │ 1.8s
 
-     x.xs
 
 
 
@@ -25,7 +24,8 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.7% ━───────────┃─── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.7% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x28 · default · Four columns ===
    K   reading                                                                                                      F1
@@ -50,14 +50,16 @@
      ──────┼────────────────────┼──────┼───────
       消息 │ 保存中文和 English │ 失败 │  75ms
 
-     x.xs
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.8% ━───────────┃─── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.8% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x28 · default · Six columns ===
    K   reading                                                                                                      F1
+
+     跳过：3 项
 
       名称 │ 状态   │ 耗时
      ══════╪════════╪══════
@@ -81,12 +83,10 @@
      ──────┼──────────────┼──────┼──────┼──────┼───────
       恢复 │ 临时工作区   │   15 │    1 │ 失败 │ 129ms
 
-     x.xs
-
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5% ━─────────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~5% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x28 · default · Table reader ===
- K   reading                                                   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+ K   reading                                                                                         📁 kazi  ⑂ main  F1
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 Table · 1/1 · c copy · Left/Right
@@ -118,6 +118,8 @@ Table · 1/1 · c copy · Left/Right
    K   reading                                                                                                      F1
 
 
+   › 展开记录
+
       阶段 │ 工作区       │ 请求 │ 失败 │ 结果 │  耗时
      ══════╪══════════════╪══════╪══════╪══════╪═══════
       渲染 │ Windows 终端 │   28 │    0 │ 通过 │  50ms
@@ -139,12 +141,12 @@ Table · 1/1 · c copy · Left/Right
      • 先检查源文件
      • 再确认 测试结果
 
-     x.xs
-
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.2% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x28 · default · Code ===
    K   reading                                                                                                      F1
+
+   › 审阅结果
 
      主要结论
 
@@ -168,12 +170,10 @@ Table · 1/1 · c copy · Left/Right
      │ 3      println!("{}", summary);
      ╰ 4  }
 
-     x.xs
-
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.4% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.4% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x28 · default · Code reader ===
- K   reading                                                   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+ K   reading                                                                                         📁 kazi  ⑂ main  F1
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 Code · rust · 1/1 · c copy · w unwrap
@@ -205,6 +205,8 @@ Code · rust · 1/1 · c copy · w unwrap
    K   reading                                                                                                      F1
 
 
+     复核方法
+
      ▎ 引用内容
 
      • 先检查源文件
@@ -226,9 +228,7 @@ Code · rust · 1/1 · c copy · w unwrap
 
      读完七份文件。最后一份不存在。
 
-     x.xs
-
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~6.6% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~6.6% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x28 · default · Changed file ===
    K   reading                                                                                                      F1
@@ -252,15 +252,15 @@ Code · rust · 1/1 · c copy · w unwrap
      数组已更新。
 
 
-       ✓ Task #7 completed · 1 file changed · x.xs
+       ✓ Task #7 completed · 1 file changed
          list.rs                                                                                              +1 -1
          › View diff   › Details   › Undo
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~7% ━─────────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~7% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x28 · default · Patch ===
-   K   reading                                               📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                                                                     📁 kazi  ⑂ main  F1
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   diff · write_file list.rs (149B)                                                                                 5/5
@@ -315,5 +315,5 @@ Code · rust · 1/1 · c copy · w unwrap
          /retry  /retry edit  Details  More
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~7% ━─────────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                        ~7% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯

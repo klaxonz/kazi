@@ -315,6 +315,18 @@ Chat and `run` share the same engine and sessions.
 - **Follow a sub-agent.** Press `F4`, click Agents, or run `/agents`. Use `↑↓` to switch between live workers. The preview shows the model, elapsed time, recent tools and retry activity. `Enter` opens a searchable snapshot. `Esc` returns to the live list or chat.
 - **Retry one failed agent.** Once the parent task finishes, select a failed read-only agent and press `r`. Kazi checks that its original request is still in history and its model remains approved. The new attempt returns its own report without rerunning the parent or siblings. Writable agents require a fresh request. The list covers the latest delegation task in the current open chat and resets on session change.
 - **Check a plan or job.** In `/todos` or `/jobs`, use the arrow keys to select an item. Press `Enter` for the full plan or the selected job's latest 60 lines. Press `Ctrl+F` to search, `c` to copy and `Esc` to return. The job list keeps your selection when a process finishes. `/jobs <id>` opens that job directly.
+- **Adjust conversation layout.** Open `/reading` or press `F2` then `r`.
+  Preview changes with `Space`, reset one field with `x` or all with `d`,
+  then save with `Enter` or cancel with `Esc`. Choose which reply statistics
+  and status fields to show. Plain replies hide statistics by default.
+  `/task` keeps the recorded details. Click the project name for the full
+  path. Projects with the same name show enough parent folders to tell
+  known workspaces apart.
+- **Try a layout for this session.** Use `/compact-mode [normal|compact]`
+  and `/timestamps [off|brief|full]` independently. Brief shows UTC at
+  questions, day changes and gaps of at least five minutes. Full gives
+  the date and time of each timed message. Check the message details if
+  the text leaves too little room. Old messages without times stay undated.
 - **Keep reading while changing settings.** In `F2` settings, press `t` to choose a tool display mode or use `Enter` to toggle the sidebar or completion bell. Review permission changes before applying them with `Enter`. Theme, sidebar and preview changes keep your place in the conversation. A successful copy briefly shows `Copied`. If a preference cannot be saved, the current session keeps the change and shows why the write failed.
 - **Open reports on demand.** `/status`, `/context`, `/usage`, `/usage models` and `/cost` open a reader. An empty plan or queue gives a brief message in the composer. `PgUp` and `PgDn` scroll, `c` copies the report and `Esc` returns to your draft.
 - **Continue interrupted work.** Stopping or losing a stream keeps the question, visible answer and completed tool results in the chat. Type a follow-up or use `/retry continue` to build on them. Check uncertain command outcomes before acting again. Stopping leaves file edits in place. Use **View diff** or `/undo` to review changes. File recovery cannot reverse external actions.
@@ -431,7 +443,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/keys`, `/doctor`, `/goal`, `/usage [models|reset]`, `/context`, `/plan`, `/todos`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/sidebar`,
+`/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/reading`, `/compact-mode`, `/timestamps`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit|continue|queue|skip|check]`,
 `/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] [pattern]`,
 `/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
@@ -455,7 +467,7 @@ Kazi backs up affected files before writing. If backup fails it stops.
 To recover the chat, open the named `-before-rewind` copy in Ctrl+R.
 
 `/init` scans the repo and writes `KAZI.md` conventions. While a task runs, the commands that only read the
-UI/transcript (`/dashboard`, `/new`, `/help`, `/theme`, `/details`, `/thinking`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
+UI/transcript (`/dashboard`, `/new`, `/help`, `/theme`, `/details`, `/thinking`, `/reading`, `/compact-mode`, `/timestamps`, `/sidebar`, `/permission`, `/yolo`, `/allow`,
 `/plan`, `/agents`, `/status`, `/usage`, `/context`, `/sessions`, `/copy`, `/task`, `/tasks`, `/diff`,
 `/queue`, `/cost`, `/find`) act immediately instead of refusing the keystroke. `/copy` and
 right-click copy use the platform clipboard tool (`clip`, `pbcopy`, `wl-copy`,

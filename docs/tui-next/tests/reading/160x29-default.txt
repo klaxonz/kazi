@@ -13,7 +13,6 @@
      ──────┼────────┼──────
       界面 │ 失败   │ 1.8s
 
-     x.xs
 
 
 
@@ -26,7 +25,8 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                      ~4.7% ━─────────────────┃───── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~4.7% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 160x29 · default · Four columns ===
    K   reading                                                                                                                                              F1
@@ -51,16 +51,18 @@
      ──────┼────────────────────┼──────┼───────
       消息 │ 保存中文和 English │ 失败 │  75ms
 
-     x.xs
 
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                      ~4.8% ━─────────────────┃───── 60k ─╮
+
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~4.8% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 160x29 · default · Six columns ===
    K   reading                                                                                                                                              F1
 
+     失败：2 项
+     跳过：3 项
 
       名称 │ 状态   │ 耗时
      ══════╪════════╪══════
@@ -84,12 +86,10 @@
      ──────┼──────────────┼──────┼──────┼──────┼───────
       恢复 │ 临时工作区   │   15 │    1 │ 失败 │ 129ms
 
-     x.xs
-
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                        ~5% ━─────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                              ~5% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 160x29 · default · Table reader ===
- K   reading                                                                                           📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+ K   reading                                                                                                                                 📁 kazi  ⑂ main  F1
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 Table · 1/1 · c copy · Left/Right
@@ -121,6 +121,8 @@ Table · 1/1 · c copy · Left/Right
 === 160x29 · default · Prose ===
    K   reading                                                                                                                                              F1
 
+     ──────┼────────────────────┼──────┼───────
+      消息 │ 保存中文和 English │ 失败 │  75ms
 
    › 展开记录
 
@@ -144,13 +146,13 @@ Table · 1/1 · c copy · Left/Right
      • 先检查源文件
      • 再确认 测试结果
 
-     x.xs
-
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                      ~5.2% ━─────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~5.2% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 160x29 · default · Code ===
    K   reading                                                                                                                                              F1
 
+     ──────┼──────────────┼──────┼──────┼──────┼───────
+      恢复 │ 临时工作区   │   15 │    1 │ 失败 │ 129ms
 
    › 审阅结果
 
@@ -174,12 +176,10 @@ Table · 1/1 · c copy · Left/Right
      │ 3      println!("{}", summary);
      ╰ 4  }
 
-     x.xs
-
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                      ~5.4% ━─────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~5.4% ━─────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 160x29 · default · Code reader ===
- K   reading                                                                                           📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+ K   reading                                                                                                                                 📁 kazi  ⑂ main  F1
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 Code · rust · 1/1 · c copy · w unwrap
@@ -211,6 +211,8 @@ Code · rust · 1/1 · c copy · w unwrap
 === 160x29 · default · Grouped tools ===
    K   reading                                                                                                                                              F1
 
+     阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽
+     度排列中文和 English，避免标点停在新行的开头。阅读器应当根据窗口宽度排列中文和 English，避免标点停在新行的开头。
 
      复核方法
 
@@ -234,9 +236,7 @@ Code · rust · 1/1 · c copy · w unwrap
 
      读完七份文件。最后一份不存在。
 
-     x.xs
-
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                      ~6.6% ━━────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                            ~6.6% ━━────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 160x29 · default · Changed file ===
    K   reading                                                                                                                                              F1
@@ -261,12 +261,12 @@ Code · rust · 1/1 · c copy · w unwrap
      数组已更新。
 
 
-       ✓ Task #7 completed · 1 file changed · x.xs
+       ✓ Task #7 completed · 1 file changed
          list.rs                                                                                                                                      +1 -1
          › View diff   › Details   › Undo
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                        ~7% ━━────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                              ~7% ━━────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 160x29 · default · Sidebar ===
    K   reading                                                                                                                                              F1
@@ -291,15 +291,15 @@ Code · rust · 1/1 · c copy · w unwrap
      数组已更新。
 
 
-       ✓ Task #7 completed · 1 file changed · x.xs
+       ✓ Task #7 completed · 1 file changed
          list.rs                                                                                               +1 -1
          › View diff   › Details   › Undo
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                        ~7% ━━────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                              ~7% ━━────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯
 === 160x29 · default · Patch ===
-   K   reading                                                                                       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                                                                                                             📁 kazi  ⑂ main  F1
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
   diff · write_file list.rs (149B)                                                                                                                         4/4
@@ -356,5 +356,5 @@ Code · rust · 1/1 · c copy · w unwrap
          /retry  /retry edit  Details  More
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit                                        ~7% ━━────────────────┃───── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                                                              ~7% ━━────────────────┃───── 60k ─╮
   ╰─                                                                                                                                                        ─╯

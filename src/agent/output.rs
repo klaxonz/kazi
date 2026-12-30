@@ -9,6 +9,9 @@ const MAX_REPAIRS: u32 = 3;
 pub(super) struct Output {
     attempts: u32,
     repair: Option<Repair>,
+    /// The first visible delta owns the time, even if output recovery
+    /// requires another provider round to finish this same message.
+    pub timestamp: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -34,7 +37,9 @@ impl Output {
                 .get_or_insert_with(String::new)
                 .push_str(&text);
         } else if !text.trim().is_empty() {
-            history.push(Message::assistant(text));
+            let mut message = Message::assistant(text);
+            message.timestamp = self.timestamp;
+            history.push(message);
         }
     }
 
@@ -137,7 +142,9 @@ impl Output {
             }
             prior.push_str(text);
         } else {
-            history.push(Message::assistant(text));
+            let mut message = Message::assistant(text);
+            message.timestamp = self.timestamp;
+            history.push(message);
         }
         history
             .msgs

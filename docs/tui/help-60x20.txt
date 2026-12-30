@@ -1,6 +1,6 @@
-   K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
+   K   fix-flaky-test                   📁 tmp  ⑂ main  F1  
                                                             
-  Commands                                          16/116  
+  Commands                                          16/124  
                                                             
     /help [command]          F1  show commands and          
                              shortcuts                      

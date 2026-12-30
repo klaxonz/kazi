@@ -422,10 +422,11 @@ impl Screen {
             );
         }
         self.btw.draw(f, aside, self.theme);
+        let pinned = self.draw_pinned_heading(f, header.nav);
         let location_in_editor = draft
             .filter(|_| self.overlay.is_none() || dock)
-            .is_some_and(|draft| self.draw_input(f, input, draft));
-        if !self.draw_pinned_heading(f, header.nav) {
+            .is_some_and(|draft| self.draw_input(f, input, draft, pinned));
+        if !pinned {
             self.draw_session_heading(f, header.nav, home, location_in_editor);
         }
         if let Some(view) = approval {
@@ -691,7 +692,7 @@ impl Screen {
             let Some(query) = &self.match_query else {
                 return true;
             };
-            let text = line.to_string();
+            let text = self.transcript.highlight_text(owner, line);
             for range in query.ranges(&text) {
                 let start = text[..range.start].width().min(main.width.into()) as u16;
                 let len = text[range].width().min(usize::from(main.width - start)) as u16;
@@ -1049,6 +1050,7 @@ mod tests {
 
         for (width, height) in [(80, 24), (120, 34)] {
             let mut s = test_screen();
+            s.git_branch = Some("main".into());
             for n in 1..=4 {
                 s.transcript.push_user(format!("Question {n}"));
                 s.transcript.push_assistant(format!("Answer {n}"));
@@ -1060,6 +1062,7 @@ mod tests {
             let header = &rows[0];
             assert!(header.contains("Turn 5  整理同步方案…"), "{header}");
             assert!(header.contains("Alt+P Back to question") && header.contains("F1"));
+            assert!(rows[height as usize - 2].contains("📁 tmp  ⑂ main"));
             assert_eq!(s.pinned_question(), Some(question));
             let body = s.body_area.get();
             let x = header.split_once("Back").unwrap().0.width() as u16;

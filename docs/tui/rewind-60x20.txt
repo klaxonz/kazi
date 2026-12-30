@@ -1,4 +1,4 @@
-   K   fix-flaky-test                📁 D:/tmp  ⑂ main  F1  
+   K   fix-flaky-test                   📁 tmp  ⑂ main  F1  
                                                             
   Rewind · fix-flaky-test                      Step 1 of 2  
                                                             

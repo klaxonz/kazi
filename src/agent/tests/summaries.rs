@@ -139,6 +139,11 @@ async fn summaries_surround_a_real_file_read_without_entering_history_or_the_nex
     assert_eq!(agent.history.msgs[3].summaries, ["确认超时值"]);
     let sent = server.await.unwrap();
     assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|request| request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|message| message.get("timestamp").is_none())));
     assert!(sent.iter().all(|r| r["stream"] == true));
     let mut expected = sent[0]["messages"].as_array().unwrap().clone();
     assert_eq!(
@@ -181,7 +186,10 @@ async fn unconfigured_reasoning_content_is_private_even_with_old_session_history
         .await
         .unwrap();
     assert_eq!(result, ANSWER);
-    assert_eq!(agent.history.msgs.last(), Some(&Message::assistant(ANSWER)));
+    super::assert_timed_messages(
+        agent.history.msgs.last_chunk::<1>().unwrap(),
+        &[Message::assistant(ANSWER)],
+    );
     let sent = server.await.unwrap();
     assert_eq!(sent[0]["messages"][1]["content"], "旧问题");
     assert_eq!(sent[0]["messages"][2]["content"], "旧回答");

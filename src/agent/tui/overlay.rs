@@ -225,7 +225,7 @@ pub(super) fn draw(f: &mut Frame, screen: Rect, ui: &Screen, overlay: &Overlay) 
         Overlay::Sessions(s) => sessions::draw_sessions(f, screen, theme, s, keys, &ui.keymap),
         Overlay::Recall(panel) => recall::draw(f, screen, ui, panel),
         Overlay::Queue(panel) => queue::draw(f, screen, ui, panel),
-        Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c, keys),
+        Overlay::Changeset(c) => diff::draw_changeset(f, screen, theme, c, keys, &ui.cwd),
         Overlay::Search(s) => choices::draw_search(f, screen, ui, s),
         Overlay::Settings(panel) => settings::draw(f, screen, ui, panel),
         Overlay::Receipt(panel) => receipt::draw(f, screen, ui, panel),

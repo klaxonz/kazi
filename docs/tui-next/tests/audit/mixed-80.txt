@@ -1,5 +1,5 @@
 === 80x30 · default · Streaming ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
 
    › Verify the project
 
@@ -30,7 +30,7 @@
   ╭─ ◎ deepseek-chat  Edit                         ~4.6% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x30 · default · Completed ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
 
    › Verify the project
 
@@ -46,7 +46,7 @@
      Verification complete.
 
 
-       ! Task #1 · x.xs
+       ! Task #1
          1 command · exit 7   View output   Details
 
 
@@ -61,7 +61,7 @@
   ╭─ ◎ deepseek-chat  Edit                           ~5% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · Approval history ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
   ────────────────────────────────────────────────────────────────────────────
 
   Approval history

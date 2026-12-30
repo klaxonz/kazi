@@ -1,5 +1,5 @@
 === 60x20 · default · Summary ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
    › 测试概览
 
@@ -13,14 +13,16 @@
      ──────┼────────┼──────
       界面 │ 失败   │ 1.8s
 
-     x.xs
+
 
 
 
   ╭─ ◎ deepseek-chat  Edit         ~4.7% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Four columns ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
+
+     跳过：3 项
 
       名称 │ 状态   │ 耗时
      ══════╪════════╪══════
@@ -36,12 +38,12 @@
      ──────┼────────────────────┼──────┼───────
       消息 │ 保存中文和 English │ 失败 │  75ms
 
-     x.xs
-
   ╭─ ◎ deepseek-chat  Edit         ~4.8% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Six columns ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
+
+   › 按模块
 
       模块 │ 内容               │ 结果 │  用时
      ══════╪════════════════════╪══════╪═══════
@@ -57,12 +59,10 @@
      ──────┼──────────────┼──────┼──────┼──────┼───────
       恢复 │ 临时工作区   │   15 │    1 │ 失败 │ 129ms
 
-     x.xs
-
   ╭─ ◎ deepseek-chat  Edit           ~5% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Table reader ===
- K   reading     📁 …\Temp\reading-snapshot\kazi  ⑂ main  F1
+ K   reading                             📁 kazi  ⑂ main  F1
 
 Table · 1/1 · c copy · Left/Right
 
@@ -85,6 +85,8 @@ Table · 1/1 · c copy · Left/Right
 === 60x20 · default · Prose ===
    K   Turn 4  审阅结果         Alt+P Back to question  F1
 
+     主要结论
+
      阅读器应当根据窗口宽度排列中文和 English，避免标点停
      在新行的开头。阅读器应当根据窗口宽度排列中文和
      English，避免标点停在新行的开头。阅读器应当根据窗口
@@ -99,12 +101,12 @@ Table · 1/1 · c copy · Left/Right
      • 先检查源文件
      • 再确认 测试结果
 
-     x.xs
-
   ╭─ ◎ deepseek-chat  Edit         ~5.2% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Code ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
+
+     ▎ 引用内容
 
      • 先检查源文件
      • 再确认 测试结果
@@ -120,12 +122,10 @@ Table · 1/1 · c copy · Left/Right
      │ 3      println!("{}", summary);
      ╰ 4  }
 
-     x.xs
-
   ╭─ ◎ deepseek-chat  Edit         ~5.4% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Code reader ===
- K   reading     📁 …\Temp\reading-snapshot\kazi  ⑂ main  F1
+ K   reading                             📁 kazi  ⑂ main  F1
 
 Code · rust · 1/1 · c copy · w unwrap
 
@@ -146,8 +146,10 @@ Code · rust · 1/1 · c copy · w unwrap
 
 
 === 60x20 · default · Grouped tools ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
+     ╭─ rust  4 lines                        Open  Copy
+     │ 1  fn report() {
      │ 2      let summary = render_report(session,
      │   ↪    commands, location, Workspace::new(
      │   ↪    "stage"), "the original source stays
@@ -162,12 +164,10 @@ Code · rust · 1/1 · c copy · w unwrap
 
      读完七份文件。最后一份不存在。
 
-     x.xs
-
   ╭─ ◎ deepseek-chat  Edit         ~6.6% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Changed file ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
 
      ▸ Read 7 files  1 failed  8 total
@@ -181,14 +181,14 @@ Code · rust · 1/1 · c copy · w unwrap
 
      数组已更新。
 
-       ✓ Task #7 completed · 1 file changed · x.xs
+       ✓ Task #7 completed · 1 file changed
          list.rs                                  +1 -1
          › View diff   › Details   › Undo
 
   ╭─ ◎ deepseek-chat  Edit           ~7% ━──────┃── 60k ─╮
   ╰─                                                    ─╯
 === 60x20 · default · Patch ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
   diff · write_file list.rs (149B)                     9/9
 
@@ -209,7 +209,7 @@ Code · rust · 1/1 · c copy · w unwrap
 
 
 === 60x20 · default · Request failure ===
-   K   reading      📁 …\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                         📁 kazi  ⑂ main  F1
 
 
      ✓ Write list.rs (149B)  +1  -1

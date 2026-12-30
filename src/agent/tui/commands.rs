@@ -91,6 +91,9 @@ pub(super) fn runs_on_selection(verb: &str) -> bool {
             | "/agents"
             | "/keys"
             | "/doctor"
+            | "/reading"
+            | "/compact-mode"
+            | "/timestamps"
             | "/todos"
             | "/plan"
             | "/goal"
@@ -575,6 +578,42 @@ pub(super) async fn run_command(
                 Some(name) => screen.set_preference(sess, Preference::Theme(name)),
                 None => screen.correct_argument(&sess.cfg, "theme", arg),
             }
+        }
+        "reading" => {
+            screen.push_overlay(Overlay::Settings(super::settings::SettingsPanel::reading(
+                screen.reading_prefs,
+                sess.config_file.is_some(),
+            )));
+            return None;
+        }
+        "compact-mode" | "timestamps" => {
+            use crate::config::{Density, Timestamps};
+            let mut prefs = screen.reading_prefs;
+            let value = arg.to_ascii_lowercase();
+            let note = if verb_key == "timestamps" {
+                prefs.timestamps = if value.is_empty() {
+                    prefs.timestamps.next()
+                } else if let Some(mode) = Timestamps::parse(&value) {
+                    mode
+                } else {
+                    screen.correct_argument(&sess.cfg, "timestamps", arg);
+                    return None;
+                };
+                format!("Timestamps · {}", prefs.timestamps.as_str())
+            } else {
+                prefs.density = if value.is_empty() {
+                    prefs.density.next()
+                } else if let Some(mode) = Density::parse(&value) {
+                    mode
+                } else {
+                    screen.correct_argument(&sess.cfg, "compact-mode", arg);
+                    return None;
+                };
+                format!("Layout · {}", prefs.density.as_str())
+            };
+            screen.set_reading(prefs);
+            screen.flash(note);
+            return None;
         }
         "thinking" => {
             use crate::config::SummaryDisplay;
@@ -1243,12 +1282,8 @@ pub(super) async fn run_command(
             screen.show_text(text);
         }
         "answer" => {
-            if let Some(text) = screen.transcript.last_assistant() {
-                screen.open_reader(Overlay::Output(overlay::OutputView::document(
-                    "Answer".into(),
-                    text.to_owned(),
-                    overlay::ReaderKind::Answer,
-                )));
+            if let Some(index) = screen.transcript.last_assistant_index() {
+                screen.open_transcript_entry(index);
             } else {
                 screen.flash("No answer yet");
             }

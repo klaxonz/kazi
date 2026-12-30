@@ -6,7 +6,7 @@
      budget.                                                                                        
                                                                                                     
                                                                                                     
-       ✓ Task #12 completed · 2 files changed · 12.4s · ↑8.2k  ↓195  cache 7.4k  $0.0008            
+       ✓ Task #12 completed · 2 files changed                                                       
          src/agent/context.rs                                                                +2     
          src/agent/context/tests.rs                                                          +6     
          ✓ Check passed  cargo test --lib                                                           
@@ -26,5 +26,5 @@
                                                                                                     
                                                                                                     
                                                                                                     
-  ╭─ ◎ deepseek-chat  📁 D:/tmp  ⑂ main  Edit                        ~0% ──────────────┃─── 60k ─╮  
+  ╭─ ◎ deepseek-chat  📁 tmp  ⑂ main  Edit                           ~0% ──────────────┃─── 60k ─╮  
   ╰─                                                                                            ─╯  

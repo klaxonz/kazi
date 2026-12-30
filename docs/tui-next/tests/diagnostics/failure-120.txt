@@ -33,7 +33,7 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~4.6% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~4.6% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                              ■ ─╯
 === 120x36 · default · Finished ===
    K   reading                                                                                                      F1
@@ -54,7 +54,7 @@
      One test failed.
 
 
-       ! Task #1 · 1 file changed · x.xs
+       ! Task #1 · 1 file changed
          1 command failed   View output
          FAILED api.py:2 expected 30, got 15
          api.py                                                                                               +1 -1
@@ -70,10 +70,10 @@
 
 
 
-  ╭─ ◎ deepseek-chat   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main   Edit      ~5.2% ━───────────┃─── 60k ─╮
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Edit                                      ~5.2% ━────────────────┃──── 60k ─╮
   ╰─                                                                                                                ─╯
 === 120x36 · default · Diagnostic ===
- K   reading                                                   📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+ K   reading                                                                                         📁 kazi  ⑂ main  F1
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 Run python -u verify.py                                                                            Diagnostic · stdout:2

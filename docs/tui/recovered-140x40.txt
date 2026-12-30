@@ -36,5 +36,5 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-  ╭─ ◕ deepseek-v4.1-flash   📁 ~/kazi  ⑂ main   Edit                                                 ~6.4% ━─────────────────┃───── 1M ─╮  
+  ╭─ ◕ deepseek-v4.1-flash   📁 kazi  ⑂ main   Edit                                                   ~6.4% ━─────────────────┃───── 1M ─╮  
   ╰─                                                                                                                                    ─╯  

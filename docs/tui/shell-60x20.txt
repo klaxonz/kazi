@@ -1,4 +1,4 @@
-   K   Session                       📁 D:/tmp  ⑂ main  F1  
+   K   Session                          📁 tmp  ⑂ main  F1  
                                                             
      ─── kazi · sess · clinepass/deepseek-v4.1-flash ────   
                                                             

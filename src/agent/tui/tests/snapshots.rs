@@ -537,11 +537,21 @@ fn single_column_conversation() {
             );
             let text = rows[..top].join("\n");
             assert!(text.contains("context::compact"), "{text}");
+            assert!(!text.contains("$0.0004"), "{text}");
+            // Normal short answers hide cost by default. Opting in restores
+            // the latest completed turn's cost, never a stale running total.
+            let prefs = s.reading_prefs;
+            let mut with_cost = prefs;
+            with_cost.stats.cost = true;
+            s.set_reading(with_cost);
+            term.draw(|f| s.draw(f)).unwrap();
+            let stats = frame_rows(&term)[..top].join("\n");
             assert_eq!(
-                text.matches("$0.0004").count(),
+                stats.matches("$0.0004").count(),
                 usize::from(!running),
-                "{text}"
+                "{stats}"
             );
+            s.set_reading(prefs);
             assert!(
                 !text.contains(" You ") && !text.contains("▚ kazi"),
                 "{text}"
@@ -1105,7 +1115,6 @@ fn snap_idle(s: &mut Screen) {
     s.compaction_policy = crate::config::compaction::Policy::default().resolve(s.max_context);
     s.est_tokens = 64_000;
     s.cwd = "/Users/dev/Code/kazi".into();
-    s.display_cwd = Some("~/Code/kazi".into());
     s.model_provider = Some("magpie".into());
     s.provider_model = "auto/deepseek-v4.1-flash".into();
     s.reasoning_effort = Some("high".into());
@@ -1226,7 +1235,6 @@ fn snap_copied(screen: &mut Screen) {
 pub(super) fn snap_failure(screen: &mut Screen) {
     snap_idle(screen);
     screen.cwd = "D:/Code/kazi".into();
-    screen.display_cwd = Some("~/kazi".into());
     screen.provider_model = "clinepass/cline-pass/deepseek-v4.1-flash".into();
     screen.current_task = 1;
     screen.begin_task("你好");

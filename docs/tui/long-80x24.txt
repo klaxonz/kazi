@@ -1,5 +1,7 @@
-   K   fix-flaky-test                               📁 ~/Code/kazi  ⑂ main  F1  
+   K   fix-flaky-test                                      📁 kazi  ⑂ main  F1  
                                                                                 
+                                                                                
+     串行能避开这次冲突，但整组测试都会变慢。给每个用例分配独立目录，就能保留   
      并行。                                                                     
                                                                                 
    › 那就用独立目录。只改测试相关的代码。                                       
@@ -17,8 +19,6 @@
      在仓库根目录运行这条命令。                                                 
                                                                                 
      $ cargo test --lib -- context::pinned context::compact                     
-                                                                                
-     7.5s · ↑6.2k  ↓500  $0.0004                                                
                                                                                 
   ╭─ ◎ deepseek-chat  Review                       ~24% ━━━───────┃─── 128k ─╮  
   ╰─                                                                        ─╯  

@@ -1,4 +1,4 @@
-   K   fix-flaky-test                                                                                                                    📁 D:/tmp  ⑂ main  F1  
+   K   fix-flaky-test                                                                                                                       📁 tmp  ⑂ main  F1  
                                                                                                                                                                 
      Plan  2/4 done · patch the assertion                                                                                                                       
    › fix the flaky test in src/agent/context.rs and show me the diff                                                                                            
@@ -32,7 +32,7 @@
                                                                                                                                                                 
                                                                                                                                                                 
                                                                                                                                                                 
-    Command ▏ Name or description                                                                                                                    1 of 59    
+    Command ▏ Name or description                                                                                                                    1 of 62    
                                                                                                                                                                 
     ❯ /help [command]           F1  show commands and shortcuts                                                                                                 
       /model [name|action]      Ctrl+T  switch, test or save a model                                                                                            

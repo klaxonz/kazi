@@ -1,5 +1,5 @@
 === 80x30 · default · Running ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
 
    › Change timeout and test
 
@@ -30,7 +30,7 @@
   ╭─ ◎ deepseek-chat  Edit                         ~4.6% ━─────────┃─── 60k ─╮
   ╰─                                                                      ■ ─╯
 === 80x30 · default · Finished ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
 
    › Change timeout and test
 
@@ -48,7 +48,7 @@
      One test failed.
 
 
-       ! Task #1 · 1 file changed · x.xs
+       ! Task #1 · 1 file changed
          1 command failed   View output
          FAILED api.py:2 expected 30, got 15
          api.py                                                       +1 -1
@@ -61,7 +61,7 @@
   ╭─ ◎ deepseek-chat  Edit                         ~5.2% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x30 · default · Diagnostic ===
- K   reading           📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+ K   reading                                                 📁 kazi  ⑂ main  F1
 ────────────────────────────────────────────────────────────────────────────────
 
 Run python -u verify.py                                    Diagnostic · stdout:2

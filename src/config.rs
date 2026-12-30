@@ -19,6 +19,8 @@ use crate::llm::{ProviderKind, ProviderSettings, Tuning};
 
 pub mod compaction;
 pub(crate) mod model_settings;
+mod reading;
+pub use reading::{Density, Fields, Reading, Stats, Timestamps};
 
 /// Session state can be isolated from the platform profile for a disposable
 /// workspace. Config, provider authentication and global instructions stay
@@ -205,6 +207,7 @@ pub struct UiCfg {
     /// Initial summary visibility. Alt+S only changes the running session.
     pub summaries: SummaryDisplay,
     pub busy_enter: BusyEnter,
+    pub reading: Reading,
     /// User-defined bindings are validated together by the TUI. A bad
     /// binding must not prevent loading the user's other settings.
     pub keys: Option<toml::Value>,
@@ -224,6 +227,8 @@ struct UiSettings {
     summaries: SummaryDisplay,
     #[serde(default)]
     busy_enter: BusyEnter,
+    #[serde(default)]
+    reading: Reading,
     keys: Option<toml::Value>,
     details: Option<bool>,
     bell: Option<bool>,
@@ -241,6 +246,7 @@ impl From<UiSettings> for UiCfg {
             theme: raw.theme,
             summaries: raw.summaries,
             busy_enter: raw.busy_enter,
+            reading: raw.reading,
             keys: raw.keys,
             details: raw.details,
             bell: raw.bell,
@@ -948,6 +954,44 @@ model = "m2"
             current = current.next();
         }
         assert_eq!(current, ToolDisplay::Smart);
+    }
+
+    #[test]
+    fn reading_defaults_and_partial_overrides_are_independent() {
+        let defaults = cfg("").ui.reading;
+        assert_eq!(defaults.density, Density::Normal);
+        assert_eq!(defaults.timestamps, Timestamps::Off);
+        assert_eq!(defaults.stats, Stats::default());
+        assert!(
+            defaults.fields.project
+                && defaults.fields.branch
+                && defaults.fields.model
+                && defaults.fields.usage
+        );
+        let prefs=cfg("[ui]\ntools='compact'\nsummaries='hidden'\n[ui.reading]\ntimestamps='brief'\nfields.branch=false\nstats.output=true\n").ui.reading;
+        assert_eq!(
+            prefs,
+            Reading {
+                timestamps: Timestamps::Brief,
+                stats: Stats {
+                    output: true,
+                    ..defaults.stats
+                },
+                fields: Fields {
+                    branch: false,
+                    ..defaults.fields
+                },
+                ..defaults
+            }
+        );
+        for invalid in [
+            "timestamps='always'",
+            "density='dense'",
+            "stats.cache=1",
+            "fields.usage='off'",
+        ] {
+            assert!(toml::from_str::<Config>(&format!("[ui.reading]\n{invalid}")).is_err());
+        }
     }
 
     #[test]

@@ -271,7 +271,16 @@ def conversation(chat):
     chat.step(ESC, "60k", missing=["test-spare", *TUTORIAL], predicate=empty_editor)
     rows = chat.step("起点 first", "起点 first", "↑", missing=TUTORIAL)
     assert not rows[-3].strip()
-    rows = chat.step(ENTER, "ONE-READY", "2.5k", "512", missing=["Enter Send", "You "])
+    chat.step(ENTER, "ONE-READY", missing=["■", "2.5k", "512", "Enter Send", "You "])
+    chat.step("/task" + ENTER, "2500 in", "12 out", "512 cached")
+    chat.step(ESC, "ONE-READY", missing=["2500 in"])
+    chat.step("/reading" + ENTER, "Density", "Input tokens")
+    down = ESC + "[B"
+    chat.step(down * 3 + " " + down + " " + down + " ", "3.1k", "2.3k")
+    chat.step(ENTER, "ONE-READY", "2.5k", "512", "Reading saved")
+    rows = chat.wait(
+        "ONE-READY", "2.5k", "512", missing=["Reading saved", "Enter Send", "You "]
+    )
     assert not rows[-3].strip() and "60k" in rows[-2] and "Read-only" in rows[-2], rows[
         -3:
     ]
@@ -447,7 +456,9 @@ def stop(chat):
     chat.step(ESC, "/mo", "■", missing=["/model", "Task cancelled", *TUTORIAL])
     chat.step("\x15", "■", missing=["/mo", *TUTORIAL])
     chat.step(ESC, "■", "Ctrl+C stop task", missing=["Task cancelled", *TUTORIAL])
-    chat.step("\x03", "Task cancelled", missing=["■", *TUTORIAL], predicate=empty_editor)
+    chat.step(
+        "\x03", "Task cancelled", missing=["■", *TUTORIAL], predicate=empty_editor
+    )
     chat.step("cancel-test-click" + ENTER, "■", missing=TUTORIAL)
     draft = "下一步检查日志"
     chat.step(draft, draft, "Queue  ■", missing=TUTORIAL)

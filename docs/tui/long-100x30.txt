@@ -1,5 +1,7 @@
    K   fix-flaky-test                                                                           F1  
                                                                                                     
+     我把清理操作和读取操作的时间记到了同一份日志里。                                               
+                                                                                                    
    › 日志里能看出先后顺序吗？                                                                       
                                                                                                     
      能。compact 删掉目录后，pinned 才开始读取文件。两次操作只隔了 3 毫秒。                         
@@ -24,7 +26,5 @@
                                                                                                     
      $ cargo test --lib -- context::pinned context::compact                                         
                                                                                                     
-     7.5s · ↑6.2k  ↓500  $0.0004                                                                    
-                                                                                                    
-  ╭─ ◎ deepseek-chat  📁 ~/Code/kazi  ⑂ main  Review               ~24% ━━━━──────────┃─── 128k ─╮  
+  ╭─ ◎ deepseek-chat  📁 kazi  ⑂ main  Review                      ~24% ━━━━──────────┃─── 128k ─╮  
   ╰─                                                                                            ─╯  

@@ -1,5 +1,5 @@
 === 80x42 · dark · Conversation ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
 
    › 技术综述
 
@@ -28,7 +28,7 @@
      ╭─ rust                                                     Open  Copy
      ╰ let timeout = 30;
 
-     x.xs
+
 
 
 
@@ -42,7 +42,7 @@
   ╭─ ◎ deepseek-chat  Edit                         ~4.8% ━─────────┃─── 60k ─╮
   ╰─                                                                        ─╯
 === 80x42 · dark · Reader ===
-   K   reading       📁 ~\AppData\Local\Temp\reading-snapshot\kazi  ⑂ main  F1
+   K   reading                                             📁 kazi  ⑂ main  F1
   ────────────────────────────────────────────────────────────────────────────
 
   Answer

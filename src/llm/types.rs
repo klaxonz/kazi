@@ -176,6 +176,10 @@ pub struct Message {
     /// the same retention and branching rules as the containing message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub summaries: Vec<String>,
+    /// Local history only. Unix seconds at user submission or the first
+    /// public answer text. Older sessions deliberately have no timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<u64>,
 }
 
 impl Message {
@@ -194,6 +198,7 @@ impl Message {
             check_feedback: false,
             steering: false,
             summaries: Vec::new(),
+            timestamp: None,
         }
     }
     pub fn system(content: impl Into<String>) -> Self {
@@ -207,6 +212,7 @@ impl Message {
             check_feedback: false,
             steering: false,
             summaries: Vec::new(),
+            timestamp: None,
             images: vec![],
         }
     }
@@ -221,6 +227,7 @@ impl Message {
             check_feedback: false,
             steering: false,
             summaries: Vec::new(),
+            timestamp: None,
             images: vec![],
         }
     }
@@ -242,6 +249,7 @@ impl Message {
             check_feedback: false,
             steering: false,
             summaries: Vec::new(),
+            timestamp: None,
             images,
         }
     }
@@ -256,6 +264,7 @@ impl Message {
             check_feedback: false,
             steering: false,
             summaries: Vec::new(),
+            timestamp: None,
             images: vec![],
         }
     }
@@ -272,6 +281,7 @@ impl Message {
             check_feedback: false,
             steering: false,
             summaries: Vec::new(),
+            timestamp: None,
             images: vec![],
         }
     }
@@ -290,6 +300,7 @@ impl Message {
             check_feedback: false,
             steering: false,
             summaries: Vec::new(),
+            timestamp: None,
             images: vec![],
         }
     }
@@ -426,6 +437,18 @@ mod tests {
         let v = serde_json::to_value(m).unwrap();
         let back: Message = serde_json::from_value(v).unwrap();
         assert_eq!(&back, m);
+    }
+
+    #[test]
+    fn message_time_survives_session_json_only() {
+        for mut message in [Message::user("question"), Message::assistant("reply")] {
+            let old = serde_json::to_value(&message).unwrap();
+            assert!(old.get("timestamp").is_none());
+            roundtrip(&message);
+            message.timestamp = Some(1_735_689_600);
+            roundtrip(&message);
+            assert_eq!(serde_json::to_value(message.for_model()).unwrap(), old);
+        }
     }
 
     #[test]

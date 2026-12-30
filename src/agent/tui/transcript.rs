@@ -27,6 +27,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 mod text;
+mod timestamps;
 mod tool;
 
 #[cfg(test)]
@@ -317,10 +318,12 @@ enum Entry {
     },
     User {
         text: String,
+        timestamp: Option<u64>,
         fold: Option<QuestionFold>,
     },
     Assistant {
         text: String,
+        timestamp: Option<u64>,
     },
     Tool(ToolCard),
     Notice {
@@ -349,9 +352,9 @@ impl Entry {
         }
     }
 
-    fn is_visible(&self, latest: bool) -> bool {
+    fn is_visible(&self, latest: bool, stats: crate::config::Stats) -> bool {
         match self {
-            Self::TaskReceipt(receipt) => receipt.show_inline(latest),
+            Self::TaskReceipt(receipt) => receipt.show_inline(latest, stats),
             Self::Summary(s) => s.state != SummaryState::Hidden,
             _ => true,
         }
@@ -361,7 +364,7 @@ impl Entry {
     fn plain(&self) -> String {
         match self {
             Entry::Summary(_) => String::new(),
-            Entry::User { text, .. } | Entry::Assistant { text } => text.clone(),
+            Entry::User { text, .. } | Entry::Assistant { text, .. } => text.clone(),
             Entry::Tool(card) => {
                 let mut s = format!("{} {}", card.name, card.summary);
                 if let Some(intent) = &card.intent {
@@ -442,6 +445,8 @@ pub struct Transcript {
     /// Track the entry itself because notices may arrive between fragments.
     active_summary: Option<usize>,
     summary_display: SummaryDisplay,
+    pub(super) reading_prefs: crate::config::Reading,
+    streaming_at: Option<u64>,
     // Older and resumed receipts are addressable via /task without adding
     // synthetic rows to the replayed conversation.
     archived: std::collections::VecDeque<TaskReceipt>,
@@ -491,6 +496,8 @@ impl Default for Transcript {
             round_boundary: false,
             active_summary: None,
             summary_display: SummaryDisplay::Auto,
+            reading_prefs: Default::default(),
+            streaming_at: None,
             archived: Default::default(),
             stamps: Vec::new(),
             next_stamp: 0,
@@ -576,7 +583,7 @@ impl Transcript {
             .entries
             .iter()
             .enumerate()
-            .any(|(i, e)| e.is_visible(self.latest_index() == Some(i)))
+            .any(|(i, e)| e.is_visible(self.latest_index() == Some(i), self.reading_prefs.stats))
             && self.streaming.trim().is_empty()
     }
 
@@ -586,6 +593,15 @@ impl Transcript {
 
     pub fn tool_display(&self) -> crate::config::ToolDisplay {
         self.display.get()
+    }
+
+    pub(super) fn set_reading_prefs(&mut self, prefs: crate::config::Reading) {
+        if self.reading_prefs != prefs {
+            self.reading_prefs = prefs;
+            self.live.get_mut().take();
+            self.invalidate_layout();
+            self.bump();
+        }
     }
 
     pub fn set_tool_display(&self, mode: crate::config::ToolDisplay) {
@@ -727,6 +743,10 @@ impl Transcript {
     }
 
     pub fn push_user(&mut self, text: impl Into<String>) {
+        self.push_user_at(text, None);
+    }
+
+    pub(super) fn push_user_at(&mut self, text: impl Into<String>, timestamp: Option<u64>) {
         self.finish_summary();
         self.command_summary = Default::default();
         // Replayed questions have no paste metadata. Use the same logical
@@ -738,7 +758,11 @@ impl Transcript {
                 lines,
                 folded: true,
             });
-        self.push_entry(Entry::User { text, fold });
+        self.push_entry(Entry::User {
+            text,
+            fold,
+            timestamp,
+        });
     }
 
     pub(super) fn question_fold(&self, index: usize) -> Option<(bool, usize)> {
@@ -763,8 +787,16 @@ impl Transcript {
         true
     }
 
+    #[cfg(test)]
     pub fn push_assistant(&mut self, text: impl Into<String>) {
-        self.push_entry(Entry::Assistant { text: text.into() });
+        self.push_assistant_at(text, None);
+    }
+
+    pub(super) fn push_assistant_at(&mut self, text: impl Into<String>, timestamp: Option<u64>) {
+        self.push_entry(Entry::Assistant {
+            text: text.into(),
+            timestamp,
+        });
     }
 
     #[cfg(test)]
@@ -894,6 +926,7 @@ impl Transcript {
         self.run_starts.clear();
         self.active_summary = None;
         self.streaming.clear();
+        self.streaming_at = None;
         self.invalidate_layout();
         self.bump();
     }
@@ -1482,7 +1515,7 @@ impl Transcript {
         if self.folded_owner(index).is_some_and(|start| start != index) {
             return false;
         }
-        if !entry.is_visible(self.latest_index() == Some(index)) {
+        if !entry.is_visible(self.latest_index() == Some(index), self.reading_prefs.stats) {
             return false;
         }
         match entry {
@@ -1828,13 +1861,14 @@ impl Transcript {
     /// Move streamed text into a permanent Assistant entry.
     pub fn flush_streaming(&mut self) -> bool {
         self.live.get_mut().take();
+        let timestamp = self.streaming_at.take();
         if self.streaming.trim().is_empty() {
             self.streaming.clear();
             return false;
         }
         let text = std::mem::take(&mut self.streaming);
         self.last_flush = Some(self.appended);
-        self.push_assistant(text);
+        self.push_assistant_at(text, timestamp);
         true
     }
 
@@ -1852,6 +1886,7 @@ impl Transcript {
         self.run_starts.clear();
         self.active_summary = None;
         self.streaming.clear();
+        self.streaming_at = None;
         self.invalidate_layout();
         self.bump();
     }
@@ -1953,12 +1988,15 @@ impl Transcript {
             .map(|(number, total)| format!("Turn {number}/{total}"))
     }
 
+    pub(super) fn last_assistant_index(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .rposition(|entry| matches!(entry, Entry::Assistant { .. }))
+    }
+
     /// Text of the newest assistant answer (for `/copy`).
     pub fn last_assistant(&self) -> Option<&str> {
-        self.entries.iter().rev().find_map(|e| match e {
-            Entry::Assistant { text } => Some(text.as_str()),
-            _ => None,
-        })
+        self.assistant_at(self.last_assistant_index()?)
     }
 
     /// Resolve within one task even when providers reuse call IDs.
@@ -2097,7 +2135,7 @@ impl Transcript {
             .enumerate()
             .filter(|(i, entry)| {
                 !matches!(entry, Entry::Summary(_))
-                    && entry.is_visible(self.latest_index() == Some(*i))
+                    && entry.is_visible(self.latest_index() == Some(*i), self.reading_prefs.stats)
             })
             .map(|(_, entry)| entry.plain())
             .collect::<Vec<_>>()
@@ -2122,7 +2160,7 @@ impl Transcript {
 
     pub(super) fn assistant_at(&self, index: usize) -> Option<&str> {
         match self.entries.get(index) {
-            Some(Entry::Assistant { text }) => Some(text),
+            Some(Entry::Assistant { text, .. }) => Some(text),
             None if index == self.entries.len() && !self.streaming.is_empty() => {
                 Some(&self.streaming)
             }
@@ -2136,7 +2174,7 @@ impl Transcript {
             .iter()
             .rev()
             .filter_map(|entry| match entry {
-                Entry::Assistant { text } => Some(text),
+                Entry::Assistant { text, .. } => Some(text),
                 _ => None,
             })
             .flat_map(|text| super::markdown::fenced_blocks(text).into_iter().rev())
@@ -2189,7 +2227,7 @@ impl Transcript {
                 Entry::User { text, .. } | Entry::Steering { text } if !text.is_empty() => {
                     Some((i, crate::llm::Role::User, text.as_str()))
                 }
-                Entry::Assistant { text } if !text.is_empty() => {
+                Entry::Assistant { text, .. } if !text.is_empty() => {
                     Some((i, crate::llm::Role::Assistant, text.as_str()))
                 }
                 _ => None,
@@ -2240,12 +2278,12 @@ impl Transcript {
         let mut hits = Vec::new();
         let base = self.appended - self.entries.len();
         for (i, entry) in self.entries.iter().enumerate() {
-            if !entry.is_visible(self.latest_index() == Some(i)) {
+            if !entry.is_visible(self.latest_index() == Some(i), self.reading_prefs.stats) {
                 continue;
             }
             let found = match entry {
                 Entry::User { text, .. }
-                | Entry::Assistant { text }
+                | Entry::Assistant { text, .. }
                 | Entry::Steering { text }
                 | Entry::Notice { text, .. } => preview(text),
                 Entry::Rule { label } => preview(label),

@@ -1,5 +1,7 @@
    K   fix-flaky-test                                                                                                                   F1  
                                                                                                                                             
+     单独跑了 20 次，都通过了。失败只出现在整组并行运行时。                                                                                 
+                                                                                                                                            
    › 最近有人改过这段代码吗？                                                                                                               
                                                                                                                                             
      最近一次修改在测试数据的清理逻辑里。用例结束后，会删除整个临时目录。                                                                   
@@ -34,7 +36,5 @@
                                                                                                                                             
      $ cargo test --lib -- context::pinned context::compact                                                                                 
                                                                                                                                             
-     7.5s · ↑6.2k  ↓500  $0.0004                                                                                                            
-                                                                                                                                            
-  ╭─ ◎ deepseek-chat   📁 ~/Code/kazi  ⑂ main   Review                                               ~24% ━━━━━━────────────┃───── 128k ─╮  
+  ╭─ ◎ deepseek-chat   📁 kazi  ⑂ main   Review                                                      ~24% ━━━━━━────────────┃───── 128k ─╮  
   ╰─                                                                                                                                    ─╯  

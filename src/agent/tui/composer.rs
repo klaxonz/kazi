@@ -198,7 +198,7 @@ impl Screen {
     }
 
     /// Tell the header whether the editor already shows the project.
-    pub(super) fn draw_input(&self, f: &mut Frame, area: Rect, draft: Draft) -> bool {
+    pub(super) fn draw_input(&self, f: &mut Frame, area: Rect, draft: Draft, pinned: bool) -> bool {
         if area.is_empty() {
             return false;
         }
@@ -256,7 +256,7 @@ impl Screen {
                     f.render_widget(Line::styled(side, ink).right_aligned(), ui::row(area, i));
                 }
             }
-            shows_location = self.draw_metadata(f, ui::inset(edge, inset));
+            shows_location = self.draw_metadata(f, ui::inset(edge, inset), pinned);
         }
         let text_offset = usize::from(inset);
         let first = draft
@@ -409,7 +409,10 @@ impl Screen {
                 bar.place(progress, Some(Action::Command("goal")), true);
             }
         }
-        let title_width = if location_in_editor || self.cwd.is_empty() {
+        let fields = &self.reading_prefs.fields;
+        let show_location = (fields.project && !self.cwd.is_empty())
+            || (fields.branch && self.git_branch.is_some());
+        let title_width = if location_in_editor || !show_location {
             bar.room(false)
         } else {
             bar.room(false) / 2
@@ -434,8 +437,15 @@ impl Screen {
     fn location(&self, room: usize, inline: bool) -> Option<Location> {
         let t = self.theme;
         let clean = |s: &str| super::theme::sanitize_terminal(s).replace('\n', " ");
-        let path = clean(self.display_cwd.as_deref().unwrap_or(&self.cwd));
-        if path.is_empty() || room == 0 {
+        let fields = &self.reading_prefs.fields;
+        let path = if !fields.project {
+            String::new()
+        } else if self.workspace.project.is_empty() {
+            clean(super::project_label::leaf(&self.cwd))
+        } else {
+            clean(&self.workspace.project)
+        };
+        if room == 0 {
             return None;
         }
         let accent = Style::default().fg(t.accent);
@@ -449,37 +459,53 @@ impl Screen {
         let branch = self
             .git_branch
             .as_deref()
+            .filter(|_| fields.branch)
             .map(clean)
             .filter(|b| !b.is_empty());
-        let leaf = path
-            .rsplit(std::path::is_separator)
-            .next()
-            .unwrap_or_default();
-        let min_path = path.width().min((leaf.width() + 2).clamp(10, 24));
+        if path.is_empty() {
+            let branch = branch?;
+            let available = room.saturating_sub(mark.width());
+            if available == 0 || inline && available < branch.width().min(10) {
+                return None;
+            }
+            return Some(Location {
+                directory: Line::from(vec![
+                    Span::styled(mark, accent),
+                    Span::styled(
+                        ui::clip_middle(&branch, available.min(30), t.glyphs.ellipsis),
+                        dim,
+                    ),
+                ]),
+                branch: None,
+            });
+        }
+        let min_path = path.width().min(24);
         let min_branch = branch
             .as_ref()
             .map_or(0, |b| 2 + mark.width() + b.width().min(10));
         if inline && room < folder.width() + min_path + min_branch {
             return None;
         }
-        let branch = branch.filter(|_| inline || room >= 18).map(|b| {
-            let budget = room.saturating_sub(folder.width() + 2 + mark.width());
-            let available = if inline {
-                budget.saturating_sub(min_path)
-            } else {
-                budget / 2
-            };
-            Line::from(vec![
-                Span::styled(mark, accent),
-                Span::styled(
-                    ui::clip_middle(&b, available.min(30), t.glyphs.ellipsis),
-                    dim,
-                ),
-            ])
-        });
+        let branch = branch
+            .filter(|_| inline || room >= folder.width() + min_path.min(8) + min_branch)
+            .map(|b| {
+                let budget = room.saturating_sub(folder.width() + 2 + mark.width());
+                let available = if inline {
+                    budget.saturating_sub(min_path)
+                } else {
+                    (budget / 2).max(budget.saturating_sub(min_path))
+                };
+                Line::from(vec![
+                    Span::styled(mark, accent),
+                    Span::styled(
+                        ui::clip_middle(&b, available.min(30), t.glyphs.ellipsis),
+                        dim,
+                    ),
+                ])
+            });
         let reserve = branch.as_ref().map_or(0, |b| b.width() + 2);
         let budget = room.saturating_sub(folder.width() + reserve).min(60);
-        let path = directory_label(&path, budget, t.ascii());
+        let path = ui::clip_middle(&path, budget, t.glyphs.ellipsis);
         let start = path.rfind(std::path::is_separator).map_or(0, |i| i + 1);
         let mut directory = Line::from(Span::styled(folder, accent));
         if start > 0 {
@@ -513,7 +539,7 @@ impl Screen {
 
     /// Budget for the model, permissions and context before offering spare
     /// width to the working directory. Never duplicate it in the header.
-    fn draw_metadata(&self, f: &mut Frame, area: Rect) -> bool {
+    fn draw_metadata(&self, f: &mut Frame, area: Rect, pinned: bool) -> bool {
         use ComposerAction as Action;
         let t = self.theme;
         let mut hits = self.composer_hits.borrow_mut();
@@ -527,31 +553,54 @@ impl Screen {
             PermissionMode::Yolo => ("YOLO", t.err),
         };
         let width = usize::from(area.width);
+        let fields = &self.reading_prefs.fields;
         let clean = |s: &str| super::theme::sanitize_terminal(s).replace('\n', " ");
-        let model = clean(&self.model_label());
+        let model = if fields.model {
+            clean(&self.model_label())
+        } else {
+            String::new()
+        };
         let value = self.effort_label();
         let dial = effort_dial(value).filter(|_| !t.ascii());
-        let effort = clean(dial.unwrap_or(value));
+        let effort = if fields.model {
+            clean(dial.unwrap_or(value))
+        } else {
+            String::new()
+        };
         let gap = match width {
             0..44 => 1,
             44..100 => 2,
             _ => 3,
         };
-        let min_left = mode.width() + gap + model.width().min(if width < 30 { 3 } else { 6 });
-        let full_left = model.width() + 1 + effort.width() + gap + mode.width();
+        let model_gap = if fields.model { gap } else { 0 };
+        let min_left = mode.width() + model_gap + model.width().min(if width < 30 { 3 } else { 6 });
+        let full_left =
+            model.width() + usize::from(fields.model) + effort.width() + model_gap + mode.width();
         // Keep the project in place as the percentage gains a digit. Even
         // with a long path, leave a visible break before the context meter.
         let limit = compact_count(self.max_context);
-        let meter_min = if self.max_context > 0 {
-            5 + 2 + 8 + limit.width()
+        let policy = &self.compaction_policy;
+        let trigger = if policy.policy.enabled {
+            policy.trigger
+        } else {
+            self.max_context
+        };
+        let warning =
+            self.budget_warning || (trigger > 0 && self.est_tokens >= trigger - trigger / 20);
+        let meter_min = if self.max_context > 0 && fields.usage {
+            // With a question pinned, the editor is the only place left for
+            // the project. Reserve the numeric context labels before the bar.
+            5 + 2 + limit.width() + if pinned { 0 } else { 8 }
+        } else if warning {
+            6
         } else {
             0
         };
-        let location = (width >= 78)
+        let location = (width >= 78 || pinned)
             .then(|| self.location(width.saturating_sub(full_left + gap + 6 + meter_min), true))
             .flatten();
         let project_width = location.as_ref().map_or(0, |p| p.width() + gap);
-        if self.max_context > 0 {
+        if self.max_context > 0 && fields.usage {
             let room = width.saturating_sub(min_left + 2);
             let reserve = full_left + project_width + if location.is_some() { 6 } else { 4 };
             let preferred = width.saturating_sub(reserve);
@@ -559,6 +608,23 @@ impl Screen {
             if meter.width() <= room {
                 bar.place(meter, Some(Action::Command("context")), true);
             }
+        } else if warning {
+            let pct = crate::agent::console::context_percent(self.est_tokens, self.max_context);
+            let ink = if trigger > 0 && self.est_tokens >= trigger {
+                t.err
+            } else {
+                t.warn
+            };
+            let label = if self.max_context > 0 && width >= min_left + 4 + pct.width() {
+                format!("!~{pct}")
+            } else {
+                "!".into()
+            };
+            bar.place(
+                Line::styled(label, Style::default().fg(ink).add_modifier(Modifier::BOLD)),
+                Some(Action::Command("context")),
+                true,
+            );
         }
         let rest = bar
             .room(false)
@@ -574,7 +640,7 @@ impl Screen {
             );
             bar.gap(1);
         }
-        if budget >= 3 {
+        if fields.model && budget >= 3 {
             let name = if model.contains('/') {
                 ui::clip_middle(&model, budget, t.glyphs.ellipsis)
             } else {
