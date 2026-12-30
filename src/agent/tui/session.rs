@@ -52,6 +52,8 @@ impl Screen {
         self.cwd = a.ctx.cwd.display().to_string();
         self.git_branch = None;
         self.customs = crate::agent::custom::discover(&a.ctx.cwd);
+        self.skill_menu = Default::default();
+        self.skill = None;
         self.mentions = Default::default();
         self.attach = Default::default();
         self.shell = Default::default();

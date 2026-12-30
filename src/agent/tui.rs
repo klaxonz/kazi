@@ -51,6 +51,8 @@ mod scrollbar;
 mod session;
 mod settings;
 mod shortcuts;
+mod skill;
+mod skill_commands;
 mod state;
 mod user_shell;
 mod worktree;
@@ -330,6 +332,8 @@ struct Screen {
     mentions: mentions::Mentions,
     attach: attach::Panel,
     shell: user_shell::Shell,
+    skill: Option<skill::Panel>,
+    skill_menu: skill_commands::Menu,
     memory: Option<(memory::Panel, bool)>,
     review: review::State,
     /// Whether the adaptive right-hand workspace sidebar is enabled on wide screens.
@@ -490,6 +494,8 @@ impl Screen {
             mentions: Default::default(),
             attach: Default::default(),
             shell: Default::default(),
+            skill: None,
+            skill_menu: Default::default(),
             memory: None,
             review: Default::default(),
             sidebar: false,
@@ -1207,7 +1213,7 @@ impl Screen {
     }
 
     fn command_hints(&self) -> Vec<(String, String)> {
-        if self.hints_hidden || self.input.previewing() {
+        if self.hints_hidden || self.input.previewing() || self.input.attachments.literal {
             return Vec::new();
         }
         if let Some(menu) = self.argument_menu() {
@@ -1225,7 +1231,7 @@ impl Screen {
         }
         match super::console::pending_command(&self.input.text) {
             Some(token) => {
-                let rows = overlay::command_rows(token, &self.customs);
+                let rows = self.matching_commands(token);
                 if rows
                     .iter()
                     .any(|(row, _)| row.split_whitespace().next() == Some(token))
@@ -1294,7 +1300,7 @@ impl Screen {
         let Some(token) = super::console::pending_command(&self.input.text) else {
             return false;
         };
-        let rows = overlay::command_rows(token, &self.customs);
+        let rows = self.matching_commands(token);
         if let Some((row, _)) = rows.get(self.cmd_sel.get().min(rows.len().saturating_sub(1))) {
             self.fill_command(row);
         }

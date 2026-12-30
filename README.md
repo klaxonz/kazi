@@ -466,7 +466,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/review [scope]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/reading`, `/compact-mode`, `/timestamps`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit|continue|queue|skip|check]`,
 `/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] [pattern]`,
-`/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/memory`, `/remember <preference>`, `/hooks`,
+`/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/skill:<name> [arguments]`, `/instructions`, `/memory`, `/remember <preference>`, `/hooks`,
 `/exit`.
 Chat saves after each task. If writing fails, click `Unsaved` or use `/save` to retry. `/export notes.md` saves a readable copy before you leave.
 `/undo [n]` previews files from this session’s latest checkpoints, including previous launches. Use `/undo --all [n]` to explicitly include other sessions. Check the session, paths and differences before pressing `y`. Use `/undo restore` to review and reverse the latest file restore in this chat.
@@ -835,12 +835,32 @@ description: Cut a release — version bump, changelog, tag, push
 3. tag vX.Y.Z, push main, then push the tag
 ```
 
-Only the **name and description** go into the system prompt (a catalog), so a
-repository with thirty skills does not spend thirty pages of context on every
-task; the model loads the body with `use_skill` when the task actually
-matches, and `/skills` (`/skills release` prints the procedure) is the same
-list for you. Bodies are capped at 32 KiB, a nearer skill overrides a farther
-one with the same name, and the directory name is the skill's identity.
+The model sees a catalog of names and descriptions and can load a procedure
+with `use_skill`. Use `/skills` to inspect that list or `/skills release` to
+read a procedure. The nearest installation wins in the model catalog.
+
+In the TUI, type `/skill:release 只检查 0.33.0 的发布准备情况` or search by
+name or description in the `/` menu or `Ctrl+K`. Enter opens a preview with
+the source, procedure and editable arguments. Use `Tab` to complete an
+argument or file reference, `Esc` to cancel and `Enter` in the preview to
+send. The palette preserves a draft and its caret. Kazi resolves file
+references such as `@CHANGELOG.md:1-30` in your arguments. Examples inside
+the procedure stay literal. The selected procedure and arguments go to the
+current model under the existing workspace, permissions and tool limits.
+
+With multiple installations, choose `/skill:project:release` or
+`/skill:global:release`. Numbered project variants start at `1` for the
+nearest one. A custom `/release` remains a separate command. If the source
+changes after preview, reselect it before submitting. Direct invocation
+requires a readable, complete body of up to 32,768 characters and a file no
+larger than 256 KiB. `KAZI_SKILLS_DIR` can override the global skills
+directory with an absolute path.
+
+Optional top-level fields in the front matter include
+`argument-hint: [check|publish] <version>` for suggested values,
+`user-invocable: false` to omit the skill from direct invocation, and
+`disable-model-invocation: true` to omit it from automatic discovery by
+the model. Arguments remain editable free text.
 
 ## Hooks
 

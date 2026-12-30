@@ -1499,7 +1499,7 @@ pub(super) async fn run_command(
         "skills" => {
             let text = match slot.lock().await.as_ref() {
                 Some(a) => {
-                    let skills = a.skills();
+                    let skills = crate::agent::skills::discover(&a.ctx.cwd);
                     if let Some(want) = arg.split_whitespace().next() {
                         match skills.iter().find(|s| s.name == want.to_ascii_lowercase()) {
                             Some(s) => format!(
@@ -1532,7 +1532,7 @@ pub(super) async fn run_command(
                             .to_string()
                     } else {
                         let mut out = format!("skills ({}):\n", skills.len());
-                        for s in skills {
+                        for s in &skills {
                             out.push_str(&format!(
                                 "  {:<16} {}{}\n    {}\n",
                                 s.name,

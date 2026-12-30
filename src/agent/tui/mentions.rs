@@ -309,6 +309,10 @@ impl Mentions {
 
 impl Screen {
     pub(super) fn refresh_mentions(&mut self, tx: &UnboundedSender<BackgroundEvent>) {
+        if let Some(panel) = &mut self.skill {
+            panel.files.refresh(&self.cwd, &panel.input, tx);
+            return;
+        }
         if let Some(Overlay::Queue(panel)) = &mut self.overlay {
             if let Some(editor) = &panel.editor {
                 if panel
@@ -325,6 +329,12 @@ impl Screen {
     }
 
     pub(super) fn finish_mentions(&mut self, id: u64, paths: Vec<String>) {
+        if let Some(panel) = &mut self.skill {
+            if panel.files.generation == id {
+                panel.files.finish(id, paths);
+                return;
+            }
+        }
         if let Some(Overlay::Queue(panel)) = &mut self.overlay {
             if panel.files.generation == id {
                 panel.files.finish(id, paths);

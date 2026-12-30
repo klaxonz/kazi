@@ -1,0 +1,140 @@
+=== 120x34 · dark · Description search ===
+   K   skills                                                                                      📁 kazi  ⑂ main  F1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    Command shipcheck▏
+
+    ❯ /skill:release  Project · Shipcheck release readiness
+
+
+
+
+
+
+    Draft  保留草稿
+=== 120x34 · dark · Loaded ===
+  Skill preview                                                                                       Project · Loaded
+  /skill:release
+  Shipcheck release readiness
+  Source  .kazi\skills\release\SKILL.md
+  Project  C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+
+  PROJECT-STEP-73: Check build artifacts.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Suggestions                                                                                                    1 / 2
+   ❯ check
+     publish
+  Arguments                                                                                     [check|publish] <file>
+  ▎
+  Enter Send    Tab Fill    Ctrl+J New line                                                                 Esc Cancel
+=== 120x34 · dark · Argument suggestions ===
+  Skill preview                                                                                       Project · Loaded
+  /skill:release
+  Shipcheck release readiness
+  Source  .kazi\skills\release\SKILL.md
+  Project  C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+
+  PROJECT-STEP-73: Check build artifacts.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Suggestions                                                                                                    1 / 1
+   ❯ check
+  Arguments                                                                                     [check|publish] <file>
+  ▎ch
+  Enter Send    Tab Fill    Ctrl+J New line                                                                 Esc Cancel
+=== 120x34 · dark · Review arguments ===
+  Skill preview                                                                                       Project · Loaded
+  /skill:release
+  Shipcheck release readiness
+  Source  .kazi\skills\release\SKILL.md
+  Project  C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+
+  PROJECT-STEP-73: Check build artifacts.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Arguments                                                                                     [check|publish] <file>
+  ▎check 只检查 0.33.0 的发布准备情况 @sync.txt:2-3
+  Enter Send    Ctrl+J New line                                                                             Esc Cancel

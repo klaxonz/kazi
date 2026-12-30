@@ -71,70 +71,50 @@ pub fn catalog(skills: &[Skill]) -> Option<String> {
     Some(out)
 }
 
-/// Discover skills visible from `cwd`: global first, then `.kazi/skills` from
-/// the outermost ancestor inward (nearer overrides a farther skill of the same
-/// name).
-pub fn discover(cwd: &Path) -> Vec<Skill> {
-    let mut dirs: Vec<(PathBuf, Scope)> = Vec::new();
-    if let Some(dir) = dirs::config_dir() {
-        dirs.push((dir.join("kazi").join("skills"), Scope::Global));
+pub(crate) mod commands;
+
+/// Both entry points use the same installation roots. A relative override
+/// must never turn a project folder into a trusted global skills directory.
+fn directories(cwd: &Path) -> Vec<(PathBuf, Scope)> {
+    let mut dirs = Vec::new();
+    let global = std::env::var_os("KAZI_SKILLS_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| dirs::config_dir().map(|p| p.join("kazi").join("skills")));
+    if let Some(dir) = global {
+        dirs.push((dir, Scope::Global));
     }
-    let mut chain: Vec<&Path> = cwd.ancestors().collect();
-    chain.reverse();
-    for dir in chain {
+    let cwd = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_owned());
+    for dir in cwd.ancestors().collect::<Vec<_>>().into_iter().rev() {
         dirs.push((dir.join(".kazi").join("skills"), Scope::Project));
     }
+    dirs
+}
 
-    let mut out: Vec<Skill> = Vec::new();
-    for (dir, scope) in dirs {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut found: Vec<Skill> = Vec::new();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let Some(name) = skill_name(&path) else {
-                continue;
-            };
-            let file = path.join("SKILL.md");
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                continue;
-            };
-            let parsed = parse(&text);
-            let (body, truncated) = if parsed.body.chars().count() > MAX_BODY_CHARS {
-                (
-                    parsed.body.chars().take(MAX_BODY_CHARS).collect::<String>(),
-                    true,
-                )
-            } else {
-                (parsed.body, false)
-            };
-            if body.trim().is_empty() {
-                continue;
-            }
-            found.push(Skill {
-                name,
-                description: parsed.description,
-                body,
-                path: file,
-                scope,
-                truncated,
-            });
-        }
-        found.sort_by(|a, b| a.name.cmp(&b.name));
-        for skill in found {
-            match out.iter_mut().find(|s| s.name == skill.name) {
-                Some(existing) => *existing = skill,
-                None => out.push(skill),
-            }
-        }
+/// The model's catalog keeps the original nearest-installation precedence
+/// and size caps. A manual-only local skill must not expose a shadowed one.
+pub fn discover(cwd: &Path) -> Vec<Skill> {
+    model_catalog(commands::scan(directories(cwd)))
+}
+
+fn model_catalog(candidates: Vec<commands::Candidate>) -> Vec<Skill> {
+    let mut nearest = std::collections::BTreeMap::new();
+    for item in candidates {
+        nearest.insert(item.name.clone(), item);
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out.truncate(MAX_SKILLS);
-    out
+    nearest
+        .into_values()
+        .filter(|s| s.model && (s.error.is_none() || s.truncated))
+        .take(MAX_SKILLS)
+        .map(|s| Skill {
+            name: s.name,
+            description: s.description,
+            body: s.body,
+            path: s.path,
+            scope: s.scope,
+            truncated: s.truncated,
+        })
+        .collect()
 }
 
 /// `skills/release/SKILL.md` → `release` when the directory name is sane.
@@ -145,55 +125,6 @@ fn skill_name(dir: &Path) -> Option<String> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     ok.then_some(name)
-}
-
-struct Parsed {
-    description: String,
-    body: String,
-}
-
-/// Front matter carries `description` (and an optional `name` that we ignore:
-/// the directory is the identity, so renaming the folder is the rename).
-fn parse(text: &str) -> Parsed {
-    let mut description = String::new();
-    let mut body = text;
-    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if let Some(rest) = trimmed.strip_prefix("---") {
-        let rest = rest.strip_prefix('\r').unwrap_or(rest);
-        if let Some(rest) = rest.strip_prefix('\n') {
-            let mut consumed = 0usize;
-            let mut closed = false;
-            for line in rest.split_inclusive('\n') {
-                let clean = line.trim_end();
-                if clean == "---" {
-                    consumed += line.len();
-                    closed = true;
-                    break;
-                }
-                consumed += line.len();
-                if let Some((k, v)) = clean.split_once(':') {
-                    if k.trim().eq_ignore_ascii_case("description") {
-                        description = v.trim().to_string();
-                    }
-                }
-            }
-            if closed {
-                body = &rest[consumed..];
-            }
-        }
-    }
-    let body = body.trim_start_matches(['\r', '\n']).to_string();
-    // no front matter: the first non-empty line is the best description we have
-    let description = if description.is_empty() {
-        body.lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(|l| crate::tools::clip_line(l, 160))
-            .unwrap_or_default()
-    } else {
-        description
-    };
-    Parsed { description, body }
 }
 
 #[cfg(test)]

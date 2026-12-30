@@ -168,6 +168,10 @@ impl Screen {
             panel.draw(f, f.area(), self.theme);
             return;
         }
+        if let Some(panel) = &self.skill {
+            panel.draw(f, self.theme);
+            return;
+        }
         if let Some((panel, _)) = &self.memory {
             panel.draw(f, self.theme);
             return;
@@ -973,6 +977,8 @@ impl Screen {
             let verb = hints[sel].0.split_whitespace().next().unwrap_or_default();
             let action = if self.busy && !crate::agent::console::works_while_busy(verb) {
                 "Idle only"
+            } else if verb.starts_with("/skill:") {
+                "Enter preview"
             } else if super::commands::runs_on_selection(verb) {
                 "Enter run"
             } else {

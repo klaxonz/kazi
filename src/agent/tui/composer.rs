@@ -1053,12 +1053,11 @@ impl Screen {
             if let Some(token) =
                 crate::agent::console::pending_command(&self.input.text).filter(|token| {
                     !crate::agent::console::is_builtin_command(token)
+                        && !token.starts_with("/skill:")
                         && !self.customs.iter().any(|c| c.name == *token)
                 })
             {
-                if self.hints_hidden
-                    && !super::overlay::command_rows(token, &self.customs).is_empty()
-                {
+                if self.hints_hidden && !self.matching_commands(token).is_empty() {
                     bar.shortcut("Tab", "complete", tab, false);
                 } else {
                     bar.place(Line::styled("No matching command", dim), None, false);
@@ -1080,6 +1079,10 @@ impl Screen {
                 );
             } else {
                 let cmd = self.input.text.trim_start();
+                if cmd.starts_with("/skill:") {
+                    bar.shortcut("Enter", "preview skill", enter, false);
+                    return;
+                }
                 if cmd == "/undo" || cmd.starts_with("/undo ") {
                     bar.shortcut("Enter", "review files", enter, false);
                     bar.place(

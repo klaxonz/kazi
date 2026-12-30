@@ -26,7 +26,7 @@ use super::composer::ComposerAction;
 use super::failure::Failure;
 use super::input::accepted_char;
 use super::model_switch::{apply_selection, set_effort, EffortChoice, ModelState, SwitchError};
-use super::overlay::{self, Overlay, Palette, Sessions};
+use super::overlay::{self, Overlay, Sessions};
 use super::preferences::Preference;
 use super::receipt::{ReceiptAction, ReceiptPanel};
 use super::session::{replay_history, resume_session};
@@ -316,11 +316,24 @@ async fn spawn_task(
                     screen.state.step = false;
                     screen.queue_changed();
                 }
+                if let Some(panel) = screen.skill.as_mut() {
+                    panel.fail(format!("Not sent · {e}"));
+                }
                 screen.push_notice(Level::Warn, format!("Not sent · {e}"));
                 return None;
             }
         }
     };
+    // Package references from user-authored arguments only. Example paths
+    // and slash commands inside the selected procedure remain literal data.
+    if let Some(panel) = &screen.skill {
+        let args = expanded
+            .strip_prefix(&panel.candidate().command)
+            .unwrap_or_default();
+        expanded = panel
+            .candidate()
+            .task(args.strip_prefix(' ').unwrap_or(args));
+    }
     owned.archive_id = screen.state.enabled.then(|| screen.session_name.clone());
     owned.capability_updates = screen.capability_updates.as_ref().map(|tx| tx.subscribe());
     // Reserve the ID before the first task, including when persistence is
@@ -1033,6 +1046,7 @@ async fn tui_inner(
         }
         if !screen.busy
             && !screen.shell.modal()
+            && screen.skill.is_none()
             && screen.memory.is_none()
             && !screen.review.open()
             && screen.planning.review.is_none()
@@ -1085,6 +1099,7 @@ async fn tui_inner(
             panel.refresh_agents(&screen.workers, screen.busy);
             panel.refresh(&screen.todos, sess.jobs.as_deref());
         }
+        screen.refresh_skill_menu();
         screen.refresh_mentions(bg_tx);
         screen.refresh_attachments(bg_tx);
         screen.refresh_recent_sessions(bg_tx);
@@ -1137,7 +1152,7 @@ async fn tui_inner(
                         if let Err(e)=result { port.feedback(e); }
                     }
                     Control::Reply(text) => {
-                        if screen.memory.is_some() || screen.review.open() || screen.shell.modal() || screen.planning.review.is_some() || screen.planning.opening {
+                        if screen.skill.is_some() || screen.memory.is_some() || screen.review.open() || screen.shell.modal() || screen.planning.review.is_some() || screen.planning.opening {
                             screen.queue_paused=true;
                             screen.enqueue(text);
                         } else if screen.busy || !screen.queued.is_empty() {
@@ -1147,7 +1162,7 @@ async fn tui_inner(
                         } else { port.feedback("Could not start task. Open the chat for details."); }
                     }
                     Control::Retry => {
-                        if !screen.busy && !screen.shell.modal() && screen.memory.is_none() && !screen.review.open() && screen.planning.review.is_none() && screen.doctor.is_none() {
+                        if !screen.busy && !screen.shell.modal() && screen.skill.is_none() && screen.memory.is_none() && !screen.review.open() && screen.planning.review.is_none() && screen.doctor.is_none() {
                             let id=screen.transcript.last_task_receipt().map(|t|t.id);
                             if let Some(text)=id.and_then(|id|screen.retry_task(id,false)) {
                                 if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
@@ -1497,7 +1512,7 @@ async fn tui_inner(
                     if close {screen.memory=None;}
                     return CtEvent::FocusGained;
                 }
-                if screen.review.open(){return event}
+                if screen.skill.is_some() || screen.review.open(){return event}
                 if !screen.shell.modal() && !screen.attach.open && !screen.exit_pending() && screen.question.is_none() && screen.planning.review.is_none()
                     && matches!(&screen.overlay,None|Some(Overlay::Output(_))) && !screen.has_approval() && !screen.btw.open()
                     && matches!(&event,CtEvent::Key(k) if k.kind==KeyEventKind::Press && k.code==KeyCode::Char('n') && k.modifiers==KeyModifiers::ALT){
@@ -1523,6 +1538,26 @@ async fn tui_inner(
             })) {
                 Some(Err(error)) => return Err(error.into()),
                 None => break,
+                Some(Ok(event)) if screen.skill.is_some()=>{
+                    if let Some(task)=screen.handle_skill(&event) {
+                        let draft=screen.input.clone();
+                        if let Some((handle,cancel))=launch_task(screen,&sess.cfg,&shared_agent,&tx,task,None).await {
+                            screen.skill=None;
+                            screen.skill_menu.checked=None;
+                            if !screen.skill_menu.from_palette {
+                                screen.input.submit();
+                                screen.draft_changed();
+                            }
+                            runner=Some(handle);
+                            current_cancel=Some(cancel);
+                        } else {
+                            screen.input=draft;
+                            if let Some(panel)=screen.skill.as_mut().filter(|p|!p.failed()) {
+                                panel.fail("Not sent · check the task or file references".into());
+                            }
+                        }
+                    }
+                }
                 Some(Ok(event)) if screen.review.open()=>{
                     let sent={
                         let slot=shared_agent.lock().await;
@@ -1649,6 +1684,10 @@ async fn tui_inner(
                             && screen.overlay_hit.get().is_some() && key.modifiers.is_empty() && key.kind == KeyEventKind::Press {
                             let Some(cmd) = p.selected_command() else {continue};
                             screen.close_overlay();
+                            if key.code==KeyCode::Enter && cmd.starts_with("/skill:") {
+                                screen.open_skill(&cmd,"",true);
+                                continue;
+                            }
                             screen.input.stage_command(&cmd);
                             screen.focus_input();
                             screen.hints_hidden = false;
@@ -2182,7 +2221,7 @@ async fn tui_inner(
                             Action::Permissions => screen.open_permissions(),
                             Action::Sessions => screen.open_sessions(bg_tx, ""),
                             Action::Search => screen.open_search(),
-                            Action::Palette => screen.push_overlay(Overlay::Palette(Palette::new(&screen.customs))),
+                            Action::Palette => screen.open_palette(),
                             Action::Dashboard => screen.workspace.dashboard(),
                             Action::NewChat if screen.busy => screen.workspace.create(""),
                             Action::Models if screen.busy => screen.flash(BUSY_TEXT),
@@ -2272,6 +2311,7 @@ async fn tui_inner(
                                 }
                             }
                         }
+                        KeyCode::Enter if screen.preview_skill_input() => {}
                         KeyCode::Enter if screen.accept_suggestion() => {}
                         KeyCode::Down if key.modifiers == KeyModifiers::ALT && screen.queue_paused
                             && !screen.queued.is_empty() && !screen.input.is_command() => {
@@ -2543,7 +2583,12 @@ async fn tui_inner(
                                 screen.hints_hidden = false;
                                 screen.cmd_sel.set(0);
                                 screen.arguments = None;
+                                let pasted_skill=screen.input.text.trim().is_empty() && text.trim_start().starts_with("/skill:");
                                 screen.input.paste(&text);
+                                if pasted_skill {
+                                    screen.input.attachments.literal=true;
+                                    screen.hints_hidden=true;
+                                }
                             }
                             _ => {}
                         }

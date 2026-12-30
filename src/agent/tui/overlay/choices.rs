@@ -613,6 +613,11 @@ pub(in super::super) fn command_rows(
 }
 
 impl Palette {
+    pub(in super::super) fn set_skills(&mut self, rows: &[(String, String)]) {
+        self.commands.retain(|(cmd, _)| !cmd.starts_with("/skill:"));
+        self.commands.extend_from_slice(rows);
+    }
+
     pub fn new(customs: &[crate::agent::custom::CustomCommand]) -> Self {
         Self {
             query: String::new(),
@@ -746,6 +751,11 @@ impl Palette {
     fn footer(&self, empty: bool) -> &'static str {
         if empty {
             "Ctrl+U clear · Esc close"
+        } else if self
+            .selected_command()
+            .is_some_and(|cmd| cmd.starts_with("/skill:"))
+        {
+            "Enter preview · Tab insert · Esc close"
         } else if self
             .selected_command()
             .as_deref()
