@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                        📁 D:/tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                     
-  Commands                                                                                   25/60  
+  Commands                                                                                   25/61  
                                                                                                     
     /help [command]          F1  show commands and shortcuts                                        
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup    
@@ -18,6 +18,7 @@
     /yolo [on|off]           toggle command auto-approval                                           
     /permission [plan|read-only|review|edit|yolo]  Ctrl+P  choose a permission mode                 
     /agents                  F4  view live sub-agents and retry failures                            
+    /doctor                  test terminal keys, paste, clipboard and display                       
     /keys [set scope.action key|reset]  show or change shortcuts                                    
     /todos                   inspect the live checklist and progress                                
     /plan [on|off]           review a proposal or toggle read-only planning                         
@@ -27,4 +28,3 @@
     /context                 inspect context usage                                                  
     /jobs [id|kill <id>]     inspect or stop background jobs                                        
     /tools                   list tools and MCP servers                                             
-    /mcp [reconnect|refresh [name]]  inspect MCP connections and tools                              

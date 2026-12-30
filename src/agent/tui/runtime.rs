@@ -990,7 +990,7 @@ async fn tui_inner(
         {
             screen.show_plan_review(permission);
         }
-        if !screen.busy && screen.planning.review.is_none() {
+        if !screen.busy && screen.planning.review.is_none() && screen.doctor.is_none() {
             if let Some(lifecycle) = mcp.filter(|_| std::mem::take(&mut pending_mcp)) {
                 let mut slot = shared_agent.lock().await;
                 slot.as_mut()
@@ -1103,7 +1103,7 @@ async fn tui_inner(
                         } else { port.feedback("Could not start task. Open the chat for details."); }
                     }
                     Control::Retry => {
-                        if !screen.busy && screen.planning.review.is_none() {
+                        if !screen.busy && screen.planning.review.is_none() && screen.doctor.is_none() {
                             let id=screen.transcript.last_task_receipt().map(|t|t.id);
                             if let Some(text)=id.and_then(|id|screen.retry_task(id,false)) {
                                 if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
@@ -1433,6 +1433,13 @@ async fn tui_inner(
             },
 
             maybe_ev = events.next() => match maybe_ev.map(|event| event.map(|event| {
+                // Diagnostics owns the original decoded event, including
+                // paste, repeated keys and interrupts. Never feed these
+                // events to the editor, command dispatch or key tracing.
+                if let Some(panel)=screen.doctor.as_mut() {
+                    if panel.event(event,&screen.keymap,screen.theme) { screen.doctor=None; }
+                    return CtEvent::FocusGained;
+                }
                 let escape=matches!(&event,CtEvent::Key(k) if k.code==KeyCode::Esc && k.kind==KeyEventKind::Press);
                 let input = matches!(&event, CtEvent::Key(k) if k.kind != KeyEventKind::Release)
                     || matches!(event, CtEvent::Paste(_) | CtEvent::Mouse(_));

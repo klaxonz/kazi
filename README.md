@@ -428,7 +428,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/clear`, `/compact`, `/branch [name]`, `/branch --from`,
 `/dashboard`, `/resume [prefix]`, `/sessions [prefix]`, `/save`, `/saveas <name>`, `/reload`, `/stay`, `/rename [name]`,
 `/provider [nick|#]`, `/model`, `/permission [mode]`, `/yolo`, `/allow`, `/status`,
-`/keys`, `/goal`, `/usage [models|reset]`, `/context`, `/plan`, `/todos`, `/tools`, `/undo [n]`, `/rewind [n]`,
+`/keys`, `/doctor`, `/goal`, `/usage [models|reset]`, `/context`, `/plan`, `/todos`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
 `/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/sidebar`,
@@ -503,6 +503,19 @@ where the token budget goes. `@screenshot.png` (png / jpg / webp / gif, up to
 5 MiB) is sent as an **image** rather than inlined as text, on both wires; a
 provider marked `vision = false` refuses it locally with an actionable message
 instead of spending a round on a certain rejection.
+
+**Check terminal input.** Open `/doctor` directly or use the command
+palette to keep an unsent draft. Press `i` to test keys, IME confirmation
+and paste. Only events delivered by the terminal can be inspected. Try
+`Ctrl+J` for a newline. If no event arrives, check the terminal's bindings
+and try an alternative with `/keys`. The display samples need a visual check.
+
+Clipboard diagnostics check the available channels without reading or
+changing the clipboard. To test paste, copy `KAZI-CLIP-TEST` yourself and
+paste it in the test area. `Esc` returns to the overview. Press `r` to
+retest, `p` to preview a report, then `c` to replace the clipboard with it.
+The report includes input categories and effective shortcuts, never raw
+input, clipboard text, environment values or file paths.
 
 **Work toward a verified goal.** Start with an observable result, for example
 

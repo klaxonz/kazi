@@ -18,7 +18,7 @@
                                                                                                     
      The failure was a stale let n = binding —                                                      
                                                                                                     
-    Command ▏ Name or description                                                        1 of 58    
+    Command ▏ Name or description                                                        1 of 59    
                                                                                                     
     ❯ /help [command]           F1  show commands and shortcuts                                     
       /model [name|action]      Ctrl+T  switch, test or save a model                                

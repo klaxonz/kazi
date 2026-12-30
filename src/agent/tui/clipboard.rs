@@ -2,6 +2,39 @@ use std::io::Write;
 
 use super::Screen;
 
+mod diagnostics;
+pub(super) use diagnostics::diagnose;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Diagnosis {
+    pub status: &'static str,
+    pub channel: String,
+    pub advice: String,
+}
+
+type Tool = (&'static str, &'static [&'static str]);
+const WINDOWS: &[Tool] = &[("clip", &[])];
+const MACOS: &[Tool] = &[("pbcopy", &[])];
+const UNIX: &[Tool] = &[
+    ("wl-copy", &[]),
+    ("xclip", &["-selection", "clipboard"]),
+    ("xsel", &["--clipboard", "--input"]),
+];
+
+fn local_tools() -> &'static [Tool] {
+    if cfg!(windows) {
+        WINDOWS
+    } else if cfg!(target_os = "macos") {
+        MACOS
+    } else {
+        UNIX
+    }
+}
+
+fn osc52_only() -> bool {
+    std::env::var_os("KAZI_OSC52").as_deref() == Some(std::ffi::OsStr::new("only"))
+}
+
 /// Local alias for the shared encoder (OSC 52 clipboard and tests).
 fn base64(data: &[u8]) -> String {
     crate::base64::encode(data)
@@ -33,26 +66,16 @@ fn osc52_enabled() -> bool {
 /// terminal's OSC 52 escape as a remote-friendly fallback. Returns how it
 /// succeeded, or an error listing what was tried.
 pub(super) fn copy_to_clipboard(text: &str) -> Result<String, String> {
-    if std::env::var_os("KAZI_OSC52").as_deref() == Some(std::ffi::OsStr::new("only")) {
+    if osc52_only() {
         return osc52_copy(text).then(||"the terminal's OSC 52 clipboard".into())
             .ok_or_else(||"KAZI_OSC52=only requires a terminal clipboard and a nonempty payload of at most 100000 bytes".into());
     }
     use std::process::{Command, Stdio};
-    let mut candidates: Vec<(&str, Vec<&str>)> = Vec::new();
-    if cfg!(windows) {
-        candidates.push(("clip", vec![]));
-    } else if cfg!(target_os = "macos") {
-        candidates.push(("pbcopy", vec![]));
-    } else {
-        candidates.push(("wl-copy", vec![]));
-        candidates.push(("xclip", vec!["-selection", "clipboard"]));
-        candidates.push(("xsel", vec!["--clipboard", "--input"]));
-    }
     let mut tried = Vec::new();
-    for (cmd, args) in candidates {
+    for &(cmd, args) in local_tools() {
         tried.push(cmd.to_string());
         let child = Command::new(cmd)
-            .args(&args)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

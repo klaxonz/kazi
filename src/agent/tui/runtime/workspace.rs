@@ -113,6 +113,7 @@ struct Client {
     send: UnboundedSender<Control>,
     input: input::UnboundedSender<Key>,
     closing: bool,
+    diagnosing: bool,
 }
 struct Desk {
     terminal: Physical,
@@ -283,6 +284,7 @@ impl Port {
         if tab.closing {
             return Ok(());
         }
+        tab.diagnosing = screen.doctor.is_some();
         let prior = tab.row.as_ref();
         let row = snapshot(self.id, screen, prior.is_some_and(|r| r.pinned));
         let changed = prior.is_none_or(|r| r.state != row.state);
@@ -355,6 +357,7 @@ impl Desk {
             send,
             input,
             closing: false,
+            diagnosing: false,
         });
         Port {
             id,
@@ -434,7 +437,12 @@ impl Desk {
             if k.kind == KeyEventKind::Release {
                 return Command::None;
             }
-            if !self.overview || !self.dashboard.is_editing() {
+            let diagnosing = !self.overview
+                && self
+                    .clients
+                    .iter()
+                    .any(|tab| tab.id == self.active && tab.diagnosing);
+            if !diagnosing && (!self.overview || !self.dashboard.is_editing()) {
                 if k.modifiers == KeyModifiers::ALT
                     && matches!(k.code, KeyCode::Left | KeyCode::Right)
                 {

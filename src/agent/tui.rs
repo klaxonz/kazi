@@ -20,6 +20,7 @@ mod composer;
 mod dashboard;
 mod delivery;
 mod discovery;
+mod doctor;
 mod exit;
 mod failure;
 mod goal;
@@ -290,6 +291,7 @@ struct Screen {
     /// F1 exposes the current menu's actions until it is closed or replaced.
     menu_keys: bool,
     contextual_keys: bool,
+    doctor: Option<doctor::Panel>,
     keymap: keymap::Keymap,
     /// Overlays covered by a picker, diff, or staged review.
     overlay_parents: Vec<Overlay>,
@@ -455,6 +457,7 @@ impl Screen {
             overlay: None,
             menu_keys: false,
             contextual_keys: false,
+            doctor: None,
             keymap: Default::default(),
             overlay_parents: Vec::new(),
             model_provider: None,

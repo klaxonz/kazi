@@ -1,6 +1,6 @@
    K   fix-flaky-test                                    📁 D:/tmp  ⑂ main  F1  
                                                                                 
-  Commands                                                               20/75  
+  Commands                                                               20/76  
                                                                                 
     /help [command]          F1  show commands and shortcuts                    
     /undo [n|--all [n]|restore]  preview and restore files from this chat,      
@@ -21,4 +21,4 @@
     /permission [plan|read-only|review|edit|yolo]  Ctrl+P  choose a             
                                                    permission mode              
     /agents                  F4  view live sub-agents and retry failures        
-    /keys [set scope.action key|reset]  show or change shortcuts                
+    /doctor                  test terminal keys, paste, clipboard and display   

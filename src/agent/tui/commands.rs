@@ -90,6 +90,7 @@ pub(super) fn runs_on_selection(verb: &str) -> bool {
             | "/permission"
             | "/agents"
             | "/keys"
+            | "/doctor"
             | "/todos"
             | "/plan"
             | "/goal"
@@ -721,6 +722,10 @@ pub(super) async fn run_command(
                 }
                 _ => {}
             }
+            return None;
+        }
+        "doctor" => {
+            screen.doctor = Some(super::doctor::Panel::new(&screen.keymap, screen.theme));
             return None;
         }
         "keys" => screen.keys_command(arg, sess),

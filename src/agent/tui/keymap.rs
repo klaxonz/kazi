@@ -252,6 +252,14 @@ impl Keymap {
         (!displaced).then_some(key)
     }
 
+    pub(super) fn actions_for(&self, key: KeyEvent) -> Vec<&'static str> {
+        self.entries
+            .iter()
+            .filter(|b| b.chord == (key.code, key.modifiers))
+            .map(|b| b.id)
+            .collect()
+    }
+
     pub(super) fn key_for(&self, id: &str) -> Option<KeyEvent> {
         self.entries
             .iter()

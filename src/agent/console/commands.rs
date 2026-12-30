@@ -132,6 +132,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::No,
     },
     CmdSpec {
+        name: "/doctor",
+        args: "",
+        help: "test terminal keys, paste, clipboard and display",
+        arg: ArgKind::No,
+    },
+    CmdSpec {
         name: "/keys",
         args: "[set scope.action key|reset]",
         help: "show or change shortcuts",
@@ -751,6 +757,7 @@ pub fn works_while_busy(verb: &str) -> bool {
             | "/answer"
             | "/agents"
             | "/keys"
+            | "/doctor"
             | "/todos"
             | "/plan"
             | "/goal"

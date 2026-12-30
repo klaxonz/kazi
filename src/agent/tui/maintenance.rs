@@ -80,6 +80,7 @@ impl Maintenance {
         }
         if screen.input.has_unsent()
             || screen.overlay.is_some()
+            || screen.doctor.is_some()
             || screen.pending_switch.is_some()
             || screen.save_failed
         {
