@@ -1,7 +1,7 @@
    K   fix-flaky-test                                                                               📁 tmp  ⑂ main  F1  
   ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────  
                                                                                                                         
-  Commands                                                                                                       29/63  
+  Commands                                                                                                       29/65  
                                                                                                                         
     /help [command]          F1  show commands and shortcuts                                                            
     /undo [n|--all [n]|restore]  preview and restore files from this chat, all chats or a backup                        

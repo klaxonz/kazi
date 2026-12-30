@@ -1149,7 +1149,7 @@ async fn run_once(
     }
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    // `kazi run "/review src/main.rs"` uses the project's own command, same
+    // `kazi run "/inspect src/main.rs"` uses the project's own command, same
     // expansion as the TUI (built-ins are not shadowed)
     let expanded_task = crate::agent::custom::expand_line(task, &cwd);
     let task = expanded_task.as_deref().unwrap_or(task);

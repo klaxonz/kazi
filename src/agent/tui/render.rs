@@ -168,6 +168,10 @@ impl Screen {
             panel.draw(f, f.area(), self.theme);
             return;
         }
+        if self.review.open() {
+            self.review.draw(f, self.theme);
+            return;
+        }
         if self.shell.modal() {
             self.shell
                 .draw(f, self.theme, &self.cwd, &format!("{:?}", self.mode));

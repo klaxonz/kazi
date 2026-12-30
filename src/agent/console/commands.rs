@@ -234,6 +234,12 @@ const COMMANDS: &[CmdSpec] = &[
         arg: ArgKind::Flag,
     },
     CmdSpec {
+        name: "/review",
+        args: "[answer|last|staged|unstaged|worktree|base REF|commit SHA|pr NUMBER]",
+        help: "annotate answers or inspect a Git snapshot",
+        arg: ArgKind::Flag,
+    },
+    CmdSpec {
         name: "/diff",
         args: "[n|task [epoch]]",
         help: "review changes by tool or task",
@@ -933,11 +939,11 @@ mod tests {
     #[test]
     fn project_commands_appear_in_rows_help_and_completion() {
         let custom = custom::CustomCommand {
-            name: "/review".into(),
+            name: "/inspect".into(),
             description: "Review a diff".into(),
             argument_hint: "<path>".into(),
             body: "look at $ARGUMENTS".into(),
-            path: std::path::PathBuf::from("/repo/.kazi/commands/review.md"),
+            path: std::path::PathBuf::from("/repo/.kazi/commands/inspect.md"),
             scope: custom::Scope::Project,
         };
         // a custom command that would shadow a built-in must not add a row
@@ -948,15 +954,17 @@ mod tests {
         };
         let customs = vec![custom.clone(), shadow];
 
-        let rows = command_rows_with("/rev", &customs);
+        let rows = command_rows_with("/insp", &customs);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].0, "/review <path>");
+        assert_eq!(rows[0].0, "/inspect <path>");
         assert_eq!(rows[0].1, "Review a diff");
 
         // the dropdown for "/" lists it once and skips the shadow
         let all = command_rows_with("/", &customs);
         assert_eq!(
-            all.iter().filter(|(n, _)| n.starts_with("/review")).count(),
+            all.iter()
+                .filter(|(n, _)| n.starts_with("/inspect"))
+                .count(),
             1
         );
         // the built-in row carries its argument picture; the shadow is skipped
@@ -967,20 +975,20 @@ mod tests {
 
         // completion includes the project's names
         assert_eq!(
-            command_completion_with("/rev", &customs).as_deref(),
-            Some("/review")
+            command_completion_with("/insp", &customs).as_deref(),
+            Some("/inspect")
         );
 
         // help text grows a labelled section
         let help = help_text_with(&customs);
         assert!(help.contains("project commands (.kazi/commands)"), "{help}");
-        assert!(help.contains("/review <path>"), "{help}");
+        assert!(help.contains("/inspect <path>"), "{help}");
         assert!(help.contains("shadowed by the built-in"), "{help}");
 
         // targeted help resolves the project command and names its file
-        let targeted = help_for_with("/review", &customs).unwrap();
+        let targeted = help_for_with("/inspect", &customs).unwrap();
         assert!(targeted.contains("Review a diff"));
-        assert!(targeted.contains("review.md"));
+        assert!(targeted.contains("inspect.md"));
         assert!(help_for_with("/nope", &customs).is_none());
         // built-ins still resolve through the same entry point
         assert!(help_for_with("undo", &customs)

@@ -1,0 +1,100 @@
+=== 80x24 · dark · Staged changes ===
+  Git review                                                           0 notes
+  Staged · HEAD → index
+  C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi · 1 file
+  ────────────────────────────────────────────────────────────────────────────
+  ❯      diff --git a/sync.py b/sync.py
+         index 9edda0b..837cc86 100644
+         --- a/sync.py
+         +++ b/sync.py
+         @@ -1,3 +1,3 @@
+      1   RELEASE = 2
+         -retry = 1
+         -timeout = 1
+      2  +retry = 0
+      3  +timeout = 0
+
+
+
+
+
+
+
+  sync.py · Diff Line 1
+  Enter Add note   Space Mark   h Hunk   f File   a Analyze   g Findings
+  Esc Close
+=== 80x24 · dark · Findings ===
+    Findings   2   ·   Staged · HEAD → index
+    C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+
+    [ ] high      sync.py:2
+    [ ] medium    sync.py:3
+
+    Evidence   Retries disabled
+    Impact     Transient errors fail
+    Proposed   retry = 0 → retry = 3
+
+
+
+
+
+
+
+
+
+
+
+
+
+    Enter Diff   d Discuss   i Ignore   Esc Back
+    Space Select   f Review fixes
+=== 80x24 · dark · Selected fix ===
+    Review fixes · worktree only · no staging or commits
+
+    sync.py:2
+    -retry = 0
+    +retry = 3
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    y Apply   Esc Cancel
+=== 80x24 · dark · Working tree recheck ===
+    Findings   2   ·   Staged · HEAD → index
+    C:\Users\tester\AppData\Local\Temp\reading-snapshot\kazi
+
+    [x] high      sync.py:2  Resolved · replacement verified
+    Ignored medium    sync.py:3  Still present
+
+    Evidence   Retries disabled
+    Impact     Transient errors fail
+    Proposed   retry = 0 → retry = 3
+
+
+
+
+
+
+
+
+
+
+
+
+    Rechecked working tree · original Git scope unchanged
+    Enter Diff   d Discuss   i Ignore   Esc Back
+    v Recheck

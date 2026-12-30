@@ -108,6 +108,7 @@ pub(super) fn runs_on_selection(verb: &str) -> bool {
             | "/status"
             | "/usage"
             | "/last"
+            | "/review"
             | "/diff"
             | "/task"
             | "/tasks"
@@ -1339,6 +1340,13 @@ pub(super) async fn run_command(
             }
             return None;
         }
+        "project:review" => {
+            if let Some(custom) = screen.customs.iter().find(|c| c.name == "/review") {
+                return Some(custom.expand(arg));
+            }
+            screen.flash("No project command named /review")
+        }
+        "review" => screen.begin_review(arg),
         "diff" => {
             let mut words = arg.split_whitespace();
             if words.next() == Some("task") {

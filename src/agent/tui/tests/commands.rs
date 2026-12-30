@@ -292,18 +292,18 @@ async fn a_project_command_expands_into_the_task() {
     };
     let mut screen = test_screen();
     screen.customs = vec![crate::agent::custom::CustomCommand {
-        name: "/review".into(),
+        name: "/inspect".into(),
         description: "Review a file".into(),
         argument_hint: "<path>".into(),
         body: "review this carefully: $ARGUMENTS".into(),
-        path: std::path::PathBuf::from("/repo/.kazi/commands/review.md"),
+        path: std::path::PathBuf::from("/repo/.kazi/commands/inspect.md"),
         scope: crate::agent::custom::Scope::Project,
     }];
     let perm = crate::tools::Permission::default();
     let (bg_tx, _bg_rx) = tokio::sync::mpsc::unbounded_channel::<BackgroundEvent>();
 
     let follow = run_command(
-        "review src/main.rs",
+        "inspect src/main.rs",
         &mut screen,
         &slot,
         &mut sess,
@@ -314,14 +314,14 @@ async fn a_project_command_expands_into_the_task() {
     .expect("a project command yields a task");
     assert_eq!(follow, "review this carefully: src/main.rs");
     // the dropdown and help know about it too
-    screen.input.set_text("/rev".to_string());
+    screen.input.set_text("/insp".to_string());
     let rows = screen.command_hints();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0, "/review <path>");
+    assert_eq!(rows[0].0, "/inspect <path>");
     assert!(!screen.help_extra().is_empty());
     let mut palette = crate::agent::tui::overlay::Palette::new(&screen.customs);
-    palette.query = "review".into();
-    assert_eq!(palette.selected_command().as_deref(), Some("/review"));
+    palette.query = "inspect".into();
+    assert_eq!(palette.selected_command().as_deref(), Some("/inspect"));
 }
 
 #[tokio::test]

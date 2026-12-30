@@ -1,0 +1,50 @@
+=== 80x24 · dark · Notes ===
+  Answer notes                                                         3 notes
+  Answer #2
+  ────────────────────────────────────────────────────────────────────────────
+     1  这是重复段落。
+     2
+   * 3  - 使用认证代理
+     4
+  ❯* 5  这是重复段落。
+     6
+     7  ```python
+   * 8  result = send()
+     9  ```
+
+
+
+
+
+
+
+
+
+  Line 5 · Undone
+  Enter Edit note   Space Reset   b Block   [ Prev   ] Next   d Delete
+  u Undo   p Preview   Esc Close
+=== 80x24 · dark · Feedback ===
+  Feedback draft                                                       3 notes
+  Edit freely · Esc keeps the draft
+  ────────────────────────────────────────────────────────────────────────────
+  ▎ Answer feedback · Answer #2
+  ▎
+  ▎ Line 3
+  ▎ > - 使用认证代理
+  ▎ Note: 请给出处
+  ▎
+  ▎ Line 5
+  ▎ > 这是重复段落。
+  ▎ Note: 保留这项
+  ▎
+  ▎ Line 8
+  ▎ > result = send()
+  ▎ Note: 这里改成异步处理
+  ▎
+  ▎
+  ▎
+  ▎
+  ▎
+  ▎
+  ▎
+  Enter Review send   Ctrl+J New line   Esc Back

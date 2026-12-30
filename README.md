@@ -252,6 +252,9 @@ Chat and `run` share the same engine and sessions.
   wrapping. `/diff [n]` opens a patch. In a patch, `[` and `]` move between
   files and `{` and `}` move between hunks. Press `n` to toggle line numbers
   in code and patches.
+- **Annotate an answer.** `Alt+N` opens the answer you are reading, or the latest answer. `/review answer` also opens it. Use `Space` and the arrows or drag across lines. `b` selects a block. Press `Enter` to add or edit a note, `[` or `]` to jump, `d` to delete and `u` to undo. `p` opens an editable draft in source order. Review it with `Enter` and confirm with `y`. Your message editor stays separate. Unsent notes live in the open session.
+- **Review Git changes.** `/review` selects a scope. `staged` compares HEAD to the index, `unstaged` compares the index to the working tree, and `worktree` shows both separately for tracked files. `base main` uses the merge base through HEAD. `commit SHA` compares with the first parent. `pr NUMBER` or `pr URL` reads a pull request through `gh`. Use `/review last` to reopen a snapshot. Use `/project:review` to call an existing custom prompt named `review`.
+- **Inspect and verify.** Select a hunk with `h` or a file with `f`. `a` sends the displayed snapshot and saved notes for analysis without tools. `g` returns to findings. Use `Enter` to locate a finding, `d` to discuss it and `i` to ignore it. `Space` selects a proposed single-line replacement on an exact addition. Press `f` to review selected fixes and `y` to apply them to the working tree under current permissions. Nothing is staged, committed or posted to a PR. `v` checks the expected file and line content. A matching replacement confirms the textual edit only. Run the relevant tests to verify behavior.
 - **Run a command yourself.** In an empty chat editor type `!python -u verify.py`. Confirm the current project, sharing scope and risks with `Enter`, then `y` to run once. This does not authorize the model or make a model request. The next normal chat message in that session includes the command, directory, status and up to 8,192 characters of output. Commands are unavailable in read-only and plan modes. Wait for a busy task to finish or use another session. `Ctrl+C` cancels editing or stops the running command. `Esc` backs out of confirmation, then puts the command in the ordinary message editor. Pasted and recalled messages starting with `!` are ordinary text.
 - **Keep output local.** Type `!!` instead of `!` to keep the command and output in memory for the open session. `Alt+J` opens the full output. Use `←/→` to switch records, mark a line with `Space`, move to the last line and press `Enter` to insert just those lines into the draft. `r` recalls the command for a new review. Closing the session discards the local records. The command itself can still write files and access the network.
 - **Reference a file.** Type `@settings` to search project files by name, relative path and recent use. Use `↑/↓`, `Enter` or click a match. `Esc` hides the list. Type `@src/main.rs:30-80` for inclusive lines or `@"文 档/settings.rs":2-3` for a name with spaces. The picker and loader honor ignore rules and refuse links and paths outside the project. Each excerpt is capped at 64 KiB **after** selecting lines.
@@ -460,7 +463,7 @@ Slash commands: `/help [command]` (overlay, or one command's usage), `/new`,
 `/keys`, `/doctor`, `/goal`, `/usage [models|reset]`, `/context`, `/plan`, `/todos`, `/tools`, `/undo [n]`, `/rewind [n]`,
 `/last [n]`,
 `/init [force]`,
-`/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/reading`, `/compact-mode`, `/timestamps`, `/sidebar`,
+`/task [id]`, `/tasks [filter]`, `/diff [n|task [epoch]]`, `/review [scope]`, `/queue [pause|resume|next|clear|drop <n>|persist on|off]`, `/btw [question]`, `/auth`, `/settings`, `/theme`, `/details`, `/thinking`, `/reading`, `/compact-mode`, `/timestamps`, `/sidebar`,
 `/export [path|task [id] [path]]`, `/copy [all|tool [n]|diff [n]|code [n]]`, `/retry [edit|continue|queue|skip|check]`,
 `/effort [level|default]`, `/output [tokens|default]`, `/cost [reset]`, `/pin [n|off]`, `/find [--regex] [pattern]`,
 `/jobs [id|kill <id>]`, `/mcp [reconnect|refresh] [name]`, `/skills [name]`, `/instructions`, `/hooks`,
@@ -774,8 +777,8 @@ kazi reads the repository's own guidance before it starts:
   them too. `/instructions` shows what was loaded, and
   `[agent] instructions = false` turns the whole thing off.
 
-And it runs the commands your project defines. Drop a markdown file in
-`.kazi/commands/` (or `<config>/kazi/commands/` for all projects):
+Kazi can run project prompts. Save the following as `.kazi/commands/inspect.md`
+or use `<config>/kazi/commands/inspect.md` for all projects.
 
 ```markdown
 ---
@@ -786,12 +789,12 @@ Read $1 and review it against the rules in docs/style.md.
 Mention every finding with a file:line reference. Extra notes: $ARGUMENTS
 ```
 
-`/review src/agent/mod.rs` then sends that prompt as an ordinary task, with
+`/inspect src/agent/mod.rs` then sends that prompt as an ordinary task, with
 `$ARGUMENTS` (raw text) and `$1`…`$9` substituted. Without a placeholder the
 arguments are appended as a final line. The command shows up in the `/`
-dropdown, in `/help` (under "project commands") and in `/help review`; a custom
+dropdown, in `/help` (under "project commands") and in `/help inspect`; a custom
 name that would shadow a built-in is labelled, never silently unreachable.
-`kazi run "/review src/agent/mod.rs"` expands it too, so scripts get the same
+`kazi run "/inspect src/agent/mod.rs"` expands it too, so scripts get the same
 verbs.
 
 ## Skills

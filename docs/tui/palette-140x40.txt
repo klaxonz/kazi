@@ -28,7 +28,7 @@
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-    Command ▏ Name or description                                                                                                1 of 62    
+    Command ▏ Name or description                                                                                                1 of 63    
                                                                                                                                             
     ❯ /help [command]           F1  show commands and shortcuts                                                                             
       /model [name|action]      Ctrl+T  switch, test or save a model                                                                        

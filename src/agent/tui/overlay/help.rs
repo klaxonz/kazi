@@ -53,6 +53,7 @@ pub const KEY_BINDINGS: &[(&str, Keys)] = &[
             ("F9", "stash, restore or swap drafts in this chat"),
             ("F10", "add a message to the front of the queue"),
             ("! / !!", "user command · next message / local only"),
+            ("Alt+N", "annotate an answer · /review for Git"),
             ("Alt+J", "user command output · insert selected lines"),
             ("Alt+I", "review @files and images · Ctrl+V paste image"),
             ("Alt+Up", "manage queued tasks"),

@@ -982,6 +982,10 @@ async fn tui_inner(
     let mut refresh_agent = false;
     while !screen.quit {
         screen.shell.poll();
+        if screen.review.waiting() {
+            let slot = shared_agent.lock().await;
+            screen.review.poll(slot.as_ref());
+        }
         if discovery.sync(screen, sess, bg_tx) {
             refresh_agent = true;
             let updated = Arc::new(sess.cfg.clone());
@@ -1029,6 +1033,7 @@ async fn tui_inner(
         }
         if !screen.busy
             && !screen.shell.modal()
+            && !screen.review.open()
             && screen.planning.review.is_none()
             && screen.doctor.is_none()
         {
@@ -1131,7 +1136,7 @@ async fn tui_inner(
                         if let Err(e)=result { port.feedback(e); }
                     }
                     Control::Reply(text) => {
-                        if screen.shell.modal() || screen.planning.review.is_some() || screen.planning.opening {
+                        if screen.review.open() || screen.shell.modal() || screen.planning.review.is_some() || screen.planning.opening {
                             screen.queue_paused=true;
                             screen.enqueue(text);
                         } else if screen.busy || !screen.queued.is_empty() {
@@ -1141,7 +1146,7 @@ async fn tui_inner(
                         } else { port.feedback("Could not start task. Open the chat for details."); }
                     }
                     Control::Retry => {
-                        if !screen.busy && !screen.shell.modal() && screen.planning.review.is_none() && screen.doctor.is_none() {
+                        if !screen.busy && !screen.shell.modal() && !screen.review.open() && screen.planning.review.is_none() && screen.doctor.is_none() {
                             let id=screen.transcript.last_task_receipt().map(|t|t.id);
                             if let Some(text)=id.and_then(|id|screen.retry_task(id,false)) {
                                 if let Some((handle,cancel))=launch_in_place(screen,&sess.cfg,&shared_agent,&tx,text).await {
@@ -1194,7 +1199,7 @@ async fn tui_inner(
                 }
             }
             _ = jobs_tick.tick(), if !screen.busy && screen.jobs_running > 0 => {}
-            _ = ticker.tick(), if screen.busy || screen.shell.running() || screen.btw.pending() || screen.feedback.is_some() || screen.draft_pending() || screen.planning.deadline.is_some() => {
+            _ = ticker.tick(), if screen.busy || screen.review.waiting() || screen.shell.running() || screen.btw.pending() || screen.feedback.is_some() || screen.draft_pending() || screen.planning.deadline.is_some() => {
                 screen.planning.expire(std::time::Instant::now());
                 screen.feedback.take_if(|(_, until)| *until <= std::time::Instant::now());
                 screen.spinner.set(screen.spinner.get().wrapping_add(1));
@@ -1481,6 +1486,13 @@ async fn tui_inner(
                     if panel.event(event,&screen.keymap,screen.theme) { screen.doctor=None; }
                     return CtEvent::FocusGained;
                 }
+                if screen.review.open(){return event}
+                if !screen.shell.modal() && !screen.attach.open && !screen.exit_pending() && screen.question.is_none() && screen.planning.review.is_none()
+                    && matches!(&screen.overlay,None|Some(Overlay::Output(_))) && !screen.has_approval() && !screen.btw.open()
+                    && matches!(&event,CtEvent::Key(k) if k.kind==KeyEventKind::Press && k.code==KeyCode::Char('n') && k.modifiers==KeyModifiers::ALT){
+                    screen.begin_review("answer");
+                    return CtEvent::FocusGained
+                }
                 if matches!(&event,CtEvent::Key(_)|CtEvent::Mouse(_)|CtEvent::Paste(_)) {
                     let slot=shared_agent.try_lock().ok();
                     if screen.shell_event(&event,slot.as_deref().and_then(Option::as_ref).map(|a|&a.ctx)){return CtEvent::FocusGained;}
@@ -1500,6 +1512,20 @@ async fn tui_inner(
             })) {
                 Some(Err(error)) => return Err(error.into()),
                 None => break,
+                Some(Ok(event)) if screen.review.open()=>{
+                    let sent={
+                        let slot=shared_agent.lock().await;
+                        screen.review_event(&event,slot.as_ref())
+                    };
+                    if let Some(task)=sent{
+                        let result=launch_task(screen,&sess.cfg,&shared_agent,&tx,task,None).await;
+                        screen.review.finish_send(result.is_some());
+                        if let Some((handle,cancel))=result{
+                            screen.close_all_overlays();
+                            runner=Some(handle);current_cancel=Some(cancel)
+                        }
+                    }
+                }
                 Some(Ok(event)) if !screen.exit_pending() && (screen.question.is_some() || screen.planning.review.is_some()) => {
                     if let CtEvent::Key(key) = &event {
                         if key.code==KeyCode::Char('c') && key.modifiers==KeyModifiers::CONTROL {

@@ -145,7 +145,7 @@ pub fn discover(cwd: &Path) -> Vec<CustomCommand> {
 }
 
 /// Expand a whole input line when it starts with a known custom command
-/// (`/review src/main.rs`). `None` when the line is not a custom command, so
+/// (`/inspect src/main.rs`). `None` when the line is not a custom command, so
 /// callers can fall through to normal task handling. Built-ins always win.
 pub fn expand_line(line: &str, cwd: &Path) -> Option<String> {
     let trimmed = line.trim_start();
@@ -155,9 +155,13 @@ pub fn expand_line(line: &str, cwd: &Path) -> Option<String> {
         None => (rest, ""),
     };
     let name = format!("/{}", verb.to_ascii_lowercase());
-    if crate::agent::console::is_builtin_command(&name) {
+    let name = if name == "/project:review" {
+        "/review".to_owned()
+    } else if crate::agent::console::is_builtin_command(&name) {
         return None;
-    }
+    } else {
+        name
+    };
     let found = discover(cwd);
     let cmd = found.iter().find(|c| c.name == name)?;
     Some(cmd.expand(args))
@@ -338,17 +342,18 @@ mod tests {
         std::fs::write(dir.join("undo.md"), "hijack").unwrap();
 
         assert_eq!(
-            expand_line("/review src/main.rs", &root).as_deref(),
+            expand_line("/project:review src/main.rs", &root).as_deref(),
             Some("review src/main.rs")
         );
         // names are case-insensitive; with no arguments the placeholder empties
         assert_eq!(
-            expand_line("/REVIEW", &root)
+            expand_line("/PROJECT:REVIEW", &root)
                 .map(|s| s.trim().to_string())
                 .as_deref(),
             Some("review")
         );
         // built-ins never lose, and unknown names are not ours
+        assert_eq!(expand_line("/review staged", &root), None);
         assert_eq!(expand_line("/undo", &root), None);
         assert_eq!(expand_line("/nope x", &root), None);
         assert_eq!(expand_line("plain task", &root), None);

@@ -43,6 +43,7 @@ mod reader;
 mod receipt;
 mod recovery;
 mod render;
+mod review;
 mod rewind;
 mod runtime;
 mod scrollbar;
@@ -327,6 +328,7 @@ struct Screen {
     mentions: mentions::Mentions,
     attach: attach::Panel,
     shell: user_shell::Shell,
+    review: review::State,
     /// Whether the adaptive right-hand workspace sidebar is enabled on wide screens.
     sidebar: bool,
     sidebar_folds: render::SidebarFolds,
@@ -479,6 +481,7 @@ impl Screen {
             mentions: Default::default(),
             attach: Default::default(),
             shell: Default::default(),
+            review: Default::default(),
             sidebar: false,
             sidebar_folds: Default::default(),
             sidebar_jobs: Vec::new(),
